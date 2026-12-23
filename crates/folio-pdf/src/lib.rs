@@ -183,11 +183,13 @@ impl Exporter<'_, '_> {
             );
             return;
         };
+        let count = u32::from(source.face.glyph_count());
         let glyphs: Vec<_> = run
             .glyphs
             .iter()
             .map(|glyph| KrillaGlyph {
-                glyph_id: GlyphId::new(glyph.id),
+                // One unknown glyph would make the whole export fail.
+                glyph_id: GlyphId::new(if glyph.id < count { glyph.id } else { 0 }),
                 text_range: glyph.text.clone(),
                 x_advance: glyph.advance / run.stretch,
                 x_offset: glyph.x_offset / run.stretch,

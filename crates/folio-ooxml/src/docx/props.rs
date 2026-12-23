@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use folio_core::word::{
     Alignment, Border, BorderGap, BorderStyle, Borders, CellAlign, CellMargins, CellProps, Color,
-    LineAlign, LineHeight, LineRule, Numbering, ParagraphProps, ParagraphSpace, Relief, Rgb,
-    RunProps, TabAlign, TabStop, TableLook, TableProps, TextDirection, Underline, UnderlinePattern,
-    VerticalAlign, Width,
+    Emphasis, LineAlign, LineHeight, LineRule, Numbering, ParagraphProps, ParagraphSpace, Relief,
+    Rgb, RunProps, TabAlign, TabStop, TableLook, TableProps, TextDirection, Underline,
+    UnderlinePattern, VerticalAlign, Width,
 };
 use folio_core::{DiagnosticKind, Diagnostics, Twips};
 use roxmltree::Node;
@@ -252,6 +252,15 @@ impl Context {
                         _ => Relief::Engraved,
                     });
                 }
+                "em" => {
+                    out.emphasis = Some(match val(n) {
+                        Some("dot") => Emphasis::Dot,
+                        Some("comma") => Emphasis::Comma,
+                        Some("circle") => Emphasis::Circle,
+                        Some("underDot") => Emphasis::DotBelow,
+                        _ => Emphasis::None,
+                    });
+                }
                 "w" => {
                     let percent = val(n).and_then(|v| integer(v.trim_end_matches('%')));
                     // Word ignores a scale that is out of range.
@@ -280,7 +289,7 @@ impl Context {
                 "vanish" => out.hidden = Some(flag(n)),
                 "spacing" => out.spacing = length(n, "val"),
                 "kern" => out.kerning = val(n).and_then(integer).map(|v| v != 0),
-                "em" | "fitText" | "eastAsianLayout" if val(n) != Some("none") => {
+                "fitText" | "eastAsianLayout" if val(n) != Some("none") => {
                     self.ignored(n);
                 }
                 // No visible effect, or handled by the caller.

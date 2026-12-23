@@ -12,7 +12,7 @@ use folio_core::word::{
 use roxmltree::Node;
 
 use super::props::{Context, FrameAttributes, alignment};
-use super::xml::{attr, child, children, flag, integer, is_on, length, val};
+use super::xml::{attr, child, children, flag, integer, is_on, length, qualified_attr, val};
 
 fn number(value: Option<&str>) -> Option<u32> {
     value.and_then(integer).and_then(|v| u32::try_from(v).ok())
@@ -383,10 +383,57 @@ pub(super) fn fonts(root: Node) -> HashMap<String, FontInfo> {
                 (Some("swiss"), _) => Some(FontClass::Sans),
                 _ => None,
             },
+            embedded: Vec::new(),
         };
         Some((attr(n, "name")?.to_owned(), info))
     };
     children(root).filter_map(font).collect()
+}
+
+/// A font file in the package.
+pub(super) struct FontFile {
+    /// Family it belongs to.
+    pub family: String,
+    /// Relationship to the part with its data.
+    pub id: String,
+    pub bold: bool,
+    pub italic: bool,
+    /// Number that the start of its data is combined with, last byte first.
+    key: Option<u128>,
+}
+
+impl FontFile {
+    /// Restores the first 32 bytes (ECMA-376 part 4, 2.8.1).
+    pub fn reveal(&self, data: &mut [u8]) {
+        let key = self.key.unwrap_or_default().to_le_bytes();
+        for (byte, key) in data.iter_mut().take(32).zip(key.iter().cycle()) {
+            *byte ^= key;
+        }
+    }
+}
+
+/// Lists the font files that the font table refers to.
+pub(super) fn font_files(root: Node) -> Vec<FontFile> {
+    let faces = [
+        ("embedRegular", false, false),
+        ("embedBold", true, false),
+        ("embedItalic", false, true),
+        ("embedBoldItalic", true, true),
+    ];
+    let files = children(root).flat_map(|font| {
+        faces.iter().filter_map(move |(name, bold, italic)| {
+            let n = child(font, name)?;
+            let key = attr(n, "fontKey").map(|key| key.replace(['{', '}', '-'], ""));
+            Some(FontFile {
+                family: attr(font, "name")?.to_owned(),
+                id: qualified_attr(n, "id")?.to_owned(),
+                bold: *bold,
+                italic: *italic,
+                key: key.and_then(|key| u128::from_str_radix(&key, 16).ok()),
+            })
+        })
+    });
+    files.collect()
 }
 
 /// Whether the document is saved without a view of its tracked changes, by the

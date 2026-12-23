@@ -12,6 +12,7 @@ use fontdb::{Database, ID, Source};
 use harfrust::Font;
 use read_fonts::TableProvider;
 use read_fonts::tables::os2::SelectionFlags;
+use read_fonts::types::NameId;
 
 type Blob = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
@@ -356,6 +357,51 @@ impl Face {
         })
     }
 
+    /// Whether every glyph can be copied into another file. Export formats
+    /// need that, and would fail long after a substitute could be chosen.
+    fn is_sound(&self) -> bool {
+        // The range that the OpenType specification allows.
+        let has_size = |font: &Font| {
+            let head = font.tables().head();
+            head.is_ok_and(|head| (16..=16384).contains(&head.units_per_em()))
+        };
+        let count = self.glyph_count();
+        if count == 0 || !has_size(&self.font) || !self.has_short_name() {
+            return false;
+        }
+        let glyphs: Vec<u16> = (0..count).collect();
+        let glyphs = subsetter::GlyphRemapper::new_from_glyphs(&glyphs);
+        let data = (*self.data).as_ref();
+        let copy = subsetter::subset_with_variations(data, self.index, &[], &glyphs);
+        // A copy of a font whose tables are out of order can lack some.
+        copy.ok()
+            .and_then(|copy| Font::new(copy, 0))
+            .is_some_and(|copy| has_size(&copy))
+    }
+
+    /// Whether the PostScript names, which are in ASCII by the specification,
+    /// can be cut off at any byte or need not be.
+    fn has_short_name(&self) -> bool {
+        const MAX_BYTES: usize = 100;
+        let tables = self.font.tables();
+        let Ok(name) = tables.name() else {
+            return true;
+        };
+        let data = name.string_data();
+        let records = name.name_record().iter();
+        let mut names = records
+            .filter(|record| record.name_id() == NameId::POSTSCRIPT_NAME)
+            .filter_map(|record| record.string(data).ok())
+            .map(|name| name.to_string());
+        names.all(|name| name.is_ascii() || name.len() <= MAX_BYTES)
+    }
+
+    /// Number of glyphs. Damaged fonts can refer to others.
+    pub fn glyph_count(&self) -> u16 {
+        let maxp = self.font.tables().maxp();
+        maxp.map_or(0, |maxp| maxp.num_glyphs())
+    }
+
     /// The font file.
     pub fn data(&self) -> &Blob {
         &self.data
@@ -488,6 +534,9 @@ pub struct FontSet<'l> {
     library: &'l FontLibrary,
     fonts: Vec<DocumentFont>,
     ids: HashMap<(ID, bool, bool), FontId>,
+    /// Fonts inside the document, by family, position there and whether they
+    /// are made bold and italic.
+    embedded: HashMap<(String, usize, bool, bool), FontId>,
     requests: HashMap<Request, FontId>,
     fallbacks: HashMap<(char, bool, bool), Option<FontId>>,
     /// Fonts for formulas by the requested family.
@@ -502,6 +551,7 @@ impl<'l> FontSet<'l> {
             library,
             fonts: Vec::new(),
             ids: HashMap::new(),
+            embedded: HashMap::new(),
             requests: HashMap::new(),
             fallbacks: HashMap::new(),
             math: HashMap::new(),
@@ -538,6 +588,48 @@ impl<'l> FontSet<'l> {
         Some(font)
     }
 
+    /// The closest font of a family inside the document.
+    fn embedded(
+        &mut self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        diagnostics: &mut Diagnostics,
+    ) -> Option<FontId> {
+        let files = &self.declared.get(family)?.embedded;
+        let mut order: Vec<_> = (0..files.len()).collect();
+        order.sort_by_key(|i| (files[*i].italic != italic, files[*i].bold != bold));
+        for index in order {
+            let file = &files[index];
+            let synthetic_bold = bold && !file.bold;
+            let synthetic_italic = italic && !file.italic;
+            let key = (family.to_owned(), index, synthetic_bold, synthetic_italic);
+            if let Some(font) = self.embedded.get(&key) {
+                return Some(*font);
+            }
+            let face = Face::new(Arc::new(file.data.clone()), 0);
+            let Some(face) = face.filter(Face::is_sound) else {
+                diagnostics.report(
+                    DiagnosticKind::Malformed,
+                    "font.embedded",
+                    format!(
+                        "a font file of {family} inside the document is damaged and was not used"
+                    ),
+                );
+                continue;
+            };
+            let font = FontId(self.fonts.len());
+            self.fonts.push(DocumentFont {
+                face: Arc::new(face),
+                synthetic_bold,
+                synthetic_italic,
+            });
+            self.embedded.insert(key, font);
+            return Some(font);
+        }
+        None
+    }
+
     /// Finds the font for a requested family, reporting a substitution. A
     /// substitute has a glyph for `sample`, a character with its language,
     /// when an installed font does.
@@ -553,6 +645,12 @@ impl<'l> FontSet<'l> {
         let key = (family.to_owned(), bold, italic, needed);
         if let Some(font) = self.requests.get(&key) {
             return Ok(*font);
+        }
+        if !self.library.families.contains_key(&normalize(family))
+            && let Some(font) = self.embedded(family, bold, italic, diagnostics)
+        {
+            self.requests.insert(key, font);
+            return Ok(font);
         }
         let library = self.library;
         let info = self.declared.get(family).cloned().unwrap_or_default();

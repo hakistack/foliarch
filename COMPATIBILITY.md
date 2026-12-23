@@ -41,10 +41,10 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Text | Style inheritance, themes, toggles | validated |  |
 | Text | Right-to-left and complex scripts | validated |  |
 | Text | East Asian text | partial | The document grid sets line heights but not character widths; ruby text and vertical text are ignored; `w:wordWrap` divides Korean words only |
-| Text | Character formatting | validated | Emphasis marks and text fitted to a width are ignored; animations have no effect on paper |
+| Text | Character formatting | validated | Text fitted to a width is ignored; animations have no effect on paper |
 | Text | Borders of paragraphs and text | validated | `dashDotStroked` and art borders are drawn in a simpler style |
 | Text | Hyphenation | partial | The last line of a page can end with a divided word, which Word avoids by default |
-| Text | Font substitution | partial | Unknown families get a font of the declared class. Fonts embedded in the document are not used |
+| Text | Font substitution | partial | Unknown families get a font of the declared class. Installed fonts are preferred to those inside the document |
 | Lists | Multilevel numbering | validated | Spelled-out numbers and ordinals are always in English; counting in Hindi, Thai and Vietnamese and custom formats are written as decimal; picture bullets have the size LibreOffice gives them, whatever the size of the text |
 | Tables | Grid, merged cells, borders, shading, table styles | supported | Cell spacing is ignored, as in LibreOffice; shading patterns are drawn as one colour; East Asian characters in vertical cells are turned with the line |
 | Tables | Rows across pages, repeated headers | validated |  |
@@ -53,7 +53,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Pages | Text frames (`w:framePr`) | validated | A frame that only a style describes stays in the text, as in LibreOffice; frames in tables are ignored |
 | Pages | Page borders | supported | Shadows and art borders are not drawn |
 | Pages | Columns | validated |  |
-| Pages | Footnotes and endnotes | validated | Numbering that restarts on every page counts through |
+| Pages | Footnotes and endnotes | validated |  |
 | Pages | Widow, orphan and keep-together rules | supported |  |
 | Drawings | Raster images, inline and floating | supported | PNG, JPEG, GIF, WebP, BMP and TIFF, of which the first page counts. SVG images use the picture that Word stores beside them. Soft edges, reflections and artistic effects are missing |
 | Drawings | EMF, EMF+ and WMF images, also as previews of OLE objects | validated | Drawn as vectors. Text as glyph numbers, text in paths, OpenGL, masked bitmaps, flood fills and some raster operations are missing or approximated; the diagnostic image.metafile says which |

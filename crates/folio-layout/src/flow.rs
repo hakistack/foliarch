@@ -3,7 +3,8 @@
 //! The space between paragraphs follows `SwFlowFrame::CalcUpperSpace` in
 //! LibreOffice's `sw/source/core/layout/flowfrm.cxx` (MPL-2.0).
 
-use std::collections::VecDeque;
+use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use folio_core::drawing::{Fill, Placement};
@@ -239,6 +240,9 @@ pub(crate) struct Flow<'d, 'l> {
     pub counters: Counters,
     /// Whether the document shows its number of pages.
     pub shows_page_count: bool,
+    /// How many notes come before a note on its page, for those that every
+    /// page numbers anew. It was found by laying out the document before.
+    pub notes_before: HashMap<usize, u32>,
     /// Endnotes referred to so far, in order.
     pub endnotes: Vec<usize>,
     /// Pixels that images of shadows may still take.
@@ -497,7 +501,21 @@ impl Flow<'_, '_> {
             let is_count = |item: &Inline| matches!(item, Inline::Field(FieldKind::PageCount(_)));
             self.shows_page_count |= run.content.iter().any(is_count);
             shaper.changed = !run.changes.is_empty();
-            shaper.push(&run.content, props, run.link.as_ref(), column.fields)?;
+            let mut content = Cow::Borrowed(&run.content);
+            for (index, item) in run.content.iter().enumerate() {
+                if let Inline::Field(FieldKind::Note {
+                    note,
+                    first,
+                    overall,
+                    format,
+                }) = item
+                {
+                    let before = self.notes_before.get(note);
+                    let number = before.map_or(*overall, |before| first.saturating_add(*before));
+                    content.to_mut()[index] = Inline::Text(format.format(number));
+                }
+            }
+            shaper.push(&content, props, run.link.as_ref(), column.fields)?;
         }
         let rtl = props.rtl == Some(true);
         let hyphenation = doc.settings.hyphenation;

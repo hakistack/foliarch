@@ -137,6 +137,21 @@ pub enum Relief {
     Engraved,
 }
 
+/// Marks above or below each character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Emphasis {
+    /// No marks.
+    None,
+    /// Dots above.
+    Dot,
+    /// Strokes in the shape of a drop above.
+    Comma,
+    /// Circles above.
+    Circle,
+    /// Dots below.
+    DotBelow,
+}
+
 /// Superscript and subscript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VerticalAlign {
@@ -187,6 +202,8 @@ properties! {
         shadow: Option<bool>,
         /// Raised or sunken letters.
         relief: Option<Relief>,
+        /// Emphasis marks.
+        emphasis: Option<Emphasis>,
         /// Text colour.
         color: Option<Color>,
         /// Background; the inner `None` clears an inherited one.
@@ -548,6 +565,17 @@ pub enum FieldKind {
     Page(Option<NumberFormat>),
     /// Number of pages in the document.
     PageCount(NumberFormat),
+    /// Number of a note that is counted from `first` on every page.
+    Note {
+        /// Index in [`WordDocument::notes`].
+        note: usize,
+        /// Number of the first note on a page.
+        first: u32,
+        /// Number where there are no pages.
+        overall: u32,
+        /// How it is written.
+        format: NumberFormat,
+    },
 }
 
 /// A piece of content inside a run.
@@ -1341,6 +1369,19 @@ pub struct FontInfo {
     pub alternative: Option<String>,
     /// Design.
     pub class: Option<FontClass>,
+    /// Faces that the document contains.
+    pub embedded: Vec<EmbeddedFont>,
+}
+
+/// A face of a font inside a document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmbeddedFont {
+    /// Whether it is the face for bold text.
+    pub bold: bool,
+    /// Whether it is the face for italic text.
+    pub italic: bool,
+    /// Font file. It can lack the characters that the document does not use.
+    pub data: Arc<[u8]>,
 }
 
 /// Where a note is printed.
@@ -1357,6 +1398,8 @@ pub enum NoteKind {
 pub struct Note {
     /// Where it is printed.
     pub kind: NoteKind,
+    /// Whether it counts among the notes that every page numbers anew.
+    pub by_page: bool,
     /// Content, including its number.
     pub blocks: Vec<Block>,
 }

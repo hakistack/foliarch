@@ -22,6 +22,8 @@ pub struct Docx {
     pub section: String,
     /// Other parts of `word/`: name and content of the root element.
     pub parts: Vec<(&'static str, String)>,
+    /// Other files: name and content.
+    pub files: Vec<(&'static str, Vec<u8>)>,
     /// Main content type without its prefix.
     pub kind: &'static str,
 }
@@ -32,12 +34,18 @@ impl Docx {
             body: body.into(),
             section: SECTION.into(),
             parts: Vec::new(),
+            files: Vec::new(),
             kind: ".document.main+xml",
         }
     }
 
     pub fn part(mut self, name: &'static str, content: impl Into<String>) -> Self {
         self.parts.push((name, content.into()));
+        self
+    }
+
+    pub fn file(mut self, name: &'static str, content: impl Into<Vec<u8>>) -> Self {
+        self.files.push((name, content.into()));
         self
     }
 
@@ -86,17 +94,23 @@ impl Docx {
                 ),
             ),
         ]);
-        zip(files)
+        let files = files
+            .into_iter()
+            .map(|(name, xml)| (name, xml.into_bytes()));
+        let others = self.files.iter().cloned();
+        zip(files
+            .chain(others.map(|(name, content)| (name.into(), content)))
+            .collect())
     }
 }
 
-pub fn zip(files: Vec<(String, String)>) -> Vec<u8> {
+pub fn zip(files: Vec<(String, impl AsRef<[u8]>)>) -> Vec<u8> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, content) in files {
         writer
             .start_file(name, SimpleFileOptions::default())
             .unwrap();
-        writer.write_all(content.as_bytes()).unwrap();
+        writer.write_all(content.as_ref()).unwrap();
     }
     writer.finish().unwrap().into_inner()
 }

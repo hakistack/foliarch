@@ -6,9 +6,9 @@ mod common;
 use std::sync::LazyLock;
 
 use common::{Docx, SECTION, Word, find_words, p, word, words};
-use folio::Engine;
 use folio::layout::{FontLibrary, Item, Layout, layout_word};
 use folio::word::Rgb;
+use folio::{ConvertOptions, Engine, Format};
 
 /// Left margin, and right edge and bottom of the text area.
 const LEFT: f32 = 1440.0;
@@ -190,6 +190,33 @@ fn footnotes_are_below_the_text_of_the_page_that_refers_to_them() {
 }
 
 #[test]
+fn footnotes_can_be_numbered_anew_on_every_page() {
+    let rules =
+        r#"<w:footnotePr><w:numStart w:val="4"/><w:numRestart w:val="eachPage"/></w:footnotePr>"#;
+    let reference = |id: u32, text: &str| {
+        format!(r#"<w:r><w:t>{text}</w:t></w:r><w:r><w:footnoteReference w:id="{id}"/></w:r>"#)
+    };
+    let body = format!(
+        "<w:p>{}{}</w:p><w:p><w:pPr><w:pageBreakBefore/></w:pPr>{}</w:p>",
+        reference(1, "a"),
+        reference(2, "b"),
+        reference(3, "c")
+    );
+    let notes: String = (1..=3)
+        .map(|id| {
+            format!(r#"<w:footnote w:id="{id}"><w:p><w:r><w:footnoteRef/><w:t>n{id}</w:t></w:r></w:p></w:footnote>"#)
+        })
+        .collect();
+    let mut docx = Docx::new(body).part("footnotes", notes);
+    docx.section.insert_str(0, rules);
+    let found = lay_out(&docx);
+    let texts: Vec<_> = found.iter().map(|w| (w.page, w.text.as_str())).collect();
+    for expected in [(0, "a4b5"), (0, "4n1"), (0, "5n2"), (1, "c4"), (1, "4n3")] {
+        assert!(texts.contains(&expected), "{texts:?}");
+    }
+}
+
+#[test]
 fn columns_fill_from_left_to_right() {
     let mut docx = Docx::new(p("", &words("c", 400)));
     docx.section = format!(r#"{SECTION}<w:cols w:num="2" w:space="760"/>"#);
@@ -296,6 +323,58 @@ fn automatic_text_stands_out_from_the_fill_behind_it() {
     assert_eq!(colors(&solid(20_000)), [black]);
     assert_eq!(colors(gradient), [white]);
     assert_eq!(colors(&gradient.replace("000000", "FFFF00")), [black]);
+}
+
+#[test]
+fn fonts_inside_a_document_are_used_unless_they_are_damaged() {
+    let text = |font: &str| {
+        format!(
+            r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/></w:rPr><w:t>illicit</w:t></w:r></w:p>"#
+        )
+    };
+    let installed = pages(&Docx::new(text("Liberation Mono")));
+    let mut fonts = installed.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text(run) => Some(installed.fonts.get(run.font)),
+            _ => None,
+        });
+    let font = fonts.next().unwrap();
+    let mut data = (**font.face.data()).as_ref().to_vec();
+    // The key counts from its last byte.
+    let key = "{0F0E0D0C-0B0A-0908-0706-050403020100}";
+    for (index, byte) in data.iter_mut().take(32).enumerate() {
+        *byte ^= (index % 16) as u8;
+    }
+    let convert = |data: &[u8]| {
+        let table = format!(
+            r#"<w:font w:name="Private"><w:embedRegular r:id="f" w:fontKey="{key}"/></w:font>"#
+        );
+        let relationships = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="f" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/f.odttf"/></Relationships>"#;
+        let docx = Docx::new(text("Private"))
+            .part("fontTable", table)
+            .file("word/_rels/fontTable.xml.rels", relationships)
+            .file("word/fonts/f.odttf", data);
+        let pdf = ConvertOptions::new(Format::Pdf);
+        let (_, report) = Engine::builder()
+            .build()
+            .convert(&docx.build(), &pdf)
+            .unwrap();
+        let own = report.diagnostics.iter();
+        let own = own.filter(|d| d.message.contains("Private"));
+        let codes: Vec<_> = own.map(|d| d.code).collect();
+        (find_words(&pages(&docx))[0].end, codes)
+    };
+    let expected = find_words(&installed)[0].end;
+    let (end, codes) = convert(&data);
+    assert!(close(end, expected) && codes.is_empty(), "{codes:?}");
+
+    // A substitute with narrow letters takes its place.
+    let half = data.len() / 2;
+    let (end, codes) = convert(&data[..half]);
+    assert!(end < expected - 100.0);
+    assert_eq!(codes, ["font.embedded", "font.substitution"]);
 }
 
 #[test]
@@ -544,6 +623,40 @@ fn a_character_scale_changes_widths_but_not_heights() {
     assert!(close(wide.end - wide.x, 2.0 * (plain.end - plain.x)));
     assert!(close(after_wide.x - wide.end, next.x - plain.end));
     assert!(close(below.y - wide.y, wide.y - plain.y));
+}
+
+#[test]
+fn every_letter_has_an_emphasis_mark_with_room_in_the_line() {
+    let line = |kind: &str| {
+        format!(
+            r#"<w:p><w:r><w:rPr><w:em w:val="{kind}"/></w:rPr><w:t>two words</w:t></w:r></w:p>"#
+        )
+    };
+    // Position of the second line, and of the marks and baseline of the first.
+    let draw = |kind: &str| {
+        let layout = pages(&Docx::new(line(kind) + &p("", "next")));
+        let items = layout.pages[0].items.iter();
+        let marks = items.filter_map(|item| match item {
+            Item::Path(area, _) => Some(area.y),
+            _ => None,
+        });
+        let marks: Vec<_> = marks.collect();
+        let found = find_words(&layout);
+        (word(&found, "next").y, marks, found[0].y)
+    };
+    let (plain, none, _) = draw("none");
+    assert!(none.is_empty());
+    for (kind, above) in [
+        ("dot", true),
+        ("comma", true),
+        ("circle", true),
+        ("underDot", false),
+    ] {
+        let (next, marks, baseline) = draw(kind);
+        assert!(next > plain + 20.0, "{kind}");
+        assert_eq!(marks.len(), "twowords".len(), "{kind}");
+        assert!(marks.iter().all(|y| (*y < baseline) == above), "{kind}");
+    }
 }
 
 #[test]

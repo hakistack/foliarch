@@ -23,6 +23,7 @@ parts where Word's or Writer's behaviour matters.
 | tiff | 0.11.3 | MIT | 2026-02 | Reads TIFF with deflate, fax, JPEG and LZW. Refuses palettes, which `folio-image` works around |
 | gif | 0.14.2 | MIT/Apache | 2026-04 | Pixels of GIF images whose colours change; krilla already contains it |
 | zune-jpeg | 0.5.17 | MIT/Apache/Zlib | 2026-12 | The same for JPEG; tiff already contains it |
+| subsetter | 0.2.6 | MIT/Apache | 2026 | Checks that fonts inside documents can be copied into a PDF; krilla already contains it |
 | tiny-skia | 0.12.0 | BSD | 2026-02 | Draws the outlines of soft shadows and glows |
 | encoding_rs | 0.8.44 | Apache/MIT, BSD | 2026-10 | Old code pages in metafiles |
 | tempfile | 3.27.0 | MIT/Apache | 2026-03 | Atomic output |

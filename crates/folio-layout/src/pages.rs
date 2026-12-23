@@ -41,9 +41,10 @@ pub fn layout_word<'l>(
     let mut fonts = FontSet::new(library, doc.fonts.clone());
     let mut diagnostics = None;
     let mut page_count = 0;
+    let mut notes_before = HashMap::new();
     let started = Instant::now();
-    // The number of pages is known only after layout, and showing it can
-    // change the layout, so repeat until it settles.
+    // The number of pages and the notes on each are known only after layout,
+    // and showing them can change the layout, so repeat until it settles.
     for attempt in 0.. {
         let mut paginator = Paginator {
             flow: Flow {
@@ -52,6 +53,7 @@ pub fn layout_word<'l>(
                 diagnostics: Diagnostics::default(),
                 counters: Counters::default(),
                 shows_page_count: false,
+                notes_before,
                 endnotes: Vec::new(),
                 halo_pixels: PIXEL_BUDGET,
             },
@@ -62,6 +64,8 @@ pub fn layout_word<'l>(
             bookmarks: HashMap::new(),
             next_number: 1,
             open: None,
+            page_notes: (0, 0),
+            notes_before: HashMap::new(),
             separator: 0,
             carried: Vec::new(),
             next_line: 1,
@@ -72,7 +76,9 @@ pub fn layout_word<'l>(
         let found = paginator.pages.len() as u32;
         // Later passes find the same problems again.
         let diagnostics = diagnostics.get_or_insert(paginator.flow.diagnostics);
-        if attempt == 2 || !paginator.flow.shows_page_count || found == page_count {
+        let is_settled = (!paginator.flow.shows_page_count || found == page_count)
+            && paginator.notes_before == paginator.flow.notes_before;
+        if attempt == 2 || is_settled {
             let layout = Layout {
                 pages: paginator.pages,
                 fonts: paginator.flow.fonts,
@@ -82,6 +88,7 @@ pub fn layout_word<'l>(
             return Ok((layout, std::mem::take(diagnostics)));
         }
         page_count = found;
+        notes_before = paginator.notes_before;
         fonts = paginator.flow.fonts;
     }
     unreachable!("the loop returns on its third pass")
@@ -112,6 +119,10 @@ struct Paginator<'d, 'l> {
     bookmarks: HashMap<String, Destination>,
     next_number: u32,
     open: Option<OpenPage>,
+    /// A page and how many of the notes that count by page are on it so far.
+    page_notes: (usize, u32),
+    /// For each such note, how many come before it on its page.
+    notes_before: HashMap<usize, u32>,
     /// Space between text and footnotes.
     separator: i32,
     /// Lines of footnotes that go on in the next column.
@@ -833,12 +844,9 @@ impl<'d> Paginator<'d, '_> {
                     };
                     layer.push((float.order(), float.items(x, y)));
                 }
-                let (items, marks) = match strip.content {
-                    Content::Items(items) => (items, strip.marks),
-                    Content::Row(row) => {
-                        let (items, marks, _) = row.render(height);
-                        (items, marks)
-                    }
+                let (items, marks, notes) = match strip.content {
+                    Content::Items(items) => (items, strip.marks, strip.notes),
+                    Content::Row(row) => row.render(height),
                 };
                 add_items(items, x, y, &mut text);
                 if !strips.peek().is_some_and(|(_, (_, next))| next.continues) {
@@ -846,6 +854,15 @@ impl<'d> Paginator<'d, '_> {
                 }
                 if i < slot.repeated {
                     continue;
+                }
+                for note in notes {
+                    if self.flow.doc.notes[note].by_page {
+                        if self.page_notes.0 != index {
+                            self.page_notes = (index, 0);
+                        }
+                        self.notes_before.insert(note, self.page_notes.1);
+                        self.page_notes.1 += 1;
+                    }
                 }
                 if let (Some(rule), Some(baseline)) = (&open.line_numbers, strip.baseline) {
                     if self.next_line.is_multiple_of(rule.every) {

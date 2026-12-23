@@ -114,12 +114,12 @@ fn formats_are_detected_by_content() {
     assert_eq!(detect(&template.build()).unwrap(), Format::Dotx);
 
     let odt = "application/vnd.oasis.opendocument.text";
-    let odt = zip(vec![("mimetype".into(), odt.into())]);
+    let odt = zip(vec![("mimetype".into(), odt)]);
     assert_eq!(detect(&odt).unwrap(), Format::Odt);
     let result = engine().convert(&odt, &to(Format::Pdf));
     assert!(matches!(result, Err(Error::UnsupportedConversion { .. })));
 
-    let archive = zip(vec![("readme.txt".into(), "hello".into())]);
+    let archive = zip(vec![("readme.txt".into(), "hello")]);
     for unknown in [&b""[..], b"hello", &archive] {
         assert!(matches!(detect(unknown), Err(Error::UnknownFormat(_))));
     }

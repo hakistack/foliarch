@@ -73,7 +73,7 @@ pub(super) struct BodyReader<'p, 'a, 'x> {
     pub section_note_rules: NoteRules,
     pub note_counts: [u32; 2],
     /// Number of the note that is being read.
-    pub note_label: Option<String>,
+    pub note_label: Option<Option<Inline>>,
     pub notes: Vec<Note>,
     fields: Vec<Field>,
     /// Bookmarks found between paragraphs; they belong to the next one.

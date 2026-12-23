@@ -17,6 +17,7 @@ use unicode_linebreak::{BreakClass, break_property, linebreaks};
 
 use crate::display::Glyph;
 use crate::drawing::Object;
+use crate::emphasis::Marks;
 use crate::flow::visible;
 use crate::fonts::{FontId, FontSet, TextLine};
 use crate::math::{MathPiece, Start};
@@ -49,6 +50,7 @@ pub(crate) struct TextStyle {
     pub outline: bool,
     pub shadow: bool,
     pub relief: Relief,
+    pub emphasis: Option<Marks>,
     pub border: Option<Border>,
     /// Width of characters compared with their natural one.
     pub stretch: f32,
@@ -326,6 +328,10 @@ impl<'s, 'l> Shaper<'s, 'l> {
             _ => (1.0, 0.0),
         };
         let own_raise = props.raise.unwrap_or_default().0;
+        let emphasis = props.emphasis;
+        let emphasis = emphasis.and_then(|kind| Marks::new(kind, ascent as f32, height as f32));
+        let marks = emphasis.map_or(0, |marks| marks.height as i32);
+        let is_above = emphasis.is_some_and(|marks| marks.is_above());
         let border = visible(props.border);
         let around = border.map_or(0, |border| border.width.0 + border.space.0);
         let face = &self.fonts.get(font).face;
@@ -348,13 +354,14 @@ impl<'s, 'l> Shaper<'s, 'l> {
             outline: props.outline == Some(true),
             shadow: props.shadow == Some(true),
             relief: props.relief.unwrap_or(Relief::None),
+            emphasis,
             border,
             stretch: f32::from(props.scale.unwrap_or(100)) / 100.0,
             raise: raise * (1.0 - script_scale) + own_raise as f32,
             link: link.cloned(),
             changed: self.changed,
-            ascent: ascent + own_raise.max(0) + around,
-            height: height + own_raise.abs() + 2 * around,
+            ascent: ascent + own_raise.max(0) + around + if is_above { marks } else { 0 },
+            height: height + own_raise.abs() + 2 * around + marks,
         });
         self.span_styles.push(SpanStyle {
             font,
@@ -408,6 +415,9 @@ impl<'s, 'l> Shaper<'s, 'l> {
                             format.unwrap_or(fields.page_format).format(fields.page)
                         }
                         FieldKind::PageCount(format) => format.format(fields.page_count),
+                        FieldKind::Note {
+                            overall, format, ..
+                        } => format.format(*overall),
                     };
                     self.push_text(&value, props, link, style, &mut variants)?;
                     continue;

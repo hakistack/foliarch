@@ -18,7 +18,7 @@ mod tables;
 mod vml_path;
 mod xml;
 
-use folio_core::word::{List, Metadata, WordDocument};
+use folio_core::word::{EmbeddedFont, List, Metadata, WordDocument};
 use folio_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use roxmltree::Node;
 
@@ -73,8 +73,10 @@ pub fn import_docx(
         note_rules.read(n, ctx);
         shows_background = xml::child(n, "displayBackgroundShape").is_some_and(xml::flag);
     })?;
+    let mut font_files = Vec::new();
     part(&relationships, "fontTable", &mut ctx, &mut |n, _| {
         out.fonts = tables::fonts(n);
+        font_files = tables::font_files(n);
     })?;
     // Styles and lists refer to theme fonts, so the theme comes first.
     part(&relationships, "theme", &mut ctx, &mut |n, ctx| {
@@ -88,6 +90,25 @@ pub fn import_docx(
     part(&relationships, "numbering", &mut ctx, &mut |n, ctx| {
         out.lists = tables::numbering(n, &mut out.styles, ctx);
     })?;
+
+    if !font_files.is_empty() {
+        let part = part_of_kind(&relationships, "fontTable").unwrap_or_default();
+        let targets = package.relationships(&part)?;
+        for file in font_files {
+            let target = targets.get(&file.id).filter(|r| !r.external);
+            let data = target.map(|r| package.read(&r.target)).transpose()?;
+            if let Some(mut data) = data.flatten()
+                && let Some(font) = out.fonts.get_mut(&file.family)
+            {
+                file.reveal(&mut data);
+                font.embedded.push(EmbeddedFont {
+                    bold: file.bold,
+                    italic: file.italic,
+                    data: data.into(),
+                });
+            }
+        }
+    }
 
     // Notes are read where the text refers to them, so their parts stay open.
     let mut note_xml = [None, None];

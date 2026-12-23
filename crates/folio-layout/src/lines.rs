@@ -1255,6 +1255,9 @@ impl Painter<'_> {
         let color = self.color(index);
         let baseline = self.baseline(style.ascent, style.height) - style.raise;
         let mut text = Vec::new();
+        if let (Some(marks), Some(run)) = (&style.emphasis, &content) {
+            marks.draw(run, color, &mut text);
+        }
         text.extend(content.map(Item::Text));
         if let Some(underline) = style.underline.filter(|_| !is_bare) {
             let color = underline.color.unwrap_or(color);

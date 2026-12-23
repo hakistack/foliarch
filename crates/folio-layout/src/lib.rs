@@ -7,6 +7,7 @@ mod chart;
 mod columns;
 mod display;
 mod drawing;
+mod emphasis;
 mod flow;
 mod fonts;
 mod halo;

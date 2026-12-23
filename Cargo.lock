@@ -321,6 +321,7 @@ dependencies = [
  "hypher",
  "png",
  "read-fonts 0.47.0",
+ "subsetter",
  "tiny-skia",
  "unicode-bidi",
  "unicode-linebreak",

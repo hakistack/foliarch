@@ -45,6 +45,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 |---|---|---|
 | Ascent, descent and line gap | `vcl/source/font/fontmetric.cxx`, `FontMetricData::ImplCalcLineSpacing` | `fonts.rs` |
 | Font substitutes | `officecfg/registry/data/org/openoffice/VCL.xcu`, reduced | `fonts.rs` |
+| Fonts inside documents | `sw/source/writerfilter/dmapper/FontTable.cxx`, `EmbeddedFontHandler` | `tables.rs`, `fonts.rs` |
 | Line height, proportional spacing | `sw/source/core/text/itrform2.cxx`, `SwTextFormatter::CalcRealHeight`; `porlay.cxx`, `SwLineLayout::CalcLine` | `lines.rs` |
 | Higher lines for East Asian fonts | `itrform2.cxx`, `SwTextFormatter::CalcAscent` | `fonts.rs` |
 | Words divided at line ends | `sw/source/core/text/guess.cxx`, `SwTextGuess::Guess` | `lines.rs` |
@@ -70,6 +71,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Defaults of charts | `oox/source/drawingml/chart/`, files named in the comments | `chart.rs` in `folio-ooxml` |
 | Changes of theme colours | `oox/source/drawingml/color.cxx`, `Color::getColor` | `color.rs` |
 | Automatic text colour | `tools/source/generic/color.cxx`, `Color::IsDark`; `svx/source/sdr/attribute/sdrallfillattributeshelper.cxx`, `getAverageColor` | `lines.rs`, `folio-core`: `drawing.rs` |
+| Emphasis marks | `vcl/source/font/EmphasisMark.cxx`; `vcl/source/outdev/font.cxx`, `ImplDrawEmphasisMarks` | `emphasis.rs` |
 | Superscript size | `include/editeng/escapementitem.hxx`, `DFLT_ESC_PROP` | `shape.rs` |
 | Space between paragraphs | `sw/source/core/layout/flowfrm.cxx`, `SwFlowFrame::CalcUpperSpace`, `lcl_PartiallyCollapseUpper` | `flow.rs` |
 | Space at the top of a page | `sw/source/core/layout/calcmove.cxx`, `SwFrame::IsCollapseUpper` | `pages.rs` |
@@ -131,3 +133,5 @@ algorithms. Their results were compared with LibreOffice.
   (`- 2 -`). LibreOffice ignores both.
 - Characters of symbol fonts are public Unicode characters, also when text is
   extracted. LibreOffice keeps their private codes.
+- A font file inside a document is used only if all its glyphs can be copied
+  into a PDF. A damaged one is reported and replaced.

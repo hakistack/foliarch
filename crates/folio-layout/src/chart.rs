@@ -364,7 +364,8 @@ fn arc(center: [f32; 2], radius: f32, from: f64, to: f64) -> Vec<PathCommand> {
         .collect()
 }
 
-fn disc(center: [f32; 2], radius: f32) -> Vec<PathCommand> {
+/// A circle around a point.
+pub(crate) fn disc(center: [f32; 2], radius: f32) -> Vec<PathCommand> {
     let start = moved(center, direction(0.0), radius);
     let mut path = vec![PathCommand::Move(start)];
     path.extend(arc(center, radius, 0.0, 360.0));

@@ -2,8 +2,8 @@
 
 use folio_core::drawing::{Drawing, DrawingContent};
 use folio_core::word::{
-    Block, BreakKind, Inline, LabelSuffix, ParagraphProps, RunProps, Table, VerticalMerge,
-    WordDocument,
+    Block, BreakKind, FieldKind, Inline, LabelSuffix, ParagraphProps, RunProps, Table,
+    VerticalMerge, WordDocument,
 };
 
 use crate::flow::paragraph_props;
@@ -103,6 +103,9 @@ impl<'d> Writer<'d> {
                                 Inline::Break(BreakKind::Line | BreakKind::Clear) => {
                                     self.out.push('\n')
                                 }
+                                Inline::Field(FieldKind::Note {
+                                    overall, format, ..
+                                }) => self.out.push_str(&format.format(*overall)),
                                 Inline::Break(_) | Inline::Field(_) => {}
                                 Inline::Drawing(drawing) => self.drawing(drawing),
                                 Inline::Equation(equation) => {

@@ -1,7 +1,7 @@
 //! Footnotes and endnotes.
 
 use folio_core::Result;
-use folio_core::word::{Inline, Note, NoteKind, NumberFormat};
+use folio_core::word::{FieldKind, Inline, Note, NoteKind, NumberFormat};
 use roxmltree::Node;
 
 use super::body::BodyReader;
@@ -26,7 +26,15 @@ pub(super) struct NotePart<'x> {
 struct Numbering {
     format: NumberFormat,
     start: u32,
-    restart: bool,
+    restart: Restart,
+}
+
+/// Where numbers start again.
+#[derive(Clone, Copy, PartialEq)]
+enum Restart {
+    Never,
+    Section,
+    Page,
 }
 
 /// How notes are numbered: footnotes, then endnotes.
@@ -38,7 +46,7 @@ impl Default for NoteRules {
         let rule = |format| Numbering {
             format,
             start: 1,
-            restart: false,
+            restart: Restart::Never,
         };
         Self([rule(NumberFormat::Decimal), rule(NumberFormat::LowerRoman)])
     }
@@ -54,13 +62,12 @@ impl NoteRules {
                     "numFmt" => rule.format = number_format(val(n).unwrap_or("decimal"), ctx),
                     "numStart" => rule.start = number().unwrap_or(1),
                     "numRestart" => {
-                        rule.restart = val(n) == Some("eachSect");
-                        if val(n) == Some("eachPage") {
-                            ctx.approximated(
-                                "docx.note-numbers",
-                                "notes are numbered through the document, not by page",
-                            );
-                        }
+                        rule.restart = match val(n) {
+                            Some("eachSect") => Restart::Section,
+                            // Endnotes are not on the page that refers to them.
+                            Some("eachPage") if name == "footnotePr" => Restart::Page,
+                            _ => Restart::Never,
+                        };
                     }
                     _ => {}
                 }
@@ -99,7 +106,7 @@ impl BodyReader<'_, '_, '_> {
             self.section_note_rules.read(section, &mut self.ctx);
         }
         for (count, rule) in self.note_counts.iter_mut().zip(&self.section_note_rules.0) {
-            if rule.restart {
+            if rule.restart == Restart::Section {
                 *count = 0;
             }
         }
@@ -121,18 +128,22 @@ impl BodyReader<'_, '_, '_> {
         }
         let mut out = Vec::new();
         let custom = attr(reference, "customMarkFollows").is_some_and(|v| is_on(Some(v)));
-        let label = match custom {
-            true => String::new(),
-            false => {
-                let rule = self.section_note_rules.0[slot];
-                let number = rule.start.saturating_add(self.note_counts[slot]);
-                self.note_counts[slot] += 1;
-                rule.format.format(number)
+        let rule = self.section_note_rules.0[slot];
+        let by_page = rule.restart == Restart::Page && !custom;
+        let label = (!custom).then(|| {
+            let overall = rule.start.saturating_add(self.note_counts[slot]);
+            self.note_counts[slot] += 1;
+            match by_page {
+                true => Inline::Field(FieldKind::Note {
+                    note: self.notes.len(),
+                    first: rule.start,
+                    overall,
+                    format: rule.format,
+                }),
+                false => Inline::Text(rule.format.format(overall)),
             }
-        };
-        if !label.is_empty() {
-            out.push(Inline::Text(label.clone()));
-        }
+        });
+        out.extend(label.clone());
 
         let source = self.note_parts[slot].as_ref();
         let relationships = source.map(|part| part.relationships.clone());
@@ -151,6 +162,7 @@ impl BodyReader<'_, '_, '_> {
         out.push(Inline::Note(self.notes.len()));
         self.notes.push(Note {
             kind,
+            by_page,
             blocks: blocks?,
         });
         Ok(out)
@@ -158,7 +170,6 @@ impl BodyReader<'_, '_, '_> {
 
     /// The number of the note that is being read, for its own text.
     pub fn note_number(&self) -> Option<Inline> {
-        let label = self.note_label.as_ref()?;
-        (!label.is_empty()).then(|| Inline::Text(label.clone()))
+        self.note_label.clone().flatten()
     }
 }
