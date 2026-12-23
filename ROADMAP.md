@@ -8,6 +8,29 @@ state of each feature from [COMPATIBILITY.md](COMPATIBILITY.md).
 Detection, import, layout, PDF and text output, command line, limits, strict
 mode, diagnostics, tests, fuzzing and the comparison with LibreOffice.
 
+## Done: XLSX to PDF and text, first version
+
+Cells with their formats, table styles, conditional formats, charts, sparklines,
+shapes, pictures and controls, on pages that are divided as in Calc.
+
+## Next: the rest of XLSX
+
+| Work | Files | Notes |
+|---|---|---|
+| Styles of pivot tables | 69 | LibreOffice has no definitions of them. They are in the presetTableStyles.xml of ECMA-376 |
+| Chart types of Office 2016 | 13 | Waterfall, box plot, histogram, treemap and others. LibreOffice draws some of them |
+| Shadows and similar effects in charts | 6 | |
+| Date, time and folder in headers; `TODAY` in conditions | 6 | They need the time from outside, so that the same input gives the same output |
+| CSV | | |
+| Cells without a stored result | 5 | This needs calculation. IronCalc is a candidate |
+
+Known differences without a diagnostic:
+
+- Some charts have other steps on an axis, or turn or wrap long labels
+  differently (`tdf90839-3`, `chart_label_text_break`).
+- The printed area does not grow for the shadow of an object
+  (`ConditionalFormattingSamples`).
+
 ## Next: the rest of DOCX
 
 The number is that of files in the corpus that contain the feature. Many of
@@ -38,9 +61,9 @@ Known differences without a diagnostic:
 
 ## Later
 
-1. Spreadsheets: XLSX and ODS to PDF and CSV. Evaluate IronCalc for formulas.
-2. Presentations: PPTX to PDF. The DrawingML reader and shapes can be reused
-   once they move out of the DOCX importer.
+1. Presentations: PPTX to PDF. The DrawingML reader and shapes can be reused, as
+   workbooks do, but should move out of the DOCX importer first.
+2. ODS to PDF, with the same model and layout as XLSX.
 3. ODT to PDF, with the same model and layout.
 4. RTF and the binary formats DOC, XLS and PPT.
 5. Writing: DOCX and ODT from the model.
@@ -50,6 +73,9 @@ Known differences without a diagnostic:
 
 ## Technical debt
 
+- Workbooks use the readers for themes, shapes and charts in
+  `folio-ooxml::docx`. Their diagnostics therefore start with `docx.`, also for
+  workbooks.
 - The importer and the layout keep a whole document in memory.
 - The time limit covers page layout only, and there is no cancellation.
 - System fonts are listed on every start.

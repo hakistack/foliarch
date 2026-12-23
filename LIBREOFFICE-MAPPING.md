@@ -10,13 +10,13 @@ without tests.
 |---|---|---|---|
 | `sw/source/writerfilter` | 71,244 | DOCX and RTF import | `folio-ooxml` (DOCX) |
 | `sw` | 1,027,156 | Writer: model, layout, UI | `folio-core::word`, `folio-layout` |
-| `oox` | 113,989 | DrawingML, PPTX, XLSX | `folio-ooxml::docx::{drawing, geometry, color}` in part |
+| `oox` | 113,989 | DrawingML, PPTX | `folio-ooxml::docx::{drawing, geometry, color}` in part |
 | `vcl` | 548,644 | Fonts, drawing, PDF export | `folio-layout::fonts`, `folio-pdf`; crates for the rest |
 | `emfio` | 9,500 | EMF and WMF import | `folio-image::metafile` |
 | `editeng` | 84,025 | Text attributes, text in shapes | `folio-core::word` |
 | `sot` | 12,684 | OLE storage | crate `cfb`, for detection |
 | `filter` | 66,210 | Filter registry, assorted filters | `folio::format` |
-| `sc` | 833,612 | Calc | none yet |
+| `sc` | 833,612 | Calc: XLSX import, calculation, layout, UI | `folio-ooxml::xlsx`, `folio-core::sheet`, `folio-layout::sheet`; a small part of the calculation in `folio-calc` |
 | `sd` | 298,060 | Impress and Draw | none yet |
 | `xmloff` | 185,398 | ODF | none yet |
 | `starmath` | | Equations | `folio-core::math`, `folio-ooxml::docx::math`, `folio-layout::math` |
@@ -29,8 +29,8 @@ export; 65 of them do both. By document type: 48 text, 50 spreadsheet,
 35 presentation, 62 drawing, 29 web, master document, formula, chart and
 database, and 70 without a document service, mostly images.
 
-Folio replaces four of them for import (the DOCX family) and one for export
-(PDF from Writer), and parts of the plain text export.
+Folio replaces eight of them for import (the DOCX and XLSX families) and two for
+export (PDF from Writer and Calc), and parts of the plain text export.
 
 Many import filters for old formats are wrappers in `writerperfect` around
 separate C++ libraries, such as `libmwaw`, `libwps`, `libvisio`, `libcdr`,
@@ -121,6 +121,15 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Mapping, fonts, masks of bitmaps | `emfio/source/reader/mtftools.cxx`, `MtfTools::ImplMap`, `DrawText`, `ResolveBitmapActions` | `gdi.rs`, `text.rs` |
 | EMF+ records, gradients along outlines | `drawinglayer/source/tools/emfphelperdata.cxx`, `EmfPlusHelperData` | `emfplus.rs`, `gradient.rs` |
 | EMF+ dashes and line ends | `drawinglayer/source/tools/emfppen.cxx`, `EMFPPen::GetStrokeAttribute`; `EmfPlusHelperData::CreateLineEnd` | `pen.rs`, `objects.rs` |
+| Order of drawing on a sheet, place on the page | `sc/source/ui/view/printfun.cxx`, `ScPrintFunc::PrintPage`, `PrintArea` | `sheet.rs` |
+| Printed area, scale, pages without content | the same file, `AdjustPrintArea`, `CalcZoom`, `PrintPageRanges::calculate`; `sc/source/core/data/table1.cxx`, `ScTable::GetPrintArea` | `sheet/paging.rs` |
+| Page breaks of sheets | `sc/source/core/data/table5.cxx`, `ScTable::UpdatePageBreaks` | `sheet/paging.rs` |
+| Height of rows | `sc/source/core/data/column2.cxx`, `ScColumn::GetOptimalHeight`, `GetNeededSize` | `sheet/grid.rs` |
+| Text in cells: alignment, overflow, shrinking, `###` | `sc/source/ui/view/output2.cxx`, `ScOutputData::LayoutStringsImpl`, `GetOutputArea`, `DrawRotated` | `sheet/cell.rs` |
+| Colour scales, data bars, icons | `sc/source/core/data/colorscale.cxx` | `sheet/look.rs` |
+| Styles, colours and number formats of workbooks | `sc/source/filter/oox/stylesbuffer.cxx`, `numberformatsbuffer.cxx` | `xlsx/styles.rs` |
+| Table styles that every workbook knows | `sc/source/filter/oox/tablestyle.cxx` and LibreOffice's list, packed by `tools/table_styles.py` | `xlsx/table_styles.txt` |
+| Headers and footers of sheets | `sc/source/filter/oox/pagesettings.cxx`, `HeaderFooterParser` | `xlsx/header.rs` |
 
 Text wrap, column balancing, page breaking and row splitting are Folio's own
 algorithms. Their results were compared with LibreOffice.
@@ -182,5 +191,27 @@ algorithms. Their results were compared with LibreOffice.
   table. LibreOffice draws a table for each type on top of the others.
 - Numbers in the equation of a trend line have up to 12 digits. LibreOffice
   shows 15, of which the last can be errors of rounding.
+
+In workbooks:
+
+- Cells show the results that the file stores. LibreOffice calculates some
+  formulas again, so that forecasts and cells with an error can differ.
+- Pivot tables show the cells that the file stores. LibreOffice builds them anew
+  and changes their labels, their borders and sometimes their number of rows.
+- If several conditions hold, each property comes from the most important one
+  that has it, as in Excel. LibreOffice takes everything from the first
+  one of a range.
+- Errors and truth values are centred, as in Excel. LibreOffice aligns them at
+  the right.
+- The bar of a data bar is as high as the merged cell that it is in. LibreOffice
+  draws it in the first row only.
+- Sheets that are charts are printed on a page of their own, as in Excel.
+  LibreOffice prints an empty page.
+- A sheet that has to shrink below 10 percent is divided for the scale that it
+  gets. LibreOffice divides it for a larger one and prints more pages.
+- Hidden shapes do not make pages. LibreOffice prints empty ones.
+- Form controls have a plain style. The lines of sparklines have the width that
+  the file asks for, which LibreOffice draws much thinner.
+- A workbook without styles has the font Calibri of 11 points, as in Excel.
 
 Display units of chart axes are ignored, as in LibreOffice. Folio reports it.

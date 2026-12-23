@@ -33,11 +33,11 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ods, ots, pptx,
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 24 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 33 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 5 |
-| partial | Works with the listed limitations | 7 |
+| partial | Works with the listed limitations | 12 |
 | experimental | Implemented, but not compared with a reference | 1 |
-| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 3 |
+| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 5 |
 
 ## Features
 
@@ -76,6 +76,22 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ods, ots, pptx,
 | Content | Tracked changes | validated | Changes of table, section and list properties have no mark; changes inside equations are shown as accepted |
 | Content | Embedded documents (`w:altChunk`) | validated | DOCX, HTML and plain text. Web pages lose their formatting; the page size, headers and footers of an embedded document are ignored |
 | Content | Comments | missing |  |
+| Workbooks | Cells: alignment, overflow, wrapping, shrinking, turned text | validated | Text is cut after 32,767 characters |
+| Workbooks | Number formats | validated | Names of days and months are English |
+| Workbooks | Row heights, column widths, hidden rows, columns and sheets | validated |  |
+| Workbooks | Merged cells, borders, fills | validated |  |
+| Workbooks | Print areas, page breaks, repeated rows, scale | validated |  |
+| Workbooks | Headers and footers | partial | No pictures, no date or time, no folder of the file |
+| Workbooks | Table styles | validated | Styles of pivot tables are not applied |
+| Workbooks | Conditional formats, data bars, colour scales, icons | partial | Formulas know 53 functions; a condition that needs another one, today's date or an array is left out |
+| Workbooks | Formulas | partial | Cells show the results that the file stores; nothing is calculated again |
+| Workbooks | Pictures and shapes | validated | The background picture of a sheet is left out; Excel does not print it either |
+| Workbooks | Charts and chart sheets | partial | The types of Office 2016 (waterfall, box plot, treemap and others) are not drawn |
+| Workbooks | Sparklines | validated |  |
+| Workbooks | Form controls, embedded objects | validated | Controls have a plain style; ActiveX controls and embedded objects show their stored picture |
+| Workbooks | Pivot tables | partial | Shown with the cells that the file stores, without the style of the pivot table |
+| Workbooks | Comments in cells | missing | Reported if the sheet asks to print them |
+| Workbooks | CSV | missing |  |
 | PDF | Subset fonts, text extraction, links, outline, metadata | experimental |  |
 | PDF | PDF/A, tagged PDF, encryption, forms | missing |  |
 | Engine | Detection by content | validated |  |

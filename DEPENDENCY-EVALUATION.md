@@ -41,6 +41,8 @@ parts where Word's or Writer's behaviour matters.
 | quick-xml | 0.43.0 | MIT | Faster and smaller in memory, but every reader would keep its own state. Candidate for spreadsheets |
 | rustybuzz | 0.20.1 | MIT | No release since 2024; harfrust continues it |
 | cosmic-text, parley | 0.19.0, 0.14.0 | MIT/Apache | Break lines by their own rules, without tab stops or pages |
+| ironcalc_base | 0.9.1 | MIT/Apache | A whole engine that calculates a workbook in its own model, with bitcode, chrono, regex, statrs and others. Folio only evaluates the formulas of conditional formats on stored values, which `folio-calc` does in about 1,500 lines without a dependency. Candidate if cells are ever calculated again |
+| formualizer-eval | 0.18.0 | MIT/Apache | The same, on top of eight arrow crates and rayon |
 | pdf-writer, lopdf, printpdf | 0.16.0, 0.48.0, 0.14.0 | MIT and others | Lower level than krilla, or less control over glyphs |
 | pdfium-render | 0.9.8 | MIT/Apache | Needs the native PDFium library |
 
@@ -50,10 +52,8 @@ Not evaluated beyond licence and activity.
 
 | Crate | Version | Licence | For |
 |---|---|---|---|
-| ironcalc | 0.9.1 | MIT/Apache | Formulas |
-| formualizer | 0.18.0 | MIT/Apache | Formulas |
-| calamine | 0.40.0 | MIT | Reading cell values of XLSX, XLS and ODS; keeps little formatting |
-| umya-spreadsheet | 3.1.1 | MIT | Reading and writing XLSX |
+| calamine | 0.40.0 | MIT | Reading cell values of XLS and ODS; keeps little formatting |
+| umya-spreadsheet | 3.1.1 | MIT | Writing XLSX |
 | rust_xlsxwriter | 0.107.0 | MIT/Apache | Writing XLSX |
 | hayro | 0.10.0 | Apache/MIT | Reading PDF, and rendering it for visual tests |
 | vello_cpu, resvg | 0.5.0, 0.51.0 | Apache/MIT | PNG and SVG |

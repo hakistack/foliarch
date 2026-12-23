@@ -5,15 +5,16 @@ knows the ones after it.
 
 ```text
 bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──► Layout ──► folio-pdf ──► PDF
-          reads parts      folio-core      breaks lines     pages of     writes with
-          and styles       (the model)     and pages        glyphs       krilla
+          reads parts      or Workbook     breaks lines     pages of     writes with
+          and styles       (folio-core)    and pages        glyphs       krilla
 ```
 
 | Crate | Owns | Must not |
 |---|---|---|
-| `folio-core` | Document model, units, limits, errors, diagnostics | read or write any format |
+| `folio-core` | Models of documents and workbooks, units, limits, errors, diagnostics | read or write any format |
 | `folio-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
-| `folio-ooxml` | OPC packages, WordprocessingML, DrawingML, VML | know about pages or fonts |
+| `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, DrawingML, VML | know about pages or fonts |
+| `folio-calc` | Formulas of conditions, evaluated on stored values | change a workbook or know how it looks |
 | `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
 | `folio-pdf` | PDF output | move anything on the page |
 | `folio` | Detection, conversion table, `Engine`, files | contain conversion logic |
@@ -51,6 +52,22 @@ again if it ends up elsewhere.
 
 A document that shows its number of pages is laid out up to three times, until
 the number settles.
+
+## Sheets are divided first and drawn later
+
+`sheet/grid.rs` finds the size of every row and column, and `sheet/paging.rs` the
+printed area, the scale and the cells of each page. Only then `sheet.rs` draws
+each page: fills, lines, text and objects. `sheet/look.rs` applies table styles
+and conditions when a cell is asked for, so cells outside the printed area cost
+nothing.
+
+Text in cells, shapes and headers uses the same shaping, line breaking and
+drawing code as text documents. Charts and shapes have the same reader and the
+same layout in both.
+
+Cells keep their formula and the result that the file stores. Only conditions
+have no stored result, so `folio-calc` evaluates them. What it does not know is
+reported and never guessed.
 
 ## Backends receive finished pages
 

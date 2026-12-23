@@ -38,6 +38,34 @@ Many small files at once, 200 documents of the corpus chosen at random:
 Most of these documents have one page, so this measures the fixed cost of a
 file. It says little about long documents.
 
+## Workbooks take half to a twentieth of LibreOffice's time
+
+Measured in the same way.
+
+| Workbook | Pages | | Folio | LibreOffice | office2pdf |
+|---|---|---|---|---|---|
+| `tdf118668` | 3 | Time | 0.08 s | 0.44 s | 0.36 s |
+| | | Memory | 37 MB | 172 MB | 96 MB |
+| `forum-mso-de-104083` | 54 | Time | 0.25 s | 0.94 s | 8.18 s |
+| | | Memory | 41 MB | 240 MB | 454 MB |
+| `forum-mso-en4-134670` | 87 | Time | 0.27 s | 6.32 s | 2.87 s |
+| | | Memory | 38 MB | 211 MB | 667 MB |
+| `column-style-autofilter` | 976 | Time | 1.38 s | 2.65 s | 14.54 s |
+| | | Memory | 100 MB | 324 MB | 2352 MB |
+
+LibreOffice makes 60 pages of the second workbook and 977 of the last one. It
+also calculates formulas, which Folio does not.
+
+200 workbooks of the corpus chosen at random, most of them with one or two
+pages:
+
+| Converter | Time | Files per second | Memory |
+|---|---|---|---|
+| Folio, 1 thread | 1.03 s | 194 | 72 MB |
+| Folio, 2 threads | 0.51 s | 394 | 93 MB |
+| Folio, 4 threads | 0.33 s | 614 | 136 MB |
+| LibreOffice, 1 process | 18.42 s | 11 | 383 MB |
+
 ## The pages mostly match those of LibreOffice, the words less often
 
 The corpus is every DOCX file in the LibreOffice source tree: 2246 files, most
@@ -67,6 +95,31 @@ share of all words more than short ones do.
 In 1918 files Folio reports no problem and the PDFs use the same fonts. In that
 group, 1890 (98.5%) have the same number of pages, and 1149 of the 1644 with
 text (70%) have at least 95% of the words in place.
+
+## Pages of workbooks match as often
+
+The corpus is every XLSX and XLSM file in the LibreOffice source tree: 555 files,
+of which Folio converts 552. The content of the other three is no workbook. LibreOffice also converts 549 of the 552. The
+control set is 153 workbooks from the tests of office2pdf. Folio converts 134 of
+them; the others are 15 damaged or hostile files, 3 encrypted ones and one with
+more than 20,000 pages. LibreOffice's result for one of the 134 is missing.
+
+| Compared with LibreOffice, same fonts | Corpus | Control set |
+|---|---|---|
+| Files with the same number of pages | 541 of 549 (98.5%) | 129 of 133 (97.0%) |
+| Files with at least 95% of the words in place | 303 of 518 (58%) | 83 of 128 (65%) |
+| Share of words in place, mean of all files | 84.6% | 84.4% |
+| Share of all words in place | 84.4% | 95.6% |
+| Share of all words found on any page | 98.7% | 99.4% |
+
+The most common differences are deliberate: LibreOffice builds pivot tables anew,
+calculates some formulas again and aligns errors and truth values at the right.
+[LIBREOFFICE-MAPPING.md](LIBREOFFICE-MAPPING.md) lists them.
+
+The control set led to three fixes: names and tables in the formulas of
+conditions, text in shapes that are too low for it, and one text that thousands
+of cells share. It is therefore no longer independent. Before the first two,
+which move few words, the number of pages was the same.
 
 ## Documents that were not used to tune Folio
 
@@ -107,4 +160,5 @@ mean share was 82.4%.
 cargo build --release
 tools/benchmark.py a.docx b.docx --batch directory/ --office2pdf path/to/office2pdf
 tools/compare_reference.py path/to/corpus --work /tmp/compare
+tools/compare_reference.py path/to/corpus --work /tmp/sheets --types xlsx xlsm
 ```

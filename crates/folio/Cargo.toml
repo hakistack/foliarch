@@ -1,6 +1,6 @@
 [package]
 name = "folio"
-description = "Native document conversion: DOCX to PDF and plain text"
+description = "Native document conversion: DOCX and XLSX to PDF and plain text"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

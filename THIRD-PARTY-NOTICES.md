@@ -3,9 +3,10 @@
 ## LibreOffice
 
 The layout rules listed in [LIBREOFFICE-MAPPING.md](LIBREOFFICE-MAPPING.md), the
-table of font substitutes in `crates/folio-layout/src/fonts.rs` and the preset
-shapes in `crates/folio-ooxml/src/docx/presets.txt` are derived from LibreOffice
-26.8.3.1, as are the outlines for text in the latter. The preset shapes were first published with the standard ECMA-376.
+table of font substitutes in `crates/folio-layout/src/fonts.rs`, the table styles
+in `crates/folio-ooxml/src/xlsx/table_styles.txt` and the preset shapes in
+`crates/folio-ooxml/src/docx/presets.txt` are derived from LibreOffice 26.8.3.1,
+as are the outlines for text in the latter. The preset shapes were first published with the standard ECMA-376.
 
 Copyright the LibreOffice contributors. Licensed under the Mozilla Public
 License 2.0, whose text is in [LICENSE](LICENSE). Source:
