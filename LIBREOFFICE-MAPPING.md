@@ -198,6 +198,10 @@ In workbooks:
   formulas again, so that forecasts and cells with an error can differ.
 - Pivot tables show the cells that the file stores. LibreOffice builds them anew
   and changes their labels, their borders and sometimes their number of rows.
+- Pivot tables have the style that the file names. LibreOffice has no such
+  styles. The regions and their order come from ECMA-376 Part 1, 18.8.40 and
+  18.8.41 (`xlsx/pivot.rs`), the 84 styles from its presetTableStyles.xml, packed
+  by `tools/pivot_styles.py` (`xlsx/pivot_styles.txt`).
 - If several conditions hold, each property comes from the most important one
   that has it, as in Excel. LibreOffice takes everything from the first
   one of a range.

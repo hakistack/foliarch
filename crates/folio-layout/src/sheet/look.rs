@@ -14,7 +14,7 @@ use std::rc::Rc;
 use folio_calc::{Calculator, Formula, Place, Unsupported, Value};
 use folio_core::sheet::{
     BarAxis, CellFormat, CellRange, Comparison, Condition, DataBar, FormatChange, Icon, IconRule,
-    Limit, Rule, Sheet, Table, TablePart, Test, Workbook,
+    Limit, PivotTable, Rule, Sheet, Table, TablePart, Test, Workbook,
 };
 use folio_core::word::{Rgb, RunProps};
 use folio_core::{DiagnosticKind, Diagnostics};
@@ -130,7 +130,8 @@ impl<'b> Looks<'b> {
 
     /// How a cell with a format looks.
     pub fn show(&self, row: u32, column: u32, format: &'b CellFormat) -> Shown<'b> {
-        if self.sheet.tables.is_empty() && self.sheet.conditions.is_empty() {
+        let sheet = self.sheet;
+        if sheet.tables.is_empty() && sheet.pivots.is_empty() && sheet.conditions.is_empty() {
             return Shown::Plain(format);
         }
         let state = &mut *self.state.borrow_mut();
@@ -155,8 +156,14 @@ impl<'b> Looks<'b> {
     ) -> Option<Look> {
         let mut out: Option<Look> = None;
         let mut tables = self.sheet.tables.iter().rev();
-        if let Some(table) = tables.find(|table| table.range.contains(row, column)) {
-            let change = self.in_table(table, row, column);
+        let table = tables.find(|table| table.range.contains(row, column));
+        let mut change = table.map(|table| self.in_table(table, row, column));
+        for pivot in &self.sheet.pivots {
+            if pivot.range.contains(row, column) {
+                in_pivot(pivot, row, column, change.get_or_insert_default());
+            }
+        }
+        if let Some(change) = change {
             out = Some(Look {
                 format: under(&change, format, &self.book.default_font),
                 ..Default::default()
@@ -297,21 +304,35 @@ impl<'b> Looks<'b> {
             if !area.contains(row, column) {
                 continue;
             }
-            out.font.overlay(&change.font);
-            out.fill = change.fill.or(out.fill);
-            let [between_columns, between_rows] = change.inner;
-            let sides = [
-                (column == area.left, between_columns),
-                (row == area.top, between_rows),
-                (column == area.right, between_columns),
-                (row == area.bottom, between_rows),
-            ];
-            for (side, (is_edge, inner)) in sides.into_iter().enumerate() {
-                let own = if is_edge { change.borders[side] } else { inner };
-                out.borders[side] = own.or(out.borders[side]);
-            }
+            cover(&mut out, change, &area, row, column);
         }
         out
+    }
+}
+
+/// Adds everything that a style changes in a cell of a pivot table.
+fn in_pivot(pivot: &PivotTable, row: u32, column: u32, out: &mut FormatChange) {
+    for part in &pivot.parts {
+        if let Some(area) = part.area(row, column) {
+            cover(out, &part.change, area, row, column);
+        }
+    }
+}
+
+/// Puts the changes of an area on top of others in one of its cells.
+fn cover(out: &mut FormatChange, change: &FormatChange, area: &CellRange, row: u32, column: u32) {
+    out.font.overlay(&change.font);
+    out.fill = change.fill.or(out.fill);
+    let [between_columns, between_rows] = change.inner;
+    let sides = [
+        (column == area.left, between_columns),
+        (row == area.top, between_rows),
+        (column == area.right, between_columns),
+        (row == area.bottom, between_rows),
+    ];
+    for (side, (is_edge, inner)) in sides.into_iter().enumerate() {
+        let own = if is_edge { change.borders[side] } else { inner };
+        out.borders[side] = own.or(out.borders[side]);
     }
 }
 

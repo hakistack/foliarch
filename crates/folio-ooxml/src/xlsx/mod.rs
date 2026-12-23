@@ -4,6 +4,7 @@ mod condition;
 mod control;
 mod drawing;
 mod header;
+mod pivot;
 mod sheet;
 mod source;
 mod sparkline;
@@ -208,11 +209,27 @@ fn read_sheet(reader: &mut BodyReader, part: &str, sheet: &mut Sheet, book: &Boo
                 .extend(table::read(doc.root_element(), book.styles)),
         }
     }
-    if !sheet.hidden && relationships.values().any(|r| r.kind == "pivotTable") {
-        reader.ctx.approximated(
-            "xlsx.pivot-table-style",
-            "a pivot table was drawn without its style",
-        );
+    let pivots = relationships.values();
+    let mut pivots: Vec<_> = pivots
+        .filter(|r| r.kind == "pivotTable" && !r.external)
+        .map(|r| r.target.as_str())
+        .collect();
+    pivots.sort_unstable();
+    pivots.dedup();
+    for name in pivots {
+        let Some(xml) = reader.package.read_xml(name)? else {
+            continue;
+        };
+        match parse_xml(name, &xml, reader.limits) {
+            Err(error) => damaged_part(error, &mut reader.ctx)?,
+            Ok(doc) => match pivot::read(doc.root_element(), book.styles) {
+                Ok(pivot) => sheet.pivots.extend(pivot),
+                Err(reason) if !sheet.hidden => {
+                    reader.ctx.approximated("xlsx.pivot-table-style", reason);
+                }
+                Err(_) => {}
+            },
+        }
     }
     let related = |name| {
         let id = child(root, name).and_then(|n| qualified_attr(n, "id"));

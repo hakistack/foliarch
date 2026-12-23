@@ -24,7 +24,13 @@ pub(super) fn read(root: Node, styles: &Styles) -> Option<Table> {
     let own = styles.tables.iter().find(|(own, _)| own == name);
     let style = match own {
         Some((_, style)) => style.clone(),
-        None => Arc::new(preset(name, &styles.colors).unwrap_or_else(|| sorted(Vec::new()))),
+        None => {
+            let parts = preset(STYLES, name, &styles.colors).unwrap_or_default();
+            let parts = parts.into_iter();
+            Arc::new(sorted(
+                parts.filter_map(|(name, own)| Some((part(name)?, own))),
+            ))
+        }
     };
     let count = |name, usual| root.attribute(name).and_then(integer).unwrap_or(usual);
     let mut shown = vec![TablePart::Whole];
@@ -75,7 +81,8 @@ fn part(name: &str) -> Option<TablePart> {
     })
 }
 
-fn sorted(mut parts: Vec<(TablePart, FormatChange)>) -> TableStyle {
+fn sorted(parts: impl Iterator<Item = (TablePart, FormatChange)>) -> TableStyle {
+    let mut parts: Vec<_> = parts.collect();
     parts.sort_by_key(|(part, _)| *part);
     TableStyle {
         parts,
@@ -84,17 +91,29 @@ fn sorted(mut parts: Vec<(TablePart, FormatChange)>) -> TableStyle {
     }
 }
 
+/// The parts of a style that the workbook defines: their names, the sizes of
+/// stripes and what they change.
+pub(super) fn elements<'a>(
+    node: Node<'a, '_>,
+    changes: &'a [FormatChange],
+) -> impl Iterator<Item = (&'a str, u32, Option<&'a FormatChange>)> {
+    items(Some(node), "tableStyleElement").filter_map(|n| {
+        let size = n.attribute("size").and_then(integer).unwrap_or(1);
+        let index = n.attribute("dxfId").and_then(integer);
+        let change = index.and_then(|index| changes.get(usize::try_from(index).ok()?));
+        Some((n.attribute("type")?, size.clamp(1, 9) as u32, change))
+    })
+}
+
 /// Reads a style that the workbook defines.
 pub(super) fn style(node: Node, changes: &[FormatChange]) -> TableStyle {
     let mut sizes = Vec::new();
-    let parts = items(Some(node), "tableStyleElement").filter_map(|n| {
-        let part = part(n.attribute("type")?)?;
-        let size = n.attribute("size").and_then(integer).unwrap_or(1);
-        sizes.push((part, size.clamp(1, 9) as u32));
-        let index = usize::try_from(n.attribute("dxfId").and_then(integer)?).ok()?;
-        Some((part, changes.get(index)?.clone()))
+    let parts = elements(node, changes).filter_map(|(name, size, change)| {
+        let part = part(name)?;
+        sizes.push((part, size));
+        Some((part, change?.clone()))
     });
-    let mut out = sorted(parts.collect());
+    let mut out = sorted(parts);
     for (part, size) in sizes {
         match part {
             TablePart::FirstRowStripe => out.row_stripes[0] = size,
@@ -107,9 +126,13 @@ pub(super) fn style(node: Node, changes: &[FormatChange]) -> TableStyle {
     out
 }
 
-/// Finds a style that every workbook knows.
-fn preset(name: &str, colors: &Colors) -> Option<TableStyle> {
-    let mut lines = STYLES.lines().filter_map(|line| line.split_once('|'));
+/// The parts of a style in a list of those that every workbook knows.
+pub(super) fn preset(
+    styles: &'static str,
+    name: &str,
+    colors: &Colors,
+) -> Option<Vec<(&'static str, FormatChange)>> {
+    let mut lines = styles.lines().filter_map(|line| line.split_once('|'));
     let (_, parts) = lines.find(|(own, _)| *own == name)?;
     let color = |text: &str| -> Option<Rgb> {
         let (index, tint) = text.split_once(':').unwrap_or((text, "0"));
@@ -124,7 +147,7 @@ fn preset(name: &str, colors: &Colors) -> Option<TableStyle> {
     };
     let parts = parts.split('|').filter_map(|text| {
         let mut words = text.split(' ');
-        let part = part(words.next()?)?;
+        let part = words.next()?;
         let mut out = FormatChange::default();
         for word in words {
             let (name, value) = word.split_once('=').unwrap_or((word, ""));
@@ -144,5 +167,5 @@ fn preset(name: &str, colors: &Colors) -> Option<TableStyle> {
         out.font.bold_complex = out.font.bold;
         Some((part, out))
     });
-    Some(sorted(parts.collect()))
+    Some(parts.collect())
 }

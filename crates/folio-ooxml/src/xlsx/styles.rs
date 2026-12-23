@@ -16,7 +16,7 @@ use folio_core::word::{
 };
 use roxmltree::Node;
 
-use super::table;
+use super::{pivot, table};
 use crate::docx::drawing::child;
 use crate::docx::props::{Theme, hex};
 use crate::docx::xml::{integer, is_on};
@@ -105,6 +105,8 @@ pub(super) struct Styles {
     pub changes: Vec<FormatChange>,
     /// Table styles of the document by name.
     pub tables: Vec<(String, Arc<TableStyle>)>,
+    /// The same styles for pivot tables.
+    pub pivots: Vec<(String, pivot::Style)>,
 }
 
 impl Styles {
@@ -179,6 +181,12 @@ impl Styles {
             .filter_map(|n| {
                 let name = n.attribute("name")?.to_owned();
                 Some((name, table::style(n, &self.changes).into()))
+            })
+            .collect();
+        self.pivots = list("tableStyles", "tableStyle")
+            .filter_map(|n| {
+                let name = n.attribute("name")?.to_owned();
+                Some((name, pivot::style(n, &self.changes)))
             })
             .collect();
         self.default_font = fonts

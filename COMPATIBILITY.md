@@ -82,14 +82,14 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ods, ots, pptx,
 | Workbooks | Merged cells, borders, fills | validated |  |
 | Workbooks | Print areas, page breaks, repeated rows, scale | validated |  |
 | Workbooks | Headers and footers | partial | No pictures, no date or time, no folder of the file |
-| Workbooks | Table styles | validated | Styles of pivot tables are not applied |
+| Workbooks | Table styles | validated |  |
 | Workbooks | Conditional formats, data bars, colour scales, icons | partial | Formulas know 53 functions; a condition that needs another one, today's date or an array is left out |
 | Workbooks | Formulas | partial | Cells show the results that the file stores; nothing is calculated again |
 | Workbooks | Pictures and shapes | validated | The background picture of a sheet is left out; Excel does not print it either |
 | Workbooks | Charts and chart sheets | partial | The types of Office 2016 (waterfall, box plot, treemap and others) are not drawn |
 | Workbooks | Sparklines | validated |  |
 | Workbooks | Form controls, embedded objects | validated | Controls have a plain style; ActiveX controls and embedded objects show their stored picture |
-| Workbooks | Pivot tables | partial | Shown with the cells that the file stores, without the style of the pivot table |
+| Workbooks | Pivot tables | partial | Shown with the cells that the file stores; the style follows ECMA-376 and was not compared with Excel; a table that does not list its rows and columns has no style |
 | Workbooks | Comments in cells | missing | Reported if the sheet asks to print them |
 | Workbooks | CSV | missing |  |
 | PDF | Subset fonts, text extraction, links, outline, metadata | experimental |  |

@@ -16,6 +16,13 @@ LibreOffice's name is used only to describe origin and comparison. The
 LibreOffice project has not reviewed or endorsed Folio. No file of its test
 suite is part of this repository.
 
+## ECMA-376
+
+The styles for pivot tables in `crates/folio-ooxml/src/xlsx/pivot_styles.txt` are
+derived from presetTableStyles.xml, which Ecma International publishes with
+ECMA-376 Part 1, fifth edition. The file itself states no licence. Source:
+<https://ecma-international.org/publications-and-standards/standards/ecma-376/>.
+
 ## Crates
 
 A build of Folio contains these crates, depending on the platform. Their licence

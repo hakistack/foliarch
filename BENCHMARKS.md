@@ -109,7 +109,7 @@ more than 20,000 pages. LibreOffice's result for one of the 134 is missing.
 | Files with the same number of pages | 541 of 549 (98.5%) | 129 of 133 (97.0%) |
 | Files with at least 95% of the words in place | 303 of 518 (58%) | 83 of 128 (65%) |
 | Share of words in place, mean of all files | 84.6% | 84.4% |
-| Share of all words in place | 84.4% | 95.6% |
+| Share of all words in place | 84.3% | 95.6% |
 | Share of all words found on any page | 98.7% | 99.4% |
 
 The most common differences are deliberate: LibreOffice builds pivot tables anew,

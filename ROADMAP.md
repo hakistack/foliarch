@@ -10,14 +10,14 @@ mode, diagnostics, tests, fuzzing and the comparison with LibreOffice.
 
 ## Done: XLSX to PDF and text, first version
 
-Cells with their formats, table styles, conditional formats, charts, sparklines,
-shapes, pictures and controls, on pages that are divided as in Calc.
+Cells with their formats, styles of tables and pivot tables, conditional formats,
+charts, sparklines, shapes, pictures and controls, on pages that are divided as
+in Calc.
 
 ## Next: the rest of XLSX
 
 | Work | Files | Notes |
 |---|---|---|
-| Styles of pivot tables | 69 | LibreOffice has no definitions of them. They are in the presetTableStyles.xml of ECMA-376 |
 | Chart types of Office 2016 | 13 | Waterfall, box plot, histogram, treemap and others. LibreOffice draws some of them |
 | Shadows and similar effects in charts | 6 | |
 | Date, time and folder in headers; `TODAY` in conditions | 6 | They need the time from outside, so that the same input gives the same output |
@@ -26,6 +26,8 @@ shapes, pictures and controls, on pages that are divided as in Calc.
 
 Known differences without a diagnostic:
 
+- The styles of pivot tables follow the text and drawings of ECMA-376. Pages
+  that Excel printed are needed to check them.
 - Some charts have other steps on an axis, or turn or wrap long labels
   differently (`tdf90839-3`, `chart_label_text_break`).
 - The printed area does not grow for the shadow of an object

@@ -571,6 +571,132 @@ fn table_styles_are_behind_the_format_of_the_cells() {
     assert_eq!(others, [(false, Rgb(0, 0, 0)); 8]);
 }
 
+/// The names of the parts of the style `Own` in pivot tables, each with the
+/// letter that stands for its fill.
+const PIVOT_PARTS: [(char, &str); 18] = [
+    ('w', "wholeTable"),
+    ('n', "pageFieldLabels"),
+    ('v', "pageFieldValues"),
+    ('c', "firstColumnStripe"),
+    ('C', "secondColumnStripe"),
+    ('r', "firstRowStripe"),
+    ('R', "secondRowStripe"),
+    ('f', "firstColumn"),
+    ('h', "headerRow"),
+    ('k', "firstHeaderCell"),
+    ('s', "firstSubtotalColumn"),
+    ('b', "blankRow"),
+    ('t', "firstSubtotalRow"),
+    ('p', "firstColumnSubheading"),
+    ('q', "secondColumnSubheading"),
+    ('u', "firstRowSubheading"),
+    ('g', "lastColumn"),
+    ('G', "totalRow"),
+];
+
+/// A sheet with a pivot table in A1:E11: a page field, an empty row, three rows
+/// of headers for two fields, the item `a` with two others, its total, a blank
+/// row and the grand total. The columns are the labels, two items, their total
+/// and the grand total.
+fn pivot(style: &str) -> Xlsx {
+    let color = |letter: char| format!("FF0000{:02X}", letter as u32);
+    let changes = PIVOT_PARTS.map(|(letter, _)| {
+        let color = color(letter);
+        format!(r#"<dxf><fill><patternFill><bgColor rgb="{color}"/></patternFill></fill></dxf>"#)
+    });
+    let names = PIVOT_PARTS.iter().enumerate();
+    let elements =
+        names.map(|(i, (_, name))| format!(r#"<tableStyleElement type="{name}" dxfId="{i}"/>"#));
+    let elements: String = elements.collect();
+    let changes = format!(
+        r#"<dxfs>{}</dxfs><tableStyles><tableStyle name="Own">{elements}</tableStyle></tableStyles>"#,
+        changes.concat()
+    );
+    let table = format!(
+        r#"<pivotTableDefinition xmlns="{MAIN}">
+        <location ref="A3:E11" firstHeaderRow="1" firstDataRow="3" firstDataCol="1" rowPageCount="1" colPageCount="1"/>
+        <rowFields><field x="0"/><field x="1"/></rowFields>
+        <rowItems><i><x/></i><i r="1"><x/></i><i r="1"><x v="1"/></i><i t="default"><x/></i><i t="blank"><x/></i><i t="grand"><x/></i></rowItems>
+        <colFields><field x="2"/><field x="3"/></colFields>
+        <colItems><i><x/><x/></i><i r="1"><x v="1"/></i><i t="default"><x/></i><i t="grand"><x/></i></colItems>
+        <pageFields><pageField fld="4"/></pageFields>
+        <pivotTableStyleInfo {style}/></pivotTableDefinition>"#
+    );
+    Xlsx {
+        changes: changes.leak(),
+        parts: vec![("pivotTable", &*table.leak())].leak(),
+        ..Xlsx::new(
+            r#"<cols><col min="1" max="5" width="10"/></cols>"#,
+            &row(ROW, &text(0, "x").repeat(5)).repeat(11),
+            SETUP,
+        )
+    }
+}
+
+/// The fill on top in every cell of the first rows and five columns.
+fn fill_grid(book: &Xlsx) -> Vec<[Option<Rgb>; 5]> {
+    let fills = fills(&book.pages());
+    let color = |row: i32, column: usize| {
+        let x = LEFT + 1110.0 * (column as f32 + 0.5);
+        let mut own = fills
+            .iter()
+            .filter(|(left, own, width, _)| *own == row && *left < x && x < left + width);
+        own.next_back().map(|fill| fill.3)
+    };
+    let columns = [0, 1, 2, 3, 4];
+    (0..11).map(|row| columns.map(|i| color(row, i))).collect()
+}
+
+#[test]
+fn parts_of_pivot_tables_cover_each_other_in_the_order_of_the_standard() {
+    let shown = |style: &str| {
+        let rows = fill_grid(&pivot(style)).into_iter();
+        let letters = rows.map(|row| {
+            let letters = row.map(|fill| fill.map_or('.', |color| char::from(color.2)));
+            letters.iter().collect::<String>()
+        });
+        letters.collect::<Vec<_>>()
+    };
+    let all = r#"name="Own" showRowHeaders="1" showColHeaders="1" showRowStripes="1" showColStripes="1" showLastColumn="1""#;
+    assert_eq!(
+        shown(all),
+        [
+            "nv...", ".....", "khhhg", "kpppg", "hqqpg", "uuuug", "fRRsg", "frrsg", "ttttg",
+            "bbbbg", "GGGGG",
+        ]
+    );
+    let columns = r#"name="Own" showColStripes="1""#;
+    assert_eq!(
+        shown(columns),
+        [
+            "nv...", ".....", "wwwww", "wwwsw", "wwwsw", "wcCsC", "wcCsC", "wcCsC", "ttttt",
+            "bbbbb", "GGGGG",
+        ]
+    );
+}
+
+#[test]
+fn pivot_tables_have_the_styles_that_every_workbook_knows() {
+    let flags = r#"showRowHeaders="1" showColHeaders="1""#;
+    let grid = fill_grid(&pivot(&format!(r#"name="PivotStyleMedium15" {flags}"#)));
+    let grey = |value| Some(Rgb(value, value, value));
+    // The headers and the grand total are black, the others 5 % darker than
+    // white and the total of a level 25 %.
+    assert_eq!([grid[2], grid[10]], [[grey(0); 5]; 2]);
+    let [light, dark] = [grey(242), grey(191)];
+    assert_eq!(grid[6], [light, light, light, dark, light]);
+
+    let codes = |style: &str| {
+        let options = ConvertOptions::new(Format::Pdf);
+        let engine = Engine::builder().build();
+        let (_, report) = engine.convert(&pivot(style).build(), &options).unwrap();
+        let codes = report.diagnostics.iter().map(|d| d.code);
+        codes.collect::<Vec<_>>()
+    };
+    assert_eq!(codes(r#"name="PivotStyleMedium15""#), [""; 0]);
+    assert_eq!(codes(r#"name="Other""#), ["xlsx.pivot-table-style"]);
+}
+
 #[test]
 fn borders_and_merged_cells_at_page_ends() {
     // Five columns of 1110 twips fit on a page. The border between the fifth

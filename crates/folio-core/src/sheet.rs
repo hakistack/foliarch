@@ -63,6 +63,8 @@ pub struct Sheet {
     pub merges: Vec<CellRange>,
     /// Tables whose style shows.
     pub tables: Vec<Table>,
+    /// Pivot tables whose style shows.
+    pub pivots: Vec<PivotTable>,
     /// Formats that depend on the content of cells, the most important first.
     pub conditions: Vec<Condition>,
     /// Small charts in cells.
@@ -293,6 +295,37 @@ pub enum TablePart {
     HeaderRow,
     FirstHeaderCell,
     LastHeaderCell,
+}
+
+/// The look that a style gives to a pivot table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PivotTable {
+    /// The cells, including those of the page fields above the table.
+    pub range: CellRange,
+    /// How the parts look. Later ones cover earlier ones.
+    pub parts: Vec<PivotPart>,
+}
+
+/// A part of a pivot table, such as its headers or the totals of a level.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PivotPart {
+    /// Areas in order that are either below or beside each other.
+    pub areas: Vec<CellRange>,
+    /// How each area looks.
+    pub change: FormatChange,
+}
+
+impl PivotPart {
+    /// The area with a cell.
+    pub fn area(&self, row: u32, column: u32) -> Option<&CellRange> {
+        let (first, last) = (self.areas.first()?, self.areas.last()?);
+        let index = match first.left == last.left {
+            true => self.areas.partition_point(|area| area.bottom < row),
+            false => self.areas.partition_point(|area| area.right < column),
+        };
+        let area = self.areas.get(index)?;
+        area.contains(row, column).then_some(area)
+    }
 }
 
 /// A format for the cells whose content meets a condition.

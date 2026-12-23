@@ -57,9 +57,9 @@ the number settles.
 
 `sheet/grid.rs` finds the size of every row and column, and `sheet/paging.rs` the
 printed area, the scale and the cells of each page. Only then `sheet.rs` draws
-each page: fills, lines, text and objects. `sheet/look.rs` applies table styles
-and conditions when a cell is asked for, so cells outside the printed area cost
-nothing.
+each page: fills, lines, text and objects. `sheet/look.rs` applies the
+styles of tables and pivot tables and conditions when a cell is asked for, so
+cells outside the printed area cost nothing.
 
 Text in cells, shapes and headers uses the same shaping, line breaking and
 drawing code as text documents. Charts and shapes have the same reader and the
