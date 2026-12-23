@@ -1,6 +1,6 @@
 [package]
 name = "folio-calc"
-description = "Evaluates the formulas in the conditions of a workbook for Folio"
+description = "Evaluates formulas and number formats of workbooks for Folio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

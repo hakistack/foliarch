@@ -1,7 +1,9 @@
 //! Reader for worksheets.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use folio_calc::Missing;
 use folio_core::calendar::{EPOCH_1904, first_of_month};
 use folio_core::sheet::{
     Cell, CellRange, CellValue, ColumnSpan, ColumnWidth, MAX_COLUMNS, MAX_ROWS, PageMargins,
@@ -185,14 +187,15 @@ fn iso_date(text: &str, date_1904: bool) -> Option<f64> {
     Some(days as f64 + seconds / 86_400.0)
 }
 
-/// Reads a worksheet.
+/// Reads a worksheet. The formulas without a stored result are returned as if
+/// the sheet were the first one.
 pub(super) fn read(
     root: Node,
     sheet: &mut Sheet,
     book: &Book,
     relationships: &Relationships,
     ctx: &mut Context,
-) {
+) -> Vec<Missing> {
     let mut fit = false;
     if let Some(n) = child(root, "sheetPr").and_then(|n| child(n, "pageSetUpPr")) {
         fit = flag(n, "fitToPage");
@@ -206,7 +209,7 @@ pub(super) fn read(
         );
     }
     sizes(root, sheet, book);
-    cells(root, sheet, book, ctx);
+    let missing = cells(root, sheet, book, ctx);
     for n in items(child(root, "mergeCells"), "mergeCell") {
         if let Some(area) = n.attribute("ref").and_then(range) {
             sheet.merges.push(area);
@@ -229,6 +232,7 @@ pub(super) fn read(
     sheet.conditions = condition::read(root, book.styles, ctx);
     print_setup(root, sheet, book, fit, ctx);
     report(root, ctx);
+    missing
 }
 
 /// Removes merged areas that overlap an earlier one, which Excel calls
@@ -302,14 +306,28 @@ fn sizes(root: Node, sheet: &mut Sheet, book: &Book) {
     }
 }
 
-fn cells(root: Node, sheet: &mut Sheet, book: &Book, ctx: &mut Context) {
+/// Cells of a sheet that array formulas can fill.
+const MAX_SHARED: u64 = 100_000;
+
+/// Reports a formula that was not calculated.
+pub(super) fn uncalculated(reason: &str, ctx: &mut Context) {
+    ctx.unsupported(
+        "xlsx.uncalculated-formula",
+        format!("a formula without a stored result was left empty because of {reason}"),
+    );
+}
+
+fn cells(root: Node, sheet: &mut Sheet, book: &Book, ctx: &mut Context) -> Vec<Missing> {
     let last_format = book.styles.formats.len().saturating_sub(1);
     let style = |n: Node| {
         let index = n.attribute("s").and_then(integer).unwrap_or(0);
         (index.max(0) as usize).min(last_format)
     };
     let mut next_row = 0;
-    let mut uncalculated = 0;
+    let mut missing: Vec<Missing> = Vec::new();
+    let mut filled = 0;
+    // Formulas that many cells share, with the first of them.
+    let mut shared: HashMap<&str, (Arc<str>, [u32; 2])> = HashMap::new();
     for row in items(child(root, "sheetData"), "row") {
         let index = row.attribute("r").and_then(reference).and_then(|r| r.0);
         let index = index.unwrap_or(next_row);
@@ -337,25 +355,73 @@ fn cells(root: Node, sheet: &mut Sheet, book: &Book, ctx: &mut Context) {
                 break;
             }
             next_column = column + 1;
-            let formula = child(n, "f");
-            let value = value(n, book, ctx);
-            if formula.is_some() && value == CellValue::Empty {
-                uncalculated += 1;
+            let mut value = value(n, book, ctx);
+            // Office stores an empty text as a value without content.
+            let is_empty_text = n.attribute("t") == Some("str") && child(n, "v").is_some();
+            let mut formula = None;
+            if let Some(n) = child(n, "f") {
+                let kind = n.attribute("t").unwrap_or("normal");
+                let text: Arc<str> = n.text().unwrap_or_default().into();
+                let mut own = (text, [index, column]);
+                if let ("shared", Some(name)) = (kind, n.attribute("si")) {
+                    match own.0.is_empty() {
+                        true => own = shared.get(name).cloned().unwrap_or(own),
+                        false => _ = shared.insert(name, own.clone()),
+                    }
+                }
+                let (text, origin) = own;
+                let area = n
+                    .attribute("ref")
+                    .and_then(range)
+                    .filter(|_| kind == "array");
+                let count = area.map_or(1, |area| {
+                    u64::from(area.right - area.left + 1) * u64::from(area.bottom - area.top + 1)
+                });
+                match kind {
+                    // The result is known.
+                    _ if value != CellValue::Empty => {}
+                    // Without a formula, the cell is just empty.
+                    "normal" if text.is_empty() => {}
+                    _ if is_empty_text => value = CellValue::Text("".into()),
+                    "dataTable" => uncalculated("a data table", ctx),
+                    _ if text.is_empty() => uncalculated("a shared formula that is missing", ctx),
+                    _ if filled + count > MAX_SHARED && area.is_some() => {
+                        uncalculated("the many cells that it fills", ctx);
+                    }
+                    _ => missing.push(Missing {
+                        cell: (0, index, column),
+                        text: text.clone(),
+                        origin,
+                        area,
+                    }),
+                }
+                filled += area.map_or(0, |_| count);
+                formula = (kind != "normal" || !text.is_empty()).then_some(text);
             }
             let cell = Cell {
                 value,
-                formula: formula.map(|n| n.text().unwrap_or_default().to_owned()),
+                formula,
                 format: style(n),
             };
             sheet.cells.insert((index, column), cell);
         }
     }
-    if uncalculated > 0 {
-        ctx.unsupported(
-            "xlsx.uncalculated-formula",
-            "the document has no result for some formulas, whose cells are left empty",
-        );
+    for area in missing.iter().filter_map(|own| own.area) {
+        for row in area.top..=area.bottom {
+            for column in area.left..=area.right {
+                sheet.cells.entry((row, column)).or_insert_with(|| {
+                    let own = sheet.rows.get(&row).and_then(|row| row.format);
+                    let mut spans = sheet.columns.iter();
+                    let span = spans.find(|span| (span.first..=span.last).contains(&column));
+                    Cell {
+                        format: own.or(span.map(|span| span.format)).unwrap_or(0),
+                        ..Default::default()
+                    }
+                });
+            }
+        }
     }
+    missing
 }
 
 fn value(n: Node, book: &Book, ctx: &mut Context) -> CellValue {

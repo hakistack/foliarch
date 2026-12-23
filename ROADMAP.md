@@ -24,7 +24,7 @@ pages like those of a new sheet in Calc.
 | Work | Files | Notes |
 |---|---|---|
 | Maps in charts | 1 | The file has no outlines of the countries, only a cache for Bing without a public description |
-| Cells without a stored result | 5 | This needs calculation. IronCalc is a candidate |
+| More functions | 1 | Statistical distributions, `AGGREGATE`, `FREQUENCY`, `FILTER`, `SORT`, `UNIQUE`, `LET`, areas over several sheets, databases. Only cells without a stored result need them |
 
 Known differences without a diagnostic:
 
@@ -39,6 +39,9 @@ Known differences without a diagnostic:
   so is the exact angle of shadows that lean.
 - Some charts have other steps on an axis, or turn or wrap long labels
   differently (`tdf90839-3`, `chart_label_text_break`).
+- Calculated cells follow Excel where it differs from Calc. The results were
+  compared with those that Excel stored; the details of functions that no file
+  had come from Microsoft's descriptions.
 - The printed area does not grow for the shadow of an object
   (`ConditionalFormattingSamples`).
 

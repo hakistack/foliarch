@@ -1,10 +1,14 @@
 //! The functions of formulas.
 
 use folio_core::calendar::{EPOCH_1904, date, first_of_month};
-use folio_core::sheet::{Cell, CellValue, Comparison};
+use folio_core::sheet::{Comparison, MAX_COLUMNS, MAX_ROWS};
 
+use crate::finance::finance;
+use crate::matrix::{Matrix, has_constant};
 use crate::parser::Expr;
-use crate::{Calculator, Place, Unsupported, Value, number};
+use crate::text::{Pattern, read_moment, read_number, text};
+use crate::value_format::{format_number, needs_translation, show_text};
+use crate::{Area, Calculator, Place, Unsupported, Value, number};
 
 /// What functions over many cells need.
 #[derive(Clone, Debug)]
@@ -59,7 +63,7 @@ fn boolean(result: Result<bool, Value>) -> Value {
 /// Takes away the noise of a calculation whose result should be whole.
 fn whole(value: f64) -> f64 {
     let near = value.round();
-    match (value - near).abs() < 1e-9 * value.abs().max(1.0) {
+    match (value - near).abs() < 5e-15 * value.abs() {
         true => near,
         false => value,
     }
@@ -98,12 +102,251 @@ impl Calculator<'_> {
                     None => Ok(Value::Bool(truth)),
                 };
             }
-            ("IFERROR", 2) => {
+            ("IFERROR" | "IFNA", 2) => {
                 let value = self.value(&arguments[0], place)?;
-                return match value {
-                    Value::Error(_) => self.value(&arguments[1], place),
-                    value => Ok(value),
+                return match &value {
+                    Value::Error(code) if name == "IFERROR" || code == "#N/A" => {
+                        self.value(&arguments[1], place)
+                    }
+                    _ => Ok(value),
                 };
+            }
+            ("IFS", 2..) if count.is_multiple_of(2) => {
+                for pair in arguments.as_chunks::<2>().0 {
+                    match self.value(&pair[0], place)?.truth() {
+                        Ok(true) => return self.value(&pair[1], place),
+                        Ok(false) => {}
+                        Err(error) => return Ok(error),
+                    }
+                }
+                return Ok(Value::error("#N/A"));
+            }
+            ("SWITCH", 3..) => {
+                let wanted = self.value(&arguments[0], place)?;
+                if matches!(wanted, Value::Error(_)) {
+                    return Ok(wanted);
+                }
+                for pair in arguments[1..].chunks(2) {
+                    let [own, result] = pair else {
+                        return self.value(&pair[0], place);
+                    };
+                    let own = self.value(own, place)?;
+                    match own.is(Comparison::Equal, &wanted) {
+                        Ok(true) => return self.value(result, place),
+                        Ok(false) => {}
+                        Err(error) => return Ok(error),
+                    }
+                }
+                return Ok(Value::error("#N/A"));
+            }
+            ("CHOOSE", 2..) => {
+                let index = match self.value(&arguments[0], place)?.number() {
+                    Ok(index) => index.clamp(0.0, 1e6) as usize,
+                    Err(error) => return Ok(error),
+                };
+                return match arguments.get(index).filter(|_| index > 0) {
+                    Some(own) => self.value(own, place),
+                    None => Ok(Value::error("#VALUE!")),
+                };
+            }
+            ("HYPERLINK", 1..=2) => return self.value(&arguments[count - 1], place),
+            ("SUBTOTAL", 2..) => return self.subtotal(arguments, place),
+            ("SUMPRODUCT", 1..) => {
+                let mut parts = Vec::new();
+                for argument in arguments {
+                    parts.push(self.with_arrays(|own| own.matrix(argument, place))?);
+                }
+                let first = &parts[0];
+                let is_alike =
+                    |part: &Matrix| (part.rows, part.columns) == (first.rows, first.columns);
+                if !parts.iter().all(is_alike) {
+                    return Ok(Value::error("#VALUE!"));
+                }
+                let mut sum = 0.0;
+                for i in 0..first.values.len() {
+                    let mut product = 1.0;
+                    for part in &parts {
+                        product *= match &part.values[i] {
+                            Value::Number(value) => *value,
+                            error @ Value::Error(_) => return Ok(error.clone()),
+                            Value::Text(_) if first.values.len() == 1 => {
+                                return Ok(Value::error("#VALUE!"));
+                            }
+                            _ => 0.0,
+                        };
+                    }
+                    sum += product;
+                }
+                return Ok(number(Ok(sum)));
+            }
+            ("COUNTBLANK", 1) => {
+                let area = match self.target(&arguments[0], place)? {
+                    Some(Ok(area)) => area,
+                    Some(Err(error)) => return Ok(error),
+                    None => return Err(Unsupported("COUNTBLANK without an area".into())),
+                };
+                let range = area.1;
+                let list = self.list(area)?;
+                self.read(list.len() as u64 / 8)?;
+                let is_filled = |(_, value): &&(u64, Value)| *value != Value::Text("".into());
+                let filled = list.iter().filter(is_filled).count();
+                let rows = f64::from(range.bottom - range.top) + 1.0;
+                let columns = f64::from(range.right - range.left) + 1.0;
+                return Ok(Value::Number(rows * columns - filled as f64));
+            }
+            ("MODE" | "MODE.SNGL", 2..) => {
+                return Err(Unsupported("MODE of many lists".into()));
+            }
+            (
+                "MEDIAN" | "MODE" | "MODE.SNGL" | "AVEDEV" | "DEVSQ" | "STDEV" | "STDEV.S"
+                | "STDEV.P" | "STDEVP" | "VAR" | "VAR.S" | "VAR.P" | "VARP" | "PRODUCT" | "SUMSQ",
+                1..,
+            ) => {
+                let numbers = self.numbers(arguments, place)?;
+                return Ok(numbers.map_or_else(|error| error, |own| statistic(name, &own)));
+            }
+            (
+                "LARGE" | "SMALL" | "PERCENTILE" | "PERCENTILE.INC" | "QUARTILE" | "QUARTILE.INC",
+                2,
+            ) => {
+                let numbers = self.numbers(&arguments[..1], place)?;
+                let which = self.value(&arguments[1], place)?.number();
+                let (numbers, which) = match (numbers, which) {
+                    (Ok(numbers), Ok(which)) => (numbers, which),
+                    (Err(error), _) | (_, Err(error)) => return Ok(error),
+                };
+                let count = numbers.len();
+                let part = match name {
+                    "LARGE" | "SMALL" => (which.ceil() - 1.0) / (count.max(2) - 1) as f64,
+                    "QUARTILE" | "QUARTILE.INC" => which.trunc() / 4.0,
+                    _ => which,
+                };
+                if count == 0
+                    || !(0.0..=1.0).contains(&part)
+                    || part > 0.0 && which > count as f64 && name.len() == 5
+                {
+                    return Ok(Value::error("#NUM!"));
+                }
+                return Ok(Value::Number(match name {
+                    "LARGE" => sorted(&numbers)[count - which.ceil() as usize],
+                    "SMALL" => sorted(&numbers)[which.ceil() as usize - 1],
+                    _ => quantile(&numbers, part),
+                }));
+            }
+            ("RANK" | "RANK.EQ", 2..=3) => {
+                let own = self.value(&arguments[0], place)?.number();
+                let numbers = self.numbers(&arguments[1..2], place)?;
+                let is_rising = match arguments.get(2) {
+                    Some(order) => self.value(order, place)?.truth(),
+                    None => Ok(false),
+                };
+                let (own, numbers, is_rising) = match (own, numbers, is_rising) {
+                    (Ok(own), Ok(numbers), Ok(is_rising)) => (own, numbers, is_rising),
+                    (Err(error), ..) | (_, Err(error), _) | (.., Err(error)) => return Ok(error),
+                };
+                if !numbers.contains(&own) {
+                    return Ok(Value::error("#N/A"));
+                }
+                let before = numbers.iter().filter(|other| match is_rising {
+                    true => **other < own,
+                    false => **other > own,
+                });
+                return Ok(Value::Number(before.count() as f64 + 1.0));
+            }
+            ("NPV", 2..) => {
+                let rate = self.value(&arguments[0], place)?.number();
+                let numbers = self.numbers(&arguments[1..], place)?;
+                return Ok(match (rate, numbers) {
+                    (Ok(rate), Ok(numbers)) => {
+                        let values = numbers.iter().zip(1..);
+                        let values = values.map(|(value, i)| value / (1.0 + rate).powi(i));
+                        number(Ok(values.sum()))
+                    }
+                    (Err(error), _) | (_, Err(error)) => error,
+                });
+            }
+            ("T" | "N", 1) => {
+                // Of an area, the first cell counts.
+                if let Some(Ok((sheet, range))) = self.target(&arguments[0], place)? {
+                    self.read(1)?;
+                    let own = self.content(sheet, range.top, range.left)?;
+                    return Ok(match (name, own) {
+                        (_, own @ Value::Error(_)) => own,
+                        ("T", own @ Value::Text(_)) => own,
+                        ("T", _) => Value::Text("".into()),
+                        (_, Value::Text(_)) => Value::Number(0.0),
+                        (_, own) => number(own.number()),
+                    });
+                }
+            }
+            ("IRR", 1..=2) => {
+                let numbers = self.numbers(&arguments[..1], place)?;
+                let guess = match arguments.get(1) {
+                    Some(own) => self.value(own, place)?.number(),
+                    None => Ok(0.1),
+                };
+                let (numbers, guess) = match (numbers, guess) {
+                    (Ok(numbers), Ok(guess)) => (numbers, guess),
+                    (Err(error), _) | (_, Err(error)) => return Ok(error),
+                };
+                let has = |is_own: fn(&f64) -> bool| numbers.iter().any(is_own);
+                if !has(|value| *value > 0.0) || !has(|value| *value < 0.0) {
+                    return Ok(Value::error("#NUM!"));
+                }
+                self.read(numbers.len() as u64 * 10)?;
+                let worth = |rate: f64| {
+                    let values = numbers.iter().rev();
+                    values.fold(0.0, |sum, value| sum / (1.0 + rate) + value)
+                };
+                let found = root(worth, guess).map(Value::Number);
+                return found
+                    .ok_or_else(|| Unsupported("the function IRR of these numbers".into()));
+            }
+            ("MAXA" | "MINA" | "AVERAGEA", 1..) => {
+                let values = self.values(arguments, place)?.into_iter();
+                let numbers: Result<Vec<f64>, Value> = values
+                    .map(|value| match value {
+                        Value::Text(_) => Ok(0.0),
+                        value => value.number(),
+                    })
+                    .collect();
+                let name = name.trim_end_matches('A');
+                return Ok(numbers.map_or_else(|error| error, |own| statistic(name, &own)));
+            }
+            ("ISREF", 1) => {
+                let is_area = matches!(self.target(&arguments[0], place)?, Some(Ok(_)));
+                return Ok(Value::Bool(is_area));
+            }
+            ("CONCAT", 1..) => return self.joined("", false, arguments, place),
+            ("TEXTJOIN", 3..) => {
+                let between = self.target(&arguments[0], place)?;
+                let has_many = |(_, own): Area| (own.top, own.left) != (own.bottom, own.right);
+                if matches!(between, Some(Ok(area)) if has_many(area))
+                    || has_constant(&arguments[0])
+                {
+                    return Err(Unsupported("TEXTJOIN with many separators".into()));
+                }
+                let between = self.value(&arguments[0], place)?.text();
+                let skips_empty = self.value(&arguments[1], place)?.truth();
+                return match (between, skips_empty) {
+                    (Ok(between), Ok(skips_empty)) => {
+                        self.joined(&between, skips_empty, &arguments[2..], place)
+                    }
+                    (Err(error), _) | (_, Err(error)) => Ok(error),
+                };
+            }
+            ("NETWORKDAYS" | "WORKDAY", 2..=3) => {
+                let from = self.value(&arguments[0], place)?;
+                let to = self.value(&arguments[1], place)?;
+                let free = self.values(&arguments[2..], place)?;
+                if free.iter().any(|day| matches!(day, Value::Text(_))) {
+                    return Err(Unsupported("holidays that are text".into()));
+                }
+                let free: Result<Vec<f64>, Value> = free.iter().map(Value::number).collect();
+                self.read(10_000)?;
+                return Ok(free
+                    .and_then(|free| workdays(name, &from, &to, &free, self.book.date_1904))
+                    .unwrap_or_else(|error| error));
             }
             ("AND" | "OR" | "XOR", 1..) => return self.logical(name, arguments, place),
             ("ROW" | "COLUMN", 0..=1) => {
@@ -132,8 +375,16 @@ impl Calculator<'_> {
                     _ => Value::Number(total.most),
                 });
             }
-            ("COUNTIF", 2) => return self.count_if(&arguments[0], &arguments[1], place),
-            _ => {}
+            (
+                "COUNTIF" | "COUNTIFS" | "SUMIF" | "SUMIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS"
+                | "MINIFS",
+                2..,
+            ) => return self.conditional(name, arguments, place),
+            _ => {
+                if let Some(value) = self.look_up(name, arguments, place)? {
+                    return Ok(value);
+                }
+            }
         }
 
         let mut values = Vec::with_capacity(count);
@@ -145,6 +396,15 @@ impl Calculator<'_> {
             Value::Error(code) => (code == "#N/A") != others,
             _ => false,
         };
+        if name == "ERROR.TYPE" && count == 1 {
+            let codes = [
+                "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A",
+            ];
+            let own = codes
+                .iter()
+                .position(|code| values[0] == Value::error(code));
+            return Ok(own.map_or(Value::error("#N/A"), |own| Value::Number(own as f64 + 1.0)));
+        }
         if let [value] = &values[..] {
             let answer = match name {
                 "ISBLANK" => Some(*value == Value::Blank),
@@ -161,7 +421,9 @@ impl Calculator<'_> {
                 return Ok(Value::Bool(answer));
             }
         }
-        let result = simple(name, &values, self.book.date_1904).ok_or_else(unknown)?;
+        let result = simple(name, &values, self.book.date_1904);
+        let result = result.or_else(|| finance(name, &values));
+        let result = result.ok_or_else(unknown)?;
         Ok(result.unwrap_or_else(|error| error))
     }
 
@@ -179,13 +441,15 @@ impl Calculator<'_> {
                     Err(error) => return Ok(error),
                 };
                 // Text in cells does not count.
-                self.visit(area, |cell| {
-                    let value = Value::of(Some(cell))?;
+                self.visit(area, |_, _, value| {
                     if !matches!(value, Value::Text(_) | Value::Blank) {
                         found.push(value.truth());
                     }
-                    Ok(())
                 })?;
+            } else if self.has_many(argument) {
+                let values = self.matrix(argument, place)?.values.into_iter();
+                let values = values.filter(|value| !matches!(value, Value::Text(_)));
+                found.extend(values.map(|value| value.truth()));
             } else {
                 found.push(self.value(argument, place)?.truth());
             }
@@ -203,6 +467,17 @@ impl Calculator<'_> {
         let mut out = Total::default();
         for argument in arguments {
             let Some(area) = self.target(argument, place)? else {
+                if self.has_many(argument) {
+                    for value in self.matrix(argument, place)?.values {
+                        out.filled += u32::from(value != Value::Blank);
+                        match value {
+                            Value::Number(value) => out.add(value),
+                            Value::Error(_) => out.error = out.error.or(Some(value)),
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
                 let value = self.value(argument, place)?;
                 out.filled += 1;
                 match value.number() {
@@ -223,15 +498,13 @@ impl Calculator<'_> {
                 continue;
             }
             let mut own = Total::default();
-            self.visit(area, |cell| {
-                let value = Value::of(Some(cell))?;
+            self.visit(area, |_, _, value| {
                 own.filled += u32::from(value != Value::Blank);
                 match value {
                     Value::Number(value) => own.add(value),
                     Value::Error(_) if own.error.is_none() => own.error = Some(value),
                     _ => {}
                 }
-                Ok(())
             })?;
             self.totals.insert(area, own.clone());
             out.merge(own);
@@ -239,70 +512,238 @@ impl Calculator<'_> {
         Ok(out)
     }
 
-    fn count_if(&mut self, cells: &Expr, test: &Expr, place: Place) -> Result<Value, Unsupported> {
-        let Some(area) = self.target(cells, place)? else {
-            return Err(Unsupported("COUNTIF without an area".into()));
-        };
-        let area = match area {
-            Ok(area) => area,
+    /// The numbers of a list, without other values in cells.
+    fn numbers(
+        &mut self,
+        arguments: &[Expr],
+        place: Place,
+    ) -> Result<Result<Vec<f64>, Value>, Unsupported> {
+        let mut out = Vec::new();
+        for value in self.values(arguments, place)? {
+            match value {
+                Value::Number(value) => out.push(value),
+                Value::Error(_) => return Ok(Err(value)),
+                _ => {}
+            }
+        }
+        Ok(Ok(out))
+    }
+
+    /// The values of a list that are not empty. Those that stand in the formula
+    /// itself are numbers if possible.
+    fn values(&mut self, arguments: &[Expr], place: Place) -> Result<Vec<Value>, Unsupported> {
+        let mut out = Vec::new();
+        for argument in arguments {
+            match self.target(argument, place)? {
+                Some(Ok(area)) => {
+                    let list = self.list(area)?;
+                    self.read(list.len() as u64 / 8)?;
+                    out.extend(list.iter().map(|(_, value)| value.clone()));
+                }
+                Some(Err(error)) => out.push(error),
+                None if self.has_many(argument) => {
+                    out.extend(self.matrix(argument, place)?.values);
+                }
+                None => {
+                    let value = self.value(argument, place)?;
+                    out.push(number(value.number()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether an argument that is no area has many values.
+    pub(crate) fn has_many(&self, argument: &Expr) -> bool {
+        match argument {
+            Expr::Name(_) => true,
+            Expr::Value(_) | Expr::Omitted => false,
+            _ => self.is_array || has_constant(argument),
+        }
+    }
+
+    /// Joins texts, with a text between them.
+    fn joined(
+        &mut self,
+        between: &str,
+        skips_empty: bool,
+        arguments: &[Expr],
+        place: Place,
+    ) -> Result<Value, Unsupported> {
+        let mut out = String::new();
+        let mut is_first = true;
+        for argument in arguments {
+            let values = match self.target(argument, place)? {
+                Some(Ok(area)) => self.cells(area)?.values,
+                Some(Err(error)) => return Ok(error),
+                None if self.has_many(argument) => self.matrix(argument, place)?.values,
+                None => vec![self.value(argument, place)?],
+            };
+            for value in values {
+                let own = match value.text() {
+                    Ok(own) => own,
+                    Err(error) => return Ok(error),
+                };
+                if skips_empty && own.is_empty() {
+                    continue;
+                }
+                if !is_first {
+                    out += between;
+                }
+                is_first = false;
+                out += &own;
+                if out.len() > MAX_JOINED {
+                    return Ok(Value::error("#VALUE!"));
+                }
+            }
+        }
+        Ok(text(out).unwrap_or_else(|error| error))
+    }
+
+    /// `SUBTOTAL`, which leaves out others of its kind.
+    fn subtotal(&mut self, arguments: &[Expr], place: Place) -> Result<Value, Unsupported> {
+        let kind = match self.value(&arguments[0], place)?.number() {
+            Ok(kind) => kind,
             Err(error) => return Ok(error),
         };
-        let mut wanted = self.value(test, place)?;
-        let mut comparison = Comparison::Equal;
-        if let Value::Text(text) = &wanted {
-            let signs = [
-                ("<>", Comparison::NotEqual),
-                ("<=", Comparison::LessOrEqual),
-                (">=", Comparison::GreaterOrEqual),
-                ("=", Comparison::Equal),
-                ("<", Comparison::Less),
-                (">", Comparison::Greater),
-            ];
-            let found = signs
-                .into_iter()
-                .find_map(|(sign, own)| Some((text.strip_prefix(sign)?, own)));
-            let (rest, own) = found.unwrap_or((text, Comparison::Equal));
-            if rest.contains(['*', '?', '~']) {
-                return Err(Unsupported("COUNTIF with a pattern".into()));
-            }
-            comparison = own;
-            wanted = match Value::Text(rest.into()).number() {
-                Ok(number) => Value::Number(number),
-                Err(_) => Value::Text(rest.into()),
+        let (kind, skips_hidden) = match kind {
+            101.0..112.0 => (kind as u32 - 100, true),
+            1.0..12.0 => (kind as u32, false),
+            _ => return Ok(Value::error("#VALUE!")),
+        };
+        let mut numbers = Vec::new();
+        let mut filled = 0u32;
+        let mut failure = None;
+        for argument in &arguments[1..] {
+            let area = match self.target(argument, place)? {
+                Some(Ok(area)) => area,
+                Some(Err(error)) => return Ok(error),
+                None => return Err(Unsupported("the function SUBTOTAL in this form".into())),
             };
-        }
-        let mut count = 0u64;
-        let mut filled = 0;
-        let is_text = matches!(wanted, Value::Text(_));
-        self.visit(area, |cell: &Cell| {
-            if cell.value == CellValue::Empty {
-                return Ok(());
-            }
-            let value = Value::of(Some(cell))?;
-            let is_alike = matches!(value, Value::Text(_)) == is_text;
-            let is_met = match is_alike {
-                true => value
-                    .is(comparison, &wanted)
-                    .unwrap_or(comparison == Comparison::NotEqual),
-                false => comparison == Comparison::NotEqual,
+            let sheet = self.sheet(area.0);
+            let is_hidden = |row: u32| {
+                let own = sheet.rows.get(&row).unwrap_or(&sheet.default_row);
+                own.hidden
             };
-            filled += 1;
-            count += u64::from(is_met);
-            Ok(())
-        })?;
-        if comparison == Comparison::NotEqual {
-            let range = area.1;
-            let rows = u64::from(range.bottom - range.top) + 1;
-            count += rows * (u64::from(range.right - range.left) + 1) - filled;
+            let rows = sheet.rows.range(area.1.top..=area.1.bottom);
+            if !skips_hidden && rows.into_iter().any(|(_, row)| row.hidden) {
+                // Only those that a filter hides are left out.
+                return Err(Unsupported("SUBTOTAL over hidden rows".into()));
+            }
+            self.visit(area, |row, column, value| {
+                let formula = sheet.cells.get(&(row, column));
+                let formula = formula.and_then(|cell| cell.formula.as_deref());
+                let is_subtotal = formula
+                    .is_some_and(|formula| formula.to_ascii_uppercase().contains("SUBTOTAL("));
+                if is_subtotal || value == Value::Blank || skips_hidden && is_hidden(row) {
+                    return;
+                }
+                filled += 1;
+                match value {
+                    Value::Number(value) => numbers.push(value),
+                    Value::Error(_) if failure.is_none() => failure = Some(value),
+                    _ => {}
+                }
+            })?;
         }
-        Ok(Value::Number(count as f64))
+        Ok(match (kind, failure) {
+            (2, _) => Value::Number(numbers.len() as f64),
+            (3, _) => Value::Number(filled.into()),
+            (_, Some(error)) => error,
+            _ => {
+                let name = [
+                    "AVERAGE", "", "", "MAX", "MIN", "PRODUCT", "STDEV.S", "STDEV.P", "SUM",
+                    "VAR.S", "VAR.P",
+                ][kind as usize - 1];
+                statistic(name, &numbers)
+            }
+        })
     }
+}
+
+/// Bytes of joined texts, which are cut to the length of a cell afterwards.
+const MAX_JOINED: usize = 200_000;
+
+/// Facts about a list of numbers.
+fn statistic(name: &str, numbers: &[f64]) -> Value {
+    let count = numbers.len() as f64;
+    let sum: f64 = numbers.iter().sum();
+    let least = |count: f64| {
+        if count < 1.0 {
+            Err(Value::error("#DIV/0!"))
+        } else {
+            Ok(count)
+        }
+    };
+    let variance = |divisor: f64| {
+        let divisor = least(divisor)?;
+        // Equal numbers have no variance, however large they are.
+        let first = numbers[0];
+        let mean = first + numbers.iter().map(|value| value - first).sum::<f64>() / count;
+        let squares = numbers.iter().map(|value| (value - mean).powi(2));
+        Ok(squares.sum::<f64>() / divisor)
+    };
+    number(match name {
+        "SUM" => Ok(sum),
+        "AVERAGE" => least(count).map(|count| sum / count),
+        "MIN" if numbers.is_empty() => Ok(0.0),
+        "MIN" => Ok(numbers.iter().copied().fold(f64::INFINITY, f64::min)),
+        "MAX" if numbers.is_empty() => Ok(0.0),
+        "MAX" => Ok(numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+        "PRODUCT" if numbers.is_empty() => Ok(0.0),
+        "PRODUCT" => Ok(numbers.iter().product()),
+        "SUMSQ" => Ok(numbers.iter().map(|value| value * value).sum()),
+        "MEDIAN" if numbers.is_empty() => Err(Value::error("#NUM!")),
+        "MEDIAN" => Ok(quantile(numbers, 0.5)),
+        "MODE" | "MODE.SNGL" => mode(numbers).ok_or_else(|| Value::error("#N/A")),
+        "DEVSQ" | "AVEDEV" if numbers.is_empty() => Err(Value::error("#NUM!")),
+        "DEVSQ" => variance(count).map(|value| value * count),
+        "AVEDEV" => {
+            let distances = numbers.iter().map(|value| (value - sum / count).abs());
+            Ok(distances.sum::<f64>() / count)
+        }
+        "VAR.S" | "VAR" => variance(count - 1.0),
+        "VAR.P" | "VARP" => variance(count),
+        "STDEV.S" | "STDEV" => variance(count - 1.0).map(f64::sqrt),
+        _ => variance(count).map(f64::sqrt),
+    })
+}
+
+/// The number that occurs most often, and first of those.
+fn mode(numbers: &[f64]) -> Option<f64> {
+    let sorted = sorted(numbers);
+    let runs = sorted.chunk_by(|a, b| a == b);
+    let most = runs
+        .clone()
+        .map(<[f64]>::len)
+        .max()
+        .filter(|most| *most > 1)?;
+    let often: Vec<f64> = runs
+        .filter(|run| run.len() == most)
+        .map(|run| run[0])
+        .collect();
+    let is_often = |own: &&f64| often.binary_search_by(|other| other.total_cmp(own)).is_ok();
+    numbers.iter().find(is_often).copied()
+}
+
+fn sorted(numbers: &[f64]) -> Vec<f64> {
+    let mut sorted = numbers.to_vec();
+    sorted.sort_unstable_by(f64::total_cmp);
+    sorted
+}
+
+/// The number below which a part of others is.
+fn quantile(numbers: &[f64], part: f64) -> f64 {
+    let sorted = sorted(numbers);
+    let at = part * (sorted.len() - 1) as f64;
+    let below = sorted[at.floor() as usize];
+    below + (sorted[at.ceil() as usize] - below) * at.fract()
 }
 
 /// Functions of single values; `None` for an unknown name or number of
 /// arguments.
 fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value, Value>> {
-    let text = |i: usize| values[i].text();
+    let string = |i: usize| values[i].text();
     let digits = |i: usize| values[i].number();
     // A number of characters or a position, which counts from one.
     let length = |i: usize, usual: f64| -> Result<usize, Value> {
@@ -313,7 +754,13 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
         }
     };
     let part = |text: String, from: usize, count: usize| {
-        Value::Text(text.chars().skip(from).take(count).collect())
+        Value::Text(
+            text.chars()
+                .skip(from)
+                .take(count)
+                .collect::<String>()
+                .into(),
+        )
     };
     let shift = if date_1904 { EPOCH_1904 } else { 0 };
     let day = |i: usize| -> Result<i64, Value> {
@@ -333,6 +780,17 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
             _ => date(day),
         })
     };
+    // The first day of a month that is counted from the year 0.
+    let first_day = |months: i64| {
+        let first = first_of_month(months.div_euclid(12), months.rem_euclid(12) as u32 + 1);
+        first - i64::from(!date_1904 && months <= 1900 * 12 + 1)
+    };
+    let week = |day: i64| {
+        // The Thursday of a week decides about its year.
+        let thursday = day - (day + 5).rem_euclid(7) + 3;
+        let first = first_of_month(date(thursday).0, 1);
+        Value::Number(((thursday - first) / 7 + 1) as f64)
+    };
     let result = |value: Result<f64, Value>| value.map(|value| number(Ok(value)));
     Some(match (name, values.len()) {
         ("NOT", 1) => values[0].truth().map(|v| Value::Bool(!v)),
@@ -351,10 +809,21 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
         ),
         ("MOD", 2) => digits(0).and_then(|a| {
             let b = digits(1)?;
-            match b == 0.0 {
-                true => Err(Value::error("#DIV/0!")),
-                false => Ok(number(Ok(a - b * whole(a / b).floor()))),
-            }
+            let steps = whole(a / b);
+            Ok(number(Ok(match b == 0.0 {
+                true => return Err(Value::error("#DIV/0!")),
+                // Excel has this limit.
+                false if steps.abs() >= 1_125_900_000_000.0 => {
+                    return Err(Value::error("#NUM!"));
+                }
+                // The rest of whole numbers is exact.
+                false if a.fract() == 0.0 && b.fract() == 0.0 => match a % b {
+                    rest if rest != 0.0 && (rest < 0.0) != (b < 0.0) => rest + b,
+                    rest => rest,
+                },
+                false if steps.fract() == 0.0 => 0.0,
+                false => a - b * steps.floor(),
+            })))
         }),
         ("ROUND" | "ROUNDUP" | "ROUNDDOWN", 2) => digits(0).and_then(|value| {
             let places = digits(1)?.clamp(-300.0, 300.0) as i32;
@@ -377,41 +846,43 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
                 _ => Ok(number(Ok(whole(value / step).floor() * step))),
             }
         }),
-        ("LEN", 1) => text(0).map(|text| Value::Number(text.encode_utf16().count() as f64)),
-        ("TRIM", 1) => text(0).map(|text| {
+        ("LEN", 1) => string(0).map(|text| Value::Number(text.encode_utf16().count() as f64)),
+        ("TRIM", 1) => string(0).map(|text| {
             let words: Vec<_> = text.split(' ').filter(|word| !word.is_empty()).collect();
-            Value::Text(words.join(" "))
+            Value::Text(words.join(" ").into())
         }),
-        ("UPPER", 1) => text(0).map(|text| Value::Text(text.to_uppercase())),
-        ("LOWER", 1) => text(0).map(|text| Value::Text(text.to_lowercase())),
-        ("EXACT", 2) => text(0).and_then(|a| Ok(Value::Bool(a == text(1)?))),
-        ("LEFT", 1..=2) => text(0).and_then(|text| Ok(part(text, 0, length(1, 1.0)?))),
-        ("RIGHT", 1..=2) => text(0).and_then(|text| {
+        ("UPPER", 1) => string(0).map(|text| Value::Text(text.to_uppercase().into())),
+        ("LOWER", 1) => string(0).map(|text| Value::Text(text.to_lowercase().into())),
+        ("EXACT", 2) => string(0).and_then(|a| Ok(Value::Bool(a == string(1)?))),
+        ("LEFT", 1..=2) => string(0).and_then(|text| Ok(part(text, 0, length(1, 1.0)?))),
+        ("RIGHT", 1..=2) => string(0).and_then(|text| {
             let count = length(1, 1.0)?;
             let all = text.chars().count();
             Ok(part(text, all.saturating_sub(count), count))
         }),
-        ("MID", 3) => text(0).and_then(|text| match length(1, 0.0)? {
+        ("MID", 3) => string(0).and_then(|text| match length(1, 0.0)? {
             0 => Err(Value::error("#VALUE!")),
             from => Ok(part(text, from - 1, length(2, 0.0)?)),
         }),
         ("SEARCH" | "FIND", 2..=3) => {
             let is_exact = name == "FIND";
-            if !is_exact && text(0).is_ok_and(|own| own.contains(['*', '?', '~'])) {
-                return None;
-            }
-            text(0).and_then(|own| {
+            string(0).and_then(|own| {
                 let fold = |text: String| -> Vec<char> {
                     match is_exact {
                         true => text.chars().collect(),
                         false => text.chars().flat_map(char::to_lowercase).collect(),
                     }
                 };
-                let (own, all) = (fold(own), fold(text(1)?));
+                let (own, all) = (fold(own), fold(string(1)?));
                 let from = length(2, 1.0)?;
                 let missing = || Value::error("#VALUE!");
                 let rest = all.get(from.checked_sub(1).ok_or_else(missing)?..);
                 let rest = rest.ok_or_else(missing)?;
+                if !is_exact && let Some(pattern) = Pattern::read(&own.iter().collect::<String>()) {
+                    let pattern = pattern.at_start();
+                    let found = (0..=rest.len()).find(|at| pattern.fits(&rest[*at..]));
+                    return Ok(Value::Number((from + found.ok_or_else(missing)?) as f64));
+                }
                 let found = match own.is_empty() {
                     true => Some(0),
                     false => rest.windows(own.len()).position(|part| part == own),
@@ -431,6 +902,7 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
                 1 => from_sunday + 1,
                 2 => from_monday + 1,
                 3 => from_monday,
+                kind @ 11..=17 => (from_monday + 18 - kind as i64) % 7 + 1,
                 _ => return Err(Value::error("#NUM!")),
             } as f64))
         }),
@@ -441,26 +913,436 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
                 return Err(Value::error("#NUM!"));
             }
             let months = year as i64 * 12 + month as i64 - 1;
-            let first = first_of_month(months.div_euclid(12), months.rem_euclid(12) as u32 + 1);
-            Ok(Value::Number((first + day as i64 - 1 - shift) as f64))
+            let day = first_day(months) + day as i64 - 1 - shift;
+            match day < 0 {
+                true => Err(Value::error("#NUM!")),
+                false => Ok(Value::Number(day as f64)),
+            }
         }),
-        ("EDATE" | "EOMONTH", 2) => day(0).and_then(|from| {
+        ("EDATE" | "EOMONTH", 2) => calendar(0).and_then(|(year, month, day)| {
             let count = digits(1)?;
             if count.abs() > 1e5 {
                 return Err(Value::error("#NUM!"));
             }
-            let (year, month, day) = date(from);
             let months = year * 12 + i64::from(month) - 1 + count as i64;
-            let first = |months: i64| {
-                first_of_month(months.div_euclid(12), months.rem_euclid(12) as u32 + 1)
-            };
-            let end = first(months + 1) - 1;
+            let end = first_day(months + 1) - 1;
             let day = match name {
-                "EDATE" => (first(months) + i64::from(day) - 1).min(end),
+                "EDATE" => (first_day(months) + i64::from(day) - 1).min(end),
                 _ => end,
             };
-            Ok(Value::Number((day - shift) as f64))
+            match day < shift {
+                true => Err(Value::error("#NUM!")),
+                false => Ok(Value::Number((day - shift) as f64)),
+            }
         }),
+        ("DAYS", 2) => day(0).and_then(|to| Ok(Value::Number((to - day(1)?) as f64))),
+        ("WEEKNUM", 1..=2) => day(0).and_then(|own| {
+            // The day on which weeks start, from Monday to Sunday.
+            let start = match length(1, 1.0)? {
+                1 => 6,
+                2 => 0,
+                kind @ 11..=17 => kind as i64 - 11,
+                21 => return Ok(week(own)),
+                _ => return Err(Value::error("#NUM!")),
+            };
+            let first = first_day(calendar(0)?.0 * 12);
+            let start = (first + 5 - start).rem_euclid(7);
+            Ok(Value::Number(((own - first + start) / 7 + 1) as f64))
+        }),
+        ("ISOWEEKNUM", 1) => day(0).map(week),
+        ("DAYS360", 2..=3) => calendar(0).and_then(|(y1, m1, d1)| {
+            let (y2, m2, d2) = calendar(1)?;
+            let is_european = values.get(2).map_or(Ok(false), Value::truth)?;
+            // The 28th or 29th of February counts as the end of a month, too.
+            let is_end = first_day(y1 * 12 + i64::from(m1)) - 1 == day(0)?;
+            let d1 = if is_end && !is_european {
+                30
+            } else {
+                d1.min(30)
+            };
+            let d2 = if is_european || d1 == 30 {
+                d2.min(30)
+            } else {
+                d2
+            };
+            let months = (y2 - y1) * 12 + i64::from(m2) - i64::from(m1);
+            Ok(Value::Number(
+                (months * 30 + i64::from(d2) - i64::from(d1)) as f64,
+            ))
+        }),
+        ("DATEDIF", 3) if string(2).is_ok_and(|unit| unit.eq_ignore_ascii_case("YD")) => {
+            return None;
+        }
+        ("DATEDIF", 3) => day(0).and_then(|from| {
+            let (to, unit) = (day(1)?, string(2)?.to_ascii_uppercase());
+            if from > to {
+                return Err(Value::error("#NUM!"));
+            }
+            let ((y1, m1, d1), (y2, m2, d2)) = (date(from), date(to));
+            let months = (y2 - y1) * 12 + i64::from(m2) - i64::from(m1) - i64::from(d2 < d1);
+            Ok(Value::Number(match unit.as_str() {
+                "D" => to - from,
+                "M" => months,
+                "Y" => months.div_euclid(12),
+                "YM" => months.rem_euclid(12),
+                "MD" if d1 <= d2 => i64::from(d2 - d1),
+                // Counted from the same day of the month before, or as many
+                // days after its end.
+                "MD" => {
+                    let before = y2 * 12 + i64::from(m2) - 2;
+                    to - (first_day(before) + i64::from(d1) - 1)
+                }
+                _ => return Err(Value::error("#NUM!")),
+            } as f64))
+        }),
+        ("HOUR" | "MINUTE" | "SECOND", 1) => digits(0).and_then(|value| {
+            if !(0.0..2_958_466.0).contains(&value) {
+                return Err(Value::error("#NUM!"));
+            }
+            // Only the second is rounded, but noise must not change the others.
+            let seconds = value.fract() * 86_400.0;
+            let whole = (seconds + 5e-4) as u32 % 86_400;
+            Ok(Value::Number(f64::from(match name {
+                "HOUR" => whole / 3600,
+                "MINUTE" => whole / 60 % 60,
+                _ => seconds.round() as u32 % 60,
+            })))
+        }),
+        ("TIME", 3) => digits(0).and_then(|hours| {
+            let seconds = (hours.trunc() * 60.0 + digits(1)?.trunc()) * 60.0 + digits(2)?.trunc();
+            match seconds < 0.0 {
+                true => Err(Value::error("#NUM!")),
+                false => Ok(number(Ok((seconds / 86_400.0).fract()))),
+            }
+        }),
+        ("PI", 0) => Ok(Value::Number(std::f64::consts::PI)),
+        ("EXP", 1) => result(digits(0).map(f64::exp)),
+        ("LN", 1) => result(digits(0).map(logarithm)),
+        ("LOG10", 1) => result(digits(0).map(|value| match value > 0.0 {
+            true => value.log10(),
+            false => f64::INFINITY,
+        })),
+        ("LOG", 1..=2) => digits(0).and_then(|value| {
+            let base = values.get(1).map_or(Ok(10.0), Value::number)?;
+            match base == 1.0 && value > 0.0 {
+                true => Err(Value::error("#DIV/0!")),
+                false if base == 10.0 && value > 0.0 => Ok(Value::Number(value.log10())),
+                false => Ok(number(Ok(logarithm(value) / logarithm(base)))),
+            }
+        }),
+        ("SIN", 1) => result(digits(0).map(f64::sin)),
+        ("COS", 1) => result(digits(0).map(f64::cos)),
+        ("TAN", 1) => result(digits(0).map(f64::tan)),
+        ("SINH", 1) => result(digits(0).map(f64::sinh)),
+        ("COSH", 1) => result(digits(0).map(f64::cosh)),
+        ("TANH", 1) => result(digits(0).map(f64::tanh)),
+        ("ASINH", 1) => result(digits(0).map(f64::asinh)),
+        ("ACOSH", 1) => result(digits(0).map(f64::acosh)),
+        ("ATANH", 1) => result(digits(0).map(f64::atanh)),
+        ("ASIN", 1) => result(digits(0).map(f64::asin)),
+        ("ACOS", 1) => result(digits(0).map(f64::acos)),
+        ("ATAN", 1) => result(digits(0).map(f64::atan)),
+        ("ATAN2", 2) => digits(0).and_then(|x| {
+            let y = digits(1)?;
+            match x == 0.0 && y == 0.0 {
+                true => Err(Value::error("#DIV/0!")),
+                false => Ok(Value::Number(y.atan2(x))),
+            }
+        }),
+        ("RADIANS", 1) => result(digits(0).map(f64::to_radians)),
+        ("DEGREES", 1) => result(digits(0).map(f64::to_degrees)),
+        ("POWER", 2) => digits(0)
+            .and_then(|_| crate::binary(crate::parser::Operator::Power, &values[0], &values[1])),
+        ("QUOTIENT", 2) => digits(0).and_then(|a| match digits(1)? {
+            0.0 => Err(Value::error("#DIV/0!")),
+            b => Ok(number(Ok((a / b).trunc()))),
+        }),
+        ("FACT", 1) => result(digits(0).map(|value| match value {
+            0.0..171.0 => (1..=value as u32).map(f64::from).product(),
+            _ => f64::INFINITY,
+        })),
+        ("COMBIN", 2) => digits(0).and_then(|all| {
+            let (all, own) = (all.trunc(), digits(1)?.trunc());
+            if own < 0.0 || all < own || all > 1e9 {
+                return Err(Value::error("#NUM!"));
+            }
+            let own = own.min(all - own);
+            let mut out = 1.0f64;
+            // Results are too large long before that.
+            for i in 1..=own.min(2_000.0) as u32 {
+                out = out * (all - own + f64::from(i)) / f64::from(i);
+            }
+            Ok(number(Ok(out.round())))
+        }),
+        ("EVEN" | "ODD", 1) => digits(0).map(|value| {
+            let shift = if name == "ODD" { 1.0 } else { 0.0 };
+            let size = whole((value.abs() - shift) / 2.0).ceil().max(0.0) * 2.0 + shift;
+            Value::Number(if value < 0.0 { -size } else { size })
+        }),
+        ("CEILING", 2) => digits(0).and_then(|value| {
+            let step = digits(1)?;
+            match step == 0.0 {
+                true => Ok(Value::Number(0.0)),
+                false if value > 0.0 && step < 0.0 => Err(Value::error("#NUM!")),
+                false => Ok(number(Ok(whole(value / step).ceil() * step))),
+            }
+        }),
+        (
+            "CEILING.MATH" | "FLOOR.MATH" | "CEILING.PRECISE" | "FLOOR.PRECISE" | "ISO.CEILING",
+            1..=3,
+        ) if count_fits(name, values.len()) => digits(0).and_then(|value| {
+            let step = match values.get(1) {
+                None | Some(Value::Blank) if name.ends_with("MATH") => 1.0,
+                None => 1.0,
+                Some(step) => step.number()?.abs(),
+            };
+            let is_turned = value < 0.0 && values.get(2).map_or(Ok(0.0), Value::number)? != 0.0;
+            let steps = whole(value / step);
+            Ok(match step == 0.0 {
+                true => Value::Number(0.0),
+                // The mode turns the direction for negative numbers.
+                false if name.contains("CEILING") != is_turned => number(Ok(steps.ceil() * step)),
+                false => number(Ok(steps.floor() * step)),
+            })
+        }),
+        ("ADDRESS", 2..=5) => {
+            if matches!(values.get(3), Some(style) if style.truth() != Ok(true)) {
+                return None;
+            }
+            let sheet = values.get(4).map_or(Ok(String::new()), Value::text);
+            let is_simple = |c: char| c.is_ascii_alphabetic() || c == '_';
+            match &sheet {
+                Ok(sheet) if !sheet.chars().all(is_simple) => return None,
+                _ => {}
+            }
+            digits(0).and_then(|row| {
+                let (column, sheet) = (digits(1)?, sheet?);
+                let kind = length(2, 1.0)?;
+                let limits = (f64::from(MAX_ROWS) + 1.0, f64::from(MAX_COLUMNS) + 1.0);
+                if !(1.0..limits.0).contains(&row)
+                    || !(1.0..limits.1).contains(&column)
+                    || !(1..=4).contains(&kind)
+                {
+                    return Err(Value::error("#VALUE!"));
+                }
+                let mut letters = String::new();
+                let mut left = column as u32;
+                while left > 0 {
+                    letters.insert(0, char::from(b'A' + ((left - 1) % 26) as u8));
+                    left = (left - 1) / 26;
+                }
+                let sign = |is_absolute: bool| if is_absolute { "$" } else { "" };
+                let (column, row_sign) = (sign(kind % 2 == 1), sign(kind < 3));
+                let mark = if sheet.is_empty() { "" } else { "!" };
+                Ok(Value::Text(
+                    format!("{sheet}{mark}{column}{letters}{row_sign}{}", row as u32).into(),
+                ))
+            })
+        }
+        ("MROUND", 2) => digits(0).and_then(|value| {
+            let step = digits(1)?;
+            match step == 0.0 || value == 0.0 {
+                true => Ok(Value::Number(0.0)),
+                false if (value < 0.0) != (step < 0.0) => Err(Value::error("#NUM!")),
+                false => Ok(number(Ok((whole(value / step * 2.0) / 2.0).round() * step))),
+            }
+        }),
+        ("TRUNC", 1..=2) => digits(0).and_then(|value| {
+            let places = values.get(1).map_or(Ok(0.0), Value::number)?;
+            let unit = 10f64.powi(places.clamp(-300.0, 300.0) as i32);
+            Ok(number(Ok(whole(value * unit).trunc() / unit)))
+        }),
+        ("CONCATENATE", 1..) => {
+            let parts: Result<Vec<_>, _> = values.iter().map(Value::text).collect();
+            parts.and_then(|parts| text(parts.concat()))
+        }
+        ("SUBSTITUTE", 3..=4) => string(0).and_then(|all| {
+            let (own, new) = (string(1)?, string(2)?);
+            if own.is_empty() {
+                return Ok(Value::Text(all.into()));
+            }
+            let Some(which) = values.get(3) else {
+                return match all.matches(&own).count().saturating_mul(new.len()) > MAX_JOINED {
+                    true => Err(Value::error("#VALUE!")),
+                    false => text(all.replace(&own, &new)),
+                };
+            };
+            let which = which.number()?;
+            if which < 1.0 {
+                return Err(Value::error("#VALUE!"));
+            }
+            match all.match_indices(&own).nth(which as usize - 1) {
+                Some((at, _)) => text(format!("{}{new}{}", &all[..at], &all[at + own.len()..])),
+                None => Ok(Value::Text(all.into())),
+            }
+        }),
+        ("REPLACE", 4) => string(0).and_then(|all| {
+            let (from, count) = (length(1, 0.0)?, length(2, 0.0)?);
+            let from = from.checked_sub(1).ok_or_else(|| Value::error("#VALUE!"))?;
+            let start: String = all.chars().take(from).collect();
+            let end: String = all.chars().skip(from + count).collect();
+            text(start + &string(3)? + &end)
+        }),
+        ("REPT", 2) => string(0).and_then(|own| {
+            let count = length(1, 0.0)?;
+            match own.len().saturating_mul(count) > MAX_JOINED {
+                true => Err(Value::error("#VALUE!")),
+                false => text(own.repeat(count)),
+            }
+        }),
+        ("PROPER", 1) => string(0).map(|own| {
+            let mut out = String::new();
+            let mut is_inside = false;
+            for c in own.chars() {
+                match is_inside {
+                    true => out.extend(c.to_lowercase()),
+                    false => out.extend(c.to_uppercase()),
+                }
+                is_inside = c.is_alphabetic();
+            }
+            Value::Text(out.into())
+        }),
+        ("CLEAN", 1) => string(0).map(|own| {
+            Value::Text(
+                own.chars()
+                    .filter(|c| u32::from(*c) >= 32)
+                    .collect::<String>()
+                    .into(),
+            )
+        }),
+        ("CHAR", 1) => digits(0).and_then(|code| match code {
+            // The others belong to a code page.
+            1.0..128.0 => Ok(Value::Text(char::from(code as u8).to_string().into())),
+            _ => Err(Value::error("#VALUE!")),
+        }),
+        ("UNICHAR", 1) => digits(0).and_then(|code| {
+            let c = char::from_u32(code.clamp(0.0, 1e7) as u32).filter(|c| *c != '\0');
+            c.map(|c| Value::Text(c.to_string().into()))
+                .ok_or_else(|| Value::error("#VALUE!"))
+        }),
+        ("T", 1) => match &values[0] {
+            own @ (Value::Text(_) | Value::Error(_)) => Ok(own.clone()),
+            _ => Ok(Value::Text("".into())),
+        },
+        ("N", 1) => match &values[0] {
+            Value::Text(_) => Ok(Value::Number(0.0)),
+            own => own.number().map(Value::Number),
+        },
+        ("VALUE" | "DATEVALUE" | "TIMEVALUE", 1) => {
+            let own = match &values[0] {
+                Value::Text(own) if name == "VALUE" => read_number(own),
+                Value::Text(own) => read_moment(own),
+                own if name != "VALUE" => Err(own.text().err().unwrap_or(Value::error("#VALUE!"))),
+                Value::Bool(_) => Err(Value::error("#VALUE!")),
+                own => own.number(),
+            };
+            let is_date = matches!(&values[0], Value::Text(own)
+                if own.contains(['/', '-']) || own.contains(char::is_alphabetic));
+            own.map(|own| match name {
+                "DATEVALUE" => Value::Number(own.floor() - shift as f64),
+                "TIMEVALUE" => Value::Number(own.fract()),
+                _ if is_date && own >= 1.0 => Value::Number(own - shift as f64),
+                _ => Value::Number(own),
+            })
+        }
+        ("TEXT", 2) => {
+            let code = match string(1) {
+                Ok(code) => code,
+                Err(error) => return Some(Err(error)),
+            };
+            if needs_translation(&code) {
+                return None;
+            }
+            match (&values[0], values[0].number()) {
+                (_, Err(error)) if error.check().is_err() => Err(error),
+                (Value::Error(_), Err(error)) => Err(error),
+                (Value::Bool(_), _) => string(0).map(|own| Value::Text(own.into())),
+                (_, Ok(own)) => text(format_number(&code, own, date_1904)),
+                (_, Err(_)) => string(0).map(|own| Value::Text(show_text(&code, &own).text.into())),
+            }
+        }
         _ => return None,
     })
+}
+
+/// Whether a function that rounds to steps takes this many values.
+fn count_fits(name: &str, count: usize) -> bool {
+    count < 3 || name.ends_with("MATH")
+}
+
+/// Where a function is zero, searched from a guess; `None` if the search
+/// leads nowhere.
+pub(crate) fn root(function: impl Fn(f64) -> f64, guess: f64) -> Option<f64> {
+    let mut at = guess;
+    for _ in 0..50 {
+        let value = function(at);
+        let step = (at.abs() * 1e-6).max(1e-7);
+        let slope = (function(at + step) - function(at - step)) / (2.0 * step);
+        let next = at - value / slope;
+        if !next.is_finite() || next <= -1.0 {
+            return None;
+        }
+        if (next - at).abs() < 1e-12 * next.abs().max(1.0) {
+            return Some(next);
+        }
+        at = next;
+    }
+    None
+}
+
+fn logarithm(value: f64) -> f64 {
+    match value > 0.0 {
+        true => value.ln(),
+        false => f64::INFINITY,
+    }
+}
+
+/// The working days between two dates, or the date after a number of them.
+fn workdays(
+    name: &str,
+    from: &Value,
+    to: &Value,
+    free: &[f64],
+    date_1904: bool,
+) -> Result<Value, Value> {
+    let shift = if date_1904 { EPOCH_1904 } else { 0 };
+    let day = |value: &Value| {
+        let value = value.number()?;
+        match (0.0..2_958_466.0).contains(&value) {
+            true => Ok(value.floor() as i64),
+            false => Err(Value::error("#NUM!")),
+        }
+    };
+    let mut free: Vec<i64> = free.iter().map(|value| value.floor() as i64).collect();
+    free.sort_unstable();
+    free.dedup();
+    // Day 0 was a Saturday.
+    let is_weekend = |day: i64| (day + shift).rem_euclid(7) < 2;
+    free.retain(|day| !is_weekend(*day));
+    let from = day(from)?;
+    if name == "NETWORKDAYS" {
+        let to = day(to)?;
+        let (first, last) = (from.min(to), from.max(to));
+        let weeks = (last - first + 1).div_euclid(7);
+        let rest = (first + weeks * 7..=last).filter(|day| !is_weekend(*day));
+        let free = free.iter().filter(|day| (first..=last).contains(*day));
+        let count = weeks * 5 + rest.count() as i64 - free.count() as i64;
+        return Ok(Value::Number(if from > to { -count } else { count } as f64));
+    }
+    let count = to.number()?.trunc();
+    if count.abs() > 1e5 {
+        return Err(Value::error("#NUM!"));
+    }
+    let step = if count < 0.0 { -1 } else { 1 };
+    let (mut day, mut left) = (from, count.abs() as i64);
+    while left > 0 {
+        day += step;
+        if !is_weekend(day) && free.binary_search(&day).is_err() {
+            left -= 1;
+        }
+    }
+    match day < 0 {
+        true => Err(Value::error("#NUM!")),
+        false => Ok(Value::Number(day as f64)),
+    }
 }

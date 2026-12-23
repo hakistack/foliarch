@@ -14,6 +14,7 @@ mod table;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use folio_calc::Missing;
 use folio_core::sheet::{
     CellRange, CellValue, MAX_COLUMNS, MAX_ROWS, Sheet, Surroundings, Workbook,
 };
@@ -31,7 +32,8 @@ use crate::package::{Package, main_part, parse_xml};
 
 /// Reads an XLSX file into the model of spreadsheets.
 ///
-/// Formulas keep the results that the document stores; nothing is calculated.
+/// Formulas keep the results that the document stores. Those without one are
+/// calculated.
 /// Content that the model or the importer cannot represent is listed in the
 /// returned diagnostics.
 pub fn import_xlsx(
@@ -135,13 +137,29 @@ pub fn import_xlsx(
             names.insert((index, name.to_lowercase()), text.to_owned());
         }
     }
+    out.names = names.clone();
+    let mut missing = Vec::new();
+    for (index, rest) in rests.iter_mut().enumerate() {
+        for mut formula in rest.missing.drain(..) {
+            formula.cell.0 = index;
+            missing.push(formula);
+        }
+    }
+    for ((index, row, column), result) in folio_calc::calculate(&out, &missing) {
+        let sheet = &mut out.sheets[index];
+        match (result, sheet.cells.get_mut(&(row, column))) {
+            (Ok(value), Some(cell)) => cell.value = value.into_cell(),
+            (Err(reason), _) if !sheet.hidden => sheet::uncalculated(&reason.0, &mut reader.ctx),
+            _ => {}
+        }
+    }
     // Charts can refer to the cells of any sheet.
     let sheets = Rc::new(std::mem::take(&mut out.sheets));
     let numbers = styles.formats.iter().map(|format| format.number.clone());
     let source = Source {
         sheets: sheets.clone(),
         numbers: numbers.collect(),
-        names: names.clone(),
+        names,
     };
     let mut sparklines = Vec::new();
     for rest in &rests {
@@ -175,7 +193,6 @@ pub fn import_xlsx(
     out.default_font = styles.default_font;
     out.formats = styles.formats;
     out.fonts = styles.fonts;
-    out.names = names;
     Ok((out, diagnostics))
 }
 
@@ -186,6 +203,8 @@ struct Rest {
     /// The part with form controls and embedded objects.
     legacy: Option<String>,
     sparklines: Vec<sparkline::Group>,
+    /// Formulas without a stored result.
+    missing: Vec<Missing>,
 }
 
 /// Reads a sheet, except for what it returns.
@@ -195,7 +214,7 @@ fn read_sheet(reader: &mut BodyReader, part: &str, sheet: &mut Sheet, book: &Boo
     let doc = parse_xml(part, &xml, reader.limits)?;
     let relationships = reader.package.relationships(part)?;
     let root = doc.root_element();
-    sheet::read(root, sheet, book, &relationships, &mut reader.ctx);
+    let missing = sheet::read(root, sheet, book, &relationships, &mut reader.ctx);
     for part in items(child(root, "tableParts"), "tablePart") {
         let target = qualified_attr(part, "id").and_then(|id| relationships.get(id));
         let Some(target) = target.filter(|r| !r.external) else {
@@ -244,6 +263,7 @@ fn read_sheet(reader: &mut BodyReader, part: &str, sheet: &mut Sheet, book: &Boo
         drawing: related("drawing"),
         legacy: related("legacyDrawing"),
         sparklines: sparkline::read(root, &book.styles.colors),
+        missing,
     })
 }
 

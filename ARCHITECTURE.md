@@ -15,7 +15,7 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | `folio-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
 | `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, DrawingML, VML | know about pages or fonts |
 | `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
-| `folio-calc` | Formulas of conditions, evaluated on stored values; number formats | change a workbook or know how it looks |
+| `folio-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
 | `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
 | `folio-pdf` | PDF output | move anything on the page |
 | `folio` | Detection, conversion table, `Engine`, files | contain conversion logic |
@@ -70,9 +70,12 @@ A CSV file becomes a workbook with one sheet whose columns are `Fitted`: layout
 finds their width, as only it can measure text. `folio-csv` marks what looks like a
 number, but keeps the text, because the file does not say in which language it is.
 
-Cells keep their formula and the result that the file stores. Only conditions
-have no stored result, so `folio-calc` evaluates them. What it does not know is
-reported and never guessed.
+Cells keep their formula and the result that the file stores. Conditions have no
+stored result, and neither do cells that a program wrote without calculating, so
+`folio-calc` evaluates their formulas. The reader does that before charts and
+conditions look at the cells. Formulas that need each other are calculated in
+that order with a stack of its own, so a chain can be as long as a sheet. What
+`folio-calc` does not know is reported and never guessed.
 
 The engine reads neither the clock nor the path of a workbook's folder. Whoever
 calls it passes them in `ConvertOptions`; they reach the readers as

@@ -156,8 +156,9 @@ impl CellRange {
 pub struct Cell {
     /// What the cell contains, or the last result of its formula.
     pub value: CellValue,
-    /// The formula as the document writes it.
-    pub formula: Option<String>,
+    /// The formula as the document writes it. Cells that share one have that of
+    /// the first of them.
+    pub formula: Option<Arc<str>>,
     /// Index in [`Workbook::formats`].
     pub format: usize,
 }

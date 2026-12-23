@@ -9,7 +9,7 @@ use folio_core::word::Rgb;
 /// Longest format code that is read.
 const MAX_CODE: usize = 256;
 
-const MONTHS: [&str; 12] = [
+pub(crate) const MONTHS: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -634,6 +634,8 @@ fn fraction(tokens: &[Token], value: f64) -> Option<String> {
             digits + &spaces
         }
     };
+    // Places of the kind `#` leave no gap.
+    let is_plain = !tokens.contains(&Token::Digit('?')) && !tokens.contains(&Token::Digit('0'));
     if let Some(end) = whole {
         let gap = |t: &Token| matches!(t, Token::Literal(_));
         out.extend(tokens[..end].iter().filter_map(|t| match t {
@@ -647,6 +649,7 @@ fn fraction(tokens: &[Token], value: f64) -> Option<String> {
             if let Token::Literal(text) = token {
                 match integer != 0.0 && needs_part {
                     true => out += text,
+                    false if is_plain => {}
                     false => out += &" ".repeat(text.len()),
                 }
             }
@@ -656,7 +659,7 @@ fn fraction(tokens: &[Token], value: f64) -> Option<String> {
         out += &pad(format!("{over:.0}"), above, true);
         out.push('/');
         out += &pad(under.to_string(), below, false);
-    } else {
+    } else if !is_plain {
         out += &" ".repeat(above.len() + 1 + below.len());
     }
     for token in rest {

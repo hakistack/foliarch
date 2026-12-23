@@ -37,8 +37,10 @@ The defaults suit a desktop. A service should lower them.
 
 ## What the limits do not cover
 
-- Formulas of conditions can read 100 million cells per sheet, or name each other
-  200 times deep, before Folio gives up on them.
+- Formulas without a stored result can read 100 million cells per workbook, those
+  of conditions as many per sheet, and names can stand for each other 200 times
+  deep, before Folio gives up on them. Hostile workbooks of a few megabytes took up
+  to ten seconds and less than 2 GB for that.
 - `max_duration` does not stop the import, the PDF export or one very long
   paragraph. A service should also run conversions in a process that it can
   stop, with a memory limit.
@@ -52,5 +54,5 @@ The defaults suit a desktop. A service should lower them.
 targets for `cargo fuzz`: `convert` takes whole files, `document_xml` the main
 part of a document, `sheet_xml` a worksheet with its styles, a table and a pivot
 table, and `metafile` images that Folio converts. On 2026-12-23 the first two ran for ten minutes,
-`metafile` for five and `sheet_xml` for four, without a crash, time-out or
+`metafile` for five and `sheet_xml` for seven, without a crash, time-out or
 memory error.

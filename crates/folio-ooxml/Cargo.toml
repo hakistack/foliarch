@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+folio-calc.workspace = true
 folio-core.workspace = true
 folio-image.workspace = true
 roxmltree.workspace = true

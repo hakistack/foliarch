@@ -1,26 +1,36 @@
 //! Evaluates formulas on the stored values of a workbook.
 //!
-//! Folio shows the results that a workbook contains and never calculates its
-//! cells again. Conditional formats, however, store no result, so that this
-//! crate evaluates their formulas. It knows the operators and the functions
-//! that such formulas usually have. Everything else is [`Unsupported`]: a
-//! wrong colour is worse than none.
+//! Folio shows the results that a workbook contains and never calculates them
+//! again. Conditional formats store none, however, and neither do cells that
+//! were written by a program without a calculator, so that this crate evaluates
+//! their formulas. It knows the operators and the functions that such formulas
+//! usually have. Everything else is [`Unsupported`]: a wrong result is worse
+//! than none.
 //!
 //! Comparisons and conversions follow Excel, not LibreOffice, where the two
 //! differ: numbers are less than text, and text less than truth values.
 
+mod cells;
+mod criteria;
+mod finance;
 mod functions;
+mod lookup;
+mod matrix;
 mod parser;
+mod text;
 pub mod value_format;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use folio_core::sheet::{
     Cell, CellRange, CellValue, Comparison, MAX_COLUMNS, MAX_ROWS, Sheet, TablePart, Workbook,
 };
 
+pub use cells::{Key, Missing, calculate};
+use criteria::List;
 use functions::Total;
 use parser::{Expr, Name, Operator, Reference, TableReference};
 
@@ -36,7 +46,7 @@ pub enum Value {
     /// A number.
     Number(f64),
     /// Text.
-    Text(String),
+    Text(Arc<str>),
     /// A truth value.
     Bool(bool),
     /// An error, such as `#N/A`.
@@ -46,6 +56,27 @@ pub enum Value {
 impl Value {
     fn error(code: &str) -> Self {
         Self::Error(code.to_owned())
+    }
+
+    /// Fails if a number was needed and the text could be one for Excel.
+    fn check(&self) -> Result<(), Unsupported> {
+        match self {
+            Self::Error(code) if code == text::UNSURE => {
+                Err(Unsupported("text that could be a date".into()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The value as the content of a cell.
+    pub fn into_cell(self) -> CellValue {
+        match self {
+            Self::Blank => CellValue::Empty,
+            Self::Number(value) => CellValue::Number(value),
+            Self::Text(text) => CellValue::Text(text),
+            Self::Bool(value) => CellValue::Bool(value),
+            Self::Error(code) => CellValue::Error(code),
+        }
     }
 
     /// The value of a cell. A formula without a stored result has none.
@@ -61,9 +92,10 @@ impl Value {
             CellValue::Number(value) => Self::Number(*value),
             CellValue::Bool(value) => Self::Bool(*value),
             CellValue::Error(code) => Self::Error(code.clone()),
-            CellValue::Text(text) => Self::Text(text.to_string()),
+            CellValue::Text(text) => Self::Text(text.clone()),
             CellValue::Rich(runs) => {
-                Self::Text(runs.iter().map(|(_, text)| text.as_str()).collect())
+                let text: String = runs.iter().map(|(_, text)| text.as_str()).collect();
+                Self::Text(text.into())
             }
         })
     }
@@ -73,10 +105,7 @@ impl Value {
             Self::Blank => Ok(0.0),
             Self::Number(value) => Ok(*value),
             Self::Bool(value) => Ok(f64::from(u8::from(*value))),
-            Self::Text(text) => {
-                let number = text.trim().parse().ok().filter(|v: &f64| v.is_finite());
-                number.ok_or_else(|| Self::error("#VALUE!"))
-            }
+            Self::Text(text) => text::read_number(text),
             Self::Error(_) => Err(self.clone()),
         }
     }
@@ -96,7 +125,7 @@ impl Value {
         match self {
             Self::Blank => Ok(String::new()),
             Self::Number(value) => Ok(shown(*value)),
-            Self::Text(text) => Ok(text.clone()),
+            Self::Text(text) => Ok(text.to_string()),
             Self::Bool(value) => Ok(if *value { "TRUE" } else { "FALSE" }.into()),
             Self::Error(_) => Err(self.clone()),
         }
@@ -115,8 +144,8 @@ impl Value {
         Ok(match (self, other) {
             (Error(_), _) => return Err(self.clone()),
             (_, Error(_)) => return Err(other.clone()),
-            (Blank, Text(_)) => Text(String::new()).compare(other)?,
-            (Text(_), Blank) => self.compare(&Text(String::new()))?,
+            (Blank, Text(_)) => Text("".into()).compare(other)?,
+            (Text(_), Blank) => self.compare(&Text("".into()))?,
             (Blank, Bool(_)) => false.cmp(&other.truth()?),
             (Bool(_), Blank) => self.truth()?.cmp(&false),
             (Text(a), Text(b)) => a.to_lowercase().cmp(&b.to_lowercase()),
@@ -148,13 +177,16 @@ impl Value {
 
 /// Whether two numbers only differ by what calculations with them add.
 fn is_near(a: f64, b: f64) -> bool {
+    // Whole numbers of this size have no noise.
+    if a.fract() == 0.0 && b.fract() == 0.0 && a.abs().max(b.abs()) < 9e15 {
+        return a == b;
+    }
     a == b || (a - b).abs() < a.abs().max(b.abs()) * 1e-15 * 4.0
 }
 
 /// A number with 15 digits, as in cells without a format.
 fn shown(value: f64) -> String {
-    let rounded: f64 = format!("{value:.14e}").parse().unwrap_or(value);
-    rounded.to_string()
+    value_format::rounded(value, value_format::MAX_DIGITS)
 }
 
 /// A formula that has been read.
@@ -193,8 +225,23 @@ const NAME_READS: u64 = 100;
 pub struct Calculator<'b> {
     book: &'b Workbook,
     sheet: &'b Sheet,
-    /// Areas that many cells ask for.
-    totals: HashMap<(usize, CellRange), Total>,
+    /// Position of the sheet with the formula, or `usize::MAX` for `sheet` if it
+    /// is not in the workbook.
+    current: usize,
+    /// Formulas without a result, by the cells that show it, and the results
+    /// so far.
+    pending: HashMap<Key, usize>,
+    results: HashMap<Key, Result<Value, Unsupported>>,
+    /// Cells whose results the last formula needed first.
+    missing: Vec<Key>,
+    /// Whether areas mean all of their cells.
+    is_array: bool,
+    /// Areas that many cells ask for: totals, values and places of texts.
+    totals: HashMap<Area, Total>,
+    lists: HashMap<Area, List>,
+    texts: HashMap<Area, HashMap<String, u64>>,
+    /// Number of values in lists.
+    kept: usize,
     /// Formulas of names that have been read.
     names: HashMap<(Option<usize>, String), Result<Rc<Expr>, Unsupported>>,
     /// Number of values inside of each other that are being evaluated.
@@ -202,7 +249,7 @@ pub struct Calculator<'b> {
     reads: u64,
 }
 
-/// An area on a sheet, whose number is `usize::MAX` for that of the formula.
+/// An area and the position of its sheet.
 type Area = (usize, CellRange);
 
 impl<'b> Calculator<'b> {
@@ -211,7 +258,19 @@ impl<'b> Calculator<'b> {
         Self {
             book,
             sheet,
+            current: book
+                .sheets
+                .iter()
+                .position(|own| std::ptr::eq(own, sheet))
+                .unwrap_or(usize::MAX),
+            pending: HashMap::new(),
+            results: HashMap::new(),
+            missing: Vec::new(),
+            is_array: false,
             totals: HashMap::new(),
+            lists: HashMap::new(),
+            texts: HashMap::new(),
+            kept: 0,
             names: HashMap::new(),
             depth: 0,
             reads: 0,
@@ -225,6 +284,32 @@ impl<'b> Calculator<'b> {
 
     fn sheet(&self, index: usize) -> &'b Sheet {
         self.book.sheets.get(index).unwrap_or(self.sheet)
+    }
+
+    /// The value of a cell, if it is known by now.
+    fn content(&mut self, sheet: usize, row: u32, column: u32) -> Result<Value, Unsupported> {
+        let cell = self.sheet(sheet).cells.get(&(row, column));
+        self.known((sheet, row, column), cell)
+    }
+
+    fn known(&mut self, key: Key, cell: Option<&Cell>) -> Result<Value, Unsupported> {
+        if !self.pending.is_empty() && cell.is_none_or(|cell| cell.value == CellValue::Empty) {
+            // These take longer than others.
+            self.read(2)?;
+            if let Some(result) = self.results.get(&key) {
+                return result.clone();
+            }
+            if self.pending.contains_key(&key) {
+                self.missing.push(key);
+                return Err(Unsupported("cells without a stored result".into()));
+            }
+        }
+        if let Some(CellValue::Rich(runs)) = cell.map(|cell| &cell.value) {
+            // Those are not shared with the cell.
+            let length: usize = runs.iter().map(|(_, text)| text.len()).sum();
+            self.read(length as u64 / 4)?;
+        }
+        Value::of(cell)
     }
 
     fn read(&mut self, count: u64) -> Result<(), Unsupported> {
@@ -255,6 +340,7 @@ impl<'b> Calculator<'b> {
             Expr::Name(name) => {
                 self.named(name, place, |own, expr, place| own.target(expr, place))?
             }
+            Expr::Call(name, arguments) => self.nested(|own| own.moved(name, arguments, place))?,
             _ => None,
         })
     }
@@ -269,10 +355,7 @@ impl<'b> Calculator<'b> {
         let unknown = || Unsupported(format!("\"{}\"", name.name));
         let sheet = match &name.sheet {
             Some(sheet) => Some(self.find(sheet).ok_or_else(unknown)?),
-            None => {
-                let mut sheets = self.book.sheets.iter();
-                sheets.position(|sheet| std::ptr::eq(sheet, self.sheet))
-            }
+            None => Some(self.current),
         };
         let lower = name.name.to_lowercase();
         // Names of the sheet come before those of the workbook.
@@ -366,11 +449,10 @@ impl<'b> Calculator<'b> {
         Ok(Ok((sheet, out)))
     }
 
-    /// The area that a reference means, unless it is off the sheet or on a
-    /// sheet that does not exist.
+    /// The area that a reference means, unless its sheet does not exist.
     fn area(&self, reference: &Reference, place: Place) -> Result<Area, Value> {
         let sheet = match &reference.sheet {
-            None => usize::MAX,
+            None => self.current,
             Some(name) => self.find(name).ok_or_else(|| Value::error("#REF!"))?,
         };
         let limits = [MAX_ROWS, MAX_COLUMNS];
@@ -381,12 +463,13 @@ impl<'b> Calculator<'b> {
                 if !index.is_absolute {
                     value += i64::from(place.at[i]) - i64::from(place.origin[i]);
                 }
-                let value = u32::try_from(value).ok().filter(|v| *v < limits[i]);
-                out[i] = value.ok_or_else(|| Value::error("#REF!"))?;
+                // Beyond the last cell comes the first one. Names need that to
+                // mean the cells above and at the left.
+                out[i] = value.rem_euclid(limits[i].into()) as u32;
             }
-            Ok::<_, Value>(out)
+            out
         };
-        let ([a, b], [c, d]) = (moved(reference.first)?, moved(reference.last)?);
+        let ([a, b], [c, d]) = (moved(reference.first), moved(reference.last));
         let range = CellRange {
             left: b.min(d),
             top: a.min(c),
@@ -396,20 +479,28 @@ impl<'b> Calculator<'b> {
         Ok((sheet, range))
     }
 
-    /// Calls a function for every cell of an area that exists.
+    /// Calls a function with row, column and value of every cell of an area that
+    /// exists.
     fn visit(
         &mut self,
         (sheet, range): Area,
-        mut each: impl FnMut(&Cell) -> Result<(), Unsupported>,
+        mut each: impl FnMut(u32, u32, Value),
     ) -> Result<(), Unsupported> {
+        // One failure is enough, but all missing results should be known.
+        let mut failure = None;
+        let mut take =
+            |own: &mut Self, row, column, cell| match own.known((sheet, row, column), cell) {
+                Ok(value) => each(row, column, value),
+                Err(reason) => failure = Some(reason),
+            };
         let cells = &self.sheet(sheet).cells;
         let rows = u64::from(range.bottom - range.top) + 1;
         if rows <= cells.len() as u64 {
             for row in range.top..=range.bottom {
                 let own = cells.range((row, range.left)..=(row, range.right));
                 let mut count = 1;
-                for (_, cell) in own {
-                    each(cell)?;
+                for ((row, column), cell) in own {
+                    take(self, *row, *column, Some(cell));
                     count += 1;
                 }
                 self.read(count)?;
@@ -418,11 +509,11 @@ impl<'b> Calculator<'b> {
             self.read(cells.len() as u64)?;
             for ((row, column), cell) in cells {
                 if range.contains(*row, *column) {
-                    each(cell)?;
+                    take(self, *row, *column, Some(cell));
                 }
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     fn value(&mut self, expr: &Expr, place: Place) -> Result<Value, Unsupported> {
@@ -437,17 +528,25 @@ impl<'b> Calculator<'b> {
         for (operator, b) in rest.into_iter().rev() {
             let b = self.nested(|own| own.value(b, place))?;
             out = binary(operator, &out, &b).unwrap_or_else(|error| error);
+            out.check()?;
         }
         Ok(out)
     }
 
     /// The value of an expression without an operator between two others.
     fn single(&mut self, expr: &Expr, place: Place) -> Result<Value, Unsupported> {
-        Ok(match expr {
+        // Formulas can be large without any cell.
+        self.read(1)?;
+        let is_moved = matches!(expr, Expr::Call(name, _) if matches!(name.as_str(), "INDEX" | "OFFSET" | "INDIRECT"));
+        let out = match expr {
             Expr::Value(value) => value.clone(),
-            Expr::Reference(_) | Expr::Name(_) | Expr::Table(_) => {
+            Expr::Omitted => Value::Blank,
+            Expr::Array(matrix) => matrix.at(0, 0),
+            Expr::Call(name, arguments) if !is_moved => self.call(name, arguments, place)?,
+            Expr::Reference(_) | Expr::Name(_) | Expr::Table(_) | Expr::Call(..) => {
                 match self.target(expr, place)? {
                     None => match expr {
+                        Expr::Call(name, arguments) => self.call(name, arguments, place)?,
                         Expr::Name(name) => {
                             self.named(name, place, |own, expr, place| own.value(expr, place))?
                         }
@@ -469,7 +568,7 @@ impl<'b> Calculator<'b> {
                         };
                         self.read(1)?;
                         match range.contains(row, column) {
-                            true => Value::of(self.sheet(sheet).cells.get(&(row, column)))?,
+                            true => self.content(sheet, row, column)?,
                             false => Value::error("#VALUE!"),
                         }
                     }
@@ -478,15 +577,17 @@ impl<'b> Calculator<'b> {
             Expr::Negative(inner) => number(self.value(inner, place)?.number().map(|v| -v)),
             Expr::Percent(inner) => number(self.value(inner, place)?.number().map(|v| v / 100.0)),
             Expr::Binary(..) => self.value(expr, place)?,
-            Expr::Call(name, arguments) => self.call(name, arguments, place)?,
-        })
+        };
+        out.check()?;
+        Ok(out)
     }
 }
 
 /// A number, unless calculating it failed.
 fn number(result: Result<f64, Value>) -> Value {
     match result {
-        Ok(value) if value.is_finite() => Value::Number(value),
+        // There is no negative zero.
+        Ok(value) if value.is_finite() => Value::Number(value + 0.0),
         Ok(_) => Value::error("#NUM!"),
         Err(error) => error,
     }
@@ -495,16 +596,21 @@ fn number(result: Result<f64, Value>) -> Value {
 fn binary(operator: Operator, a: &Value, b: &Value) -> Result<Value, Value> {
     match operator {
         Operator::Compare(comparison) => return a.is(comparison, b).map(Value::Bool),
-        Operator::Join => return Ok(Value::Text(a.text()? + &b.text()?)),
+        Operator::Join => return text::text(a.text()? + &b.text()?),
         _ => {}
     }
     let (a, b) = (a.number()?, b.number()?);
     let result = match operator {
+        // What is left of numbers that only differ by noise is nothing.
+        Operator::Add if is_near(a, -b) => 0.0,
+        Operator::Subtract if is_near(a, b) => 0.0,
         Operator::Add => a + b,
         Operator::Subtract => a - b,
         Operator::Multiply => a * b,
         Operator::Divide if b == 0.0 => return Err(Value::error("#DIV/0!")),
         Operator::Divide => a / b,
+        _ if a == 0.0 && b == 0.0 => return Err(Value::error("#NUM!")),
+        _ if a == 0.0 && b < 0.0 => return Err(Value::error("#DIV/0!")),
         _ => a.powf(b),
     };
     Ok(number(Ok(result)))
@@ -666,6 +772,60 @@ mod tests {
             // Excel's calendar starts with a day 0 in January 1900, which is
             // the date of an empty cell, and has a leap day in that year.
             ("YEAR(D9)&\"-\"&MONTH(D9)&\"-\"&DAY(D9)", "1900-1-0"),
+            ("DATE(1900,2,29)&\"-\"&DATE(1900,3,1)", "60-61"),
+            ("EOMONTH(1,0)", "31"),
+            // 2023-01-01 was a Sunday, in the last week of 2022.
+            ("WEEKNUM(44927)&WEEKNUM(44927,21)&WEEKNUM(44928,2)", "1522"),
+            ("WEEKDAY(44927,11)&WEEKDAY(44927,16)", "72"),
+            ("DATEDIF(DATE(2011,1,31),DATE(2011,3,1),\"md\")", "-2"),
+            ("DAYS360(DATE(2011,2,28),DATE(2011,3,31))", "30"),
+            // Only the second is rounded.
+            ("HOUR(0.4583287)&\":\"&MINUTE(0.4583287)", "10:59"),
+            ("DATEVALUE(\"1-May-2026\")=DATE(2026,5,1)", "TRUE"),
+            ("VALUE(\"May 1, 2026\")=DATEVALUE(\"5/1/26\")", "TRUE"),
+            ("DATEVALUE(\"10\")", "#VALUE!"),
+            // Large whole numbers are exact.
+            ("842020700000001=842020700000002", "FALSE"),
+            ("MOD(5310866044487,128)", "71"),
+            ("ROUNDDOWN(726498.789999828,2)", "726498.78"),
+            ("INT(0.7/0.1)", "7"),
+            ("STDEV(1E+18,1E+18,1E+18)", "0"),
+            // Values in braces make a list of results.
+            ("SUM(LARGE(A1:A4,{1,2}))", "13"),
+            ("SUM(COUNTIF(B1:B5,{\"yes\",\"12\"}))", "2"),
+            ("SUMPRODUCT((A1:A4>0)*A1:A4)", "13"),
+            ("SUMPRODUCT(A1:A4>0,A1:A4)", "0"),
+            // Searches: exact, in order, and with patterns.
+            ("VLOOKUP(\"y*\",B1:B5,1,FALSE)", "Yes"),
+            ("MATCH(5,{1,3,7})", "2"),
+            ("MATCH(1E+300,A1:A4)", "4"),
+            ("INDEX(A1:B5,1,2)&INDEX(A1:A4,4)", "Yes10"),
+            ("SUM(OFFSET(A1,1,0,3))", "8.5"),
+            ("SUM(INDIRECT(\"A\"&2&\":A4\"))", "8.5"),
+            ("XLOOKUP(4,A1:A4,A1:A4,\"none\",1)", "10"),
+            ("SUMIFS(A1:A4,A1:A4,\">-1\",A1:A4,\"<>10\")", "3"),
+            ("COUNTIF(B1:B9,\"*o*\")&COUNTIF(B1:B9,\"???\")", "11"),
+            ("SUBTOTAL(9,A1:A4)&SUBTOTAL(102,A1:A4)", "11.54"),
+            ("IFS(FALSE,1,TRUE,2)&SWITCH(2,1,\"a\",2,\"b\")", "2b"),
+            (
+                "TEXT(1234.5,\"#,##0.00\")&TEXT(45351,\" mmm d\")",
+                "1,234.50 Feb 29",
+            ),
+            ("TEXTJOIN(\"-\",TRUE,\"a\",D9,\"b\")", "a-b"),
+            (
+                "SUBSTITUTE(\"a-b-c\",\"-\",\"+\",2)&PROPER(\"o'neil\")",
+                "a-b+cO'Neil",
+            ),
+            // A loan of 1000 for a year at 1% a month.
+            ("ROUND(PMT(0.01,12,1000),2)", "-88.85"),
+            ("ROUND(RATE(12,-88.84878868,1000),6)", "0.01"),
+            ("ROUND(PMT(1E-16,10,1000),6)", "-100"),
+            ("ROUND(IRR({-100,60,60}),4)", "0.1307"),
+            (
+                "CEILING.MATH(-2.5,2)&FLOOR.MATH(-2.5,2)&CEILING.MATH(-2.5,2,1)",
+                "-2-4-4",
+            ),
+            ("ADDRESS(3,28)&ADDRESS(3,28,4)", "$AB$3AB3"),
             ("MONTH(59)&\"-\"&DAY(59)", "2-28"),
             ("MONTH(60)&\"-\"&DAY(60)", "2-29"),
             ("MONTH(61)&\"-\"&DAY(61)", "3-1"),
@@ -695,6 +855,65 @@ mod tests {
     }
 
     #[test]
+    fn cells_are_calculated_in_the_order_in_which_they_need_each_other() {
+        let mut book = book();
+        let area = |left, top, right, bottom| CellRange {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let mut missing = Vec::new();
+        let mut add = |row, column, text: &str, origin, area| {
+            missing.push(Missing {
+                cell: (0, row, column),
+                text: text.into(),
+                origin,
+                area,
+            });
+        };
+        // The chain in column F ends at its last cell, whose formula has 1 in
+        // it. All others share that of the first one.
+        for row in 0..50_000 {
+            add(row, 5, "F2+1", [0, 5], None);
+        }
+        add(50_000, 5, "1", [50_000, 5], None);
+        // An array formula, and a sum of its results.
+        add(0, 6, "A1:A2*{1,2}", [0, 6], Some(area(6, 0, 7, 1)));
+        add(2, 6, "SUM(G1:H2)", [2, 6], None);
+        // Two cells that need each other, one that needs them, and one that
+        // does not get that far.
+        add(3, 6, "G5", [3, 6], None);
+        add(4, 6, "G4", [4, 6], None);
+        add(5, 6, "IFERROR(G4,1)", [5, 6], None);
+        add(6, 6, "IF(TRUE,2,G4)", [6, 6], None);
+        add(7, 6, "MADEUP(1)", [7, 6], None);
+        add(8, 6, "D9", [8, 6], None);
+        for own in &missing {
+            for key in own.area.map_or(vec![own.cell], |_| {
+                vec![(0, 0, 6), (0, 0, 7), (0, 1, 6), (0, 1, 7)]
+            }) {
+                let cells = &mut book.sheets[0].cells;
+                cells.insert((key.1, key.2), Cell::default());
+            }
+        }
+        let results = calculate(&book, &missing);
+        let number = |row, column| match &results[&(0, row, column)] {
+            Ok(Value::Number(value)) => Some(*value),
+            _ => None,
+        };
+        assert_eq!(number(0, 5), Some(50_001.0));
+        let array = [(0, 6), (0, 7), (1, 6), (1, 7)].map(|(row, column)| number(row, column));
+        assert_eq!(array, [3.0, 6.0, -1.5, -3.0].map(Some));
+        assert_eq!(number(2, 6), Some(4.5));
+        let unknown = [3, 4, 5, 7].map(|row| results[&(0, row, 6)].is_err());
+        assert_eq!(unknown, [true; 4]);
+        assert_eq!(number(6, 6), Some(2.0));
+        // The value of an empty cell is zero in another one.
+        assert_eq!(number(8, 6), Some(0.0));
+    }
+
+    #[test]
     fn relative_references_move_with_the_cell() {
         let place = Place {
             origin: [1, 1],
@@ -712,7 +931,9 @@ mod tests {
             origin: [3, 0],
             at: [0, 0],
         };
-        assert_eq!(evaluate("A1", back), Ok(Value::error("#REF!")));
+        // The cell above the first one is the last one.
+        assert_eq!(evaluate("A2", back), Ok(Value::Blank));
+        assert_eq!(evaluate("A4", back), Ok(Value::Number(3.0)));
     }
 
     #[test]
@@ -741,12 +962,20 @@ mod tests {
             "Deals[Total",
             "Deals[[Note]",
             "Endless",
-            "{1,2}",
+            "{1,2;3}",
+            "{A1}",
+            "[1]Data!A1",
+            // Excel would read these as dates of the present year or could.
+            "VALUE(\"1/2\")",
+            "IFERROR(\"Jan 5\"+1,0)",
+            // The result depends on how Excel searches.
+            "MATCH(3,{1,5,2,7})",
+            "SUM(A1:A4*{1,2})",
+            "RAND()",
             "A1:A2:A3",
             "A",
             "1+",
             "(1",
-            "SEARCH(\"a*\",B1)",
             // C1 has a formula whose result is not in the file.
             "C1+1",
             "SUM(C:C)",

@@ -2,6 +2,7 @@
 
 use folio_core::sheet::{Comparison, MAX_COLUMNS, MAX_ROWS};
 
+use crate::matrix::Matrix;
 use crate::{Unsupported, Value};
 
 /// Parentheses and functions inside of each other that are read.
@@ -13,6 +14,10 @@ const MAX_LENGTH: usize = 8_192;
 #[derive(Clone, Debug)]
 pub(crate) enum Expr {
     Value(Value),
+    /// An argument that was left out.
+    Omitted,
+    /// Values in braces.
+    Array(Matrix),
     Reference(Reference),
     Name(Name),
     Table(TableReference),
@@ -20,6 +25,12 @@ pub(crate) enum Expr {
     Percent(Box<Expr>),
     Binary(Operator, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
+}
+
+impl Expr {
+    pub fn is_omitted(&self) -> bool {
+        matches!(self, Self::Omitted)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -182,7 +193,7 @@ impl<'t> Parser<'t> {
             }
             Some('"') => {
                 let text = self.quoted('"').ok_or_else(|| unreadable(start))?;
-                Ok(Expr::Value(Value::Text(text)))
+                Ok(Expr::Value(Value::Text(text.into())))
             }
             Some('#') => {
                 let error = ERRORS.into_iter().find(|error| self.accept(error));
@@ -192,13 +203,63 @@ impl<'t> Parser<'t> {
             Some('\'') => {
                 let sheet = self.quoted('\'').ok_or_else(|| unreadable(start))?;
                 match self.accept("!") {
+                    true if sheet.contains('[') => Err(Unsupported("another workbook".into())),
                     true => self.reference(Some(sheet)),
                     false => Err(unreadable(start)),
                 }
             }
+            // Some programs leave out the apostrophes around such sheets.
+            Some('0'..='9') if self.is_sheet() => self.name(),
             Some('0'..='9' | '.') => self.number(),
+            Some('{') => self.array().ok_or_else(|| unreadable(start)),
+            Some('[') => Err(Unsupported("another workbook".into())),
             _ => self.name(),
         }
+    }
+
+    /// Whether a name and an exclamation mark come next.
+    fn is_sheet(&self) -> bool {
+        let rest = self
+            .rest
+            .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+        rest.starts_with('!')
+    }
+
+    /// Values such as `{1,2;3,4}`.
+    fn array(&mut self) -> Option<Expr> {
+        self.accept("{");
+        let mut values = Vec::new();
+        let mut rows = 1;
+        loop {
+            let value = match self.unary().ok()? {
+                Expr::Value(value) => value,
+                Expr::Negative(inner) => match *inner {
+                    Expr::Value(Value::Number(value)) => Value::Number(-value),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            values.push(value);
+            if self.accept(",") {
+                continue;
+            }
+            // All rows have the same length.
+            if !values.len().is_multiple_of(rows) {
+                return None;
+            }
+            if self.accept("}") {
+                break;
+            }
+            if !self.accept(";") {
+                return None;
+            }
+            rows += 1;
+        }
+        Some(Expr::Array(Matrix {
+            rows,
+            columns: values.len() / rows,
+            values,
+        }))
     }
 
     /// Text up to the next quotation mark that does not stand twice.
@@ -250,7 +311,8 @@ impl<'t> Parser<'t> {
         }
         if self.rest.starts_with('(') {
             self.accept("(");
-            let name = name.trim_start_matches("_xlfn.").to_ascii_uppercase();
+            let name = name.to_ascii_uppercase();
+            let name = name.trim_start_matches("_XLFN.").to_owned();
             return Ok(Expr::Call(name, self.arguments(start)?));
         }
         if self.accept("!") {
@@ -342,7 +404,7 @@ impl<'t> Parser<'t> {
         loop {
             self.rest = self.rest.trim_start();
             out.push(match self.rest.starts_with([',', ')']) {
-                true => Expr::Value(Value::Blank),
+                true => Expr::Omitted,
                 false => self.level(0)?,
             });
             if self.accept(")") {

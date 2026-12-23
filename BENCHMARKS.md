@@ -54,7 +54,7 @@ Measured in the same way.
 | | | Memory | 100 MB | 324 MB | 2352 MB |
 
 LibreOffice makes 60 pages of the second workbook and 977 of the last one. It
-also calculates formulas, which Folio does not.
+also calculates some formulas again; Folio only does that without a stored result.
 
 200 workbooks of the corpus chosen at random, most of them with one or two
 pages:
@@ -108,7 +108,7 @@ more than 20,000 pages. LibreOffice's result for one of the 134 is missing.
 |---|---|---|
 | Files with the same number of pages | 541 of 549 (98.5%) | 129 of 133 (97.0%) |
 | Files with at least 95% of the words in place | 303 of 518 (58%) | 83 of 128 (65%) |
-| Share of words in place, mean of all files | 84.6% | 84.4% |
+| Share of words in place, mean of all files | 84.7% | 84.4% |
 | Share of all words in place | 84.3% | 95.6% |
 | Share of all words found on any page | 98.7% | 99.4% |
 
@@ -120,6 +120,42 @@ The control set led to three fixes: names and tables in the formulas of
 conditions, text in shapes that are too low for it, and one text that thousands
 of cells share. It is therefore no longer independent. Before the first two,
 which move few words, the number of pages was the same.
+
+## Calculated cells agree with the results of Excel
+
+The results of all formulas were taken out of the workbooks of both sets, Folio
+calculated them, and the results were compared with those that the files had
+stored. The time was set to 2026-12-23. 144 workbooks have formulas. The
+comparison was also used to find mistakes, so it is not an independent check.
+
+| Cells | |
+|---|---|
+| The same result | 27,115 |
+| Another result | 1,841 |
+| Left empty and reported | 2,152 |
+
+The other results have these reasons:
+
+- 1,528 are in `tdf171828`, stored by LibreOffice, whose names did not reach the
+  row above, so that most of its table of payments is blank. Folio fills it; the
+  rows that were checked by hand are right.
+- 209 are in `NumberFormatTests` and differ from Excel: fractions with other
+  characters around the slash, and formats that start with a comma.
+- The others were out of date when the file was saved, depend on today, need a
+  sheet that is not in the file, were `#NAME?` because an old version did not
+  know the function, or were stored as text or in another way by the program
+  that wrote the file.
+
+Of the cells left empty, 974 are in two copies of a test of statistical
+functions, 437 need `FREQUENCY`, and 464 depend on a text such as `JAN 1`, which
+Excel reads as a date in the present year.
+
+In 97 workbooks, all cells have the same result. Their pages are the same with
+and without the stored results, compared as images with 50 dpi.
+
+The functions were also compared with the test documents of LibreOffice
+(`sc/qa/unit/data/functions`), which led to several fixes, among them `MOD` of
+large numbers and lists in braces.
 
 ## Pages of CSV files match unless Folio keeps what Calc rewrites
 

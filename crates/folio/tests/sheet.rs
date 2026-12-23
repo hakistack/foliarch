@@ -993,15 +993,29 @@ fn an_empty_workbook_has_a_page_with_its_header() {
 }
 
 #[test]
-fn formulas_show_their_last_result_and_say_when_there_is_none() {
-    let rows = row("", r#"<c><f>1+1</f><v>2</v></c><c><f>2+2</f></c>"#);
+fn formulas_show_their_last_result_or_are_calculated() {
+    // The first result is not the right one, but that of the file.
+    let first = concat!(
+        r#"<c><f>1+1</f><v>3</v></c><c><f>SUM(A2:B2)*2</f></c>"#,
+        r#"<c t="str"><f>""</f><v></v></c><c><f>MADEUP(1)</f></c>"#,
+    );
+    let second = concat!(
+        r#"<c><f t="shared" ref="A2:B2" si="0">A1+1</f></c>"#,
+        r#"<c><f t="shared" si="0"/><v>5</v></c>"#,
+        r#"<c><f t="array" ref="C2:D2">{1,2}*A2</f></c>"#,
+    );
+    let rows = row("", first) + &row("", second);
     let input = Xlsx::new("", &rows, SETUP).build();
     let engine = Engine::builder().build();
     let options = ConvertOptions::new(Format::Txt);
     let (text, report) = engine.convert(&input, &options).unwrap();
-    assert_eq!(text, b"2\n");
+    let text = String::from_utf8(text).unwrap();
+    let words: Vec<_> = text.lines().map(str::trim_end).collect();
+    assert_eq!(words, ["3\t18", "4\t5\t4\t8"]);
     let codes: Vec<_> = report.diagnostics.iter().map(|d| d.code).collect();
     assert_eq!(codes, ["xlsx.uncalculated-formula"]);
+    let mut messages = report.diagnostics.iter().map(|d| &d.message);
+    assert!(messages.all(|message| message.contains("MADEUP")));
     let strict = engine.convert(&input, &options.strict(true));
     assert!(matches!(strict, Err(Error::Strict(_))), "{strict:?}");
 }

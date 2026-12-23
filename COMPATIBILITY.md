@@ -89,8 +89,8 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ods, ots, pptx,
 | Workbooks | Print areas, page breaks, repeated rows, scale | validated |  |
 | Workbooks | Headers and footers | partial | No pictures. Date and time look as in the United States. The engine has to be told the time and the folder; the command line knows the time and shows the folder with --show-folder |
 | Workbooks | Table styles | validated |  |
-| Workbooks | Conditional formats, data bars, colour scales, icons | partial | Formulas know 56 functions; a condition that needs another one or an array is left out, and so is one that needs today's date if the engine is not told |
-| Workbooks | Formulas | partial | Cells show the results that the file stores; nothing is calculated again |
+| Workbooks | Conditional formats, data bars, colour scales, icons | partial | Formulas know about 180 functions; a condition that needs another one is left out, and so is one that needs today's date if the engine is not told |
+| Workbooks | Formulas | partial | Cells show the result that the file stores, even if it is out of date. Those without one are calculated with about 180 functions. With any other function, a reference to another workbook or a circle they stay empty and are reported |
 | Workbooks | Pictures and shapes | validated | The background picture of a sheet is left out; Excel does not print it either |
 | Workbooks | Charts and chart sheets | partial | Those of the types in text documents |
 | Workbooks | Sparklines | validated |  |

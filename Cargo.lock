@@ -350,6 +350,7 @@ dependencies = [
 name = "folio-ooxml"
 version = "0.1.0"
 dependencies = [
+ "folio-calc",
  "folio-core",
  "folio-image",
  "roxmltree",
