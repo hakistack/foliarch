@@ -104,7 +104,7 @@ impl BodyReader<'_, '_, '_> {
 
     /// Something that cannot be drawn keeps its place, so that the text
     /// around it does not move.
-    fn blank(&mut self, code: &'static str, message: &str) -> DrawingContent {
+    pub fn blank(&mut self, code: &'static str, message: &str) -> DrawingContent {
         self.ctx.unsupported(code, message);
         DrawingContent::Shape(Shape::default())
     }
@@ -122,7 +122,7 @@ impl BodyReader<'_, '_, '_> {
             "wgp" | "grpSp" | "wpc" | "lockedCanvas" if depth < MAX_GROUPS => {
                 self.group(node, width, height, depth)
             }
-            "chart" => Ok(self.blank("docx.chart", "a chart was dropped")),
+            "chart" => self.chart(node),
             "relIds" => Ok(match self.diagram(node, width, height)? {
                 Some(content) => content,
                 None => self.blank("docx.diagram", "a SmartArt diagram was dropped"),
@@ -413,8 +413,11 @@ impl BodyReader<'_, '_, '_> {
         }
         for n in node.children().filter(Node::is_element) {
             let name = n.tag_name().name();
-            if !matches!(name, "pic" | "wsp" | "sp" | "cxnSp" | "wgp" | "grpSp") {
-                if matches!(name, "graphicFrame" | "contentPart") {
+            if !matches!(
+                name,
+                "pic" | "wsp" | "sp" | "cxnSp" | "wgp" | "grpSp" | "graphicFrame"
+            ) {
+                if name == "contentPart" {
                     self.ctx
                         .unsupported("docx.shape", "an object inside a group was dropped");
                 }
@@ -422,7 +425,8 @@ impl BodyReader<'_, '_, '_> {
             }
             let transform = ["spPr", "grpSpPr"]
                 .iter()
-                .find_map(|name| child(child(n, name)?, "xfrm"));
+                .find_map(|name| child(child(n, name)?, "xfrm"))
+                .or_else(|| child(n, "xfrm"));
             let number = |element, name| {
                 let value = transform.and_then(|t| child(t, element)?.attribute(name));
                 value.and_then(|v| v.trim().parse().ok()).unwrap_or(0.0)
@@ -433,7 +437,14 @@ impl BodyReader<'_, '_, '_> {
                 number("ext", "cx"),
                 number("ext", "cy"),
             );
-            let content = self.graphic(n, width, height, depth + 1)?;
+            let object = match name {
+                "graphicFrame" => {
+                    find(n, "graphicData").and_then(|n| n.children().find(Node::is_element))
+                }
+                _ => Some(n),
+            };
+            let Some(object) = object else { continue };
+            let content = self.graphic(object, width, height, depth + 1)?;
             let mut drawing = Drawing::new(content, width, height);
             turn(&mut drawing, n);
             items.push(GroupItem { x, y, drawing });
@@ -892,6 +903,7 @@ fn mirror(drawing: &mut Drawing, axes: [bool; 2]) {
         DrawingContent::Canvas(canvas) => {
             *canvas = cropped(canvas, [0.0; 4], axes).into();
         }
+        DrawingContent::Chart(_) => {}
     }
 }
 
@@ -931,7 +943,7 @@ fn word_art(text: &str, node: Node, fill: Option<&Fill>, size: [Twips; 2]) -> Dr
     // Labels are opaque, so a transparent colour is mixed with the paper.
     let color = fill.map(|fill| {
         let color = fill.paint_color().unwrap_or(Rgb(0, 0, 0));
-        color::blend(color, 255.0, fill.opacity)
+        color::blend(color, 255, fill.opacity)
     });
     let props = RunProps {
         font: font.clone(),

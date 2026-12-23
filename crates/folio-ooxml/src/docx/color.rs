@@ -67,9 +67,14 @@ pub(super) fn read_transparent(node: Node, theme: &Theme) -> Option<(Rgb, f32)> 
 }
 
 /// Keeps `amount` of the colour and fills up with a shade of grey.
-pub(super) fn blend(Rgb(r, g, b): Rgb, grey: f32, amount: f32) -> Rgb {
-    let part = |c: u8| (f32::from(c) * amount + grey * (1.0 - amount)).round() as u8;
-    Rgb(part(r), part(g), part(b))
+pub(super) fn blend(color: Rgb, grey: u8, amount: f32) -> Rgb {
+    mix(color, Rgb(grey, grey, grey), amount)
+}
+
+/// Mixes two colours, with `amount` of the first one.
+pub(super) fn mix(Rgb(r, g, b): Rgb, Rgb(x, y, z): Rgb, amount: f32) -> Rgb {
+    let part = |a: u8, b: u8| (f32::from(a) * amount + f32::from(b) * (1.0 - amount)).round();
+    Rgb(part(r, x) as u8, part(g, y) as u8, part(b, z) as u8)
 }
 
 /// The gamma that Office uses for changes of linear colour values.
@@ -84,7 +89,7 @@ fn byte(value: f32) -> u8 {
 }
 
 /// Changes the linear values of a colour.
-fn linear(Rgb(r, g, b): Rgb, change: impl Fn(f32) -> f32) -> Rgb {
+pub(super) fn linear(Rgb(r, g, b): Rgb, change: impl Fn(f32) -> f32) -> Rgb {
     let part = |c: u8| {
         let value = gamma(f32::from(c) / 255.0, GAMMA);
         byte(gamma(change(value), 1.0 / GAMMA))
@@ -99,7 +104,7 @@ pub(super) fn vml_relative(value: &str, base: Rgb) -> Option<Rgb> {
     };
     let (name, amount) = change.trim().split_once('(').unwrap_or((change, ""));
     let amount: f32 = amount.split(')').next()?.trim().parse().unwrap_or(255.0);
-    let grey = if name == "lighten" { 255.0 } else { 0.0 };
+    let grey = if name == "lighten" { 255 } else { 0 };
     Some(blend(base, grey, (amount / 255.0).clamp(0.0, 1.0)))
 }
 

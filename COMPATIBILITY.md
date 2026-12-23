@@ -27,9 +27,9 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 |---|---|---|
 | validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 18 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 6 |
-| partial | Works with the listed limitations | 9 |
+| partial | Works with the listed limitations | 10 |
 | experimental | Implemented, but not compared with a reference | 1 |
-| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 4 |
+| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 3 |
 
 ## Features of Word documents
 
@@ -61,7 +61,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Drawings | SmartArt | partial | Needs the finished drawing that Word stores in the file; 15 of the 17 files with diagrams in the reference corpus have it |
 | Drawings | WordArt | partial | Text is stretched over its box, but not bent |
 | Drawings | Vertical text in text boxes | partial | East Asian characters are turned with the line instead of standing upright |
-| Drawings | Charts | missing |  |
+| Drawings | Charts | partial | Bar, line, area, pie, doughnut, scatter, bubble, radar and stock charts; 3D charts are drawn flat. Surface charts, the types new in Office 2016, data tables, trend line equations, display units and shapes on top of charts are missing |
 | Drawings | Equations | validated | Without an installed math font, signs are enlarged characters of a text font. Argument sizes (`m:argSz`), arrays spread over the width, and document settings for margins, small fractions and breaks after operators are ignored. Equation 3 and MathType objects show their preview image |
 | Content | Fields | partial | PAGE and NUMPAGES are computed; others show the value stored in the file |
 | Content | Tracked changes | partial | Shown as accepted, without marks |

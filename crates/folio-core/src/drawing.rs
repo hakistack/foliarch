@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::Twips;
+use crate::chart::Chart;
 use crate::word::{Block, CellAlign, Rgb, RunProps, TextDirection};
 
 /// An object in a document, either in a line of text or floating.
@@ -39,6 +40,8 @@ pub enum DrawingContent {
     Group(Vec<GroupItem>),
     /// Vector drawing, stretched to the size of the object.
     Canvas(Arc<Canvas>),
+    /// Chart, laid out for the size of the object.
+    Chart(Arc<Chart>),
 }
 
 impl Drawing {

@@ -25,10 +25,8 @@ pub(crate) struct TextLine {
     pub items: Vec<Item>,
     pub width: f32,
     /// Height above the baseline.
-    #[expect(dead_code, reason = "charts and equations will use it")]
     pub ascent: f32,
     /// Total height.
-    #[expect(dead_code, reason = "charts and equations will use it")]
     pub height: f32,
 }
 

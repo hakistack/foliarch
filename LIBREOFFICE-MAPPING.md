@@ -20,7 +20,7 @@ without tests.
 | `sd` | 298,060 | Impress and Draw | none yet |
 | `xmloff` | 185,398 | ODF | none yet |
 | `starmath` | | Equations | `folio-core::math`, `folio-ooxml::docx::math`, `folio-layout::math` |
-| `chart2` | | Charts | none yet |
+| `chart2` | | Charts | `folio-core::chart`, `folio-ooxml::docx::chart`, `folio-layout::chart` |
 
 ## Filters
 
@@ -62,6 +62,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Arcs of shapes, lighter and darker faces | `svx/source/customshapes/EnhancedCustomShape2d.cxx` | `geometry.rs` |
 | Gradients of VML | `oox/source/vml/vmlformatting.cxx`, `FillModel::pushToPropMap` | `paint.rs` |
 | Arrowheads | `oox/source/drawingml/lineproperties.cxx`, `lclPushMarkerProperties` | `line_ends.rs` |
+| Defaults of charts | `oox/source/drawingml/chart/`, files named in the comments | `chart.rs` in `folio-ooxml` |
 | Changes of theme colours | `oox/source/drawingml/color.cxx`, `Color::getColor` | `color.rs` |
 | Automatic text colour | `tools/source/generic/color.cxx`, `Color::IsDark` | `lines.rs` |
 | Superscript size | `include/editeng/escapementitem.hxx`, `DFLT_ESC_PROP` | `shape.rs` |

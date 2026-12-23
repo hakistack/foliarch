@@ -9,7 +9,7 @@ use folio_core::{Result, Twips};
 use roxmltree::Node;
 
 use super::body::BodyReader;
-use super::color::{self, blend};
+use super::color::{self, blend, mix};
 use super::drawing::{child, emu, vml_fraction, vml_length};
 use super::geometry::{fraction, vector};
 use super::props::Theme;
@@ -20,7 +20,7 @@ pub(super) type LineStyle = (Option<Stroke>, [Option<LineEnd>; 2]);
 
 /// Lengths of dashes and gaps. DrawingML and VML use the same names, apart
 /// from their case.
-fn dashes(name: &str) -> &'static [f32] {
+pub(super) fn dashes(name: &str) -> &'static [f32] {
     match name.to_ascii_lowercase().as_str() {
         "solid" => &[],
         "sysdot" | "shortdot" | "1 1" => &[1.0, 1.0],
@@ -70,7 +70,7 @@ fn stop(position: f32, (color, opacity): (Rgb, f32)) -> GradientStop {
     }
 }
 
-fn gradient(node: Node, theme: &Theme) -> Option<Gradient> {
+pub(super) fn gradient(node: Node, theme: &Theme) -> Option<Gradient> {
     let list = child(node, "gsLst")?;
     let stops = list.children().filter_map(|n| {
         let position = n.attribute("pos").and_then(fraction)?;
@@ -106,7 +106,7 @@ fn solid((color, opacity): (Rgb, f32)) -> Fill {
 
 /// The fill with a changed brightness, from -1 for black to 1 for white.
 pub(super) fn shade(fill: &Fill, change: f32) -> Fill {
-    let grey = if change > 0.0 { 255.0 } else { 0.0 };
+    let grey = if change > 0.0 { 255 } else { 0 };
     let shaded = |color| blend(color, grey, 1.0 - change.abs());
     let mut fill = fill.clone();
     match &mut fill.paint {
@@ -154,15 +154,7 @@ impl BodyReader<'_, '_, '_> {
                         "docx.shape-fill",
                         "a pattern is drawn as the mean of its colours",
                     );
-                    let part = |a: u8, b: u8| {
-                        (f32::from(a) * share + f32::from(b) * (1.0 - share)).round() as u8
-                    };
-                    let mean = Rgb(
-                        part(front.0, back.0),
-                        part(front.1, back.1),
-                        part(front.2, back.2),
-                    );
-                    Some(mean.into())
+                    Some(mix(front, back, share).into())
                 }
                 "grpFill" => {
                     self.ctx

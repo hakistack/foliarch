@@ -308,17 +308,16 @@ impl Exporter<'_, '_> {
             }
             surface.pop();
             surface.pop();
-            if shape.stroke.is_none() {
-                // Without fill and stroke, krilla fills a path in black.
-                return;
-            }
         }
-        surface.set_fill(
-            shape
-                .fill
-                .as_ref()
-                .and_then(|fill| interior(fill, area, &shape.path)),
-        );
+        let fill = shape
+            .fill
+            .as_ref()
+            .and_then(|fill| interior(fill, area, &shape.path));
+        // A path without either would be drawn in black.
+        if fill.is_none() && shape.stroke.is_none() {
+            return;
+        }
+        surface.set_fill(fill);
         surface.set_stroke(shape.stroke.map(|stroke| {
             let width = (stroke.width / 20.0).max(MIN_LINE);
             let unit = stroke.dash_unit.map_or(width, |unit| unit / 20.0);

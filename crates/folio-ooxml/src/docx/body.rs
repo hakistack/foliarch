@@ -12,6 +12,7 @@ use folio_core::word::{
 use folio_core::{Limits, Result, Twips};
 use roxmltree::{Node, NodeId};
 
+use super::chart::Charts;
 use super::damaged_part;
 use super::drawing::{horizontal_anchor, vertical_anchor};
 use super::image::StoredImage;
@@ -59,6 +60,7 @@ pub(super) struct BodyReader<'p, 'a, 'x> {
     pub images: HashMap<String, StoredImage>,
     /// Items of vector images that may still be used.
     pub image_items: usize,
+    pub charts: Charts,
     /// Open footnote and endnote parts.
     pub note_parts: [Option<NotePart<'x>>; 2],
     /// Numbering of notes in the document and in the current section.
@@ -92,6 +94,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             relationships: Relationships::new(),
             images: HashMap::new(),
             image_items: MAX_IMAGE_ITEMS,
+            charts: Charts::default(),
             note_parts: [None, None],
             note_rules: NoteRules::default(),
             section_note_rules: NoteRules::default(),

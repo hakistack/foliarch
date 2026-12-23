@@ -105,7 +105,7 @@ impl Theme {
         }
     }
 
-    fn font(&self, reference: &str) -> Option<String> {
+    pub fn font(&self, reference: &str) -> Option<String> {
         let fonts = match reference.starts_with("major") {
             true => &self.major,
             false => &self.minor,
