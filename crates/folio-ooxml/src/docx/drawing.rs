@@ -22,8 +22,10 @@ use super::geometry::{self, Geometry, flip, vector};
 use super::image::{StoredImage, cropped, vml_effects};
 use super::linked::{INSETS, SharedText};
 use super::paint::{LineStyle, shade, style_reference, vml_line};
+use super::plain_text::TextLook;
 use super::vml_path;
-use super::xml::{find, is_on, limited, qualified_attr, unqualified};
+use super::xml::{find, integer, is_on, limited, qualified_attr, unqualified};
+use crate::package::{parse_xml, part_of_kind};
 
 /// Deepest nesting of groups that is read.
 const MAX_GROUPS: usize = 16;
@@ -37,6 +39,35 @@ pub(crate) fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, '
 pub(crate) fn emu(node: Node, name: &str) -> Option<Twips> {
     let value: i64 = node.attribute(name)?.trim().parse().ok()?;
     Some(limited(Twips::from_emu(value)))
+}
+
+/// Whether an element says how it is painted.
+pub(super) fn has_paint(node: &Node) -> bool {
+    let is_paint = |n: Node| {
+        matches!(
+            n.tag_name().name(),
+            "noFill" | "solidFill" | "gradFill" | "pattFill" | "blipFill" | "grpFill"
+        )
+    };
+    node.children().any(is_paint)
+}
+
+/// The form of `mc:AlternateContent` that is read: the first one that asks for
+/// nothing unknown.
+pub(crate) fn alternative<'a, 'i>(node: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    let is_known = |name: &str| {
+        name.starts_with("cx")
+            || matches!(name, "a14" | "a16" | "p14" | "p15" | "p159")
+            || matches!(name, "wps" | "wpg" | "wpc")
+    };
+    let mut choices = node.children().filter(|n| n.tag_name().name() == "Choice");
+    let choice = choices.find(|n| {
+        let needs = n.attribute("Requires").unwrap_or_default();
+        let ink = n.first_element_child();
+        needs.split_whitespace().all(is_known)
+            && ink.is_some_and(|n| n.tag_name().name() != "contentPart")
+    });
+    choice.or_else(|| child(node, "Fallback"))
 }
 
 /// The coordinate system of a group: maps child coordinates to the group.
@@ -124,18 +155,86 @@ impl BodyReader<'_, '_, '_> {
         depth: usize,
     ) -> Result<DrawingContent> {
         match node.tag_name().name() {
-            "pic" => self.picture(node, width, height),
+            "AlternateContent" => match alternative(node).and_then(|n| n.first_element_child()) {
+                Some(n) if n.tag_name().name() != "AlternateContent" => {
+                    self.graphic(n, width, height, depth)
+                }
+                _ => Ok(self.blank("docx.shape", "a drawing object was dropped")),
+            },
+            "pic" => self.filled_picture(node, width, height),
             "wsp" | "sp" | "cxnSp" => self.shape(node, width, height),
             "wgp" | "grpSp" | "wpc" | "lockedCanvas" if depth < MAX_GROUPS => {
                 self.group(node, width, height, depth)
             }
             "chart" => self.chart(node, width, height),
+            "tbl" => self.drawing_table(node),
+            "oleObj" => {
+                if let Some(picture) = child(node, "pic") {
+                    return self.filled_picture(picture, width, height);
+                }
+                let name = node.attribute("spid").unwrap_or_default();
+                Ok(match self.legacy_picture(name)? {
+                    Some(picture) => picture,
+                    None => self.blank(
+                        "docx.object",
+                        "an embedded object without a picture was dropped",
+                    ),
+                })
+            }
             "relIds" => Ok(match self.diagram(node, width, height)? {
                 Some(content) => content,
                 None => self.blank("docx.diagram", "a SmartArt diagram was dropped"),
             }),
             _ => Ok(self.blank("docx.shape", "a drawing object was dropped")),
         }
+    }
+
+    /// The picture of an object, which Office 2007 stores in a VML shape.
+    fn legacy_picture(&mut self, name: &str) -> Result<Option<DrawingContent>> {
+        let Some(part) = part_of_kind(&self.relationships, "vmlDrawing") else {
+            return Ok(None);
+        };
+        let Some(xml) = self.package.read_xml(&part)? else {
+            return Ok(None);
+        };
+        let doc = parse_xml(&part, &xml, self.limits)?;
+        let mut nodes = doc.descendants();
+        let shape = nodes.find(|n| n.attribute("id") == Some(name));
+        let image = shape.and_then(|n| child(n, "imagedata"));
+        let Some(id) = image.and_then(|n| qualified_attr(n, "relid")) else {
+            return Ok(None);
+        };
+        let relationships = self.package.relationships(&part)?;
+        let outer = std::mem::replace(&mut self.relationships, relationships);
+        let image = self.related_image(id, &[]);
+        self.relationships = outer;
+        Ok(image?.map(|image| image.content([0.0; 4])))
+    }
+
+    /// A picture with the fill that is visible through it.
+    fn filled_picture(
+        &mut self,
+        node: Node,
+        width: Twips,
+        height: Twips,
+    ) -> Result<DrawingContent> {
+        let picture = self.picture(node, width, height)?;
+        let properties = child(node, "spPr");
+        self.flattened(&[properties]);
+        let fill = match properties {
+            Some(n) => self.fill(n)?.flatten(),
+            None => None,
+        };
+        let Some(fill) = fill else {
+            return Ok(picture);
+        };
+        let geometry = properties.and_then(|n| geometry::read(n, [width.0, height.0]));
+        let geometry = geometry.unwrap_or_else(geometry::rectangle);
+        let ground = DrawingContent::Shape(Shape {
+            outlines: outlines(geometry, Some(&fill), (None, [None; 2])),
+            ..Shape::default()
+        });
+        Ok(layered([ground, picture], width, height))
     }
 
     fn picture(&mut self, node: Node, width: Twips, height: Twips) -> Result<DrawingContent> {
@@ -188,12 +287,7 @@ impl BodyReader<'_, '_, '_> {
                 outlines: outlines(geometry, None, line),
                 ..Shape::default()
             });
-            let items = [content, border].map(|content| GroupItem {
-                x: Twips::ZERO,
-                y: Twips::ZERO,
-                drawing: Drawing::new(content, width, height),
-            });
-            return Ok(DrawingContent::Group(items.into()));
+            return Ok(layered([content, border], width, height));
         };
         let fill = Fill {
             paint: Paint::Picture(picture, None),
@@ -205,6 +299,15 @@ impl BodyReader<'_, '_, '_> {
             text: None,
             halos,
         }))
+    }
+
+    fn flattened(&mut self, properties: &[Option<Node>]) {
+        if properties.iter().flatten().any(|n| is_solid(*n)) {
+            self.ctx.approximated(
+                "docx.shape-3d",
+                "an object with depth or seen from a side is drawn flat",
+            );
+        }
     }
 
     fn straightened_text(&mut self) {
@@ -287,23 +390,83 @@ impl BodyReader<'_, '_, '_> {
         image
     }
 
-    pub fn shape(&mut self, node: Node, width: Twips, height: Twips) -> Result<DrawingContent> {
-        let properties = child(node, "spPr");
-        let style = child(node, "style");
-        let own_fill = match properties {
-            Some(n) => self.fill(n)?,
-            None => None,
+    /// Finds a property in the placeholders that a shape on a slide follows.
+    fn followed<T>(
+        &mut self,
+        read: impl Fn(&mut Self, Node) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        let placeholders = match &self.slide {
+            Some(slide) => slide.placeholders.clone(),
+            None => return Ok(None),
         };
-        let fill = match own_fill {
-            Some(fill) => fill,
-            None => style_reference(style, "fillRef").and_then(|(n, index)| {
+        for (node, relationships) in placeholders {
+            // Pictures belong to the part with the placeholder.
+            let outer = std::mem::replace(&mut self.relationships, relationships.clone());
+            let found = read(self, node);
+            self.relationships = outer;
+            if let Some(found) = found? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The fill that a shape or its style sets.
+    fn own_fill(&mut self, node: Node) -> Result<Option<Option<Fill>>> {
+        if let Some(n) = child(node, "spPr")
+            && let Some(fill) = self.fill(n)?
+        {
+            return Ok(Some(fill));
+        }
+        Ok(
+            style_reference(child(node, "style"), "fillRef").and_then(|(n, index)| {
                 let color = color::read(n, &self.ctx.theme)?;
-                Some(self.theme_fill(color, index as usize - 1))
+                Some(Some(self.theme_fill(color, index as usize - 1)))
             }),
+        )
+    }
+
+    pub fn shape(&mut self, node: Node, width: Twips, height: Twips) -> Result<DrawingContent> {
+        // The shape, and the placeholders that it follows on a slide.
+        let mut nodes = vec![node];
+        if let Some(slide) = &self.slide {
+            nodes.extend(slide.placeholders.iter().map(|(n, _)| *n));
+        }
+        let nodes = &nodes[..];
+        // The first properties in some of them that have something, or its own.
+        fn first<'a, 'i>(
+            nodes: &[Node<'a, 'i>],
+            has: &dyn Fn(Node) -> bool,
+        ) -> Option<Node<'a, 'i>> {
+            let mut all = nodes.iter().filter_map(|n| child(*n, "spPr"));
+            all.find(|n| has(*n))
+                .or_else(|| child(*nodes.first()?, "spPr"))
+        }
+        let property = |has: &dyn Fn(Node) -> bool| first(nodes, has);
+        let style = nodes.iter().find_map(|n| child(*n, "style"));
+        // The style of a shape ranks above what it follows.
+        let properties = child(node, "spPr");
+        let own_style = child(node, "style");
+        let before = |name| match style_reference(own_style, name) {
+            Some(_) => &nodes[..1],
+            None => nodes,
         };
-        let line = properties.and_then(|n| child(n, "ln"));
+        let mut fill = self.own_fill(node)?;
+        if fill.is_none() {
+            fill = self.followed(Self::own_fill)?;
+        }
+        let fill = fill.flatten();
+        let line = first(before("lnRef"), &|n| {
+            child(n, "ln").as_ref().is_some_and(has_paint)
+        });
+        let line = line.and_then(|n| child(n, "ln"));
         let line = self.line(line, style_reference(style, "lnRef"))?;
-        let geometry = match properties {
+        let geometry = property(&|n| {
+            child(n, "prstGeom")
+                .or_else(|| child(n, "custGeom"))
+                .is_some()
+        });
+        let geometry = match geometry {
             Some(n) => geometry::read(n, [width.0, height.0]),
             None => Some(geometry::rectangle()),
         };
@@ -315,71 +478,106 @@ impl BodyReader<'_, '_, '_> {
             geometry::rectangle()
         });
         let area = geometry.text;
+        self.flattened(&[properties]);
+        let effects = first(before("effectRef"), &|n| child(n, "effectLst").is_some());
         let mut out = Shape {
             outlines: outlines(geometry, fill.as_ref(), line),
             text: None,
-            halos: self.halos(properties, style),
+            halos: self.halos(effects, style),
         };
 
-        let warp = child(node, "bodyPr").and_then(|n| child(n, "prstTxWarp"));
-        self.ctx.bends_text = warp.is_some_and(|n| n.attribute("prst") != Some("textNoShape"));
         // Text of Word, or that of other programs in a locked canvas.
         let content = child(node, "txbx").and_then(|n| child(n, "txbxContent"));
         let plain = child(node, "txBody").or_else(|| child(child(node, "txSp")?, "txBody"));
-        let shared = match plain.filter(|_| content.is_none()) {
-            Some(plain) => Some(SharedText {
-                blocks: self.plain_text(plain).into(),
-                before: Vec::new(),
-                continues: false,
-            }),
+        let plain = plain.filter(|_| content.is_none());
+        let mut bodies = vec![plain.unwrap_or(node)];
+        bodies.extend(nodes[1..].iter().filter_map(|n| child(*n, "txBody")));
+        let bodies: Vec<_> = bodies.iter().filter_map(|n| child(*n, "bodyPr")).collect();
+        let attribute = |name| bodies.iter().find_map(|n| n.attribute(name));
+        let is_set = |name| attribute(name).is_some_and(|v| is_on(Some(v)));
+        let warp = bodies.iter().find_map(|n| child(*n, "prstTxWarp"));
+        let warp = warp.filter(|n| n.attribute("prst") != Some("textNoShape"));
+
+        self.ctx.bends_text = warp.is_some();
+        let font = style.and_then(|n| child(n, "fontRef"));
+        let color = font.and_then(|n| color::read(n, &self.ctx.theme));
+        let color = self.diagram_color.or(color);
+        let shared = match plain {
+            Some(plain) => {
+                let mut look = TextLook::default();
+                if self.slide.is_some() {
+                    look.color = color.map(|color| (color, 1.0));
+                    let is_major = font.and_then(|n| n.attribute("idx")) == Some("major");
+                    look.font = is_major.then(|| "+mj-lt".into());
+                }
+                Some(SharedText {
+                    blocks: self.plain_text(plain, look)?.into(),
+                    before: Vec::new(),
+                    continues: false,
+                })
+            }
             None => self.box_text(node, content)?,
         };
         self.ctx.bends_text = false;
         if let Some(shared) = shared {
-            let body = child(plain.unwrap_or(node), "bodyPr");
-            let vertical = body.and_then(|n| n.attribute("vert")).unwrap_or("horz");
-            if vertical.starts_with("wordArt") {
-                self.ctx.approximated(
-                    "docx.vertical-text",
-                    "letters that stand upright below each other are turned",
-                );
-            }
-            let warp = body.and_then(|n| child(n, "prstTxWarp"));
-            let warp = match warp.filter(|n| n.attribute("prst") != Some("textNoShape")) {
+            let vertical = attribute("vert").unwrap_or("horz");
+            let direction = self.text_direction(vertical);
+            let warp = match warp {
                 Some(warp) => {
                     let text = plain.or(content);
                     self.warp(warp, vertical, text, [width.0, height.0])?
                 }
                 None => None,
             };
-            let font = style.and_then(|n| child(n, "fontRef"));
+            // The usual distances turn with the lines, those of the file do not.
             let mut insets = INSETS;
+            if direction != TextDirection::Horizontal {
+                insets.rotate_left(1);
+            }
             for (inset, name) in insets.iter_mut().zip(["lIns", "tIns", "rIns", "bIns"]) {
-                *inset = body.and_then(|n| emu(n, name)).unwrap_or(*inset);
+                let own = bodies.iter().find_map(|n| emu(*n, name));
+                *inset = own.unwrap_or(*inset);
             }
-            if body.and_then(|n| n.attribute("wrap")) == Some("none") {
-                unwrap(&mut insets, &shared.blocks);
+            let centered = is_set("anchorCtr");
+            // Nothing would fit into a box without a width.
+            let is_line = width == Twips::ZERO && self.slide.is_some();
+            if attribute("wrap") == Some("none") || is_line {
+                unwrap(&mut insets, &shared.blocks, direction, centered);
             }
+            let angle = attribute("rot").and_then(integer).unwrap_or(0) % 21_600_000;
+            let view = bodies.iter().find_map(|n| camera_turn(*n));
+            self.flattened(&[bodies.first().copied()]);
+            let columns = attribute("numCol").and_then(integer).unwrap_or(1);
+            let gap = bodies.iter().find_map(|n| emu(*n, "spcCol"));
+            let fits = |name| move |n: &&Node| child(**n, name).is_some();
+            let fit = ["spAutoFit", "normAutofit", "noAutofit"].map(|name| {
+                let found = bodies.iter().position(|n| fits(name)(&n));
+                found.unwrap_or(usize::MAX)
+            });
             out.text = Some(TextBox {
                 area,
-                direction: match vertical {
-                    "horz" => TextDirection::Horizontal,
-                    "vert270" => TextDirection::Up,
-                    "eaVert" => TextDirection::Upright,
-                    "mongolianVert" => TextDirection::UprightFromLeft,
-                    _ => TextDirection::Down,
-                },
+                direction,
                 insets,
-                stays_upright: body
-                    .and_then(|n| n.attribute("upright"))
-                    .is_some_and(|v| is_on(Some(v))),
-                align: match body.and_then(|n| n.attribute("anchor")) {
+                stays_upright: is_set("upright"),
+                rotation: match plain {
+                    Some(_) => angle as f32 / 60_000.0 + view.unwrap_or(0.0),
+                    None => 0.0,
+                },
+                clips: attribute("vertOverflow") == Some("clip") && self.slide.is_some(),
+                align: match attribute("anchor") {
                     Some("ctr") => CellAlign::Center,
                     Some("b") => CellAlign::Bottom,
                     _ => CellAlign::Top,
                 },
-                fit_height: body.is_some_and(|n| child(n, "spAutoFit").is_some()),
-                color: font.and_then(|n| color::read(n, &self.ctx.theme)),
+                centered,
+                columns: (columns > 1).then(|| {
+                    (
+                        columns.min(16) as u32,
+                        gap.unwrap_or_default().max(Twips::ZERO),
+                    )
+                }),
+                fit_height: fit[0] < fit[1].min(fit[2]),
+                color,
                 blocks: shared.blocks,
                 before: shared.before,
                 continues: shared.continues,
@@ -477,10 +675,14 @@ impl BodyReader<'_, '_, '_> {
             Some([number(x)?, number(y)?])
         };
         // Without a transformation, children use the units of the page.
+        let scale = |size: Twips, inner: f64| match inner > 0.0 {
+            true => f64::from(size.0) / inner,
+            false => 1.0 / 635.0,
+        };
         let space = match (pair("chOff", "x", "y"), pair("chExt", "cx", "cy")) {
-            (Some(offset), Some([cx, cy])) if cx > 0.0 && cy > 0.0 => GroupSpace {
+            (Some(offset), Some([cx, cy])) => GroupSpace {
                 offset,
-                scale: [f64::from(width.0) / cx, f64::from(height.0) / cy],
+                scale: [scale(width, cx), scale(height, cy)],
             },
             _ => GroupSpace {
                 offset: [0.0; 2],
@@ -491,7 +693,23 @@ impl BodyReader<'_, '_, '_> {
         if node.tag_name().name() == "wpc" {
             items.push(self.canvas_background(node, width, height)?);
         }
+        let fill = match child(node, "grpSpPr") {
+            Some(n) => self.fill(n)?,
+            None => None,
+        };
+        let outer_fill = self.group_fill.clone();
+        if let Some(fill) = fill {
+            self.group_fill = fill;
+        }
         for n in node.children().filter(Node::is_element) {
+            // Newer objects come with a second form for older programs.
+            let n = match n.tag_name().name() {
+                "AlternateContent" => match alternative(n).and_then(|n| n.first_element_child()) {
+                    Some(n) => n,
+                    None => continue,
+                },
+                _ => n,
+            };
             let name = n.tag_name().name();
             if !matches!(
                 name,
@@ -529,6 +747,7 @@ impl BodyReader<'_, '_, '_> {
             turn(&mut drawing, n);
             items.push(GroupItem { x, y, drawing });
         }
+        self.group_fill = outer_fill;
         Ok(DrawingContent::Group(items))
     }
 
@@ -668,7 +887,11 @@ impl BodyReader<'_, '_, '_> {
         let mut drawing = Drawing::new(content, width, height);
         let style = css(node.attribute("style").unwrap_or_default());
         let flip = style.get("flip").copied().unwrap_or_default();
-        mirror(&mut drawing, ["x", "y"].map(|axis| flip.contains(axis)));
+        mirror(
+            &mut drawing,
+            ["x", "y"].map(|axis| flip.contains(axis)),
+            false,
+        );
         let rotation = style.get("rotation").copied().unwrap_or_default();
         let rotation = match rotation.strip_suffix("fd") {
             Some(parts) => parts.parse().map(|parts: f32| parts / 65536.0),
@@ -876,11 +1099,15 @@ impl BodyReader<'_, '_, '_> {
                 },
                 insets,
                 stays_upright: false,
+                rotation: 0.0,
+                clips: false,
                 align: match outer.get("v-text-anchor") {
                     Some(v) if v.starts_with("middle") => CellAlign::Center,
                     Some(v) if v.starts_with("bottom") => CellAlign::Bottom,
                     _ => CellAlign::Top,
                 },
+                centered: false,
+                columns: None,
                 fit_height: style
                     .get("mso-fit-shape-to-text")
                     .is_some_and(|v| *v == "t"),
@@ -945,17 +1172,48 @@ impl BodyReader<'_, '_, '_> {
     }
 }
 
+/// Whether an object or its text has depth, or is seen from a side.
+fn is_solid(n: Node) -> bool {
+    let camera = child(n, "scene3d").and_then(|n| child(n, "camera"));
+    let from_side = camera.is_some_and(|camera| {
+        let name = camera.attribute("prst").unwrap_or_default();
+        match child(camera, "rot") {
+            Some(_) => camera_turn(n).is_none(),
+            None => !name.ends_with("Front"),
+        }
+    });
+    let depth = child(n, "sp3d").is_some_and(|n| {
+        let is_high = emu(n, "extrusionH").is_some_and(|height| height > Twips::ZERO);
+        is_high || child(n, "bevelT").or_else(|| child(n, "bevelB")).is_some()
+    });
+    from_side || depth
+}
+
+/// Degrees by which the camera in front of a shape or text turns it clockwise.
+fn camera_turn(n: Node) -> Option<f32> {
+    let turn = child(child(child(n, "scene3d")?, "camera")?, "rot")?;
+    let angle = |name| turn.attribute(name).and_then(integer).unwrap_or(0) % 21_600_000;
+    let is_flat = angle("lat") == 0 && angle("lon") == 0;
+    is_flat.then(|| -angle("rev") as f32 / 60_000.0)
+}
+
 /// Gives text that does not wrap more room on the sides that it can grow to.
-fn unwrap(insets: &mut [Twips; 4], blocks: &[Block]) {
+fn unwrap(insets: &mut [Twips; 4], blocks: &[Block], direction: TextDirection, centered: bool) {
     const ROOM: Twips = Twips(0x4000);
     let alignment = blocks.iter().find_map(|block| match block {
         Block::Paragraph(paragraph) => paragraph.props.alignment,
         _ => None,
     });
+    let (start, end) = match direction {
+        TextDirection::Horizontal => (0, 2),
+        TextDirection::Up => (3, 1),
+        _ => (1, 3),
+    };
     let sides = match alignment {
-        Some(Alignment::Center) => &[0, 2][..],
-        Some(Alignment::End) => &[0],
-        _ => &[2],
+        _ if centered => &[start, end][..],
+        Some(Alignment::Center) => &[start, end],
+        Some(Alignment::End) => &[start],
+        _ => &[end],
     };
     for side in sides {
         insets[*side] -= ROOM;
@@ -969,14 +1227,19 @@ pub(crate) fn turn(drawing: &mut Drawing, object: Node) {
         .find_map(|name| child(child(object, name)?, "xfrm"));
     let attribute = |name| transform.and_then(|n| n.attribute(name));
     let is_set = |name| attribute(name).is_some_and(|v| is_on(Some(v)));
-    mirror(drawing, [is_set("flipH"), is_set("flipV")]);
+    // LibreOffice has text of Word in boxes that do not turn over.
+    let of_word = |name: &str| name.contains("wordprocessing");
+    let turns_text = !object.tag_name().namespace().is_some_and(of_word);
+    mirror(drawing, [is_set("flipH"), is_set("flipV")], turns_text);
     let angle: Option<i32> = attribute("rot").and_then(|v| v.parse().ok());
-    drawing.rotation = (angle.unwrap_or(0) % 21_600_000) as f32 / 60_000.0;
+    let view = child(object, "spPr").and_then(camera_turn);
+    let angle = (angle.unwrap_or(0) % 21_600_000) as f32 / 60_000.0;
+    drawing.rotation = (angle + view.unwrap_or(0.0)) % 360.0;
 }
 
 /// Mirrors an object from left to right and from top to bottom. Text stays
-/// readable.
-fn mirror(drawing: &mut Drawing, axes: [bool; 2]) {
+/// readable, but can turn over with the top of its shape.
+fn mirror(drawing: &mut Drawing, axes: [bool; 2], turns_text: bool) {
     if axes == [false; 2] {
         return;
     }
@@ -991,6 +1254,16 @@ fn mirror(drawing: &mut Drawing, axes: [bool; 2]) {
             }
         }
         DrawingContent::Shape(shape) => {
+            if let Some(text) = shape.text.as_mut().filter(|_| turns_text) {
+                let [left, top, right, bottom] = &mut text.area;
+                if axes[0] {
+                    (*left, *right) = (1.0 - *right, 1.0 - *left);
+                }
+                if axes[1] {
+                    (*top, *bottom) = (1.0 - *bottom, 1.0 - *top);
+                    text.rotation = (text.rotation + 180.0) % 360.0;
+                }
+            }
             let warp = shape.text.as_mut().and_then(|text| text.warp.as_mut());
             for guide in warp.into_iter().flat_map(|warp| &mut warp.guides) {
                 flip(guide, axes);
@@ -1014,17 +1287,27 @@ fn mirror(drawing: &mut Drawing, axes: [bool; 2]) {
                 if axes[1] {
                     item.y = height - item.y - item.drawing.height;
                 }
-                mirror(&mut item.drawing, axes);
+                mirror(&mut item.drawing, axes, turns_text);
             }
         }
         DrawingContent::Canvas(canvas) => {
             *canvas = cropped(canvas, [0.0; 4], axes).into();
         }
-        DrawingContent::Chart(_) => {}
+        DrawingContent::Chart(_) | DrawingContent::Table(_) => {}
     }
 }
 
 /// Paints the paths of a geometry.
+/// Two contents of the same size, the lower one first.
+fn layered(contents: [DrawingContent; 2], width: Twips, height: Twips) -> DrawingContent {
+    let items = contents.map(|content| GroupItem {
+        x: Twips::ZERO,
+        y: Twips::ZERO,
+        drawing: Drawing::new(content, width, height),
+    });
+    DrawingContent::Group(items.into())
+}
+
 fn outlines(
     geometry: Geometry,
     fill: Option<&Fill>,
@@ -1088,7 +1371,11 @@ fn word_art(text: &str, node: Node, warp: Warp) -> TextBox {
         insets: [Twips::ZERO; 4],
         direction: TextDirection::Horizontal,
         stays_upright: false,
+        rotation: 0.0,
+        clips: false,
         align: CellAlign::Center,
+        centered: false,
+        columns: None,
         fit_height: false,
         color: None,
         warp: Some(warp.into()),

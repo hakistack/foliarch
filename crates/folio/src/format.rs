@@ -206,7 +206,12 @@ impl Format {
             (Format::Txt, Fidelity::Text),
         ];
         Self::all()
-            .filter(|format| format.is_word_ooxml() || format.is_sheet_ooxml() || format.is_table())
+            .filter(|format| {
+                format.is_word_ooxml()
+                    || format.is_sheet_ooxml()
+                    || format.is_slide_ooxml()
+                    || format.is_table()
+            })
             .flat_map(move |from| targets.map(|(to, fidelity)| Conversion { from, to, fidelity }))
     }
 
@@ -216,6 +221,13 @@ impl Format {
 
     pub(crate) fn is_sheet_ooxml(self) -> bool {
         matches!(self, Self::Xlsx | Self::Xlsm | Self::Xltx | Self::Xltm)
+    }
+
+    pub(crate) fn is_slide_ooxml(self) -> bool {
+        matches!(
+            self,
+            Self::Pptx | Self::Pptm | Self::Potx | Self::Potm | Self::Ppsx | Self::Ppsm
+        )
     }
 
     /// Whether the format is a table in a text file, which nothing in the

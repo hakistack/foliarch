@@ -308,6 +308,23 @@ fn punctuation_hangs_past_the_end_of_a_line_unless_turned_off() {
 }
 
 #[test]
+fn letters_with_space_between_them_are_not_joined() {
+    let glyphs = |props: &str| {
+        let body = format!(
+            r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="DejaVu Sans"/>{props}</w:rPr><w:t>fi</w:t></w:r></w:p>"#
+        );
+        let layout = pages(&Docx::new(body));
+        let runs = layout.pages[0].items.iter().filter_map(|item| match item {
+            Item::Text(run) => Some(run.glyphs.len()),
+            _ => None,
+        });
+        runs.sum::<usize>()
+    };
+    assert_eq!(glyphs(""), 1);
+    assert_eq!(glyphs(r#"<w:spacing w:val="20"/>"#), 2);
+}
+
+#[test]
 fn justified_lines_grow_between_east_asian_characters_except_korean() {
     let text = "\u{4E00}".repeat(24) + "\u{3002}" + &"\u{4E01}".repeat(3);
     let ends = |align: &str, language: &str| {
@@ -695,6 +712,31 @@ fn fonts_inside_a_document_are_used_unless_they_are_damaged() {
     let (end, codes) = convert(&data[..half]);
     assert!(end < expected - 100.0);
     assert_eq!(codes, ["font.embedded", "font.substitution"]);
+}
+
+#[test]
+fn diagrams_whose_stored_drawing_is_empty_are_reported() {
+    let convert = |shapes: &str| {
+        let diagram = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+        let body = format!(
+            r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData uri="{diagram}"><d:relIds xmlns:d="{diagram}" r:dm="data.xml"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        );
+        let data = format!(
+            r#"<d:dataModel xmlns:d="{diagram}"><d:extLst><x:dataModelExt xmlns:x="x" relId="drawing.xml"/></d:extLst></d:dataModel>"#
+        );
+        let drawing = format!(
+            r#"<x:drawing xmlns:x="x" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><x:spTree><x:grpSpPr/>{shapes}</x:spTree></x:drawing>"#
+        );
+        let docx = Docx::new(body)
+            .target("diagramData", "word/data.xml", data)
+            .target("diagramDrawing", "word/drawing.xml", drawing);
+        let engine = Engine::builder().build();
+        let (_, diagnostics) = engine.read_word(&docx.build()).unwrap();
+        diagnostics.iter().map(|d| d.code).collect::<Vec<_>>()
+    };
+    let shape = r#"<x:sp><x:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/></x:spPr></x:sp>"#;
+    assert_eq!(convert(""), ["docx.diagram"]);
+    assert!(convert(shape).is_empty());
 }
 
 #[test]

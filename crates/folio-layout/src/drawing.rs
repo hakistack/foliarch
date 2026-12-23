@@ -516,6 +516,7 @@ impl Flow<'_, '_> {
                 let items = self.canvas(canvas, object.area())?;
                 object.items.extend(items);
             }
+            DrawingContent::Table(table) => self.drawing_table(table, &mut object, column)?,
             DrawingContent::Chart(chart) => {
                 let area = object.area();
                 let canvas = self.chart(chart, area.width, area.height)?;
@@ -559,8 +560,17 @@ impl Flow<'_, '_> {
         drawing: &Drawing,
         column: &Column,
     ) -> Result<Vec<Item>> {
+        let mut text = text.clone();
+        // Its area turns with the shape by quarters.
+        let [left, top, right, bottom] = text.area;
+        text.area = match ((drawing.rotation / 90.0).round() as i32).rem_euclid(4) {
+            1 => [1.0 - bottom, left, 1.0 - top, right],
+            2 => [1.0 - right, 1.0 - bottom, 1.0 - left, 1.0 - top],
+            3 => [top, 1.0 - right, bottom, 1.0 - left],
+            _ => text.area,
+        };
         let shape = Shape {
-            text: Some(text.clone()),
+            text: Some(text),
             ..Default::default()
         };
         let (width, height) = (turned.width, turned.height);
@@ -583,7 +593,12 @@ impl Flow<'_, '_> {
         Ok(object.items)
     }
 
-    fn shape(&mut self, shape: &Shape, object: &mut Object, column: &Column) -> Result<()> {
+    pub(crate) fn shape(
+        &mut self,
+        shape: &Shape,
+        object: &mut Object,
+        column: &Column,
+    ) -> Result<()> {
         // A horizontal rule is as wide as the column.
         if object.width == 0 && shape.outlines.iter().all(|o| o.stroke.is_none()) {
             object.width = column.width;
@@ -592,7 +607,21 @@ impl Flow<'_, '_> {
         if let Some(source) = &shape.text {
             let vertical = source.direction != TextDirection::Horizontal;
             let part = |size: i32, part: f32| (size as f32 * part) as i32;
-            let insets = source.insets.map(|inset| inset.0);
+            let mut insets = source.insets.map(|inset| inset.0);
+            if self.doc.settings.fixed_lines {
+                // Distances that leave no room get smaller, both by as much.
+                let room = [
+                    part(object.width, source.area[2] - source.area[0]),
+                    part(object.height, source.area[3] - source.area[1]),
+                ];
+                for (axis, room) in room.into_iter().enumerate() {
+                    let over = insets[axis] + insets[axis + 2] - room;
+                    if over > 0 && insets[axis].min(insets[axis + 2]) >= 0 {
+                        insets[axis] -= over / 2;
+                        insets[axis + 2] -= over - over / 2;
+                    }
+                }
+            }
             let [left, top] = [
                 part(object.width, source.area[0]) + insets[0],
                 part(object.height, source.area[1]) + insets[1],
@@ -632,23 +661,44 @@ impl Flow<'_, '_> {
                 text = items;
             } else {
                 let linked = source.continues || !source.before.is_empty();
+                let mut shift = 0;
                 let (lines, needed, below) = match linked {
+                    _ if source.columns.is_some() => {
+                        let (lines, needed) = self.text_columns(source, depth, &inner)?;
+                        (lines, needed, 0)
+                    }
                     true => {
                         let (lines, needed) = self.linked_text(source, depth, &inner)?;
                         (lines, needed, 0)
                     }
                     false => {
-                        let (lines, needed) = self.stack(&source.blocks, &mut inner)?;
+                        let column = inner.clone();
+                        let (mut lines, mut needed) = self.stack(&source.blocks, &mut inner)?;
+                        if source.centered && inner.extent < length {
+                            // Repeat with the width of the text, for its alignment.
+                            let extent = inner.extent + 1;
+                            shift = (length - extent) / 2;
+                            inner = column;
+                            inner.width = extent;
+                            (lines, needed) = self.stack(&source.blocks, &mut inner)?;
+                        }
                         // The space below the last paragraph does not count.
                         let below = inner.previous.as_ref().map_or(0, |p| p.space_below());
                         (lines, needed, below)
                     }
                 };
+                let (mut lines, mut needed) = (lines, needed);
+                if source.clips && needed - below > depth {
+                    lines = split_box(lines, depth).0;
+                    needed = lines.last().map_or(0, |line| line.y + line.height);
+                }
                 let mut free = depth - (needed - below);
                 if !self.text_spills {
                     free = free.max(0);
                 }
-                if source.fit_height && !vertical && needed > height {
+                // The sizes in presentations already count the text.
+                let grows = source.fit_height && !self.doc.settings.fixed_lines;
+                if grows && !vertical && needed > height {
                     object.height += needed - height;
                     free = below;
                 }
@@ -660,11 +710,24 @@ impl Flow<'_, '_> {
                 text = match vertical {
                     true => {
                         let area = [left, top, width, height].map(|v| v as f32);
+                        for line in &mut lines {
+                            line.move_right(shift as f32);
+                        }
                         vec![sideways(lines, offset, source.direction, area)]
                     }
-                    false => flatten(lines, left, top + offset),
+                    false => flatten(lines, left + shift, top + offset),
                 };
             }
+        }
+        if let Some(source) = &shape.text
+            && source.rotation != 0.0
+        {
+            let [left, top, right, bottom] = source.area;
+            let center = [
+                (left + right) / 2.0 * object.width as f32,
+                (top + bottom) / 2.0 * object.height as f32,
+            ];
+            text = vec![Item::Group(Group::turned(text, source.rotation, center))];
         }
         let area = object.area();
         for outline in &shape.outlines {
@@ -684,6 +747,38 @@ impl Flow<'_, '_> {
         }
         object.items.append(&mut text);
         Ok(())
+    }
+
+    /// Text in several columns, of which each is filled before the next one, and
+    /// the height of the highest.
+    fn text_columns(
+        &mut self,
+        source: &TextBox,
+        depth: i32,
+        column: &Column,
+    ) -> Result<(Vec<Placed>, i32)> {
+        let (count, gap) = source.columns.unwrap_or((1, Twips::ZERO));
+        let count = count.max(1) as i32;
+        let width = ((column.width - (count - 1) * gap.0) / count).max(1);
+        let mut inner = Column {
+            width,
+            ..column.clone()
+        };
+        let (mut rest, _) = self.stack(&source.blocks, &mut inner)?;
+        let (mut out, mut needed) = (Vec::new(), 0);
+        for index in 0..count {
+            let (mut own, next) = match index + 1 < count {
+                true => split_box(rest, depth),
+                false => (rest, Vec::new()),
+            };
+            rest = next;
+            needed = needed.max(own.last().map_or(0, |line| line.y + line.height));
+            for line in &mut own {
+                line.move_right((index * (width + gap.0)) as f32);
+            }
+            out.append(&mut own);
+        }
+        Ok((out, needed))
     }
 
     /// The part of a text that a box shows, and its height. The boxes before it

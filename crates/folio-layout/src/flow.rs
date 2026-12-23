@@ -650,6 +650,7 @@ impl Flow<'_, '_> {
             leading,
             grid.is_some(),
         );
+        shaper.fixed_lines = doc.settings.fixed_lines;
         shaper.objects = objects;
         shaper.start_with(&runs);
         shaper.equations = equations;
@@ -775,7 +776,11 @@ impl Flow<'_, '_> {
                 }),
                 spacing: props.line_height.spacing(),
                 tabs: &props.tabs,
-                default_tab: doc.settings.default_tab.0.max(1) as f32,
+                default_tab: props
+                    .default_tab
+                    .unwrap_or(doc.settings.default_tab)
+                    .0
+                    .max(1) as f32,
                 compatibility_mode: doc.settings.compatibility_mode,
                 rtl,
                 grid: grid.filter(|_| !column.in_table || doc.settings.grid_in_tables),
@@ -788,6 +793,7 @@ impl Flow<'_, '_> {
                 barred: &column.barred,
                 number: column.lines,
                 partial: None,
+                on_slide: doc.settings.fixed_lines,
             },
             &obstacles,
         );

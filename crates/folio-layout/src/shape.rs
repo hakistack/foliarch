@@ -340,6 +340,8 @@ pub(crate) struct Shaper<'s, 'l> {
     pub leading: bool,
     /// Whether the document grid decides line heights.
     pub grid: bool,
+    /// Whether line heights depend on the size of the text alone.
+    pub fixed_lines: bool,
     /// Whether the content added next has tracked changes.
     pub changed: bool,
     text: String,
@@ -406,6 +408,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             diagnostics,
             leading,
             grid,
+            fixed_lines: false,
             changed: false,
             text: String::new(),
             spans: Vec::new(),
@@ -452,7 +455,11 @@ impl<'s, 'l> Shaper<'s, 'l> {
         let font = fonts.select(family, bold, italic, sample, self.diagnostics)?;
         let size = props.size.unwrap_or_default().0 as f32;
         let face = &self.fonts.get(font).face;
-        let height = face.line_height(size, self.leading, self.grid);
+        let height = match self.fixed_lines {
+            // As in `ImpEditEngine::RecalcFormatterFontMetrics`.
+            true => (size as i32, (size * 1.2) as i32),
+            false => face.line_height(size, self.leading, self.grid),
+        };
         Ok((font, height))
     }
 
@@ -1012,6 +1019,12 @@ impl<'s, 'l> Shaper<'s, 'l> {
         let mut features = Vec::new();
         if !self.span_styles[style].kerning {
             features.push(Feature::new(Tag::new(b"kern"), 0, ..));
+        }
+        if spacing != 0.0 {
+            // Letters that are joined would stay together.
+            for tag in [b"liga", b"clig"] {
+                features.push(Feature::new(Tag::new(tag), 0, ..));
+            }
         }
         if upright {
             features.push(Feature::new(Tag::new(b"vert"), 1, ..));

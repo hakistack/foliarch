@@ -251,7 +251,12 @@ impl Reader<'_> {
                 ..Stroke::solid(color, width.clamp(0.0, 1000.0))
             })
         });
-        let fill = paint(properties);
+        let auto = || {
+            let n = node.and_then(|n| child(n, "fillRef"))?;
+            let is_auto = child(n, "styleClr")?.attribute("val") == Some("auto");
+            (is_auto && n.attribute("idx") != Some("0")).then(|| color.into())
+        };
+        let fill = paint(properties).or_else(auto);
         let list = properties.and_then(|n| child(n, "effectLst"));
         let halos = match list {
             Some(list) => self.effects(list, &self.colors.with_placeholder(color)),

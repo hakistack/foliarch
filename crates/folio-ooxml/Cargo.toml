@@ -1,6 +1,6 @@
 [package]
 name = "folio-ooxml"
-description = "Bounded OPC package reader and DOCX importer for Folio"
+description = "Bounded OPC package reader and importer of DOCX, XLSX and PPTX for Folio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

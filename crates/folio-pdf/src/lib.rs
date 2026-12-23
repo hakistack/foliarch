@@ -733,6 +733,11 @@ fn outline(area: Area, steps: &[PathCommand]) -> Option<krilla::geom::Path> {
         (x / 20.0, y / 20.0)
     };
     let mut path = PathBuilder::new();
+    // Without a start, which damaged files can lack, the PDF would be invalid.
+    if !matches!(steps.first(), Some(PathCommand::Move(_))) {
+        let (x, y) = at([0.0; 2]);
+        path.move_to(x, y);
+    }
     for command in steps {
         match *command {
             PathCommand::Move(to) => {

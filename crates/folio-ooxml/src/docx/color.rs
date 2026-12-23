@@ -47,7 +47,14 @@ pub(super) fn element(n: Node, theme: &Theme) -> Option<(Rgb, f32)> {
 pub(super) fn changed(base: Rgb, node: Node) -> (Rgb, f32) {
     let mut color = base;
     let mut opacity = 1.0;
+    // Whether changes apply to the values as they are, not to linear ones.
+    let mut is_gamma = false;
     for change in node.children().filter(Node::is_element) {
+        match change.tag_name().name() {
+            "gamma" => is_gamma = true,
+            "invGamma" => is_gamma = false,
+            _ => {}
+        }
         let Some(amount) = change.attribute("val").and_then(fraction) else {
             continue;
         };
@@ -59,6 +66,8 @@ pub(super) fn changed(base: Rgb, node: Node) -> (Rgb, f32) {
             "satOff" => color.map_hsl(|[h, s, l]| [h, s + amount, l]),
             "lumMod" => color.map_hsl(|[h, s, l]| [h, s, l * amount]),
             "lumOff" => color.map_hsl(|[h, s, l]| [h, s, l + amount]),
+            "tint" if is_gamma => plain(color, |c| 1.0 - (1.0 - c) * amount),
+            "shade" if is_gamma => plain(color, |c| c * amount),
             "tint" => linear(color, |c| 1.0 - (1.0 - c) * amount),
             "shade" => linear(color, |c| c * amount),
             name => {
@@ -95,6 +104,11 @@ fn gamma(value: f32, exponent: f32) -> f32 {
 
 fn byte(value: f32) -> u8 {
     (value * 255.0).round() as u8
+}
+
+fn plain(Rgb(r, g, b): Rgb, change: impl Fn(f32) -> f32) -> Rgb {
+    let part = |c: u8| byte(change(f32::from(c) / 255.0));
+    Rgb(part(r), part(g), part(b))
 }
 
 /// Changes the linear values of a colour.

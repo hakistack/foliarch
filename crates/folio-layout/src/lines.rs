@@ -154,6 +154,8 @@ pub(crate) struct LineFormat<'a> {
     /// object. Text that does not fit can then go elsewhere, so that no word
     /// has to be divided anywhere.
     pub partial: Option<f32>,
+    /// Whether line spacing follows the rules of presentations.
+    pub on_slide: bool,
 }
 
 impl<'a> LineFormat<'a> {
@@ -182,6 +184,7 @@ impl<'a> LineFormat<'a> {
             barred: &[],
             number: 0,
             partial: None,
+            on_slide: false,
         }
     }
 }
@@ -581,6 +584,12 @@ impl LineFormat<'_> {
         }
     }
 
+    /// Whether an atom ends the label of a list item on a slide, which stays on
+    /// the line of the text and does not make it higher.
+    fn is_label(&self, shaped: &ShapedText, atom: usize) -> bool {
+        self.on_slide && matches!(shaped.atoms[atom].kind, AtomKind::Tab(Some(_)))
+    }
+
     /// The end of the longest line that starts at `start` and fits `limit`.
     fn fit(&self, shaped: &ShapedText, start: usize, from: f32, limit: f32) -> usize {
         let mut cursor = self.cursor(shaped, start, from, limit);
@@ -590,7 +599,7 @@ impl LineFormat<'_> {
         let mut hyphen_at = None;
         let mut word_start = from;
         for (i, atom) in shaped.atoms.iter().enumerate().skip(start) {
-            if i > start && atom.break_before {
+            if i > start && atom.break_before && !self.is_label(shaped, i - 1) {
                 let (hyphen, automatic) = match shaped.atoms[i - 1].kind {
                     AtomKind::SoftHyphen(_, width) => (width, false),
                     AtomKind::AutoHyphen(_, width) => (width, true),
@@ -763,7 +772,9 @@ impl LineFormat<'_> {
             Alignment::End => (end, TabAlign::End),
             _ => (start, TabAlign::Start),
         };
-        if x > stop && !must_fit {
+        // On slides this separates a bullet from the text, which directly follows a
+        // wide one.
+        if x > stop && !must_fit && !self.on_slide {
             return false;
         }
         cursor.limit = cursor.limit.max(end);
@@ -860,6 +871,8 @@ impl LineFormat<'_> {
         let mut descent = 0;
         let mut text_height = 0;
         let mut blank = (0, 0);
+        let label = atoms.clone().find(|atom| self.is_label(shaped, *atom));
+        let atoms = label.map_or(atoms.start, |label| label + 1)..atoms.end;
         for atom in &shaped.atoms[atoms] {
             let style = &shaped.styles[atom.style];
             match &atom.kind {
@@ -914,6 +927,10 @@ impl LineFormat<'_> {
         if let Some(pitch) = self.grid {
             return self.height_on_grid((ascent, height, text_height), pitch, first);
         }
+        if self.on_slide {
+            let (height, baseline) = self.height_on_slide(ascent, height);
+            return (height, baseline, 0);
+        }
         match self.spacing {
             LineSpacing::Exact(exact) => (exact.0, exact.0 * 4 / 5, 0),
             LineSpacing::AtLeast(least) => {
@@ -942,6 +959,24 @@ impl LineFormat<'_> {
                 }
             }
         }
+    }
+
+    /// Height of a line on a slide and its baseline, where spacing also counts
+    /// above the first line (`ImpEditEngine::CreateLines`).
+    fn height_on_slide(&self, ascent: i32, natural: i32) -> (i32, i32) {
+        let height = match self.spacing {
+            LineSpacing::Exact(exact) => exact.0,
+            LineSpacing::AtLeast(least) => natural.max(least.0),
+            LineSpacing::Multiple(multiple) => {
+                let height = (f64::from(natural) * f64::from(multiple) / 240.0).round();
+                let height = height.clamp(1.0, 1e6) as i32;
+                if height < natural {
+                    return (height, ascent.min(height * 4 / 5));
+                }
+                height
+            }
+        };
+        (height, ascent + height - natural)
     }
 
     /// Height of a line in a document grid, which centres the text in as many

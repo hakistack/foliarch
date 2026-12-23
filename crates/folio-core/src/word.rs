@@ -556,6 +556,8 @@ properties! {
         numbering: Numbering,
         /// Custom tab stops.
         tabs: TabStops,
+        /// Distance between default tab stops, if not that of the document.
+        default_tab: Option<Twips>,
         /// Zero-based heading level.
         outline_level: Option<u8>,
         /// Borders.
@@ -1406,6 +1408,9 @@ pub struct Settings {
     pub split_page_break_and_mark: bool,
     /// Ignore the external leading of fonts.
     pub no_leading: bool,
+    /// Whether lines are as high as in presentations, where only the size of the
+    /// text counts and not its font.
+    pub fixed_lines: bool,
     /// Fit line heights in tables to the document grid too.
     pub grid_in_tables: bool,
     /// Add the space after a paragraph to the space before the next one,
@@ -1464,6 +1469,7 @@ impl Default for Settings {
             default_style_wins_in_tables: false,
             split_page_break_and_mark: false,
             no_leading: false,
+            fixed_lines: false,
             grid_in_tables: false,
             add_paragraph_spacing: false,
             no_column_balance: false,

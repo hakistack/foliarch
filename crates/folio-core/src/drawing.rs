@@ -42,6 +42,8 @@ pub enum DrawingContent {
     Canvas(Arc<Canvas>),
     /// Chart, laid out for the size of the object.
     Chart(Arc<Chart>),
+    /// Table, whose rows grow with their text.
+    Table(Arc<Table>),
 }
 
 impl Drawing {
@@ -454,6 +456,54 @@ impl Stroke {
     }
 }
 
+/// A table that is an object of its own, as on slides.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Table {
+    /// Widths of the columns.
+    pub columns: Vec<Twips>,
+    /// Rows from the top.
+    pub rows: Vec<TableRow>,
+    /// Fill below that of the cells.
+    pub background: Option<Fill>,
+}
+
+/// A row of a [`Table`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableRow {
+    /// Least height.
+    pub height: Twips,
+    /// Cells from the left. A column that a cell to the left or above covers
+    /// has none.
+    pub cells: Vec<TableCell>,
+}
+
+/// A cell of a [`Table`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableCell {
+    /// Index of its first column.
+    pub column: usize,
+    /// Number of columns and rows that it covers.
+    pub span: [usize; 2],
+    /// Background.
+    pub fill: Option<Fill>,
+    /// Lines at the left, top, right and bottom.
+    pub borders: [Option<TableLine>; 4],
+    /// Lines from the top left to the bottom right, and from the bottom left to
+    /// the top right.
+    pub diagonals: [Option<Stroke>; 2],
+    /// Content.
+    pub text: TextBox,
+}
+
+/// A line between the cells of a table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableLine {
+    /// Its colour and whole width.
+    pub stroke: Stroke,
+    /// Whether it consists of two lines with a gap between them.
+    pub double: bool,
+}
+
 /// Text inside a shape.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBox {
@@ -474,8 +524,18 @@ pub struct TextBox {
     pub direction: TextDirection,
     /// Whether the text does not turn with the shape.
     pub stays_upright: bool,
+    /// Degrees by which the box is turned clockwise against the shape, around its
+    /// middle.
+    pub rotation: f32,
+    /// Whether lines that do not fit into the box are left out.
+    pub clips: bool,
     /// Vertical position of the text.
     pub align: CellAlign,
+    /// Whether the lines together are in the middle of the box, whatever their
+    /// alignment.
+    pub centered: bool,
+    /// Number of columns and the space between them, if there are several.
+    pub columns: Option<(u32, Twips)>,
     /// Whether the shape gets as high as its text.
     pub fit_height: bool,
     /// Colour of text that sets none.

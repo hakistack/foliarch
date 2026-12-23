@@ -5,15 +5,15 @@ knows the ones after it.
 
 ```text
 bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──► Layout ──► folio-pdf ──► PDF
-          reads parts      or Workbook     breaks lines     pages of     writes with
-          and styles       (folio-core)    and pages        glyphs       krilla
+          reads parts      Workbook or     breaks lines     pages of     writes with
+          and styles       Presentation    and pages        glyphs       krilla
 ```
 
 | Crate | Owns | Must not |
 |---|---|---|
-| `folio-core` | Models of documents and workbooks, units, limits, errors, diagnostics | read or write any format |
+| `folio-core` | Models of documents, workbooks and presentations, units, limits, errors, diagnostics | read or write any format |
 | `folio-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
-| `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, DrawingML, VML | know about pages or fonts |
+| `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, PresentationML, DrawingML, VML | know about pages or fonts |
 | `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
 | `folio-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
 | `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
@@ -80,6 +80,22 @@ that order with a stack of its own, so a chain can be as long as a sheet. What
 The engine reads neither the clock nor the path of a workbook's folder. Whoever
 calls it passes them in `ConvertOptions`; they reach the readers as
 `Surroundings`. Without them, headers that show them are reported.
+
+## Slides are boxes at fixed places
+
+`Presentation` keeps slides apart from what they share: a `SlideLayout` has the
+background and the objects of a layout together with those of its master. The
+reader resolves placeholders, colours and list styles, because they depend on
+the file and not on the page. Each object is a `Drawing`, as in documents, so
+`slide.rs` only puts it where it belongs.
+
+A shape on a slide looks for each property in itself, in its own style, in the
+placeholder of the layout and in that of the master. Text looks in the run, the
+paragraph, the lists of the shape and of both placeholders, and at last in the
+styles of the master and the presentation (`docx/plain_text.rs`).
+
+Lines on slides are 1.2 times as high as their font size, whatever the font says
+(`Settings::fixed_lines`).
 
 ## Backends receive finished pages
 

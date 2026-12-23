@@ -292,6 +292,23 @@ fn a_shadow_leans_away_from_the_foot_of_its_bar() {
 }
 
 #[test]
+fn blanks_stay_between_the_parts_of_a_label() {
+    let run = |text: &str| format!("<a:r><a:t>{text}</a:t></a:r>");
+    let title = |runs: &str| {
+        let title = format!("<c:title><c:tx><c:rich><a:p>{runs}</a:p></c:rich></c:tx></c:title>");
+        let series = series(0, RED, &["10"]);
+        let drawn = draw(&format!(
+            "{title}{}",
+            plot("barChart", &format!(r#"<c:barDir val="col"/>{series}"#))
+        ));
+        drawn.text("Bars")[0] - drawn.text("4.3")[0]
+    };
+    let apart = title(&(run("4.3") + &run(" ") + &run("Bars")));
+    let together = title(&(run("4.3") + &run("Bars")));
+    assert!(apart > together + 20.0, "{apart} {together}");
+}
+
+#[test]
 fn the_shadow_of_a_title_is_not_text() {
     let shadow = shadow(r#"blurRad="12700" dist="127000" dir="5400000""#);
     let title = format!(

@@ -66,6 +66,32 @@ pages:
 | Folio, 4 threads | 0.33 s | 614 | 136 MB |
 | LibreOffice, 1 process | 18.42 s | 11 | 383 MB |
 
+## Presentations take a sixth to a thirteenth of LibreOffice's time
+
+Measured in the same way. All three converters make the same number of pages.
+
+| Presentation | Pages | | Folio | LibreOffice | office2pdf |
+|---|---|---|---|---|---|
+| `tdf137691_dataTable` | 1 | Time | 0.08 s | 0.48 s | 0.24 s |
+| | | Memory | 38 MB | 191 MB | 43 MB |
+| `tdf104788` | 6 | Time | 0.07 s | 0.69 s | 0.24 s |
+| | | Memory | 37 MB | 220 MB | 44 MB |
+| `slide-section-test` | 13 | Time | 0.09 s | 1.14 s | 0.30 s |
+| | | Memory | 40 MB | 258 MB | 56 MB |
+| `office2pdf_introduction_ko` | 30 | Time | 0.67 s | 5.37 s | 5.46 s |
+| | | Memory | 69 MB | 509 MB | 455 MB |
+| `customGeo` | 48 | Time | 0.99 s | 11.95 s | 13.47 s |
+| | | Memory | 41 MB | 706 MB | 505 MB |
+
+200 presentations of the corpus chosen at random, most of them with one slide:
+
+| Converter | Time | Files per second | Memory |
+|---|---|---|---|
+| Folio, 1 thread | 0.90 s | 222 | 40 MB |
+| Folio, 2 threads | 0.53 s | 375 | 68 MB |
+| Folio, 4 threads | 0.32 s | 623 | 128 MB |
+| LibreOffice, 1 process | 44.28 s | 4.5 | 394 MB |
+
 ## The pages mostly match those of LibreOffice, the words less often
 
 The corpus is every DOCX file in the LibreOffice source tree: 2246 files, most
@@ -79,7 +105,7 @@ where LibreOffice puts it.
 | Compared with LibreOffice | Same fonts | LibreOffice's own fonts |
 |---|---|---|
 | Files with the same number of pages | 2179 of 2218 (98.2%) | 2175 of 2218 (98.1%) |
-| Files with at least 95% of the words in place | 1240 of 1884 (66%) | 1171 of 1884 (62%) |
+| Files with at least 95% of the words in place | 1241 of 1884 (66%) | 1171 of 1884 (62%) |
 | Share of words in place, mean of all files | 79.7% | 76.4% |
 | Share of all words in place | 56.8% | 49.1% |
 | Share of all words found on any page | 97.9% | 98.2% |
@@ -92,8 +118,8 @@ text at all.
 One early difference moves everything below it, so long documents lower the
 share of all words more than short ones do.
 
-In 1918 files Folio reports no problem and the PDFs use the same fonts. In that
-group, 1890 (98.5%) have the same number of pages, and 1149 of the 1644 with
+In 1915 files Folio reports no problem and the PDFs use the same fonts. In that
+group, 1887 (98.5%) have the same number of pages, and 1150 of the 1642 with
 text (70%) have at least 95% of the words in place.
 
 ## Pages of workbooks match as often
@@ -120,6 +146,31 @@ The control set led to three fixes: names and tables in the formulas of
 conditions, text in shapes that are too low for it, and one text that thousands
 of cells share. It is therefore no longer independent. Before the first two,
 which move few words, the number of pages was the same.
+
+## Presentations have the same pages, but only two thirds of the words in place
+
+The corpus is 566 PPTX, PPTM, PPSX and POTX files from the LibreOffice source
+tree, of which Folio converts 562. The other 4 are damaged or no presentations. LibreOffice also converts 561 of
+the 562. The control set is 95 presentations from the tests of office2pdf. Folio
+converts 84 of them; the other 11 are damaged archives.
+
+| Compared with LibreOffice, same fonts | Corpus | Control set |
+|---|---|---|
+| Files with the same number of pages | 561 of 561 | 84 of 84 |
+| Files with at least 95% of the words in place | 217 of 366 (59%) | 47 of 71 (66%) |
+| Share of words in place, mean of all files | 70.7% | 85.7% |
+| Share of all words in place | 67.1% | 59.7% |
+| Share of all words found on any page | 93.9% | 89.8% |
+
+The number of pages says little here, because each slide is one page. The words
+that are missing are mostly (302 of 483) in SmartArt without a stored drawing,
+which Folio reports. The others are mostly text that both show, but write or
+divide into words differently.
+
+The control set led to four fixes: the style of a shape against that of its
+placeholder, the character properties that a paragraph sets for itself, slides
+without a master, and shades with `a:gamma`. It is therefore no longer
+independent. Before them, 58.8% of all words were in place and the mean was 84.6%.
 
 ## Calculated cells agree with the results of Excel
 
@@ -237,4 +288,5 @@ cargo build --release
 tools/benchmark.py a.docx b.docx --batch directory/ --office2pdf path/to/office2pdf
 tools/compare_reference.py path/to/corpus --work /tmp/compare
 tools/compare_reference.py path/to/corpus --work /tmp/sheets --types xlsx xlsm
+tools/compare_reference.py path/to/corpus --work /tmp/slides --types pptx
 ```

@@ -5,9 +5,13 @@ use std::time::{Duration, Instant};
 
 use folio_core::calendar::Moment;
 use folio_core::sheet::{Surroundings, Workbook};
+use folio_core::slide::Presentation;
 use folio_core::word::{Metadata, WordDocument};
 use folio_core::{Diagnostics, Error, Limits, Result};
-use folio_layout::{FontLibrary, Layout, layout_word, layout_workbook, word_text, workbook_text};
+use folio_layout::{
+    FontLibrary, Layout, layout_presentation, layout_word, layout_workbook, presentation_text,
+    word_text, workbook_text,
+};
 
 use crate::Format;
 
@@ -81,8 +85,8 @@ pub struct ConvertOptions {
     /// which headers of workbooks can show. The engine never finds it out on
     /// its own, so that a document cannot reveal where it is converted.
     pub folder: Option<String>,
-    /// Date and time that headers and conditional formats of workbooks take for
-    /// the present. The engine never reads the clock, so that the same input
+    /// Date and time that headers and conditions of workbooks and fields of slides
+    /// take for the present. The engine never reads the clock, so that the same input
     /// always gives the same output.
     pub now: Option<Moment>,
 }
@@ -322,6 +326,23 @@ impl Engine {
         }
     }
 
+    /// Reads a presentation into its model. Of the options, those about the
+    /// input count.
+    pub fn read_presentation(
+        &self,
+        input: &[u8],
+        options: &ConvertOptions,
+    ) -> Result<(Presentation, Diagnostics)> {
+        let from = Format::detect_or(input, options.from, self.limits())?;
+        match self.import(input, from, false, &options.surroundings())? {
+            (Document::Presentation(slides), found) => Ok((*slides, found)),
+            _ => Err(Error::UnsupportedConversion {
+                from: from.to_string(),
+                to: "a presentation".into(),
+            }),
+        }
+    }
+
     /// Writes a document as PDF, whether it was read or built in code.
     pub fn write_pdf(&self, doc: &WordDocument) -> Result<(Vec<u8>, Diagnostics)> {
         let mut diagnostics = Diagnostics::default();
@@ -360,6 +381,9 @@ impl Engine {
         } else if from.is_sheet_ooxml() {
             let (book, found) = folio_ooxml::import_xlsx(input, around, limits)?;
             Ok((Document::Workbook(Box::new(book)), found))
+        } else if from.is_slide_ooxml() {
+            let (slides, found) = folio_ooxml::import_pptx(input, around.now, limits)?;
+            Ok((Document::Presentation(Box::new(slides)), found))
         } else if from.is_table() {
             let separator = (from == Format::Tsv).then_some('\t');
             let name = around.file_name;
@@ -378,6 +402,7 @@ impl Engine {
         let (layout, found) = match doc {
             Document::Word(doc) => layout_word(doc, fonts, limits)?,
             Document::Workbook(book) => layout_workbook(book, fonts, limits)?,
+            Document::Presentation(slides) => layout_presentation(slides, fonts, limits)?,
         };
         diagnostics.extend(found);
         Ok(layout)
@@ -388,6 +413,7 @@ impl Engine {
 enum Document {
     Word(Box<WordDocument>),
     Workbook(Box<Workbook>),
+    Presentation(Box<Presentation>),
 }
 
 impl Document {
@@ -395,6 +421,7 @@ impl Document {
         match self {
             Self::Word(doc) => &doc.metadata,
             Self::Workbook(book) => &book.metadata,
+            Self::Presentation(slides) => &slides.metadata,
         }
     }
 
@@ -402,6 +429,7 @@ impl Document {
         match self {
             Self::Word(doc) => word_text(doc),
             Self::Workbook(book) => workbook_text(book),
+            Self::Presentation(slides) => presentation_text(slides),
         }
     }
 }

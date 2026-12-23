@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use folio_core::drawing::{
-    Drawing, DrawingContent, Offset, Placement, VerticalAnchor, Wrap, WrapSide,
+    Drawing, DrawingContent, Fill, Offset, Placement, VerticalAnchor, Wrap, WrapSide,
 };
 use folio_core::word::{
     Alignment, Block, BorderPages, BreakKind, CellAlign, ChangeKind, EdgeTab, FieldKind, Frame,
     GridCells, HeaderFooter, Inline, LineNumberRestart, LineNumbers, LinkTarget, Note,
-    NumberFormat, PageBorders, PageGeometry, Paragraph, RowHeight, Run, RunProps, Section,
+    NumberFormat, PageBorders, PageGeometry, Paragraph, Rgb, RowHeight, Run, RunProps, Section,
     SectionStart, Table, TableCell, TableRow, TextColumn, TextDirection, VerticalMerge, Width,
 };
 use folio_core::{Limits, Result, Twips};
@@ -24,6 +24,7 @@ use super::image::StoredImage;
 use super::linked::{PartAddress, Places};
 use super::math::is_equation;
 use super::notes::{NotePart, NoteRules};
+use super::plain_text::Surrounding;
 use super::props::{Context, FrameAttributes, merge_frames, tab_leader, width};
 use super::tables::{frame_attributes, number_format};
 use super::xml::{
@@ -75,6 +76,12 @@ pub(crate) struct BodyReader<'p, 'a, 'x> {
     /// Pixels of images whose colours may still be changed.
     pub recolor_pixels: u64,
     pub charts: Charts,
+    /// What shapes take from the presentation, if it is one.
+    pub slide: Option<Surrounding<'x>>,
+    /// The fill of the group that is read, which its shapes can ask for.
+    pub group_fill: Option<Fill>,
+    /// Colour that a diagram gives to the text of the shape that is read.
+    pub diagram_color: Option<Rgb>,
     /// Open footnote and endnote parts.
     pub note_parts: [Option<NotePart<'x>>; 2],
     /// Numbering of notes in the document and in the current section.
@@ -120,6 +127,9 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             image_items: MAX_IMAGE_ITEMS,
             recolor_pixels: limits.max_image_pixels.saturating_mul(4),
             charts: Charts::default(),
+            slide: None,
+            group_fill: None,
+            diagram_color: None,
             note_parts: [None, None],
             note_rules: NoteRules::default(),
             section_note_rules: NoteRules::default(),

@@ -24,10 +24,15 @@ pub(crate) struct Theme {
     major: ThemeFonts,
     minor: ThemeFonts,
     colors: HashMap<String, Rgb>,
+    /// Colours of the theme that names in drawings stand for, where a slide
+    /// master does not have the usual ones.
+    pub names: HashMap<String, String>,
     /// Widths of the line styles that shapes refer to.
     pub lines: Vec<Twips>,
     /// An XML document whose root has the fill styles that shapes refer to.
     pub fills: String,
+    /// The same for the fill styles of backgrounds.
+    pub backgrounds: String,
     /// The same for the effect styles.
     pub effects: String,
 }
@@ -42,18 +47,24 @@ struct ThemeFonts {
 /// Longest source of a list of styles that is kept; Office's have 3 KB.
 const MAX_STYLES: usize = 32 << 10;
 
-/// Copies an element with its DrawingML namespace, so that it can be read
-/// again for every shape that refers to it.
+/// Copies an element with its namespaces, so that it can be read again for every
+/// shape that refers to it.
 fn own_document(node: Node) -> String {
     let source = node.document().input_text().get(node.range());
-    let uri = node.tag_name().namespace().unwrap_or_default();
-    match source.filter(|source| source.len() <= MAX_STYLES) {
-        Some(source) => match node.lookup_prefix(uri) {
-            Some(prefix) => format!("<styles xmlns:{prefix}=\"{uri}\">{source}</styles>"),
-            None => format!("<styles xmlns=\"{uri}\">{source}</styles>"),
-        },
-        None => String::new(),
+    let Some(source) = source.filter(|source| source.len() <= MAX_STYLES) else {
+        return String::new();
+    };
+    let mut names = String::new();
+    for space in node.namespaces() {
+        let uri = space.uri();
+        match space.name() {
+            _ if uri.contains(['"', '&', '<']) => {}
+            Some("xml") => {}
+            Some(prefix) => names.push_str(&format!(" xmlns:{prefix}=\"{uri}\"")),
+            None => names.push_str(&format!(" xmlns=\"{uri}\"")),
+        }
     }
+    format!("<styles{names}>{source}</styles>")
 }
 
 impl Theme {
@@ -83,7 +94,9 @@ impl Theme {
         Self {
             lines: styles("lnStyleLst").map(width).collect(),
             fills: find(root, "fillStyleLst").map_or_else(String::new, own_document),
+            backgrounds: find(root, "bgFillStyleLst").map_or_else(String::new, own_document),
             effects: find(root, "effectStyleLst").map_or_else(String::new, own_document),
+            names: HashMap::new(),
             major: fonts("majorFont"),
             minor: fonts("minorFont"),
             colors: find(root, "clrScheme")
@@ -103,18 +116,20 @@ impl Theme {
         colors.insert("phClr".into(), color);
         Self {
             colors,
+            names: self.names.clone(),
             ..Self::default()
         }
     }
 
     /// A colour by its name in drawings.
     pub fn color(&self, name: &str) -> Option<Rgb> {
-        let name = match name {
-            "tx1" => "dk1",
-            "tx2" => "dk2",
-            "bg1" => "lt1",
-            "bg2" => "lt2",
-            name => name,
+        let name = match (self.names.get(name), name) {
+            (Some(name), _) => name,
+            (None, "tx1") => "dk1",
+            (None, "tx2") => "dk2",
+            (None, "bg1") => "lt1",
+            (None, "bg2") => "lt2",
+            (None, name) => name,
         };
         self.colors.get(name).copied().or(match name {
             "dk1" => Some(Rgb(0, 0, 0)),

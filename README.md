@@ -1,12 +1,12 @@
 # Folio
 
-Folio converts Word documents, Excel workbooks and CSV files to PDF and plain text.
-It is written in Rust and runs in one process: no LibreOffice, Microsoft Office,
+Folio converts Word documents, Excel workbooks, PowerPoint presentations and CSV
+files to PDF and plain text. It is written in Rust and runs in one process: no LibreOffice, Microsoft Office,
 Java, browser or Node.js.
 
 It is an early version. It reads DOCX, DOCM, DOTX and DOTM; XLSX, XLSM, XLTX
-and XLTM; CSV and TSV. Presentations, ODF, RTF and the old binary formats are
-recognised but not converted. [COMPATIBILITY.md](COMPATIBILITY.md) lists what works and what does
+and XLTM; PPTX, PPTM, POTX, POTM, PPSX and PPSM; CSV and TSV. ODF, RTF and the old
+binary formats are recognised but not converted. [COMPATIBILITY.md](COMPATIBILITY.md) lists what works and what does
 not; [ROADMAP.md](ROADMAP.md) says what comes next.
 
 ## Command line
@@ -35,7 +35,10 @@ that the file stores, even if they are out of date. Files that a program wrote
 without Excel often store none; Folio calculates those formulas with about 460
 of Excel's functions. A cell with any other function stays empty and is reported.
 
-Headers and conditional formats can ask for the date and time. They get the local
+Each slide of a presentation becomes a page that shows everything on it, whatever
+its animations do. Hidden slides are left out.
+
+Headers, conditional formats and slides can ask for the date and time. They get the local
 time, or the one in `--now 2026-12-23T11:04`, which gives the same output every
 day. The folder of the file is left out and reported unless you pass
 `--show-folder`, so that a document from a stranger cannot reveal your paths.
@@ -57,7 +60,7 @@ for problem in &report.diagnostics {
 ```
 
 One `Engine` can serve many threads and shares loaded fonts between them. It never
-reads the clock: pass `ConvertOptions::now` for workbooks that show the date.
+reads the clock: pass `ConvertOptions::now` for workbooks and slides that show the date.
 
 ## Folio says what it could not do
 

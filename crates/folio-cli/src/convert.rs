@@ -43,8 +43,8 @@ pub(crate) struct Convert {
     /// Apply tracked changes instead of showing them with colours and bars.
     #[arg(long)]
     accept_changes: bool,
-    /// Date and time that headers and conditional formats of workbooks take for
-    /// the present, such as 2026-12-23T11:04 [default: the local time].
+    /// Date and time that headers and conditions of workbooks and fields of slides
+    /// take for the present, such as 2026-12-23T11:04 [default: the local time].
     #[arg(long, value_name = "TIME", value_parser = parse_moment)]
     now: Option<Moment>,
     /// Print the folder of a workbook where its header asks for it.

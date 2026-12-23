@@ -341,9 +341,16 @@ impl MathReader<'_, '_, '_, '_> {
     /// Reads `m:r`, or `w:r` for text in an equation.
     fn run(&mut self, node: Node, out: &mut MathRow, top: bool) -> Result<()> {
         let math_props = child(node, "rPr");
+        let is_drawing = |n: &Node| {
+            let space = n.tag_name().namespace();
+            n.tag_name().name() == "rPr" && space.is_some_and(|ns| ns.contains("drawingml"))
+        };
         let props = match word_child(node, "rPr") {
             Some(n) => self.body.ctx.run_props(n),
-            None => RunProps::default(),
+            None => match node.children().find(is_drawing) {
+                Some(n) => self.body.letter_props(n),
+                None => RunProps::default(),
+            },
         };
         if is_math(&node) {
             self.manual_break(math_props, out, top);

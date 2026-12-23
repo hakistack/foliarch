@@ -53,6 +53,7 @@ The defaults suit a desktop. A service should lower them.
 `cargo test` converts damaged and truncated documents. `fuzz/` has four
 targets for `cargo fuzz`: `convert` takes whole files, `document_xml` the main
 part of a document, `sheet_xml` a worksheet with its styles, a table and a pivot
-table, and `metafile` images that Folio converts. On 2026-12-23 the first two ran for ten minutes,
-`metafile` for five and `sheet_xml` for seven, without a crash, time-out or
+table, `slide_xml` a slide with its layout and master, and `metafile` images that
+Folio converts. On 2026-12-23 the first two ran for ten minutes,
+`metafile` for five, `sheet_xml` and `slide_xml` for seven, without a crash, time-out or
 memory error.

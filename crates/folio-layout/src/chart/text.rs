@@ -40,6 +40,8 @@ struct Line {
     width: f32,
     height: f32,
     ascent: f32,
+    /// Width of the blanks at its end.
+    blank: f32,
     pieces: Vec<Piece>,
 }
 
@@ -128,10 +130,11 @@ pub(super) struct Painter<'p, 'l, 'd> {
 }
 
 impl Painter<'_, '_, '_> {
-    /// Measures one line of text: width, ascent and height.
-    fn measure(&mut self, text: &str, props: &RunProps) -> Result<[f32; 3]> {
+    /// Measures one line of text: width, ascent, height, and width of the blanks
+    /// at its end.
+    fn measure(&mut self, text: &str, props: &RunProps) -> Result<[f32; 4]> {
         let line = self.flow.text_line(text, props)?;
-        Ok([line.width, line.ascent, line.height])
+        Ok([line.width, line.ascent, line.height, line.blank])
     }
 
     pub fn plain(&mut self, text: &str, props: &RunProps, limit: Option<f32>) -> Result<Block> {
@@ -195,7 +198,7 @@ impl Painter<'_, '_, '_> {
     fn end_line(&mut self, out: &mut Block, line: &mut Line, props: &RunProps) -> Result<()> {
         let mut line = std::mem::take(line);
         if line.pieces.is_empty() {
-            let [_, ascent, height] = self.measure("", props)?;
+            let [_, ascent, height, _] = self.measure("", props)?;
             (line.ascent, line.height) = (ascent, height);
         }
         out.lines.push(line);
@@ -214,7 +217,7 @@ impl Painter<'_, '_, '_> {
         let mut rest = text;
         while !rest.is_empty() {
             let size = self.measure(rest, props)?;
-            if line.width + size[0] <= limit {
+            if line.width + line.blank + size[0] <= limit {
                 line.push(rest, props, size);
                 return Ok(());
             }
@@ -228,7 +231,7 @@ impl Painter<'_, '_, '_> {
                     breaks.push(index + c.len_utf8());
                 }
             }
-            let fitting = self.fitting(rest, props, limit - line.width, &breaks)?;
+            let fitting = self.fitting(rest, props, limit - line.width - line.blank, &breaks)?;
             let end = match fitting {
                 Some(end) => end,
                 None if !line.pieces.is_empty() => {
@@ -416,17 +419,23 @@ impl Painter<'_, '_, '_> {
 }
 
 impl Line {
-    fn push(&mut self, text: &str, props: &RunProps, [width, ascent, height]: [f32; 3]) {
+    fn push(&mut self, text: &str, props: &RunProps, [width, ascent, height, blank]: [f32; 4]) {
         let descent = (self.height - self.ascent).max(height - ascent);
         self.ascent = self.ascent.max(ascent);
         self.height = self.ascent + descent;
+        if width == 0.0 {
+            self.blank += blank;
+            return;
+        }
+        let x = self.width + self.blank;
         self.pieces.push(Piece {
-            x: self.width,
+            x,
             text: text.to_owned(),
             props: props.clone(),
             width,
         });
-        self.width += width;
+        self.width = x + width;
+        self.blank = blank;
     }
 }
 

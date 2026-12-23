@@ -44,6 +44,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "slide_xml"
+path = "fuzz_targets/slide_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "table_text"
 path = "fuzz_targets/table_text.rs"
 test = false

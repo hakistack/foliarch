@@ -10,14 +10,14 @@ without tests.
 |---|---|---|---|
 | `sw/source/writerfilter` | 71,244 | DOCX and RTF import | `folio-ooxml` (DOCX) |
 | `sw` | 1,027,156 | Writer: model, layout, UI | `folio-core::word`, `folio-layout` |
-| `oox` | 113,989 | DrawingML, PPTX | `folio-ooxml::docx::{drawing, geometry, color}` in part |
+| `oox` | 113,989 | DrawingML, PPTX | `folio-ooxml::pptx`, `folio-ooxml::docx::{drawing, geometry, color, plain_text, drawing_table}` |
 | `vcl` | 548,644 | Fonts, drawing, PDF export | `folio-layout::fonts`, `folio-pdf`; crates for the rest |
 | `emfio` | 9,500 | EMF and WMF import | `folio-image::metafile` |
 | `editeng` | 84,025 | Text attributes, text in shapes | `folio-core::word` |
 | `sot` | 12,684 | OLE storage | crate `cfb`, for detection |
 | `filter` | 66,210 | Filter registry, assorted filters | `folio::format` |
 | `sc` | 833,612 | Calc: XLSX import, calculation, layout, UI | `folio-ooxml::xlsx`, `folio-csv`, `folio-core::sheet`, `folio-layout::sheet`; about 460 functions in `folio-calc` |
-| `sd` | 298,060 | Impress and Draw | none yet |
+| `sd` | 298,060 | Impress and Draw | `folio-core::slide`, `folio-layout::slide` |
 | `xmloff` | 185,398 | ODF | none yet |
 | `starmath` | | Equations | `folio-core::math`, `folio-ooxml::docx::math`, `folio-layout::math` |
 | `chart2` | | Charts | `folio-core::chart`, `folio-ooxml::docx::chart`, `folio-layout::chart` |
@@ -29,8 +29,8 @@ export; 65 of them do both. By document type: 48 text, 50 spreadsheet,
 35 presentation, 62 drawing, 29 web, master document, formula, chart and
 database, and 70 without a document service, mostly images.
 
-Folio replaces eight of them for import (the DOCX and XLSX families) and two for
-export (PDF from Writer and Calc), and parts of the plain text export.
+Folio replaces the import filters of the DOCX, XLSX and PPTX families and three
+filters for export (PDF from Writer, Calc and Impress), and parts of the plain text export.
 
 Many import filters for old formats are wrappers in `writerperfect` around
 separate C++ libraries, such as `libmwaw`, `libwps`, `libvisio`, `libcdr`,
@@ -134,6 +134,11 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Styles, colours and number formats of workbooks | `sc/source/filter/oox/stylesbuffer.cxx`, `numberformatsbuffer.cxx` | `xlsx/styles.rs` |
 | Table styles that every workbook knows | `sc/source/filter/oox/tablestyle.cxx` and LibreOffice's list, packed by `tools/table_styles.py` | `xlsx/table_styles.txt` |
 | Headers and footers of sheets | `sc/source/filter/oox/pagesettings.cxx`, `HeaderFooterParser` | `xlsx/header.rs` |
+| Which placeholder an object follows | `oox/source/ppt/pptshapecontext.cxx`; `pptshape.cxx`, `PPTShape::findPlaceholder`, `addShape` | `pptx/mod.rs` |
+| Bullets and sizes of paragraphs on slides | `oox/source/drawingml/textparagraph.cxx`, `TextParagraph::insertAt`; `textparagraphproperties.cxx`, `BulletList` | `plain_text.rs` |
+| Line heights on slides | `editeng/source/editeng/impedit3.cxx`, `RecalcFormatterFontMetrics` | `shape.rs`, `lines.rs` |
+| Distances around text that is higher than its shape, turned text | `oox/source/drawingml/textbodyproperties.cxx`, `pushTextDistances` | `drawing.rs` in both crates |
+| Table styles that every presentation knows | `oox/source/drawingml/table/predefined-table-styles.cxx`, packed by `tools/drawing_table_styles.py` | `drawing_table_styles.txt` |
 
 Text wrap, column balancing, page breaking and row splitting are Folio's own
 algorithms. Their results were compared with LibreOffice.
@@ -243,6 +248,21 @@ In workbooks:
 - Form controls have a plain style. The lines of sparklines have the width that
   the file asks for, which LibreOffice draws much thinner.
 - A workbook without styles has the font Calibri of 11 points, as in Excel.
+
+In presentations:
+
+- Shrunk text has the share of its size that the file stores, in whole points, as
+  pictures of PowerPoint in LibreOffice's `TextFittingComparisonWithMSO` tests
+  show. LibreOffice fits the text anew.
+- `lnSpcReduction` is subtracted from the line spacing. LibreOffice multiplies.
+- The table styles that files only name are those that PowerPoint writes when it
+  stores them. LibreOffice builds some of them with other lines and fills.
+- An object with an index for a missing placeholder keeps the bullets of the
+  master.
+- SmartArt without a stored drawing is reported. LibreOffice arranges its shapes
+  itself.
+- Fonts of a symbol run (`a:sym`) apply to its private characters.
+- Form controls show the picture that PowerPoint stored.
 
 In CSV files:
 

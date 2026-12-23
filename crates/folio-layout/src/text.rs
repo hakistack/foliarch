@@ -1,6 +1,7 @@
 //! Plain text of a document, with its list labels.
 
 use folio_core::drawing::{Drawing, DrawingContent};
+use folio_core::slide::Presentation;
 use folio_core::word::{
     Block, BreakKind, FieldKind, Inline, LabelSuffix, ParagraphProps, RunProps, Table,
     VerticalMerge, WordDocument,
@@ -28,6 +29,31 @@ pub fn word_text(doc: &WordDocument) -> String {
     for index in std::mem::take(&mut writer.notes) {
         if let Some(note) = doc.notes.get(index) {
             writer.blocks(&note.blocks);
+        }
+    }
+    writer.out
+}
+
+/// The text of the visible slides without that of their layouts, with an empty
+/// line between slides.
+pub fn presentation_text(presentation: &Presentation) -> String {
+    let doc = WordDocument::default();
+    let mut writer = Writer {
+        doc: &doc,
+        counters: Counters::default(),
+        out: String::new(),
+        boxes: Vec::new(),
+        notes: Vec::new(),
+    };
+    for slide in presentation.slides.iter().filter(|slide| !slide.hidden) {
+        if !writer.out.is_empty() {
+            writer.out.push('\n');
+        }
+        for object in &slide.objects {
+            writer.drawing(&object.drawing);
+            for blocks in std::mem::take(&mut writer.boxes) {
+                writer.blocks(blocks);
+            }
         }
     }
     writer.out
@@ -67,6 +93,10 @@ impl<'d> Writer<'d> {
                 // Linked boxes repeat the text of the first one.
                 let text = shape.text.as_ref().filter(|text| text.before.is_empty());
                 self.boxes.extend(text.map(|text| &text.blocks[..]));
+            }
+            DrawingContent::Table(table) => {
+                let cells = table.rows.iter().flat_map(|row| &row.cells);
+                self.boxes.extend(cells.map(|cell| &cell.text.blocks[..]));
             }
             DrawingContent::Group(items) => {
                 items.iter().for_each(|item| self.drawing(&item.drawing));

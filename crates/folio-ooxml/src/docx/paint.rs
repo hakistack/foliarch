@@ -17,6 +17,7 @@ use super::geometry::{fraction, vector};
 use super::pattern;
 use super::props::{Theme, hex};
 use super::xml::{attr, integer, qualified_attr};
+use crate::package::Relationships;
 
 /// A line and what is at its start and end.
 pub(super) type LineStyle = (Option<Stroke>, [Option<LineEnd>; 2]);
@@ -211,35 +212,70 @@ impl BodyReader<'_, '_, '_> {
     /// Reads the fill among the children of a node. The outer `None` means
     /// that there is none, the inner one that nothing is painted.
     pub fn fill(&mut self, parent: Node) -> Result<Option<Option<Fill>>> {
-        let theme = &self.ctx.theme;
         for n in parent.children() {
-            return Ok(Some(match n.tag_name().name() {
-                "noFill" => None,
-                "solidFill" => color::read_transparent(n, theme).map(solid),
-                "gradFill" => gradient(n, theme).map(gradient_fill),
-                "blipFill" => {
-                    let blip = child(n, "blip");
-                    let effects = blip.map(|blip| self.effects(blip));
-                    let (colors, opacity) = match &effects {
-                        Some(effects) => (&*effects.colors, effects.opacity),
-                        None => (&[][..], 1.0),
-                    };
-                    let id = blip.and_then(|n| qualified_attr(n, "embed"));
-                    let crop = visible_part(n);
-                    let fill = self
-                        .picture_fill(id, colors, crop, |size| tiling(child(n, "tile")?, size))?;
-                    fill.map(|fill| Fill { opacity, ..fill })
-                }
-                "pattFill" => Some(pattern_fill(n, theme)),
-                "grpFill" => {
-                    self.ctx
-                        .approximated("docx.shape-fill", "the fill of a group is left out");
-                    None
-                }
-                _ => continue,
-            }));
+            if let Some(fill) = self.fill_element(n)? {
+                return Ok(Some(fill));
+            }
         }
         Ok(None)
+    }
+
+    fn fill_element(&mut self, n: Node) -> Result<Option<Option<Fill>>> {
+        let theme = &self.ctx.theme;
+        Ok(Some(match n.tag_name().name() {
+            "noFill" => None,
+            "solidFill" => color::read_transparent(n, theme).map(solid),
+            "gradFill" => gradient(n, theme).map(gradient_fill),
+            "blipFill" => {
+                let blip = child(n, "blip");
+                let effects = blip.map(|blip| self.effects(blip));
+                let (colors, opacity) = match &effects {
+                    Some(effects) => (&*effects.colors, effects.opacity),
+                    None => (&[][..], 1.0),
+                };
+                let id = blip.and_then(|n| qualified_attr(n, "embed"));
+                let crop = visible_part(n);
+                let fill =
+                    self.picture_fill(id, colors, crop, |size| tiling(child(n, "tile")?, size))?;
+                fill.map(|fill| Fill { opacity, ..fill })
+            }
+            "pattFill" => Some(pattern_fill(n, theme)),
+            "grpFill" => self.group_fill.clone(),
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Reads `p:bgRef`, which names a fill of the theme. `relationships` are those
+    /// of the theme.
+    pub fn background_style(
+        &mut self,
+        node: Node,
+        relationships: &Relationships,
+    ) -> Result<Option<Fill>> {
+        let index = node.attribute("idx").and_then(integer).unwrap_or(0);
+        let color = color::read(node, &self.ctx.theme);
+        // Backgrounds have a list of their own.
+        let (source, name, index) = match index {
+            1001.. => (&self.ctx.theme.backgrounds, "bgFillStyleLst", index - 1001),
+            1..=999 => (&self.ctx.theme.fills, "fillStyleLst", index - 1),
+            _ => return Ok(None),
+        };
+        let source = source.clone();
+        let doc = Document::parse(&source).ok();
+        let style = doc.as_ref().and_then(|doc| {
+            let styles = child(doc.root_element(), name)?.children();
+            styles.filter(Node::is_element).nth(index as usize)
+        });
+        let (Some(style), Some(color)) = (style, color) else {
+            return Ok(color.map(Fill::from));
+        };
+        let colors = self.ctx.theme.with_placeholder(color);
+        let theme = std::mem::replace(&mut self.ctx.theme, colors);
+        let outer = std::mem::replace(&mut self.relationships, relationships.clone());
+        let fill = self.fill_element(style);
+        self.ctx.theme = theme;
+        self.relationships = outer;
+        Ok(fill?.flatten())
     }
 
     /// An image as a fill. `tiling` gets its natural size.
@@ -278,6 +314,23 @@ impl BodyReader<'_, '_, '_> {
 
     /// Reads `a:ln`. `style` is the reference to a line of the theme.
     pub fn line(&mut self, line: Option<Node>, style: Option<(Node, i32)>) -> Result<LineStyle> {
+        let read = self.single_line(line, style)?;
+        let kind = line.and_then(|n| n.attribute("cmpd"));
+        if read.0.is_some() && !matches!(kind, None | Some("sng")) {
+            self.ctx.approximated(
+                "docx.shape-line",
+                "a line of several parallel ones is drawn as one",
+            );
+        }
+        Ok(read)
+    }
+
+    /// The same for a line whose parallel parts, if any, do not matter.
+    pub fn single_line(
+        &mut self,
+        line: Option<Node>,
+        style: Option<(Node, i32)>,
+    ) -> Result<LineStyle> {
         let theme = &self.ctx.theme;
         let default = style.and_then(|(n, _)| color::read_transparent(n, theme));
         let default_width = match style {

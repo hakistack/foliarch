@@ -186,6 +186,7 @@ impl BodyReader<'_, '_, '_> {
             theme,
             pictures,
             office_2007,
+            on_slide: self.slide.is_some(),
             style: value(root, "style")
                 .or_else(|| {
                     // New files have it twice, once for older programs.
@@ -295,6 +296,8 @@ struct Reader<'t> {
     theme: &'t Theme,
     pictures: HashMap<String, Arc<[u8]>>,
     office_2007: bool,
+    /// Whether the chart is in a presentation.
+    on_slide: bool,
     /// Number of the chart style.
     style: i32,
     /// The intense fill of the theme.
@@ -702,10 +705,14 @@ impl Reader<'_> {
         // Word draws this line when the file does not set any
         // (`LineFormatter::LineFormatter`).
         let line = Stroke::solid(Rgb(0xD9, 0xD9, 0xD9), 15.0);
-        let default = Frame {
-            fill: Some(fill.into()),
-            stroke: Some(line),
-            ..Default::default()
+        // On slides, only what the file sets is visible.
+        let default = match self.on_slide {
+            true => Frame::default(),
+            false => Frame {
+                fill: Some(fill.into()),
+                stroke: Some(line),
+                ..Default::default()
+            },
         };
         self.frame(root, default)
     }
@@ -1011,7 +1018,9 @@ impl Reader<'_> {
             .is_some_and(|n| find(n, "t").is_none_or(|n| n.text().unwrap_or_default().is_empty()));
         // The first axes have a single named series, but others have more
         // (`bShowEmptyTitle`).
-        let has_one = first.is_some_and(|group| group.series.len() == 1);
+        let axis = types.first().and_then(|n| value(*n, "axId"));
+        let own = types.iter().filter(|n| value(**n, "axId") == axis);
+        let has_one = own.count() == 1 && first.is_some_and(|group| group.series.len() == 1);
         let is_formatted = child(title, "spPr").is_some() && child(title, "txPr").is_some();
         let is_empty = has_one && named.is_some() && is_formatted && !is_deleted;
         if automatic.is_empty() && !is_cleared && !is_empty {
@@ -1084,6 +1093,13 @@ impl Reader<'_> {
                 }
             };
             let mut nodes: Vec<Node> = children(*node, "ser").collect();
+            // Office stores no values for a series whose cells are all hidden.
+            if self.visible_only && self.cells.is_none() {
+                nodes.retain(|n| {
+                    let values = child(*n, "val").and_then(|n| child(n, "numRef"));
+                    values.is_none_or(|n| child(n, "numCache").is_some())
+                });
+            }
             if nodes.len() > MAX_SERIES - count {
                 self.unsupported("docx.chart-data", "a chart has too many series");
                 nodes.truncate(MAX_SERIES - count);

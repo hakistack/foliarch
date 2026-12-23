@@ -19,10 +19,35 @@ in Calc.
 The separator and the encoding are found on their own. Values stay as written, on
 pages like those of a new sheet in Calc.
 
+## Done: PPTX to PDF and text, first version
+
+Masters and layouts, placeholders, lists, tables with the styles of Office,
+charts, SmartArt with a stored drawing, links and fields, one page for each slide.
+
+## Next: the rest of PPTX
+
+| Work | Files | Notes |
+|---|---|---|
+| SmartArt without a stored drawing, or with an empty one | 38 | Needs the layout rules of diagrams: rows, cycles, trees, pyramids. LibreOffice has them in `oox/source/drawingml/diagram` |
+| Objects with depth or seen from a side | 27 | Drawn flat. Most are tests of this feature |
+| Reflections, inner shadows and soft edges | 7 | The same as in DOCX |
+| Letters filled with a gradient or pattern | 4 | Drawn in one colour |
+| Compressed fonts inside the file | 3 | MicroType Express |
+| Notes and handouts | | As an option |
+
+Known differences without a diagnostic:
+
+- Nothing was compared with PowerPoint itself, except the size of shrunk text,
+  which follows pictures of PowerPoint in LibreOffice's tests.
+- Text that a camera turns is at another place than in LibreOffice (`tdf128206`).
+- Rows of tables do not grow for vertical text (`tdf100926`).
+- Small bullets stand on the line of the text. LibreOffice puts them higher.
+
 ## Next: the rest of XLSX
 
 | Work | Files | Notes |
 |---|---|---|
+| Objects with depth or seen from a side | 2 | Drawn flat |
 | Maps in charts | 1 | The file has no outlines of the countries, only a cache for Bing without a public description |
 | More functions | 6 | `FORECAST.ETS`, `LAMBDA`, `FORMULATEXT`, `VDB` from within a period, areas over several sheets, calculations with whole columns. Only cells without a stored result need them |
 
@@ -59,6 +84,7 @@ them contain other unsupported features as well.
 | Shadows, glows, outlines and gradients of ordinary letters | 36 | LibreOffice leaves them out too |
 | Spacing between table cells | 20 | LibreOffice ignores it |
 | Reflections, inner shadows and soft edges | 6 | |
+| Objects with depth or seen from a side | 6 | Drawn flat |
 | Bevels and inner shadows in charts | 1 | |
 | Lines of linked text boxes with different widths | 4 | |
 | 23 details in one or two files each | 28 | Among them surface charts, `w:eastAsianLayout`, `w:mirrorIndents` and formatting in embedded web pages |
@@ -79,21 +105,19 @@ Known differences without a diagnostic:
 
 ## Later
 
-1. Presentations: PPTX to PDF. The DrawingML reader and shapes can be reused, as
-   workbooks do, but should move out of the DOCX importer first.
-2. ODS to PDF, with the same model and layout as XLSX.
-3. ODT to PDF, with the same model and layout.
-4. RTF and the binary formats DOC, XLS and PPT.
-5. Writing: DOCX and ODT from the model.
-6. Images and SVG as output, from the display list.
-7. PDF/A and tagged PDF. The layout has to keep the structure of the document.
-8. HTTP server and bindings for C, Python and WebAssembly.
+1. ODS to PDF, with the same model and layout as XLSX.
+2. ODT and ODP to PDF, with the same models and layout.
+3. RTF and the binary formats DOC, XLS and PPT.
+4. Writing: DOCX and ODT from the model.
+5. Images and SVG as output, from the display list.
+6. PDF/A and tagged PDF. The layout has to keep the structure of the document.
+7. HTTP server and bindings for C, Python and WebAssembly.
 
 ## Technical debt
 
-- Workbooks use the readers for themes, shapes and charts in
-  `folio-ooxml::docx`. Their diagnostics therefore start with `docx.`, also for
-  workbooks.
+- Workbooks and presentations use the readers for themes, shapes and charts in
+  `folio-ooxml::docx`, which should move to a module of their own. Their
+  diagnostics start with `docx.` for every format.
 - The importer and the layout keep a whole document in memory.
 - The time limit covers page layout only, and there is no cancellation.
 - System fonts are listed on every start.

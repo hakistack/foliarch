@@ -10,6 +10,7 @@ mod limits;
 pub mod math;
 mod number_format;
 pub mod sheet;
+pub mod slide;
 mod units;
 pub mod word;
 

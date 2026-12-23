@@ -8,7 +8,7 @@ use crate::display::{Area, Group, Item, Outline};
 use crate::flow::Flow;
 use crate::halo::add_halos;
 use crate::lines::{LineFormat, break_lines};
-use crate::shape::{FieldValues, Shaper, TextFlow};
+use crate::shape::{AtomKind, FieldValues, Shaper, TextFlow};
 
 /// An area in which the fractions of a path are coordinates.
 pub(crate) const UNIT: Area = Area {
@@ -25,6 +25,8 @@ const LABEL_SIZE: i32 = 2000;
 pub(crate) struct TextLine {
     pub items: Vec<Item>,
     pub width: f32,
+    /// Width of the blanks at the end, which is not part of `width`.
+    pub blank: f32,
     /// Height above the baseline.
     pub ascent: f32,
     /// Total height.
@@ -50,6 +52,9 @@ impl Flow<'_, '_> {
             spaced: [true; 2],
         })?;
         let lines = break_lines(&shaped, &LineFormat::single(&tabs, mark), &[]);
+        let atoms = shaped.atoms.iter().rev();
+        let blanks = atoms.take_while(|atom| matches!(atom.kind, AtomKind::Space(_)));
+        let blank = blanks.map(|atom| atom.width).sum();
         let mut items = Vec::new();
         let mut width = 0.0;
         for line in lines {
@@ -62,6 +67,7 @@ impl Flow<'_, '_> {
         Ok(TextLine {
             items,
             width,
+            blank,
             ascent: mark.0 as f32,
             height: mark.1 as f32,
         })
