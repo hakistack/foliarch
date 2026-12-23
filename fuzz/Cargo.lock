@@ -282,8 +282,10 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "folio-core",
+ "gif",
  "png",
  "tiff",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -291,9 +293,15 @@ name = "folio-layout"
 version = "0.1.0"
 dependencies = [
  "folio-core",
+ "folio-image",
  "fontdb",
  "harfrust",
+ "hypher",
+ "png",
  "read-fonts 0.47.0",
+ "skrifa",
+ "subsetter",
+ "tiny-skia",
  "unicode-bidi",
  "unicode-linebreak",
 ]
@@ -432,6 +440,12 @@ name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+
+[[package]]
+name = "hypher"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45f2b4f6b5da34d400d4c112eadcc14512cc5d04307a8eee182586d9bebd7ce6"
 
 [[package]]
 name = "image-webp"
@@ -909,6 +923,20 @@ dependencies = [
  "quick-error",
  "weezl",
  "zune-jpeg",
+]
+
+[[package]]
+name = "tiny-skia"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "bytemuck",
+ "cfg-if",
+ "log",
+ "tiny-skia-path",
 ]
 
 [[package]]
