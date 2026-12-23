@@ -40,10 +40,10 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Text | Tab stops and leaders | validated |  |
 | Text | Style inheritance, themes, toggles | validated |  |
 | Text | Right-to-left and complex scripts | validated |  |
-| Text | East Asian text | partial | The document grid sets line heights but not character widths; ruby text and vertical text are ignored; `w:wordWrap` divides Korean words only |
+| Text | East Asian text | partial | The document grid sets line heights but not character widths; ruby beside vertical text is above it, and the distance that Word stores for ruby is ignored, as in LibreOffice; `w:wordWrap` divides Korean words only |
 | Text | Character formatting | validated | Text fitted to a width is ignored; animations have no effect on paper |
 | Text | Borders of paragraphs and text | validated | `dashDotStroked` and art borders are drawn in a simpler style |
-| Text | Hyphenation | partial | The last line of a page can end with a divided word, which Word avoids by default |
+| Text | Hyphenation | partial | In balanced columns and in rows that continue on another page, the last line can end with a divided word |
 | Text | Font substitution | partial | Unknown families get a font of the declared class. Installed fonts are preferred to those inside the document |
 | Lists | Multilevel numbering | validated | Spelled-out numbers and ordinals are always in English; counting in Hindi, Thai and Vietnamese and custom formats are written as decimal; picture bullets have the size LibreOffice gives them, whatever the size of the text |
 | Tables | Grid, merged cells, borders, shading, table styles | supported | Cell spacing is ignored, as in LibreOffice; shading patterns are drawn as one colour; East Asian characters in vertical cells are turned with the line |
@@ -64,7 +64,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Drawings | Vertical text in text boxes | partial | East Asian characters are turned with the line instead of standing upright |
 | Drawings | Charts | partial | Bar, line, area, pie, doughnut, scatter, bubble, radar and stock charts; 3D charts are drawn flat. Surface charts, the types new in Office 2016, data tables, trend line equations, display units and shapes on top of charts are missing |
 | Drawings | Equations | validated | Without an installed math font, signs are enlarged characters of a text font. Argument sizes (`m:argSz`), arrays spread over the width, and document settings for margins, small fractions and breaks after operators are ignored. Equation 3 and MathType objects show their preview image |
-| Content | Fields | partial | PAGE and NUMPAGES are computed; others show the value stored in the file |
+| Content | Fields | partial | PAGE and NUMPAGES are computed; `EQ` shows ruby, raised, lowered and combined text, but no fractions, roots or integrals; others show the value stored in the file |
 | Content | Tracked changes | validated | Changes of table, section and list properties have no mark; changes inside equations are shown as accepted |
 | Content | Comments | missing |  |
 | PDF | Subset fonts, text extraction, links, outline, metadata | experimental |  |

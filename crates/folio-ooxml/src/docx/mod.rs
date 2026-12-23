@@ -14,6 +14,7 @@ mod notes;
 mod paint;
 mod pattern;
 mod props;
+mod ruby;
 mod tables;
 mod vml_path;
 mod xml;

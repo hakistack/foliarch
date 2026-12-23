@@ -10,7 +10,7 @@ use std::time::Instant;
 use folio_core::drawing::{Offset, PathCommand, Placement, VerticalAnchor};
 use folio_core::word::{
     Block, Border, BorderPages, BreakKind, CellAlign, HeaderFooter, LineNumberRestart, LineNumbers,
-    PageGeometry, Rgb, RunProps, Section, SectionStart, WordDocument,
+    PageEndHyphen, PageGeometry, Rgb, RunProps, Section, SectionStart, WordDocument,
 };
 use folio_core::{Diagnostics, Error, Limits, Result, Twips};
 
@@ -134,6 +134,16 @@ struct Paginator<'d, 'l> {
     started: Instant,
 }
 
+/// What it takes to lay out a paragraph again.
+struct Repeat<'b> {
+    block: &'b Block,
+    /// State before the paragraph.
+    column: Column,
+    counters: Counters,
+    /// Number of its strips.
+    strips: usize,
+}
+
 /// The rest of a floating table that does not fit on its page.
 struct DividedTable {
     rows: VecDeque<Strip>,
@@ -240,6 +250,11 @@ impl<'d> Paginator<'d, '_> {
             });
         }
         let mut strips = Vec::new();
+        column.lines = 0;
+        let moves_words = self.flow.doc.settings.hyphenation.is_some_and(|rule| {
+            rule.at_page_end != PageEndHyphen::Allowed && matches!(block, Block::Paragraph(_))
+        });
+        let mut repeat = None;
         for attempt in 0.. {
             self.set_site(column, section);
             // Objects shape the text only where the text ends up, so a block
@@ -248,7 +263,16 @@ impl<'d> Paginator<'d, '_> {
             let saved = (attempt == 0 && (objects || block.has_floats()))
                 .then(|| (column.clone(), self.flow.counters.clone()));
             column.displaced = false;
+            let before = moves_words.then(|| (column.clone(), self.flow.counters.clone()));
             self.flow.block(block, column, &mut strips)?;
+            repeat = before
+                .filter(|_| strips.iter().any(|strip| strip.hyphen.is_some()))
+                .map(|(column, counters)| Repeat {
+                    block,
+                    column,
+                    counters,
+                    strips: strips.len(),
+                });
             if let Some((before, counters)) = saved
                 && column.displaced
                 && strips.first().is_some_and(|first| self.moves(first))
@@ -261,10 +285,7 @@ impl<'d> Paginator<'d, '_> {
             }
             break;
         }
-        for strip in strips {
-            self.add(strip, section)?;
-        }
-        Ok(())
+        self.add_all(strips, repeat, section)
     }
 
     /// Whether a strip will start a new column.
@@ -531,11 +552,69 @@ impl<'d> Paginator<'d, '_> {
 
     /// Adds a strip, moving to a new column or page when it does not fit.
     fn add(&mut self, strip: Strip, section: &'d Section) -> Result<()> {
-        let mut queue = VecDeque::from([strip]);
+        self.add_all(vec![strip], None, section)
+    }
+
+    /// Adds the strips of a block, which `repeat` lays out again.
+    fn add_all(
+        &mut self,
+        strips: Vec<Strip>,
+        mut repeat: Option<Repeat>,
+        section: &'d Section,
+    ) -> Result<()> {
+        let mut queue = VecDeque::from(strips);
         while let Some(explicit) = self.fill(&mut queue, section)? {
+            if !explicit
+                && let Some(repeat) = &mut repeat
+                && self.move_divided_word(repeat, &mut queue)?
+            {
+                continue;
+            }
             self.next_column(section, explicit)?;
         }
         Ok(())
+    }
+
+    /// Avoids a divided word at the end of the column, before the strips in the
+    /// queue go to the next one. Returns whether that changed the strips, which
+    /// then have to be added again (`WidowsAndOrphans::FindWidows` in
+    /// LibreOffice's `sw/source/core/text/widorp.cxx`).
+    fn move_divided_word(
+        &mut self,
+        repeat: &mut Repeat,
+        queue: &mut VecDeque<Strip>,
+    ) -> Result<bool> {
+        let Some(open) = &mut self.open else {
+            return Ok(false);
+        };
+        let slot = open.region.slot_mut();
+        let Some((_, last)) = slot.strips.last().filter(|_| slot.overflow.is_empty()) else {
+            return Ok(false);
+        };
+        let (Some(line), true) = (last.hyphen, queue.len() < repeat.strips) else {
+            return Ok(false);
+        };
+        let at = slot.strips.len() - 1;
+        let rule = self.flow.doc.settings.hyphenation;
+        if rule.is_some_and(|rule| rule.at_page_end == PageEndHyphen::MovesLine) {
+            if last.can_break && at > slot.repeated {
+                let moved = slot.take_from(at);
+                moved.into_iter().for_each(|strip| queue.push_front(strip));
+            }
+            return Ok(false);
+        }
+        slot.take_from(at);
+        repeat.column.barred.push(line);
+        let kept = repeat.strips - queue.len() - 1;
+        let counters = repeat.counters.clone();
+        let counters = std::mem::replace(&mut self.flow.counters, counters);
+        let mut column = repeat.column.clone();
+        let mut strips = Vec::new();
+        self.flow.block(repeat.block, &mut column, &mut strips)?;
+        self.flow.counters = counters;
+        repeat.strips = strips.len();
+        *queue = strips.split_off(kept.min(strips.len())).into();
+        Ok(true)
     }
 
     /// Adds strips to the current column. Returns whether the document asks for

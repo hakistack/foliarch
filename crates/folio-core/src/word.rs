@@ -593,9 +593,58 @@ pub enum Inline {
     Drawing(Arc<Drawing>),
     /// Mathematical equation.
     Equation(Arc<Equation>),
+    /// Small text above other text.
+    Ruby(Arc<Ruby>),
     /// Refers to an entry of [`WordDocument::notes`], whose number is part of
     /// the text around it.
     Note(usize),
+}
+
+/// How the narrower of ruby and its base is placed over the width of the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RubyAlign {
+    /// At the start.
+    Start,
+    /// In the middle.
+    Center,
+    /// At the end.
+    End,
+    /// With equal space between its characters.
+    DistributeLetters,
+    /// The same, with half of that space at both ends.
+    DistributeSpace,
+}
+
+/// Small text above other text, such as the reading of Japanese characters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ruby {
+    /// Text on the line, whose runs contain nothing but [`Inline::Text`].
+    pub base: Vec<Run>,
+    /// Text above it, which is alike.
+    pub text: Vec<Run>,
+    /// Position of the narrower one.
+    pub align: RubyAlign,
+}
+
+impl Ruby {
+    /// Characters of the text on the line.
+    pub fn base_text(&self) -> String {
+        plain(&self.base)
+    }
+
+    /// Characters of the text above.
+    pub fn ruby_text(&self) -> String {
+        plain(&self.text)
+    }
+}
+
+fn plain(runs: &[Run]) -> String {
+    let content = runs.iter().flat_map(|run| &run.content);
+    let text = content.filter_map(|item| match item {
+        Inline::Text(text) => Some(text.as_str()),
+        _ => None,
+    });
+    text.collect()
 }
 
 /// Destination of a hyperlink.
@@ -1326,6 +1375,20 @@ pub struct Hyphenation {
     pub max_lines: u32,
     /// Whether words in capitals stay whole.
     pub skip_capitals: bool,
+    /// What happens to a word that would be divided at the end of a page or
+    /// column.
+    pub at_page_end: PageEndHyphen,
+}
+
+/// What happens to a word that would be divided at the end of a page or column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageEndHyphen {
+    /// It is divided.
+    Allowed,
+    /// It moves to the next page.
+    MovesWord,
+    /// It moves to the next page with the rest of its line.
+    MovesLine,
 }
 
 impl Default for Settings {

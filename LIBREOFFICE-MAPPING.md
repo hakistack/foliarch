@@ -49,6 +49,8 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Line height, proportional spacing | `sw/source/core/text/itrform2.cxx`, `SwTextFormatter::CalcRealHeight`; `porlay.cxx`, `SwLineLayout::CalcLine` | `lines.rs` |
 | Higher lines for East Asian fonts | `itrform2.cxx`, `SwTextFormatter::CalcAscent` | `fonts.rs` |
 | Words divided at line ends | `sw/source/core/text/guess.cxx`, `SwTextGuess::Guess` | `lines.rs` |
+| Divided words at the end of a page | `sw/source/core/text/widorp.cxx`, `WidowsAndOrphans::FindWidows`; `sw/source/writerfilter/dmapper/SettingsTable.cxx` | `pages.rs` |
+| Ruby, its place and its fields | `sw/source/core/text/pormulti.cxx`, `SwRubyPortion`; `DomainMapper_Impl::handleRubyEQField` | `ruby.rs` |
 | Lines on the document grid | `itrform2.cxx`, `SwTextFormatter::CalcRealHeight` | `lines.rs` |
 | Line break between a quotation mark and a bracket | `i18npool/source/breakiterator/data/line.txt` | `shape.rs` |
 | Korean words stay whole | `i18npool/source/breakiterator/breakiterator_cjk.cxx`, `BreakIterator_CJK::getLineBreak` | `shape.rs` |

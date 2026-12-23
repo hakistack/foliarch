@@ -21,8 +21,6 @@ them contain other unsupported features as well.
 
 Known differences without a diagnostic:
 
-- The last line of a page can end with a divided word. Word and LibreOffice move
-  the word to the next page unless `allowHyphenationAtTrackBottom` is set.
 - Folio divides a few words that LibreOffice leaves whole, such as `Ih-res`,
   because the patterns of both differ.
 - A floating table followed directly by another table overlaps it (`tdf134227`).

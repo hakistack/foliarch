@@ -31,13 +31,16 @@ use crate::package::{Package, Relationships, parse_xml};
 /// A field whose end has not been reached. Fields can span paragraphs.
 #[derive(Default)]
 struct Field {
-    instruction: String,
+    /// Pieces of the instruction with their formatting.
+    instruction: Vec<(String, RunProps)>,
     /// Whether the cached result has started.
     in_result: bool,
     /// Set when layout computes the value, which replaces the cached result.
     computed: Option<FieldKind>,
     /// Set for fields that only store their result.
     hidden: bool,
+    /// Set for fields whose instruction contains what they show.
+    is_equation: bool,
     emitted: bool,
     link: Option<Arc<LinkTarget>>,
     /// State of a check box, which has no cached result.
@@ -77,7 +80,9 @@ pub(super) struct BodyReader<'p, 'a, 'x> {
     pub notes: Vec<Note>,
     fields: Vec<Field>,
     /// Bookmarks found between paragraphs; they belong to the next one.
-    pending_bookmarks: Vec<String>,
+    pub pending_bookmarks: Vec<String>,
+    /// Whether there was a page break between paragraphs.
+    pending_break: bool,
     /// Whether the last paragraph ended with a style separator.
     join_next: bool,
     pub changes: Changes,
@@ -110,6 +115,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             notes: Vec::new(),
             fields: Vec::new(),
             pending_bookmarks: Vec::new(),
+            pending_break: false,
             join_next: false,
             changes: Changes::default(),
             unfinished: Vec::new(),
@@ -220,7 +226,15 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
     fn collect_blocks<'x, 'i>(&mut self, parent: Node<'x, 'i>, out: &mut Vec<Node<'x, 'i>>) {
         for n in parent.children().filter(Node::is_element) {
             match n.tag_name().name() {
-                "p" | "tbl" | "sectPr" if is_word(&n) => out.push(n),
+                "p" | "tbl" | "sectPr" if is_word(&n) => {
+                    out.push(n);
+                    // Damaged files have tables inside paragraphs, and page
+                    // breaks between them.
+                    if n.tag_name().name() == "p" {
+                        out.extend(children(n).filter(|n| n.tag_name().name() == "tbl"));
+                    }
+                }
+                "br" if is_word(&n) && attr(n, "type") == Some("page") => out.push(n),
                 "oMathPara" | "oMath" if is_equation(&n) => out.push(n),
                 "sdt" => {
                     if let Some(content) = child(n, "sdtContent") {
@@ -243,6 +257,10 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
     }
 
     fn push_block(&mut self, node: Node, out: &mut Vec<Block>) -> Result<()> {
+        if node.tag_name().name() == "br" {
+            self.pending_break = true;
+            return Ok(());
+        }
         if node.tag_name().name() == "tbl" {
             self.join_next = false;
             self.open_frame = None;
@@ -360,6 +378,10 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 reformatted = Some(self.change(n, ChangeKind::Formatted));
             }
         }
+        if std::mem::take(&mut self.pending_break) {
+            let item = Inline::Break(BreakKind::Page);
+            out.runs.push(self.new_run(&out.mark, None, item));
+        }
         // An equation between paragraphs is one of its own.
         match is_equation(&node) {
             true => self.equation(node, None, &mut out.runs)?,
@@ -375,7 +397,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         Ok(out)
     }
 
-    fn inlines(
+    pub fn inlines(
         &mut self,
         parent: Node,
         link: Option<&Arc<LinkTarget>>,
@@ -411,12 +433,20 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 }
                 "fldSimple" => {
                     self.fields.push(Field {
-                        instruction: attr(n, "instr").unwrap_or_default().to_owned(),
+                        instruction: vec![(
+                            attr(n, "instr").unwrap_or_default().to_owned(),
+                            RunProps::default(),
+                        )],
                         ..Default::default()
                     });
                     self.start_result();
                     self.inlines(n, link, out)?;
                     self.end_field(&RunProps::default(), link, &mut out.runs);
+                }
+                "br" if is_word(&n) && self.keeps_content() => {
+                    let item = Inline::Break(break_kind(n));
+                    out.runs
+                        .push(self.new_run(&RunProps::default(), link, item));
                 }
                 "bookmarkStart" => out.bookmarks.extend(bookmark(n)),
                 "oMathPara" | "oMath" if is_equation(&n) => {
@@ -476,14 +506,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             match n.tag_name().name() {
                 "t" | "delText" => text(n, &mut items),
                 "tab" | "ptab" => items.push(Inline::Tab),
-                "br" => items.push(Inline::Break(match attr(n, "type") {
-                    Some("page") => BreakKind::Page,
-                    Some("column") => BreakKind::Column,
-                    _ if matches!(attr(n, "clear"), Some("all" | "left" | "right")) => {
-                        BreakKind::Clear
-                    }
-                    _ => BreakKind::Line,
-                })),
+                "br" => items.push(Inline::Break(break_kind(n))),
                 "cr" => items.push(Inline::Break(BreakKind::Line)),
                 "noBreakHyphen" => items.push(Inline::Text("\u{2011}".into())),
                 "softHyphen" => items.push(Inline::Text("\u{AD}".into())),
@@ -499,6 +522,16 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                         out.push(self.new_run(&props, link, Inline::Text(c.into())));
                         open = false;
                     }
+                }
+                "ruby" => {
+                    self.ruby(n, link, out)?;
+                    open = false;
+                }
+                // Damaged files have runs inside runs.
+                "r" if is_word(&n) => {
+                    let own = child(n, "rPr").map(|n| self.ctx.run_props(n));
+                    self.run_items(n, own.as_ref().unwrap_or(props), link, out)?;
+                    open = false;
                 }
                 "drawing" => items.extend(self.drawing(n)?),
                 "pict" | "object" => items.extend(self.vml(n)?),
@@ -517,7 +550,8 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                     .unsupported("docx.comment", "a comment was dropped"),
                 "instrText" | "delInstrText" => {
                     if let Some(field) = self.fields.last_mut().filter(|f| !f.in_result) {
-                        field.instruction.push_str(n.text().unwrap_or_default());
+                        let text = n.text().unwrap_or_default().to_owned();
+                        field.instruction.push((text, props.clone()));
                     }
                 }
                 "fldChar" => {
@@ -588,10 +622,12 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             return;
         };
         field.in_result = true;
-        let tokens = instruction_tokens(&field.instruction);
+        let pieces = field.instruction.iter().map(|(text, _)| text.as_str());
+        let tokens = instruction_tokens(&pieces.collect::<String>());
         let mut arguments = tokens.iter().skip(1).map(String::as_str);
         match tokens.first().map(|t| t.to_ascii_uppercase()).as_deref() {
             Some("ASK" | "SET" | "TC" | "XE" | "RD" | "TA" | "PRIVATE") => field.hidden = true,
+            Some("EQ") => field.is_equation = true,
             Some("PAGE") => {
                 let format = field_format(&tokens, &mut self.ctx);
                 field.computed = Some(FieldKind::Page(format));
@@ -623,7 +659,8 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
     }
 
     fn end_field(&mut self, props: &RunProps, link: Option<&Arc<LinkTarget>>, out: &mut Vec<Run>) {
-        if self.fields.last().is_some_and(|f| !f.in_result) {
+        let without_result = self.fields.last().is_some_and(|f| !f.in_result);
+        if without_result {
             self.start_result();
         }
         let Some(field) = self.fields.pop() else {
@@ -634,6 +671,9 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         {
             let symbol = if checked { "\u{2612}" } else { "\u{2610}" };
             out.push(self.new_run(props, link, Inline::Text(symbol.into())));
+        }
+        if without_result && field.is_equation && matches!(self.gate(), Gate::Keep) {
+            self.equation_field(&field.instruction, link, out);
         }
         // A computed field without a cached result still has a value.
         if let Some(kind) = field.computed.filter(|_| !field.emitted)
@@ -1195,6 +1235,15 @@ fn text(n: Node, out: &mut Vec<Inline>) {
         if !piece.is_empty() {
             out.push(Inline::Text(piece.replace(['\r', '\n'], " ")));
         }
+    }
+}
+
+fn break_kind(n: Node) -> BreakKind {
+    match attr(n, "type") {
+        Some("page") => BreakKind::Page,
+        Some("column") => BreakKind::Column,
+        _ if matches!(attr(n, "clear"), Some("all" | "left" | "right")) => BreakKind::Clear,
+        _ => BreakKind::Line,
     }
 }
 

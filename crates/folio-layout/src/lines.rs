@@ -139,6 +139,10 @@ pub(crate) struct LineFormat<'a> {
     pub no_justify_before_break: bool,
     /// How words without hyphens of their own are divided.
     pub hyphenation: Option<Hyphenation>,
+    /// Lines that never end with an automatic hyphen, where the first one has
+    /// the number `number`.
+    pub barred: &'a [usize],
+    pub number: usize,
     /// Whether text that does not fit can go elsewhere, so that no word has to
     /// be divided anywhere.
     pub partial: bool,
@@ -167,6 +171,8 @@ impl<'a> LineFormat<'a> {
             decimal_symbol: '.',
             no_justify_before_break: false,
             hyphenation: None,
+            barred: &[],
+            number: 0,
             partial: false,
         }
     }
@@ -186,6 +192,8 @@ pub(crate) struct Line {
     pub extent: f32,
     /// Notes that the line refers to.
     pub notes: Vec<usize>,
+    /// Whether it ends with an automatic hyphen.
+    pub hyphenated: bool,
     /// Whether an object made the line narrower or moved it down.
     pub displaced: bool,
     /// Whether the line has tracked changes.
@@ -331,7 +339,8 @@ pub(crate) fn break_lines(
             let own = LineFormat {
                 hyphenation: format
                     .hyphenation
-                    .filter(|rule| rule.max_lines == 0 || hyphens < rule.max_lines),
+                    .filter(|rule| rule.max_lines == 0 || hyphens < rule.max_lines)
+                    .filter(|_| !format.barred.contains(&(format.number + lines.len()))),
                 ..*format
             };
             // Parts of the line between objects, each with its text.
@@ -382,6 +391,7 @@ pub(crate) fn break_lines(
                 items: Vec::new(),
                 extent: from,
                 notes: Vec::new(),
+                hyphenated: false,
                 displaced: skip > 0.0 || !room.gaps.is_empty(),
                 changed: shaped.atoms[start..end]
                     .iter()
@@ -419,14 +429,16 @@ pub(crate) fn break_lines(
             .filter(own)
             .map(|(_, note)| *note)
             .collect();
+        line.hyphenated = end < shaped.atoms.len()
+            && end > start
+            && matches!(shaped.atoms[end - 1].kind, AtomKind::AutoHyphen(..));
+        hyphens = if line.hyphenated { hyphens + 1 } else { 0 };
         lines.push(line);
         let forced = end > start && matches!(shaped.atoms[end - 1].kind, AtomKind::Break(_));
         // A break at the very end opens an empty line.
         if end == shaped.atoms.len() && !forced {
             return lines;
         }
-        let hyphenated = matches!(shaped.atoms[end - 1].kind, AtomKind::AutoHyphen(..));
-        hyphens = if hyphenated { hyphens + 1 } else { 0 };
         start = end;
     }
 }
@@ -771,10 +783,15 @@ impl LineFormat<'_> {
             let style = &shaped.styles[atom.style];
             match &atom.kind {
                 AtomKind::Object(object) => ascent = ascent.max(object.height),
-                AtomKind::Equation(piece) => {
+                AtomKind::Piece(piece) => {
                     ascent = ascent.max(style.ascent).max(piece.ascent);
                     descent = descent.max(style.height - style.ascent).max(piece.descent);
                     text_height = text_height.max(style.height);
+                    // The space below a paragraph counts ruby, that between
+                    // its lines does not (`SwLineLayout::MaxAscentDescent`).
+                    if piece.spaced && last {
+                        text_height = text_height.max(piece.ascent + piece.descent);
+                    }
                 }
                 AtomKind::Space(_) | AtomKind::Tab | AtomKind::Break(_) => {
                     blank = blank.max((style.ascent, style.height));
@@ -960,7 +977,7 @@ impl LineFormat<'_> {
 fn equation_alignment(shaped: &ShapedText, atoms: Range<usize>) -> Option<Alignment> {
     match &shaped.atoms.get(atoms.clone())? {
         [atom] => match &atom.kind {
-            AtomKind::Equation(piece) => piece.alignment,
+            AtomKind::Piece(piece) => piece.alignment,
             _ => None,
         },
         _ => None,
@@ -1160,7 +1177,7 @@ impl Painter<'_> {
                 }
                 self.x += area.width;
             }
-            AtomKind::Equation(piece) => {
+            AtomKind::Piece(piece) => {
                 self.flush();
                 let baseline = self.baseline(piece.ascent, piece.ascent + piece.descent);
                 let items = piece.items.iter().cloned().map(|mut item| {

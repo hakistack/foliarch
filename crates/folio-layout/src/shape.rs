@@ -20,7 +20,7 @@ use crate::drawing::Object;
 use crate::emphasis::Marks;
 use crate::flow::visible;
 use crate::fonts::{FontId, FontSet, TextLine};
-use crate::math::{MathPiece, Start};
+use crate::math::{InlinePiece, Start};
 use crate::symbols::{SymbolFont, lookalike};
 
 /// Size of superscript and subscript text (`DFLT_ESC_PROP` in Writer).
@@ -82,7 +82,8 @@ pub(crate) enum AtomKind {
     /// Ends the line, and moves the next one below objects if set.
     Break(bool),
     Object(Rc<Object>),
-    Equation(Rc<MathPiece>),
+    /// A part of an equation, or ruby.
+    Piece(Rc<InlinePiece>),
 }
 
 /// The smallest piece of a line, in logical order.
@@ -228,7 +229,9 @@ pub(crate) struct Shaper<'s, 'l> {
     /// Objects in the line, in the order of their anchors.
     pub objects: VecDeque<Rc<Object>>,
     /// Pieces of each equation, in the order of the text.
-    pub equations: VecDeque<Vec<MathPiece>>,
+    pub equations: VecDeque<Vec<InlinePiece>>,
+    /// Ruby in the order of the text.
+    pub rubies: VecDeque<InlinePiece>,
     notes: Vec<(usize, usize)>,
     script: Script,
 }
@@ -283,6 +286,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             label_end: 0,
             objects: VecDeque::new(),
             equations: VecDeque::new(),
+            rubies: VecDeque::new(),
             notes: Vec::new(),
             script: Script::Latin,
         }
@@ -437,6 +441,23 @@ impl<'s, 'l> Shaper<'s, 'l> {
                     self.push_equation(style);
                     continue;
                 }
+                Inline::Ruby(ruby) => {
+                    let Some(piece) = self.rubies.pop_front() else {
+                        continue;
+                    };
+                    // Lines end beside ruby where they could beside its base.
+                    let start = self.text.len();
+                    let is_drawn =
+                        |c: &char| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}');
+                    self.text.extend(ruby.base_text().chars().filter(is_drawn));
+                    if self.text.len() == start {
+                        self.text.push(OBJECT);
+                    }
+                    let mut span = special(AtomKind::Piece(Rc::new(piece)));
+                    span.text = start..self.text.len();
+                    self.spans.push(span);
+                    continue;
+                }
                 Inline::Drawing(drawing) if drawing.placement.is_some() => continue,
                 Inline::Drawing(_) => match self.objects.pop_front() {
                     Some(object) => (OBJECT, special(AtomKind::Object(object))),
@@ -456,7 +477,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
         for piece in self.equations.pop_front().unwrap_or_default() {
             let line_break =
                 (piece.start == Start::Line).then_some((LINE_SEPARATOR, AtomKind::Break(false)));
-            let piece = (EQUATION, AtomKind::Equation(Rc::new(piece)));
+            let piece = (EQUATION, AtomKind::Piece(Rc::new(piece)));
             for (c, kind) in line_break.into_iter().chain([piece]) {
                 let start = self.text.len();
                 self.text.push(c);
@@ -574,7 +595,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 }
                 let width = match &kind {
                     AtomKind::Object(object) => object.width as f32,
-                    AtomKind::Equation(piece) => piece.width,
+                    AtomKind::Piece(piece) => piece.width,
                     _ => 0.0,
                 };
                 atoms.push(Atom {
@@ -633,7 +654,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             let allowed = next == Some(start)
                 && (flow.break_words || !is_in_korean_word(&text, start))
                 || is_quote_then_bracket(&text, start)
-                || matches!(&atom.kind, AtomKind::Equation(piece) if piece.start == Start::Operator);
+                || matches!(&atom.kind, AtomKind::Piece(piece) if piece.start == Start::Operator);
             atom.break_before = (allowed || after_hyphen) && start > self.label_end;
             // A box starts and ends in the line of its text.
             let opens = matches!(atom.kind, AtomKind::Edge { opens: true });

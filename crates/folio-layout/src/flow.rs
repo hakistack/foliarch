@@ -22,6 +22,7 @@ use crate::drawing::{Float, Object, Site, Top};
 use crate::fonts::FontSet;
 use crate::lines::{Line, LineFormat, break_lines};
 use crate::numbering::{Counters, Label};
+use crate::ruby::RubyFormat;
 use crate::shape::{FieldValues, Shaper, TextFlow};
 use crate::table::Row;
 
@@ -76,6 +77,8 @@ pub(crate) struct Strip {
     pub closing: Closing,
     /// Table header to repeat when the strip starts a page.
     pub header: Option<Rc<Vec<Strip>>>,
+    /// Number of the line in its block, if it ends with an automatic hyphen.
+    pub hyphen: Option<usize>,
 }
 
 /// What the next block needs to know about the block above it.
@@ -116,6 +119,7 @@ impl Strip {
             continues: false,
             closing: Closing::default(),
             header: None,
+            hyphen: None,
         }
     }
 
@@ -184,6 +188,10 @@ pub(crate) struct Column {
     /// Whether an object displaced lines of the last block, which are wrong
     /// if the block ends up elsewhere.
     pub displaced: bool,
+    /// Lines of the block that never end with an automatic hyphen.
+    pub barred: Vec<usize>,
+    /// Lines of the block that have been laid out.
+    pub lines: usize,
     /// Width that the content needs.
     pub extent: i32,
     /// How far a floating table starts to the left of its position.
@@ -211,6 +219,8 @@ impl Column {
             frames: Vec::new(),
             pending_break: None,
             displaced: false,
+            barred: Vec::new(),
+            lines: 0,
             extent: 0,
             outdent: 0,
         }
@@ -410,23 +420,24 @@ impl Flow<'_, '_> {
             .filter(|label| !label.text.is_empty() || label.level.suffix == LabelSuffix::Tab);
         let bullet = label.as_ref().and_then(|label| label.level.picture);
         let bullet = bullet.and_then(|id| doc.bullets.get(&id));
+        let resolve = |run: &Run, style: &Option<String>| {
+            let own_base = style.as_ref().map(|style| {
+                let props = ParagraphProps {
+                    style: Some(style.clone()),
+                    ..Default::default()
+                };
+                doc.styles
+                    .paragraph_run_props(&doc.styles.default_run, &props)
+            });
+            let base = own_base.as_ref().unwrap_or(&base);
+            let mut props = doc.styles.resolve_run(base, &run.props);
+            changes::mark(&mut props, &run.changes);
+            props
+        };
         let runs: Vec<_> = paragraph
             .runs
             .iter()
-            .map(|run| {
-                let own_base = run.paragraph_style.as_ref().map(|style| {
-                    let props = ParagraphProps {
-                        style: Some(style.clone()),
-                        ..Default::default()
-                    };
-                    doc.styles
-                        .paragraph_run_props(&doc.styles.default_run, &props)
-                });
-                let base = own_base.as_ref().unwrap_or(&base);
-                let mut props = doc.styles.resolve_run(base, &run.props);
-                changes::mark(&mut props, &run.changes);
-                (run, props)
-            })
+            .map(|run| (run, resolve(run, &run.paragraph_style)))
             .filter(|(_, props)| props.hidden != Some(true))
             .collect();
         if runs.is_empty() && label.is_none() && mark.hidden == Some(true) {
@@ -465,6 +476,21 @@ impl Flow<'_, '_> {
 
         let leading = !doc.settings.no_leading;
         let grid = column.grid.filter(|_| props.snap_to_grid != Some(false));
+        let ruby_format = RubyFormat {
+            rtl: props.rtl == Some(true),
+            leading,
+            grid: grid.is_some(),
+            background,
+        };
+        let mut rubies = VecDeque::new();
+        for (run, _) in &runs {
+            for item in &run.content {
+                if let Inline::Ruby(ruby) = item {
+                    let resolve = |part: &Run| resolve(part, &run.paragraph_style);
+                    rubies.push_back(self.ruby(ruby, ruby_format, resolve)?);
+                }
+            }
+        }
         let mut shaper = Shaper::new(
             &mut self.fonts,
             &mut self.diagnostics,
@@ -473,6 +499,7 @@ impl Flow<'_, '_> {
         );
         shaper.objects = objects;
         shaper.equations = equations;
+        shaper.rubies = rubies;
         let mark_height = shaper.line_height(&mark)?;
         let mut label_alignment = None;
         if let Some(label) = &label {
@@ -588,6 +615,8 @@ impl Flow<'_, '_> {
                 decimal_symbol: doc.settings.decimal_symbol,
                 no_justify_before_break: doc.settings.no_justify_before_break,
                 hyphenation,
+                barred: &column.barred,
+                number: column.lines,
                 partial: false,
             },
             &obstacles,
@@ -855,8 +884,10 @@ impl Flow<'_, '_> {
                     false => Closing::default(),
                 },
                 header: None,
+                hyphen: line.hyphenated.then_some(column.lines + i),
             });
         }
+        column.lines += count;
         column.previous = Some(Previous {
             after: spacing.after,
             trailing,
@@ -975,6 +1006,7 @@ fn plain_text(paragraph: &Paragraph) -> String {
             Inline::Text(text) => text.clone(),
             Inline::Tab | Inline::Break(_) => " ".into(),
             Inline::Equation(equation) => equation.to_string().replace('\n', " "),
+            Inline::Ruby(ruby) => ruby.base_text(),
             Inline::Field(_) | Inline::Drawing(_) | Inline::Note(_) => String::new(),
         })
         .collect()

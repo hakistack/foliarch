@@ -57,15 +57,17 @@ pub(crate) enum Start {
     Line,
 }
 
-/// A part of an equation that a line cannot divide. Item positions count
+/// A part of an equation that a line cannot divide, or ruby. Item positions count
 /// from the left end of the baseline.
 #[derive(Clone, Debug)]
-pub(crate) struct MathPiece {
+pub(crate) struct InlinePiece {
     pub width: f32,
     pub ascent: i32,
     pub descent: i32,
     pub items: Vec<Item>,
     pub start: Start,
+    /// Whether proportional line spacing grows with its height.
+    pub spaced: bool,
     /// Alignment of its line, for an equation on lines of its own.
     pub alignment: Option<Alignment>,
 }
@@ -320,7 +322,7 @@ impl Flow<'_, '_> {
         background: Option<Rgb>,
         width: i32,
         column: &Column,
-    ) -> Result<VecDeque<Vec<MathPiece>>> {
+    ) -> Result<VecDeque<Vec<InlinePiece>>> {
         let mut out = VecDeque::new();
         let content = runs
             .iter()
@@ -392,7 +394,12 @@ struct Setter<'s, 'd, 'l> {
 }
 
 impl Setter<'_, '_, '_> {
-    fn equation(&mut self, equation: &Equation, alone: bool, width: f32) -> Result<Vec<MathPiece>> {
+    fn equation(
+        &mut self,
+        equation: &Equation,
+        alone: bool,
+        width: f32,
+    ) -> Result<Vec<InlinePiece>> {
         let display = equation.display.filter(|_| alone);
         let style = Style {
             level: match display {
@@ -1990,9 +1997,10 @@ fn finished(
     start: Start,
     alignment: Option<Alignment>,
     leading: f32,
-) -> MathPiece {
+) -> InlinePiece {
     let extent = |value: f32| value.ceil().clamp(0.0, MAX_EXTENT) as i32;
-    MathPiece {
+    InlinePiece {
+        spaced: false,
         width: content.full_width(),
         ascent: extent(content.ascent + leading),
         descent: extent(content.descent),

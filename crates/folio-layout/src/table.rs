@@ -423,6 +423,7 @@ impl Flow<'_, '_> {
                     items: closing.iter().flat_map(Rule::items).collect(),
                 },
                 header: shared_header.clone(),
+                hyphen: None,
             };
             if r < header_rows {
                 header.push(strip.clone());

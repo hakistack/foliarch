@@ -18,6 +18,7 @@ mod math_font;
 mod math_symbols;
 mod numbering;
 mod pages;
+mod ruby;
 mod shape;
 mod symbols;
 mod table;

@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use folio_core::Twips;
 use folio_core::word::{
     Alignment, FontClass, FontInfo, Hyphenation, LabelSuffix, List, ListLevel, NumberFormat,
-    ParagraphProps, RunProps, Settings, Style, StyleKind, Styles, TableFormat, TableProps,
-    TableRegion,
+    PageEndHyphen, ParagraphProps, RunProps, Settings, Style, StyleKind, Styles, TableFormat,
+    TableProps, TableRegion,
 };
 use roxmltree::Node;
 
@@ -447,6 +447,22 @@ pub(super) fn hides_changes(root: Node) -> bool {
     !(shows("insDel", true) && shows("markup", true) || shows("formatting", false))
 }
 
+/// Word 2013 moves whole lines, later versions only the word.
+fn page_end_hyphen(root: Node) -> PageEndHyphen {
+    let compat = child(root, "compat");
+    let is_set = |name| {
+        let mut settings = compat.into_iter().flat_map(children);
+        settings.any(|n| attr(n, "name") == Some(name) && flag(n))
+    };
+    if is_set("allowHyphenationAtTrackBottom") {
+        PageEndHyphen::Allowed
+    } else if is_set("useWord2013TrackBottomHyphenation") {
+        PageEndHyphen::MovesLine
+    } else {
+        PageEndHyphen::MovesWord
+    }
+}
+
 pub(super) fn settings(root: Node) -> Settings {
     let mut out = Settings::default();
     if child(root, "autoHyphenation").is_some_and(flag) {
@@ -457,6 +473,7 @@ pub(super) fn settings(root: Node) -> Settings {
                 .unwrap_or(Twips(360)),
             max_lines: limit.and_then(|v| v.parse().ok()).unwrap_or(0),
             skip_capitals: child(root, "doNotHyphenateCaps").is_some_and(flag),
+            at_page_end: page_end_hyphen(root),
         });
     }
     for n in children(root) {

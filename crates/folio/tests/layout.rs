@@ -604,6 +604,96 @@ fn words_are_divided_only_as_the_document_allows() {
 }
 
 #[test]
+fn divided_words_stay_away_from_page_ends_unless_allowed() {
+    let text = [
+        "international organizations communicate extraordinary developments",
+        "representation requires understanding communication",
+    ]
+    .join(" ");
+    let text = [text.as_str(); 60].join(" ");
+    let setting = |name: &str| {
+        format!(
+            r#"<w:compatSetting w:name="{name}" w:uri="http://schemas.microsoft.com/office/word" w:val="1"/>"#
+        )
+    };
+    // The page and text of each line.
+    let lines = |compat: &str| {
+        let sect = r#"<w:sectPr><w:pgSz w:w="6000" w:h="5000"/><w:pgMar w:top="700" w:bottom="700" w:left="900" w:right="900"/></w:sectPr>"#;
+        let settings = format!(
+            r#"<w:autoHyphenation/><w:hyphenationZone w:val="100"/><w:compat>{compat}</w:compat>"#
+        );
+        let body = format!(r#"{}{sect}"#, p("", &text));
+        let words = lay_out(&Docx::new(body).part("settings", &settings));
+        let lines = words.chunk_by(|a, b| (a.page, a.y) == (b.page, b.y));
+        let line = |line: &[Word]| {
+            let words = line.iter().map(|w| w.text.as_str());
+            (line[0].page, words.collect::<Vec<_>>().join(" "))
+        };
+        let lines: Vec<_> = lines.map(line).collect();
+        let whole = lines.iter().map(|(_, line)| line.as_str());
+        let whole = whole.collect::<Vec<_>>().join(" ").replace("\u{AD} ", "");
+        assert_eq!(whole, text);
+        lines
+    };
+    let divided_ends = |lines: &[(usize, String)]| {
+        let ends = lines.windows(2).filter(|pair| pair[0].0 != pair[1].0);
+        ends.filter(|pair| pair[0].1.ends_with('\u{AD}')).count()
+    };
+    let text_of = |lines: &[(usize, String)]| -> Vec<String> {
+        lines.iter().map(|(_, line)| line.clone()).collect()
+    };
+
+    let allowed = lines(&setting("allowHyphenationAtTrackBottom"));
+    assert!(divided_ends(&allowed) > 1);
+
+    let words_move = lines("");
+    assert_eq!(divided_ends(&words_move), 0);
+    assert!(words_move.iter().any(|(_, line)| line.ends_with('\u{AD}')));
+    assert_ne!(text_of(&words_move), text_of(&allowed));
+
+    let lines_move = lines(&setting("useWord2013TrackBottomHyphenation"));
+    assert!(divided_ends(&lines_move) < divided_ends(&allowed));
+    assert_eq!(text_of(&lines_move), text_of(&allowed));
+}
+
+#[test]
+fn ruby_is_centred_or_spread_above_its_base() {
+    let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+    let ruby = |align: &str, base: &str, text: &str| {
+        format!(
+            r#"<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="{align}"/><w:hps w:val="10"/></w:rubyPr><w:rt>{}</w:rt><w:rubyBase>{}</w:rubyBase></w:ruby></w:r>"#,
+            run(text),
+            run(base)
+        )
+    };
+    let body = format!(
+        "<w:p>{}{}{}</w:p><w:p>{}</w:p>",
+        run("before"),
+        ruby("center", "wide", "ab"),
+        run("after"),
+        ruby("distributeLetter", "wide", "cd"),
+    );
+    let words = lay_out(&Docx::new(body));
+    let [base, small, after] = ["beforewide", "ab", "after"].map(|text| word(&words, text));
+    assert!(small.y < base.y);
+    assert!(close(after.x, base.end) && close(after.y, base.y));
+    let wide = &lay_out(&Docx::new(p("", "wide")))[0];
+    let middle = base.end - (wide.end - wide.x) / 2.0;
+    assert!(close((small.x + small.end) / 2.0, middle));
+
+    // The letters reach both ends of the base. The space between them also
+    // follows the last one.
+    let small = r#"<w:p><w:r><w:rPr><w:sz w:val="10"/></w:rPr><w:t>cd</w:t></w:r></w:p>"#;
+    let natural = &lay_out(&Docx::new(small.to_string()))[0];
+    let spread = word(&words, "cd");
+    let base = words.iter().rfind(|w| w.text == "wide").unwrap();
+    let space = (base.end - base.x) - (natural.end - natural.x);
+    assert!(space > 100.0);
+    assert!(close(spread.x, base.x));
+    assert!(close(spread.end, base.end + space));
+}
+
+#[test]
 fn a_character_scale_changes_widths_but_not_heights() {
     let run = |props: &str| {
         format!(

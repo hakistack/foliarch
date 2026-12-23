@@ -111,6 +111,10 @@ impl<'d> Writer<'d> {
                                 Inline::Equation(equation) => {
                                     self.out.push_str(&equation.to_string());
                                 }
+                                Inline::Ruby(ruby) => {
+                                    let (base, text) = (ruby.base_text(), ruby.ruby_text());
+                                    self.text(&format!("{base}({text})"), &props);
+                                }
                                 Inline::Note(note) => {
                                     if !self.notes.contains(note) {
                                         self.notes.push(*note);
