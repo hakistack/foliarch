@@ -706,6 +706,33 @@ fn a_line_continues_on_the_other_side_of_an_object() {
 }
 
 #[test]
+fn a_tab_crosses_an_object() {
+    let shape = anchored(1000, r#"<wp:wrapSquare wrapText="bothSides"/>"#);
+    let line = |position: u32| {
+        let tabs = format!(r#"<w:tabs><w:tab w:val="left" w:pos="{position}"/></w:tabs>"#);
+        let body = format!(
+            "<w:p><w:pPr>{tabs}</w:pPr>{shape}<w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>"
+        );
+        let words = lay_out(&Docx::new(body));
+        let (a, b) = (word(&words, "a"), word(&words, "b"));
+        assert!(close(a.x, LEFT) && a.y == b.y, "{a:?} {b:?}");
+        b.x
+    };
+    // The object ends at 3000.
+    assert!(close(line(4000), LEFT + 4000.0));
+}
+
+#[test]
+fn a_tab_stop_at_the_edge_of_the_column_ends_the_line() {
+    let tabs = r#"<w:pPr><w:tabs><w:tab w:val="left" w:pos="5760"/></w:tabs></w:pPr>"#;
+    let body = format!("<w:p>{tabs}<w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>");
+    let mode = r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>"#;
+    let words = lay_out(&Docx::new(body).part("settings", mode));
+    let (a, b) = (word(&words, "a"), word(&words, "b"));
+    assert!(close(b.x, LEFT) && b.y > a.y, "{a:?} {b:?}");
+}
+
+#[test]
 fn text_follows_the_outline_of_an_object() {
     // A triangle with a right angle at the top left.
     let points = [(0, 0), (21600, 0), (0, 21600), (0, 0)];
@@ -1166,6 +1193,26 @@ fn a_document_can_keep_text_beside_the_first_part_of_a_table() {
 
     let words = floating_rows("<w:compat><w:doNotBreakWrappedTables/></w:compat>");
     assert!(words.iter().all(|word| word.page == 0));
+}
+
+#[test]
+fn a_table_goes_beside_a_floating_table_or_below_it() {
+    let row = |cells: String| {
+        let height = r#"<w:trPr><w:trHeight w:val="600" w:hRule="exact"/></w:trPr>"#;
+        table(&format!("<w:tr>{height}{cells}</w:tr>"))
+    };
+    let position = r#"<w:tblPr><w:tblpPr w:vertAnchor="text" w:horzAnchor="margin" w:tblpX="0" w:tblpY="0"/></w:tblPr>"#;
+    let floating = row(cell("", "floating")).replace("<w:tblPr/>", position);
+    let distance = |cells: String| {
+        let words = lay_out(&Docx::new(floating.clone() + &row(cells) + &p("", "")));
+        let (first, second) = (word(&words, "floating"), word(&words, "own"));
+        (second.x - first.x, second.y - first.y)
+    };
+    let (x, y) = distance(cell("", "own"));
+    assert!((2399.0..2700.0).contains(&x) && close(y, 0.0), "{x} {y}");
+    // Two cells are too wide for the room beside it.
+    let (x, y) = distance(cell("", "own") + &cell("", "other"));
+    assert!(x.abs() < 200.0 && (599.0..700.0).contains(&y), "{x} {y}");
 }
 
 /// A table of one cell with the given content.

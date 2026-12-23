@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use folio_core::drawing::{PathCommand, Stroke};
+use folio_core::drawing::{PathCommand, Stroke, WrapSide};
 use folio_core::word::{
     Alignment, Block, Border, Borders, BreakKind, CellAlign, CellProps, ParagraphProps, Rgb,
     RowHeight, RunProps, StyleKind, Table, TableFormat, TableProps, TableRegion, TableRow,
@@ -21,8 +21,10 @@ use crate::display::{Area, Item, Outline};
 use crate::drawing::Site;
 use crate::drawing::sideways;
 use crate::flow::{
-    Closing, Column, Content, Flow, Mark, Placed, Previous, Strip, paragraph_props, rect, visible,
+    Closing, Column, Content, Flow, Mark, Placed, Previous, Strip, paragraph_props, place_frames,
+    rect, visible,
 };
+use crate::lines::Obstacle;
 
 /// Start and end padding of cells in tables that set none.
 const DEFAULT_PADDING: i32 = 108;
@@ -93,6 +95,8 @@ pub(crate) struct Row {
     /// Whether the row belongs to a floating table. As in LibreOffice, only
     /// these avoid widows and orphans and keep the least height of a row.
     floating: bool,
+    /// How far the row moves to the right, beside a floating object.
+    shift: i32,
 }
 
 impl Row {
@@ -226,8 +230,46 @@ impl Row {
             }
         }
         items.extend(self.rules.iter().flat_map(Rule::items));
+        for item in &mut items {
+            item.translate(self.shift as f32, 0.0);
+        }
         (items, marks, notes)
     }
+}
+
+/// How far a table moves to the right and down to keep off floating objects
+/// (`SwTabFrame::CalcFlyOffsets`). Its edges are those in the column at the
+/// left and right, and on the canvas at the top and bottom.
+fn avoid(
+    [left, top, right, bottom]: [i32; 4],
+    column: &Column,
+    obstacles: &[Obstacle],
+) -> [i32; 2] {
+    let (mut shift, mut down) = (0, 0);
+    for area in obstacles {
+        let area = area.clone().shifted(-column.site.x as f32, 0.0);
+        let [from, _, to, _] = area.own.map(|side| side.round() as i32);
+        let is_beside = area.left >= column.width as f32 || area.right <= 0.0;
+        if is_beside || area.top >= bottom as f32 || area.bottom <= top as f32 {
+            continue;
+        }
+        let width = right - left;
+        let moves_down = match area.side {
+            None => true,
+            Some(WrapSide::Both) => {
+                let fits = area.is_table && to + width <= column.width;
+                if fits && width > from {
+                    shift = shift.max(area.right.ceil() as i32 - left);
+                }
+                !fits && from < right && to > left
+            }
+            Some(_) => false,
+        };
+        if moves_down {
+            down = down.max(area.bottom.ceil() as i32 - top);
+        }
+    }
+    [shift, down]
 }
 
 /// Where the rows of floating tables start among the lines of a cell.
@@ -430,23 +472,52 @@ impl Flow<'_, '_> {
         let previous = column.previous.take().unwrap_or_default();
         let first = first_paragraph_props(self, &table.rows[0], &inner);
         let forced = first.is_some_and(|p| p.page_break_before == Some(true));
+        let before = previous.space_below();
+        let mut floats = Vec::new();
+        let (mut right, mut down) = (0, 0);
+        if column.allows_breaks {
+            let site = &column.site;
+            let top = match site.top {
+                Some(_) => site.y,
+                None => site.y + site.closing + before,
+            };
+            floats = place_frames(column, top);
+            let own = floats.iter().filter_map(|f| f.obstacle(column.site.x, top));
+            let obstacles: Vec<_> = column.site.obstacles.iter().cloned().chain(own).collect();
+            let edges = geometry.iter().flatten();
+            let area = [
+                edges.clone().map(|cell| cell.0).min().unwrap_or(0),
+                top,
+                edges.map(|cell| cell.1).max().unwrap_or(0),
+                top + rows.iter().map(|(_, height)| height).sum::<i32>(),
+            ];
+            [right, down] = avoid(area, column, &obstacles);
+            for float in &mut floats {
+                float.stay(down);
+            }
+            // Nothing is in its way on the next page.
+            column.displaced |= right != 0 || down != 0;
+        }
         let mut header = Vec::new();
         let mut shared_header = None;
         let mut keep_with_next = !previous.allows_break();
         for (r, (mut row, height)) in rows.into_iter().enumerate() {
             row.floating = column.floating;
+            row.shift = right;
             let closing: Vec<_> = geometry[r]
                 .iter()
                 .zip(&edges[r])
                 .filter_map(|(&(from, to), edges)| {
                     let border = visible(edges.bottom)?;
+                    let (from, to) = (from + right, to + right);
                     Some(Rule { from, to, border })
                 })
                 .collect();
             let strip = Strip {
-                before: if r == 0 { previous.space_below() } else { 0 },
+                before: if r == 0 { before } else { 0 },
                 top_before: 0,
                 cell_before: 0,
+                pushed: if r == 0 { down } else { 0 },
                 height,
                 skipped: 0,
                 leading: 0,
@@ -454,7 +525,7 @@ impl Flow<'_, '_> {
                 marks: Vec::new(),
                 notes: Vec::new(),
                 baseline: None,
-                floats: Vec::new(),
+                floats: std::mem::take(&mut floats),
                 can_break: !keep_with_next && (r == 0 || r > header_rows),
                 force_break: match r {
                     0 => previous.page_break.or(forced.then_some(BreakKind::Page)),
@@ -683,6 +754,7 @@ impl Flow<'_, '_> {
                     None => 0,
                 },
                 floating: false,
+                shift: 0,
                 cant_split: source.cant_split || matches!(source.height, Some(RowHeight::Exact(_))),
             });
             contents.push(content);

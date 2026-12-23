@@ -45,7 +45,7 @@ impl Slot {
 
     /// Where `strip` would start below the strips already in the column.
     pub fn position(&self, strip: &Strip, region: &Region) -> i32 {
-        match self.strips.last() {
+        let y = match self.strips.last() {
             Some((y, last)) => {
                 let closing = if strip.continues {
                     0
@@ -57,7 +57,8 @@ impl Slot {
             None if region.follows && region.is_first_slot() => region.top + strip.before,
             None if region.explicit && region.is_first_slot() => region.top + strip.top_before,
             None => region.top,
-        }
+        };
+        y + strip.pushed
     }
 
     pub fn add_notes(&mut self, strip: Option<usize>, lines: Vec<Placed>) {
@@ -79,7 +80,14 @@ impl Slot {
         self.notes
             .retain(|note| note.strip.is_none_or(|strip| strip < from));
         let moved = self.strips.split_off(from);
-        moved.into_iter().map(|(_, strip)| strip).collect()
+        let strip = |(_, mut strip): (i32, Strip)| {
+            // Only its own objects are still in its way elsewhere.
+            if strip.floats.is_empty() {
+                strip.pushed = 0;
+            }
+            strip
+        };
+        moved.into_iter().map(strip).collect()
     }
 
     /// Position below the last strip.
@@ -266,7 +274,7 @@ impl Region {
             let start = starts[starts.len() - 1];
             if i > start {
                 let closing = strips[i - 1].closing.height;
-                y += strip.before + if strip.continues { 0 } else { closing };
+                y += strip.before + strip.pushed + if strip.continues { 0 } else { closing };
             } else {
                 y = 0;
             }

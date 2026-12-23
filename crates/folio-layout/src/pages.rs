@@ -725,6 +725,7 @@ impl<'d> Paginator<'d, '_> {
                 rest.can_break = true;
                 rest.continues = true;
                 rest.floats.clear();
+                rest.pushed = 0;
                 let head = part(head);
                 let footnotes = self.footnotes(&head, section)?;
                 if let Some(open) = &mut self.open {

@@ -60,6 +60,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Character grid | `sw/source/core/txtnode/justify.cxx`, `SnapToGrid`, `SnapToGridEdge` | `shape.rs` |
 | Fonts of characters that scripts share | `sw/source/writerfilter/dmapper/DomainMapper.cxx`, `w:hint`; `sw/source/core/text/porlay.cxx`, `GreedyScriptChangeScanner` | `shape.rs` |
 | Tab stops, tabs past the margin | `sw/source/core/text/txttab.cxx`, `SwTextFormatter::NewTabPortion` | `lines.rs` |
+| Tabs across floating objects, stops at the edge of the column | the same file, `SwTabPortion::PreFormat`, `PostFormat` | `lines.rs` |
 | Links in a table of contents | `sw/source/writerfilter/dmapper/DomainMapper.cxx`, `LN_EG_RPrBase_rStyle` with `IsInTOC` | `body.rs` |
 | Decimal tabs without a tab character in cells | the same file, `SwAutoTabDecimalPortion` | `lines.rs` |
 | Narrower spaces in justified lines | `sw/source/core/text/portxt.cxx`, `SwTextPortion::Format_` | `lines.rs` |
@@ -67,6 +68,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Text on both sides of an object, least room | the same file, `SwTextFly::GetSurroundForTextWrap`; `itrform2.cxx`, `SwTextFormatter::CalcFlyWidth` | `lines.rs` |
 | Text along the outline of an object | the same file, `SwContourCache::ContourRect` | `lines.rs` |
 | Floating tables in cells and next to each other | `sw/source/writerfilter/dmapper/DomainMapperTableHandler.cxx`, `endTable`; `sw/source/core/objectpositioning/tocntntanchoredobjectposition.cxx`, `CalcOverlap`; `anchoredobjectposition.cxx` | `drawing.rs`, `table.rs` |
+| Tables beside and below floating objects | `sw/source/core/layout/tabfrm.cxx`, `SwTabFrame::CalcFlyOffsets` | `table.rs` |
 | Space around objects, objects on their side | `sw/source/writerfilter/dmapper/GraphicImport.cxx`, `lcl_doMSOWidthHeightSwap` | `drawing.rs` |
 | Preset shapes | `oox/source/drawingml/customshapes/presetShapeDefinitions.xml`, packed by `tools/presets.py` | `presets.txt` |
 | Outlines that text is bent to | `oox/source/export/presetTextWarpDefinitions.xml`, packed by `tools/presets.py` | `presets.txt` |

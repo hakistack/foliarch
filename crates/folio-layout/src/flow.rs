@@ -56,6 +56,9 @@ pub(crate) struct Strip {
     pub top_before: i32,
     /// Space above at the top of the second part of a divided table row.
     pub cell_before: i32,
+    /// More space above, also at the top of a page, that keeps a table below
+    /// floating objects.
+    pub pushed: i32,
     pub height: i32,
     /// Part of the height above the line that objects leave free.
     pub skipped: i32,
@@ -109,6 +112,7 @@ impl Strip {
             before: 0,
             top_before: 0,
             cell_before: 0,
+            pushed: 0,
             height: 0,
             skipped: 0,
             leading: 0,
@@ -762,7 +766,7 @@ impl Flow<'_, '_> {
                 hyphenation,
                 barred: &column.barred,
                 number: column.lines,
-                partial: false,
+                partial: None,
             },
             &obstacles,
         );
@@ -1011,6 +1015,7 @@ impl Flow<'_, '_> {
                 before: if first && !joined { between } else { 0 },
                 top_before: if first { spacing.top_before } else { 0 },
                 cell_before: if first { spacing.cell_before } else { 0 },
+                pushed: 0,
                 height,
                 skipped: line.skipped,
                 leading: line.leading,
@@ -1083,7 +1088,7 @@ struct Parts {
 }
 
 /// Positions the waiting frames of a column for an anchor at `y`.
-fn place_frames(column: &mut Column, y: i32) -> Vec<Float> {
+pub(crate) fn place_frames(column: &mut Column, y: i32) -> Vec<Float> {
     let frames = std::mem::take(&mut column.frames);
     if frames.is_empty() {
         return Vec::new();

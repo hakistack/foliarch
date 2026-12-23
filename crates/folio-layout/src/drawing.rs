@@ -91,6 +91,13 @@ impl Float {
         items
     }
 
+    /// Keeps the object in its place when the strip moves down.
+    pub fn stay(&mut self, down: i32) {
+        if let Top::Strip(offset) = &mut self.top {
+            *offset -= down;
+        }
+    }
+
     pub fn y(&self, strip: i32) -> i32 {
         match self.top {
             Top::Strip(offset) => strip + offset,
@@ -120,6 +127,12 @@ impl Float {
             Wrap::TopAndBottom => None,
         };
         let (from_x, from_y) = ((x + self.left) as f32, y as f32);
+        let own = [
+            from_x,
+            from_y,
+            from_x + self.object.width as f32,
+            from_y + self.object.height as f32,
+        ];
         if side.is_some()
             && let Some(outline) = &self.object.outline
         {
@@ -144,7 +157,8 @@ impl Float {
                 side,
                 least: MIN_BESIDE,
                 contour: Some(contour),
-                table: None,
+                own,
+                is_table: false,
             });
         }
         Some(Obstacle {
@@ -158,12 +172,8 @@ impl Float {
                 false => MIN_BESIDE,
             },
             contour: None,
-            table: self.object.is_table.then_some([
-                from_x,
-                from_y,
-                from_x + self.object.width as f32,
-                from_y + self.object.height as f32,
-            ]),
+            own,
+            is_table: self.object.is_table,
         })
     }
 }
@@ -346,7 +356,8 @@ impl Site {
                 *at = (*at).max(-top - y);
             }
         }
-        for [left, top, right, bottom] in self.obstacles.iter().filter_map(|area| area.table) {
+        for area in self.obstacles.iter().filter(|area| area.is_table) {
+            let [left, top, right, bottom] = area.own;
             let (x, own) = ((self.x + float.left) as f32, float.y(y) as f32);
             let (width, height) = (float.object.width as f32, float.object.height as f32);
             if x < right && x + width > left && own < bottom && own + height > top {

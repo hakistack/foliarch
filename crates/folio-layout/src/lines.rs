@@ -51,8 +51,9 @@ pub(crate) struct Obstacle {
     /// Text goes below unless one side has at least this much room.
     pub least: f32,
     pub contour: Option<Contour>,
-    /// The box of a floating table, without the space around it.
-    pub table: Option<[f32; 4]>,
+    /// The box of the object, without the space around it.
+    pub own: [f32; 4],
+    pub is_table: bool,
 }
 
 /// An outline that text follows more closely than the box around it.
@@ -71,6 +72,9 @@ impl Obstacle {
         self.right += dx;
         self.top += dy;
         self.bottom += dy;
+        for (edge, by) in self.own.iter_mut().zip([dx, dy, dx, dy]) {
+            *edge += by;
+        }
         if let Some(contour) = &mut self.contour {
             contour.origin[0] += dx;
             contour.origin[1] += dy;
@@ -146,9 +150,10 @@ pub(crate) struct LineFormat<'a> {
     /// the number `number`.
     pub barred: &'a [usize],
     pub number: usize,
-    /// Whether text that does not fit can go elsewhere, so that no word has to
-    /// be divided anywhere.
-    pub partial: bool,
+    /// The end of the whole line, if this is the part before or behind an
+    /// object. Text that does not fit can then go elsewhere, so that no word
+    /// has to be divided anywhere.
+    pub partial: Option<f32>,
 }
 
 impl<'a> LineFormat<'a> {
@@ -176,7 +181,7 @@ impl<'a> LineFormat<'a> {
             hyphenation: None,
             barred: &[],
             number: 0,
-            partial: false,
+            partial: None,
         }
     }
 }
@@ -362,7 +367,7 @@ pub(crate) fn break_lines(
                 let part = LineFormat {
                     start: own.start.max(*low),
                     end: own.end.max(own.column - high),
-                    partial: true,
+                    partial: Some(own.column - own.end),
                     ..own
                 };
                 let from = if *low <= from { from } else { part.start };
@@ -371,9 +376,11 @@ pub(crate) fn break_lines(
                     continue;
                 }
                 end = measured.atoms.end;
+                let jumped = measured.limit > *high + 1.0;
                 parts.push((part, measured, from));
                 let done = shaped.atoms[..end].last();
-                if end == shaped.atoms.len()
+                if jumped
+                    || end == shaped.atoms.len()
                     || done.is_some_and(|atom| matches!(atom.kind, AtomKind::Break(_)))
                 {
                     break;
@@ -630,8 +637,8 @@ impl LineFormat<'_> {
                         }
                         // A word wider than the line is divided anywhere.
                         return candidate.unwrap_or(match self.partial {
-                            true => start,
-                            false => i.max(start + 1),
+                            Some(_) => start,
+                            None => i.max(start + 1),
                         });
                     }
                 }
@@ -703,7 +710,10 @@ impl LineFormat<'_> {
             if in_margin && align != TabAlign::Start {
                 align = TabAlign::End;
             }
-            if old_word {
+            if let Some(end) = self.partial.filter(|end| stop <= *end) {
+                // The tab crosses the object, and the text goes on behind it.
+                cursor.limit = end;
+            } else if old_word {
                 // Word 2010 and earlier let tabs reach into the margin.
                 cursor.limit = stop;
             } else if !in_margin {
@@ -724,7 +734,9 @@ impl LineFormat<'_> {
             });
             return x < cursor.limit || must_fit;
         }
-        if stop >= cursor.limit && !(old_word && custom.is_some()) {
+        // A stop at the very end of the column ends the line.
+        let at_edge = stop == cursor.limit && stop >= self.column;
+        if stop >= cursor.limit && !(custom.is_some() && (old_word || at_edge)) {
             if !must_fit {
                 return false;
             }

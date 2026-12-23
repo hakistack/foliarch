@@ -21,7 +21,6 @@ Known differences without a diagnostic:
 
 - Folio divides a few words that LibreOffice leaves whole, such as `Ih-res`,
   because the patterns of both differ.
-- A floating table followed directly by another table overlaps it (`tdf134227`).
 - LibreOffice counts the space around a hidden paragraph twice; Folio counts it
   once, so text below is higher.
 - A few floating objects end up on another page or in another order
