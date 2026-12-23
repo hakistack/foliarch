@@ -24,7 +24,6 @@ mod sheet;
 mod symbols;
 mod table;
 mod text;
-mod value_format;
 mod warp;
 
 pub use display::{

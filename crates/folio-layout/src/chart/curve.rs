@@ -3,7 +3,7 @@
 use folio_core::chart::Trend;
 use folio_core::drawing::PathCommand;
 
-use crate::value_format::rounded;
+use folio_calc::value_format::rounded;
 
 /// Most digits of the numbers in a formula. LibreOffice shows 15, but the last
 /// ones are only errors of rounding.

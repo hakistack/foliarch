@@ -24,7 +24,7 @@ use folio_core::{DiagnosticKind, Result};
 use self::text::{Block, Painter};
 use crate::display::Area;
 use crate::flow::Flow;
-use crate::value_format::{format_number, general, needs_translation};
+use folio_calc::value_format::{format_number, general, needs_translation};
 
 /// Twips in 1/100 mm.
 const MM: f32 = 1440.0 / 2540.0;

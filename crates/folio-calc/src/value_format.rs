@@ -50,11 +50,12 @@ const ERAS: [Era; 5] = [
 const FILL: char = '\u{1B}';
 
 /// Most digits that a cell without a format shows.
-pub(crate) const MAX_DIGITS: u8 = 15;
+pub const MAX_DIGITS: u8 = 15;
 
 /// Text of a cell.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Shown {
+pub struct Shown {
+    /// What the cell shows, without the character that fills it.
     pub text: String,
     /// Character that fills the rest of the cell, and where in the text.
     pub fill: Option<(usize, char)>,
@@ -81,12 +82,12 @@ impl Shown {
 }
 
 /// Formats a number with a code such as `#,##0.00` or `d-mmm-yy`.
-pub(crate) fn format_number(code: &str, value: f64, date_1904: bool) -> String {
+pub fn format_number(code: &str, value: f64, date_1904: bool) -> String {
     show_with(code, value, date_1904, 10).text
 }
 
 /// Formats the number in a cell.
-pub(crate) fn show_number(code: &str, value: f64, date_1904: bool) -> Shown {
+pub fn show_number(code: &str, value: f64, date_1904: bool) -> Shown {
     show_with(code, value, date_1904, MAX_DIGITS)
 }
 
@@ -108,7 +109,7 @@ fn show_with(code: &str, value: f64, date_1904: bool, digits: u8) -> Shown {
 }
 
 /// Formats the text in a cell, for which a code can have a fourth section.
-pub(crate) fn show_text(code: &str, text: &str) -> Shown {
+pub fn show_text(code: &str, text: &str) -> Shown {
     let sections = sections(code);
     let section = match &sections[..] {
         [_, _, _, own, ..] => own,
@@ -132,12 +133,12 @@ pub(crate) fn show_text(code: &str, text: &str) -> Shown {
 }
 
 /// Whether a code is that for text, which keeps numbers as they are typed.
-pub(crate) fn is_text_format(code: &str) -> bool {
+pub fn is_text_format(code: &str) -> bool {
     code == "@"
 }
 
 /// Whether a code is the general format.
-pub(crate) fn is_general(code: &str) -> bool {
+pub fn is_general(code: &str) -> bool {
     code.is_empty() || code.eq_ignore_ascii_case("general")
 }
 
@@ -184,12 +185,12 @@ fn blanks(c: char) -> usize {
 }
 
 /// A number without a format: up to ten digits.
-pub(crate) fn general(value: f64) -> String {
+pub fn general(value: f64) -> String {
     rounded(value, 10)
 }
 
 /// A number without a format, with up to this many digits.
-pub(crate) fn rounded(value: f64, digits: u8) -> String {
+pub fn rounded(value: f64, digits: u8) -> String {
     let size = value.abs();
     if value == 0.0 || !value.is_finite() {
         return "0".to_owned();
@@ -219,7 +220,7 @@ fn trim_zeros(text: &str) -> &str {
 
 /// Whether a format shows names of months or days in another language than
 /// English.
-pub(crate) fn needs_translation(code: &str) -> bool {
+pub fn needs_translation(code: &str) -> bool {
     let lower = code.to_ascii_lowercase();
     let Some((_, locale)) = lower.split_once("[$-") else {
         return false;

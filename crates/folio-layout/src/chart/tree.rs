@@ -14,7 +14,7 @@ use super::polar::{middle, ring_part};
 use super::text::Painter;
 use super::{direction, moved};
 use crate::display::Area;
-use crate::value_format::format_number;
+use folio_calc::value_format::format_number;
 
 /// Distance in twips of names from the edges of a rectangle.
 const PAD: f32 = 70.0;

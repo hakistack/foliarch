@@ -12,7 +12,7 @@ use super::scale::Scale;
 use super::scene::Scene;
 use super::text::{Block, Painter, Place};
 use crate::display::Area;
-use crate::value_format::format_number;
+use folio_calc::value_format::format_number;
 
 /// Most ticks of an axis of categories or dates.
 const MAX_TICKS: usize = 500;

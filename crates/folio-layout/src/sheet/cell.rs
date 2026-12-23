@@ -19,7 +19,7 @@ use crate::drawing::turned;
 use crate::flow::Flow;
 use crate::lines::{Line, LineFormat, break_lines};
 use crate::shape::{FieldValues, Shaper, TextFlow};
-use crate::value_format::{Shown, is_general, is_text_format, show_number, show_text};
+use folio_calc::value_format::{Shown, is_general, is_text_format, show_number, show_text};
 
 use super::grid::{Grid, PIXEL};
 

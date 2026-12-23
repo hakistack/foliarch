@@ -16,7 +16,7 @@ use super::table::TableView;
 use super::text::{Painter, Place};
 use super::{MM, TITLE_PAD, adjusted, disc, reduced};
 use crate::display::Area;
-use crate::value_format::rounded;
+use folio_calc::value_format::rounded;
 
 /// Most points with labels; more could not be read.
 const MAX_LABELS: usize = 5000;

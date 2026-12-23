@@ -11,6 +11,7 @@
 
 mod functions;
 mod parser;
+pub mod value_format;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;

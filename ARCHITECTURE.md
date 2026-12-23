@@ -15,7 +15,7 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | `folio-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
 | `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, DrawingML, VML | know about pages or fonts |
 | `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
-| `folio-calc` | Formulas of conditions, evaluated on stored values | change a workbook or know how it looks |
+| `folio-calc` | Formulas of conditions, evaluated on stored values; number formats | change a workbook or know how it looks |
 | `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
 | `folio-pdf` | PDF output | move anything on the page |
 | `folio` | Detection, conversion table, `Engine`, files | contain conversion logic |
