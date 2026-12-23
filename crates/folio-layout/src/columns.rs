@@ -3,9 +3,13 @@
 use folio_core::word::{BreakKind, Rgb};
 
 use crate::display::Item;
-use crate::drawing::Float;
+use crate::drawing::{Float, Top};
 use crate::flow::{Placed, Strip, rect};
 use crate::lines::Obstacle;
+
+/// An object may reach this far into the text above, about a point, before
+/// the text gives way.
+const MIN_COVERED: f32 = 20.0;
 
 /// Horizontal extent of a column on the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +19,7 @@ pub(crate) struct Area {
 }
 
 /// Footnotes of one strip, or the rest of one from the column before.
+#[derive(Clone)]
 pub(crate) struct Note {
     strip: Option<usize>,
     pub lines: Vec<Placed>,
@@ -27,7 +32,7 @@ impl Note {
 }
 
 /// Content of one column.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Slot {
     /// Strips with their vertical positions.
     pub strips: Vec<(i32, Strip)>,
@@ -98,6 +103,7 @@ impl Slot {
 }
 
 /// Columns side by side, which take up a page or a part of it.
+#[derive(Clone)]
 pub(crate) struct Region {
     pub areas: Vec<Area>,
     pub slots: Vec<Slot>,
@@ -115,6 +121,7 @@ pub(crate) struct Region {
 }
 
 /// The rows of a divided floating table on one page.
+#[derive(Clone)]
 pub(crate) struct TablePart {
     pub region: Region,
     /// The area they take up.
@@ -205,6 +212,29 @@ impl Region {
         for (y, _) in self.slots.iter_mut().flat_map(|slot| &mut slot.strips) {
             *y += shift;
         }
+    }
+
+    /// The first of the objects with a place of its own on the page that covers
+    /// text above.
+    pub fn covers(&self, floats: &[Float]) -> Option<Obstacle> {
+        let covers = |area: &Obstacle| {
+            self.areas.iter().zip(&self.slots).any(|(column, slot)| {
+                let is_beside =
+                    area.left >= (column.x + column.width) as f32 || area.right <= column.x as f32;
+                let is_covered = |(y, strip): &(i32, Strip)| {
+                    let bottom = (y + strip.height) as f32;
+                    strip.is_visible()
+                        && area.top + MIN_COVERED < bottom
+                        && area.bottom - MIN_COVERED > *y as f32
+                };
+                !is_beside && slot.strips.iter().any(is_covered)
+            })
+        };
+        let fixed = floats
+            .iter()
+            .filter(|float| matches!(float.top, Top::Canvas(_)));
+        let mut areas = fixed.filter_map(|float| float.obstacle(self.area().x, 0));
+        areas.find(covers)
     }
 
     /// Areas that text must avoid.

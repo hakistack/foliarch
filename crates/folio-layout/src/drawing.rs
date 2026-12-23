@@ -109,6 +109,16 @@ impl Float {
         self.placement.behind_text
     }
 
+    /// Whether the text of the body is drawn over the object. The background of
+    /// text that goes around it would hide it, so Word 2013 ignores the
+    /// setting there, and LibreOffice does so for outlines in all versions
+    /// (`GraphicImport`).
+    pub fn is_behind_body(&self, compatibility_mode: u32) -> bool {
+        let goes_around = self.placement.wrap != Wrap::None;
+        let ignored = goes_around && (compatibility_mode > 14 || self.object.outline.is_some());
+        self.is_behind() && !ignored
+    }
+
     pub fn order(&self) -> i64 {
         self.placement.order
     }

@@ -3,7 +3,10 @@
 //! The space above notes and the line in it follow `SwFootnoteContFrame` in
 //! LibreOffice's `sw/source/core/layout` (MPL-2.0).
 
+mod replay;
+
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -24,6 +27,7 @@ use crate::fonts::{FontLibrary, FontSet};
 use crate::halo::PIXEL_BUDGET;
 use crate::numbering::Counters;
 use crate::shape::{Cells, FieldValues};
+use replay::{Replay, blocks_with_objects};
 
 /// Smallest height of a header or footer: 1 mm, as in LibreOffice.
 const MIN_HEADER: i32 = 57;
@@ -71,6 +75,7 @@ pub fn layout_word<'l>(
             carried: Vec::new(),
             next_line: 1,
             divided: None,
+            replay: Replay::default(),
             started,
         };
         paginator.document()?;
@@ -96,6 +101,7 @@ pub fn layout_word<'l>(
 }
 
 /// A page that is still being filled.
+#[derive(Clone)]
 struct OpenPage {
     page: Page,
     number: u32,
@@ -135,6 +141,8 @@ struct Paginator<'d, 'l> {
     next_line: u32,
     /// A floating table that goes on on the next page.
     divided: Option<DividedTable>,
+    /// Objects that cover text above their anchors.
+    replay: Replay,
     started: Instant,
 }
 
@@ -149,6 +157,7 @@ struct Repeat<'b> {
 }
 
 /// The rest of a floating table that does not fit on its page.
+#[derive(Clone)]
 struct DividedTable {
     rows: VecDeque<Strip>,
     placement: Placement,
@@ -218,11 +227,39 @@ impl<'d> Paginator<'d, '_> {
             if !same_page && let Some(previous) = &mut column.previous {
                 previous.page_break = None;
             }
-            for (i, block) in section.blocks.iter().enumerate() {
+            let with_objects = blocks_with_objects(section);
+            self.replay.start_section();
+            let mut start = None;
+            let mut i = 0;
+            while let Some(block) = section.blocks.get(i) {
+                let page = self.pages.len();
+                let waits = !column.frames.is_empty();
+                let here = (i < with_objects || waits).then(|| self.checkpoint(i, &column));
+                let here = here.map(Rc::new);
+                start = start.or_else(|| here.clone());
+                if self.replay.moves(i, page)
+                    && let Some(open) = self.open.as_mut().filter(|open| !open.region.is_blank())
+                {
+                    open.region.skip_columns();
+                    self.next_column(section, false)?;
+                }
+                self.replay.start_block(i);
                 if !self.floating_table(&section.blocks[i..], &mut column, section)? {
                     self.block(block, &mut column, section)?;
                 }
                 column.section_start = false;
+                if let Some(first) = &start
+                    && let Some(from) = self.replay.rewind(page, first)
+                {
+                    column = self.restore(&from);
+                    i = from.block;
+                    start = Some(from);
+                    continue;
+                }
+                if self.pages.len() != page {
+                    start = here;
+                }
+                i += 1;
             }
             while self.divided.is_some() {
                 self.next_column(section, false)?;
@@ -329,7 +366,11 @@ impl<'d> Paginator<'d, '_> {
                 Some(_) => None,
                 None => Some(region.explicit && region.is_first_slot()),
             },
-            obstacles: region.obstacles(),
+            obstacles: region
+                .obstacles()
+                .into_iter()
+                .chain(self.replay.obstacles(self.pages.len()))
+                .collect(),
             page: Some((open.geometry, [0, 0])),
             cell: None,
             turned: open.direction != TextDirection::Horizontal,
@@ -706,6 +747,11 @@ impl<'d> Paginator<'d, '_> {
                 last.y + last.height + space
             });
             if strip.height + extra <= available {
+                if !strip.floats.is_empty() {
+                    self.replay.placed = Some(self.pages.len());
+                    let covers = region.covers(&strip.floats);
+                    self.replay.covers = covers.or(self.replay.covers.take());
+                }
                 region.push(strip, footnotes);
                 continue;
             }
@@ -925,6 +971,7 @@ impl<'d> Paginator<'d, '_> {
     fn finish_region(&mut self) -> Result<()> {
         let index = self.pages.len();
         let separator = self.separator;
+        let mode = self.flow.doc.settings.compatibility_mode;
         let Some(open) = &mut self.open else {
             return Ok(());
         };
@@ -968,7 +1015,7 @@ impl<'d> Paginator<'d, '_> {
             while let Some((i, (y, strip))) = strips.next() {
                 let height = strip.height;
                 for float in strip.floats {
-                    let layer = if float.is_behind() {
+                    let layer = if float.is_behind_body(mode) {
                         &mut open.behind
                     } else {
                         &mut open.front

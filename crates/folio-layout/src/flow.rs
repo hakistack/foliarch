@@ -130,6 +130,14 @@ impl Strip {
         }
     }
 
+    /// Whether there is anything to cover.
+    pub fn is_visible(&self) -> bool {
+        match &self.content {
+            Content::Items(items) => !items.is_empty(),
+            Content::Row(_) => true,
+        }
+    }
+
     /// Adapts the strip to being the first on a page.
     pub fn trim_top(&mut self) {
         let leading = std::mem::take(&mut self.leading);

@@ -68,6 +68,8 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Text on both sides of an object, least room | the same file, `SwTextFly::GetSurroundForTextWrap`; `itrform2.cxx`, `SwTextFormatter::CalcFlyWidth` | `lines.rs` |
 | Text along the outline of an object | the same file, `SwContourCache::ContourRect` | `lines.rs` |
 | Floating tables in cells and next to each other | `sw/source/writerfilter/dmapper/DomainMapperTableHandler.cxx`, `endTable`; `sw/source/core/objectpositioning/tocntntanchoredobjectposition.cxx`, `CalcOverlap`; `anchoredobjectposition.cxx` | `drawing.rs`, `table.rs` |
+| Objects that move the text above their anchor | `sw/source/core/text/txtfly.cxx`, `SwTextFly::InitAnchoredObjList`, `GetTop` | `pages/replay.rs` |
+| Objects behind text that goes around them | `sw/source/writerfilter/dmapper/GraphicImport.cxx`, `m_bOpaque` | `drawing.rs` |
 | Tables beside and below floating objects | `sw/source/core/layout/tabfrm.cxx`, `SwTabFrame::CalcFlyOffsets` | `table.rs` |
 | Space around objects, objects on their side | `sw/source/writerfilter/dmapper/GraphicImport.cxx`, `lcl_doMSOWidthHeightSwap` | `drawing.rs` |
 | Preset shapes | `oox/source/drawingml/customshapes/presetShapeDefinitions.xml`, packed by `tools/presets.py` | `presets.txt` |
@@ -95,6 +97,8 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Space between paragraphs | `sw/source/core/layout/flowfrm.cxx`, `SwFlowFrame::CalcUpperSpace`, `lcl_PartiallyCollapseUpper` | `flow.rs` |
 | Space at the top of a page | `sw/source/core/layout/calcmove.cxx`, `SwFrame::IsCollapseUpper` | `pages.rs` |
 | Paragraphs with page breaks | `sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx` | `flow.rs` |
+| Last line break of a section, a page break alone in a paragraph | `sw/source/writerfilter/dmapper/DomainMapper.cxx`, `lcl_utext` | `body.rs`, `flow.rs` |
+| Header rows that do not repeat | `DomainMapperTableManager.cxx`, `HEADER_ROW_LIMIT_FOR_MSO_WORKAROUND`; `sw/source/core/layout/tabfrm.cxx`, `SwTabFrame::Split` | `table.rs` |
 | Table position, padding, row height | `sw/source/writerfilter/dmapper/DomainMapperTableHandler.cxx`; `sw/source/core/layout/tabfrm.cxx` | `table.rs` |
 | Conditional table styles | `DomainMapperTableHandler.cxx`, `endTableGetCellProperties` | `table.rs` |
 | Table style against default paragraph style | `DomainMapperTableHandler.cxx`, `ApplyParagraphPropertiesFromTableStyle` | `flow.rs` |
@@ -138,6 +142,9 @@ algorithms. Their results were compared with LibreOffice.
   Asian font (`w:hint`), as in Word.
 - Tabs to the edges and the middle of the column (`w:ptab`) go there, as in
   Word. LibreOffice treats them as ordinary tabs, or as line breaks.
+- If an object with a place of its own on the page moves the text above so far
+  that its anchor no longer fits, the page ends before the anchor, as in Word.
+  LibreOffice may put the text after the anchor above the object.
 - Embedded documents (`w:altChunk`) get the page of the text around them, and
   lists, notes and styles of their own.
 - A continuous section with other margins uses them. LibreOffice keeps the

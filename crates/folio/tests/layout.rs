@@ -1379,3 +1379,41 @@ fn the_normal_style_is_the_default_without_a_mark() {
     assert!(close(style(r#" w:default="1""#), LEFT + 700.0));
     assert!(close(style(""), LEFT + 700.0));
 }
+
+#[test]
+fn text_above_the_anchor_leaves_room_for_an_object_at_the_top_of_the_page() {
+    // 1500 twips at the top of the text area.
+    let shape = anchored(0, "<wp:wrapTopAndBottom/>").replace(
+        r#"<wp:positionV relativeFrom="paragraph">"#,
+        r#"<wp:positionV relativeFrom="margin">"#,
+    );
+    let line = |content: &str| {
+        let spacing = r#"<w:spacing w:line="400" w:lineRule="exact" w:before="0" w:after="0"/>"#;
+        format!("<w:p><w:pPr>{spacing}</w:pPr>{content}</w:p>")
+    };
+    let text = |name: &str| format!("<w:r><w:t>{name}</w:t></w:r>");
+    let place = |above: usize| {
+        let names: Vec<_> = (0..above).map(|i| format!("l{i}")).collect();
+        let lines: String = names.iter().map(|name| line(&text(name))).collect();
+        let body = lines + &line(&(shape.clone() + &text("anchor"))) + &line(&text("after"));
+        let layout = pages(&Docx::new(body));
+        let words = find_words(&layout);
+        let places = names.iter().map(String::as_str).chain(["anchor", "after"]);
+        let places: Vec<_> = places
+            .map(|name| (word(&words, name).page, word(&words, name).y))
+            .collect();
+        assert_eq!(words.len(), above + 2);
+        assert!(places.is_sorted());
+        (layout.pages.len(), places)
+    };
+    // Below the object there is room for three lines.
+    let (count, places) = place(1);
+    assert_eq!(count, 1);
+    assert!(places[0].1 > 1440.0 + 1500.0);
+    // The anchor does not fit any more and takes the object along, so the
+    // lines above stay at the top.
+    let (count, places) = place(4);
+    assert_eq!(count, 2);
+    assert!(places[0].1 < 1440.0 + 400.0 && places[3].0 == 0);
+    assert!(places[4].0 == 1 && places[4].1 > 1440.0 + 1500.0);
+}

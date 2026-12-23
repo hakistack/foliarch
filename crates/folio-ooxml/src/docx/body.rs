@@ -1258,6 +1258,7 @@ fn text_frame(n: &FrameAttributes, direction: TextDirection, paragraph: Paragrap
             relative_width: None,
             relative_height: None,
             wrap: match (attr("wrap"), attr("dropCap")) {
+                (Some("none"), _) => Wrap::None,
                 (Some("auto" | "through"), _) => Wrap::Square(WrapSide::Largest),
                 (Some("around" | "tight"), _) | (_, Some("drop")) => Wrap::Square(WrapSide::Both),
                 _ => Wrap::TopAndBottom,
