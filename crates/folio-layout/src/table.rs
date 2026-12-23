@@ -18,7 +18,7 @@ use folio_core::{Result, Twips};
 use crate::borders::border_items;
 use crate::changes;
 use crate::display::{Area, Item, Outline};
-use crate::drawing::{flatten, sideways};
+use crate::drawing::sideways;
 use crate::flow::{
     Closing, Column, Content, Flow, Mark, Placed, Previous, Strip, paragraph_props, rect, visible,
 };
@@ -343,6 +343,8 @@ impl Flow<'_, '_> {
         let mut inner = Column::new(column.width, column.fields);
         inner.in_table = true;
         inner.grid = column.grid;
+        inner.cells = column.cells;
+        inner.upright = column.upright;
         let known = |id: &&str| styles.by_id.contains_key(*id);
         let id = table.props.style.as_deref().filter(known);
         inner.has_table_style = id.is_some();
@@ -606,6 +608,7 @@ impl Flow<'_, '_> {
                 };
                 let direction = format.cell.direction.unwrap_or_default();
                 if direction != TextDirection::Horizontal {
+                    column.upright = direction.is_upright();
                     turned.push(Turned {
                         row: r,
                         cell: c,
@@ -714,7 +717,7 @@ impl Flow<'_, '_> {
             // The last row covers the others, so it gets the text.
             let y = rows[r].top - heights[r..last].iter().sum::<i32>();
             let area = [cell.from, 0, cell.width, length].map(|v| v as f32);
-            let items = sideways(flatten(lines, 0, offset), cell.direction, area);
+            let text = sideways(lines, offset, cell.direction, area);
             rows[last].cant_split = true;
             let from = geometry[r][c].0;
             let Some(target) = rows[last].cells.iter_mut().find(|cell| cell.from == from) else {
@@ -725,7 +728,7 @@ impl Flow<'_, '_> {
                 height: length,
                 starts: Some(0),
                 can_break: true,
-                items: vec![Item::Group(items)],
+                items: vec![text],
                 marks,
                 notes,
             });

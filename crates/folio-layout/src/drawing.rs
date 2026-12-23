@@ -11,7 +11,7 @@ use folio_core::word::{
     RowHeight, RunProps, TextDirection,
 };
 
-use folio_core::{DiagnosticKind, Result};
+use folio_core::{DiagnosticKind, Result, Twips};
 
 use crate::borders::box_items;
 use crate::changes::author_color;
@@ -34,6 +34,19 @@ pub(crate) struct Object {
     pub outline: Option<Rc<[[f32; 2]]>>,
     pub is_table: bool,
     pub items: Vec<Item>,
+}
+
+impl Object {
+    /// Turns the object against vertical lines, so that it stands upright.
+    fn stand_up(&mut self) {
+        (self.width, self.height) = (self.height, self.width);
+        let [left, top, right, bottom] = self.around;
+        self.around = [top, right, bottom, left];
+        self.outline = None;
+        let area = [0.0, 0.0, self.width as f32, self.height as f32];
+        let items = std::mem::take(&mut self.items);
+        self.items = vec![turned(items, TextDirection::Up, area)];
+    }
 }
 
 /// Vertical position of a floating object.
@@ -162,6 +175,23 @@ pub(crate) struct Site {
     pub obstacles: Vec<Obstacle>,
     /// The page, and the position of the canvas on it.
     pub page: Option<(PageGeometry, [i32; 2])>,
+    /// Whether the canvas is the page turned for vertical lines.
+    pub turned: bool,
+}
+
+/// A page as vertical lines see it, whose first one is at the right.
+pub(crate) fn turned_page(page: &PageGeometry) -> PageGeometry {
+    PageGeometry {
+        width: page.height,
+        height: page.width,
+        top: page.right,
+        right: page.bottom,
+        bottom: page.left + page.gutter,
+        left: page.top,
+        header: Twips::ZERO,
+        footer: Twips::ZERO,
+        gutter: Twips::ZERO,
+    }
 }
 
 impl Site {
@@ -196,8 +226,50 @@ impl Site {
         Some((from - origin[1], to - from))
     }
 
+    /// Positions an object on a page with vertical lines, where the file still
+    /// counts from the top left corner of the page.
+    fn place_turned(&self, object: Object, placement: &Placement, page: &PageGeometry) -> Float {
+        // Turning the page three more times gives the original.
+        let original = turned_page(&turned_page(&turned_page(page)));
+        let site = Self {
+            page: Some((original, [0, 0])),
+            ..Default::default()
+        };
+        let mut upright = *placement;
+        // Lines and paragraphs have no such position.
+        if upright.horizontal.0 == HorizontalAnchor::Column {
+            upright.horizontal.0 = HorizontalAnchor::Margin;
+        }
+        if upright.vertical.0 == VerticalAnchor::Paragraph {
+            upright.vertical.0 = VerticalAnchor::Margin;
+        }
+        let seen = Object {
+            width: object.height,
+            height: object.width,
+            ..Default::default()
+        };
+        let place = site.place(seen, &upright, 0, 0);
+        let [left, top, right, bottom] = placement.distance;
+        Float {
+            left: place.y(0) - self.x,
+            top: Top::Canvas(page.height.0 - place.left - object.height),
+            placement: Placement {
+                distance: [top, right, bottom, left],
+                ..*placement
+            },
+            object,
+        }
+    }
+
     /// Positions an object whose anchor is a strip at `y`.
     pub fn place(&self, object: Object, placement: &Placement, column: i32, y: i32) -> Float {
+        if let Some((page, _)) = self
+            .page
+            .as_ref()
+            .filter(|_| self.turned && !object.is_table)
+        {
+            return self.place_turned(object, placement, page);
+        }
         // The space around a table also counts where it is aligned
         // (`SwAnchoredObjectPosition::CalcRelPosX`).
         let gaps = match object.is_table {
@@ -300,6 +372,9 @@ impl Flow<'_, '_> {
             });
             points.collect()
         });
+        if column.upright {
+            object.stand_up();
+        }
         if drawing.placement.is_none() {
             let [left, top, right, bottom] = std::mem::take(&mut object.around);
             for item in &mut object.items {
@@ -400,6 +475,7 @@ impl Flow<'_, '_> {
                 false => (width, height),
             };
             let mut inner = Column::new(length, column.fields);
+            inner.upright = source.direction.is_upright();
             inner.run = RunProps {
                 color: source.color.map(Color::Rgb),
                 ..Default::default()
@@ -431,9 +507,8 @@ impl Flow<'_, '_> {
             };
             text = match vertical {
                 true => {
-                    let items = flatten(lines, 0, offset);
                     let area = [left, top, width, height].map(|v| v as f32);
-                    vec![Item::Group(sideways(items, source.direction, area))]
+                    vec![sideways(lines, offset, source.direction, area)]
                 }
                 false => flatten(lines, left, top + offset),
             };
@@ -592,6 +667,7 @@ impl Flow<'_, '_> {
             (None, None) => column.width,
         };
         let mut inner = Column::new(length - top - bottom, column.fields);
+        inner.upright = frame.direction.is_upright();
         inner.bordered = edges.are_drawn();
         let (lines, needed) = self.stack(&frame.blocks, &mut inner)?;
         let length = match frame.height {
@@ -603,8 +679,7 @@ impl Flow<'_, '_> {
         let height = length + top + bottom;
         let area = [left, top, width - left - right, length].map(|v| v as f32);
         let mut items = box_items([0, 0, width, height], edges.borders);
-        let text = sideways(flatten(lines, 0, 0), frame.direction, area);
-        items.push(Item::Group(text));
+        items.push(sideways(lines, 0, frame.direction, area));
         Ok(Object {
             width,
             height,
@@ -646,23 +721,41 @@ impl Object {
     }
 }
 
-/// Turns lines of text by 90 degrees into an area: left, top, width, height.
+/// Turns stacked lines by 90 degrees into an area: left, top, width, height.
+/// They start `offset` from the edge where the first line is.
 pub(crate) fn sideways(
+    mut lines: Vec<Placed>,
+    offset: i32,
+    direction: TextDirection,
+    area: [f32; 4],
+) -> Item {
+    if direction == TextDirection::UprightFromLeft {
+        for line in &mut lines {
+            line.y = area[2] as i32 - 2 * offset - line.y - line.height;
+        }
+    }
+    turned(flatten(lines, 0, offset), direction, area)
+}
+
+/// Turns items by 90 degrees into an area.
+pub(crate) fn turned(
     items: Vec<Item>,
     direction: TextDirection,
     [left, top, width, height]: [f32; 4],
-) -> Group {
+) -> Item {
     let transform = match direction {
         TextDirection::Horizontal => [1.0, 0.0, 0.0, 1.0, left, top],
-        TextDirection::Down => [0.0, 1.0, -1.0, 0.0, left + width, top],
+        TextDirection::Down | TextDirection::Upright | TextDirection::UprightFromLeft => {
+            [0.0, 1.0, -1.0, 0.0, left + width, top]
+        }
         TextDirection::Up => [0.0, -1.0, 1.0, 0.0, left, top + height],
     };
-    Group {
+    Item::Group(Group {
         transform,
         clip: None,
         opacity: 1.0,
         items,
-    }
+    })
 }
 
 /// Divides stacked lines at a height, where the text allows it.

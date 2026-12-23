@@ -43,6 +43,10 @@ impl Flow<'_, '_> {
             tabs: &tabs,
             break_words: false,
             hyphenation: None,
+            upright: false,
+            cells: None,
+            hanging: false,
+            spaced: [true; 2],
         })?;
         let lines = break_lines(&shaped, &LineFormat::single(&tabs, mark), &[]);
         let mut items = Vec::new();

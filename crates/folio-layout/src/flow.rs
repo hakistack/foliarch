@@ -23,7 +23,7 @@ use crate::fonts::FontSet;
 use crate::lines::{Line, LineFormat, break_lines};
 use crate::numbering::{Counters, Label};
 use crate::ruby::RubyFormat;
-use crate::shape::{FieldValues, Shaper, TextFlow};
+use crate::shape::{Cells, FieldValues, Shaper, TextFlow};
 use crate::table::Row;
 
 /// A place that links and the outline can refer to.
@@ -166,6 +166,11 @@ pub(crate) struct Column {
     pub in_table: bool,
     /// Distance between the lines of the document grid, if it has one.
     pub grid: Option<i32>,
+    /// Character positions of the grid.
+    pub cells: Option<Cells>,
+    /// Whether the lines are vertical, with upright East Asian characters and
+    /// objects.
+    pub upright: bool,
     /// Whether the column is a frame, whose position replaces table indents.
     pub floating: bool,
     /// Whether the borders of the paragraphs are drawn around the frame.
@@ -207,6 +212,8 @@ impl Column {
             background: None,
             in_table: false,
             grid: None,
+            cells: None,
+            upright: false,
             floating: false,
             bordered: false,
             bar: changes::BAR,
@@ -474,9 +481,12 @@ impl Flow<'_, '_> {
         let room = column.width - start - end - first.max(0);
         let equations = self.equations(&runs, &base, background, room, column)?;
 
-        let leading = !doc.settings.no_leading;
+        // Vertical lines have none (`SwFntObj::GetFontLeading`).
+        let leading = !doc.settings.no_leading && !column.upright;
         let grid = column.grid.filter(|_| props.snap_to_grid != Some(false));
+        let cells = column.cells.filter(|_| props.snap_to_grid != Some(false));
         let ruby_format = RubyFormat {
+            upright: column.upright,
             rtl: props.rtl == Some(true),
             leading,
             grid: grid.is_some(),
@@ -498,6 +508,7 @@ impl Flow<'_, '_> {
             grid.is_some(),
         );
         shaper.objects = objects;
+        shaper.start_with(&runs);
         shaper.equations = equations;
         shaper.rubies = rubies;
         let mark_height = shaper.line_height(&mark)?;
@@ -552,6 +563,13 @@ impl Flow<'_, '_> {
             tabs: &props.tabs,
             break_words: props.break_words == Some(true),
             hyphenation: hyphenation.as_ref(),
+            upright: column.upright,
+            cells,
+            hanging: !column.in_table && props.hang_punctuation != Some(false),
+            spaced: match cells.is_some_and(|cells| cells.snaps) {
+                true => [false; 2],
+                false => [props.space_letters, props.space_digits].map(|on| on != Some(false)),
+            },
         })?;
 
         let twips = |v: Option<folio_core::Twips>| v.unwrap_or_default().0;
@@ -600,9 +618,18 @@ impl Flow<'_, '_> {
                 start: start as f32,
                 end: end as f32,
                 first_line: first_line as f32,
-                alignment: props.alignment.unwrap_or_default(),
+                // Nothing moves away from the grid.
+                alignment: match props.alignment.unwrap_or_default() {
+                    Alignment::Justify if cells.is_some_and(|cells| cells.snaps) => {
+                        Alignment::Start
+                    }
+                    alignment => alignment,
+                },
                 label_alignment: label_alignment.unwrap_or_default(),
-                align: props.line_align.unwrap_or(LineAlign::Baseline),
+                align: props.line_align.unwrap_or(match column.upright {
+                    true => LineAlign::Center,
+                    false => LineAlign::Baseline,
+                }),
                 spacing: props.line_height.spacing(),
                 tabs: &props.tabs,
                 default_tab: doc.settings.default_tab.0.max(1) as f32,

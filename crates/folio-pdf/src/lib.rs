@@ -33,6 +33,9 @@ use krilla::{Data, Document};
 const ITALIC_SLOPE: f32 = 1.0 / 3.0;
 /// Stroke that stands in for bold text, as a fraction of the font size.
 const BOLD_STROKE: f32 = 1.0 / 25.0;
+/// Height of the middle of an East Asian character above the baseline, as a
+/// fraction of the font size.
+const EM_MIDDLE: f32 = 0.38;
 /// Width of the outline of hollow letters, in points.
 const HOLLOW_STROKE: f32 = 0.25;
 /// Thinnest line, in points.
@@ -230,7 +233,32 @@ impl Exporter<'_, '_> {
         }
         // Decoration is drawn as shapes, so that nobody finds its text.
         let as_shapes = run.mode == TextMode::Decoration;
-        surface.draw_glyphs(start, &glyphs, font.clone(), &run.text, size, as_shapes);
+        if run.upright {
+            let mut from = start.x;
+            for glyph in &glyphs {
+                let middle = from + (glyph.x_offset + 0.5) * size;
+                let transform =
+                    Transform::from_row(0.0, -1.0, 1.0, 0.0, middle, start.y - EM_MIDDLE * size);
+                surface.push_transform(&transform);
+                let at = Point::from_xy(-0.5 * size, EM_MIDDLE * size);
+                let glyph_in_square = KrillaGlyph {
+                    x_offset: 0.0,
+                    ..glyph.clone()
+                };
+                surface.draw_glyphs(
+                    at,
+                    &[glyph_in_square],
+                    font.clone(),
+                    &run.text,
+                    size,
+                    as_shapes,
+                );
+                surface.pop();
+                from += glyph.x_advance * size;
+            }
+        } else {
+            surface.draw_glyphs(start, &glyphs, font.clone(), &run.text, size, as_shapes);
+        }
         if is_transformed {
             surface.pop();
         }

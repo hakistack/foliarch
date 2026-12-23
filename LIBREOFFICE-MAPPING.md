@@ -54,6 +54,11 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Lines on the document grid | `itrform2.cxx`, `SwTextFormatter::CalcRealHeight` | `lines.rs` |
 | Line break between a quotation mark and a bracket | `i18npool/source/breakiterator/data/line.txt` | `shape.rs` |
 | Korean words stay whole | `i18npool/source/breakiterator/breakiterator_cjk.cxx`, `BreakIterator_CJK::getLineBreak` | `shape.rs` |
+| Punctuation past the end of a line | the same class; `i18npool/source/localedata/data/`, `LineBreakHangingCharacters`; `guess.cxx` | `lines.rs`, `shape.rs` |
+| Space between East Asian characters in justified lines | `portxt.cxx`, `lcl_AddSpace` | `shape.rs` |
+| Space between East Asian characters and letters | `itrform2.cxx`, `SwTextFormatter::BuildPortions` | `shape.rs` |
+| Character grid | `sw/source/core/txtnode/justify.cxx`, `SnapToGrid`, `SnapToGridEdge` | `shape.rs` |
+| Fonts of characters that scripts share | `sw/source/writerfilter/dmapper/DomainMapper.cxx`, `w:hint`; `sw/source/core/text/porlay.cxx`, `GreedyScriptChangeScanner` | `shape.rs` |
 | Tab stops, tabs past the margin | `sw/source/core/text/txttab.cxx`, `SwTextFormatter::NewTabPortion` | `lines.rs` |
 | Links in a table of contents | `sw/source/writerfilter/dmapper/DomainMapper.cxx`, `LN_EG_RPrBase_rStyle` with `IsInTOC` | `body.rs` |
 | Decimal tabs without a tab character in cells | the same file, `SwAutoTabDecimalPortion` | `lines.rs` |
@@ -117,6 +122,13 @@ algorithms. Their results were compared with LibreOffice.
   draws two lines or a straight one, which are narrower.
 - In tables on a page with a document grid, line spacing applies. LibreOffice
   ignores it there.
+- `w:wordWrap` off divides words of any script at line ends, as in Word.
+  LibreOffice ignores it.
+- `w:overflowPunct`, `w:autoSpaceDE` and `w:autoSpaceDN` turn their rules off, as
+  in Word. LibreOffice reads the first one the other way round and ignores the
+  others.
+- Spaces keep the font of the text around them where the file asks for the East
+  Asian font (`w:hint`), as in Word.
 - Tabs to the edges and the middle of the column (`w:ptab`) go there, as in
   Word. LibreOffice treats them as ordinary tabs, or as line breaks.
 - Embedded documents (`w:altChunk`) get the page of the text around them, and

@@ -16,6 +16,8 @@ use crate::shape::{FieldValues, Shaper, TextFlow};
 /// What ruby takes from its paragraph.
 #[derive(Clone, Copy)]
 pub(crate) struct RubyFormat {
+    /// Whether the characters stand upright in vertical lines.
+    pub upright: bool,
     pub rtl: bool,
     /// Whether external leading adds to line heights.
     pub leading: bool,
@@ -129,6 +131,10 @@ impl Flow<'_, '_> {
             tabs: &tabs,
             break_words: false,
             hyphenation: None,
+            upright: format.upright,
+            cells: None,
+            hanging: false,
+            spaced: [true; 2],
         })?;
         let line = LineFormat {
             background: format.background,

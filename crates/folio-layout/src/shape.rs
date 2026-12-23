@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use folio_core::word::{
-    Border, BreakKind, Color, EdgeTab, FieldKind, Hyphenation, Inline, LinkTarget, NumberFormat,
-    Relief, Rgb, RunProps, TabStops, Underline, VerticalAlign,
+    Border, BreakKind, Color, EdgeTab, FieldKind, FontHint, Hyphenation, Inline, LinkTarget,
+    NumberFormat, Relief, Rgb, Run, RunProps, TabStops, Underline, VerticalAlign,
 };
 use folio_core::{DiagnosticKind, Diagnostics, Result};
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
@@ -98,6 +98,14 @@ pub(crate) struct Atom {
     pub width: f32,
     /// Whether a line may start with this atom.
     pub break_before: bool,
+    /// Whether it is a character that stands upright in a vertical line.
+    pub upright: bool,
+    /// Space between it and the next atom in the same line.
+    pub gap: f32,
+    /// Shares of the space that justification adds after it.
+    pub shares: u8,
+    /// Whether it may stand past the end of a line.
+    pub hangs: bool,
 }
 
 /// A paragraph ready for line breaking.
@@ -145,7 +153,8 @@ enum Script {
 }
 
 impl Script {
-    fn of(c: char) -> Self {
+    /// The script of a character, unless several share it.
+    fn of(c: char) -> Option<Self> {
         match u32::from(c) {
             0x1100..=0x11FF
             | 0x2E80..=0xA4CF
@@ -154,15 +163,27 @@ impl Script {
             | 0xF900..=0xFAFF
             | 0xFE30..=0xFE4F
             | 0xFF00..=0xFFEF
-            | 0x20000..=0x3FFFF => Self::EastAsian,
-            0x0590..=0x0FFF | 0x1780..=0x17FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC => Self::Complex,
-            _ => Self::Latin,
+            | 0x20000..=0x3FFFF => Some(Self::EastAsian),
+            0x0590..=0x0FFF | 0x1780..=0x17FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC => {
+                Some(Self::Complex)
+            }
+            0x2071 | 0x207F | 0x2090..=0x209C | 0x2126 | 0x212A | 0x212B => Some(Self::Latin),
+            0x20 | 0xA0 | 0xB2 | 0xB3 | 0xB9 | 0x2C7 | 0x2CA | 0x2CB | 0x2D9 => None,
+            0x2000..=0x2BFF | 0x2E00..=0x2E7F | 0xE000..=0xF8FF | 0x1F000..=0x1FAFF => None,
+            _ if joins_previous(c) => None,
+            _ => Some(Self::Latin),
         }
     }
 
-    /// Whether a character belongs to the script of the text before it.
-    fn is_shared(c: char) -> bool {
-        matches!(u32::from(c), 0x20 | 0xA0 | 0x2000..=0x206F) || joins_previous(c)
+    /// The script whose font a shared character gets because the file asks for
+    /// it. Spaces are always as wide as the text around them has them.
+    fn hinted(c: char, hint: Option<FontHint>) -> Option<Self> {
+        match hint? {
+            _ if matches!(c, ' ' | '\u{A0}') || joins_previous(c) => None,
+            FontHint::None => None,
+            FontHint::EastAsian => Some(Self::EastAsian),
+            FontHint::Complex => Some(Self::Complex),
+        }
     }
 
     /// The formatting for text of this script, in the fields for Latin text.
@@ -193,6 +214,9 @@ struct Span {
 
 struct SpanStyle {
     font: FontId,
+    /// Whether it is the style of East Asian characters.
+    is_east_asian: bool,
+    writing: Option<EastAsian>,
     bold: bool,
     italic: bool,
     spacing: f32,
@@ -209,6 +233,101 @@ pub(crate) struct TextFlow<'a> {
     /// Whether lines can end inside words.
     pub break_words: bool,
     pub hyphenation: Option<&'a Hyphenation>,
+    /// Whether East Asian characters stand upright in vertical lines.
+    pub upright: bool,
+    /// Room for East Asian characters.
+    pub cells: Option<Cells>,
+    /// Whether punctuation may stand past the end of a line.
+    pub hanging: bool,
+    /// Whether space separates East Asian characters from Latin letters and
+    /// from digits.
+    pub spaced: [bool; 2],
+}
+
+/// Languages with rules of their own for East Asian text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EastAsian {
+    Chinese,
+    Japanese,
+    Korean,
+}
+
+impl EastAsian {
+    fn of(tag: Option<&str>) -> Option<Self> {
+        match tag?.split('-').next()? {
+            "zh" => Some(Self::Chinese),
+            "ja" => Some(Self::Japanese),
+            "ko" => Some(Self::Korean),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a character may stand past the end of a line
+/// (`LineBreakHangingCharacters` in LibreOffice's locale data).
+fn may_hang(c: char, writing: Option<EastAsian>) -> bool {
+    match c {
+        '、' | '。' | '，' | '．' => true,
+        '!' | ',' | '.' | ':' | ';' | '?' | '！' | '：' | '；' | '？' => {
+            matches!(writing, Some(EastAsian::Chinese | EastAsian::Korean))
+        }
+        _ => false,
+    }
+}
+
+/// Character positions of the document grid.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cells {
+    /// Width of a cell.
+    pub width: f32,
+    /// The part of it that is beyond the size of ordinary text.
+    pub space: f32,
+    /// Whether characters stand in the middle of a cell instead of getting the
+    /// space after them.
+    pub snaps: bool,
+}
+
+impl Cells {
+    /// Room for a character, and its distance from the start of that room
+    /// (`SnapToGrid` in LibreOffice's `sw/source/core/txtnode/justify.cxx`).
+    fn room(&self, c: Option<char>, width: f32) -> (f32, f32) {
+        if !self.snaps {
+            return (width + self.space, 0.0);
+        }
+        let room = (width / self.width - 0.01).ceil().max(1.0) * self.width;
+        let free = room - width;
+        let offset = match c {
+            Some('、' | '。' | '〉' | '》' | '」' | '』' | '】' | '〕' | '〗' | '〙' | '〛') => {
+                0.0
+            }
+            Some('〈' | '《' | '「' | '『' | '【' | '〔' | '〖' | '〘' | '〚') => free,
+            _ => free / 2.0,
+        };
+        (room, offset)
+    }
+}
+
+/// Whether a character of an East Asian font stands upright in vertical lines
+/// (Unicode's property `Vertical_Orientation`), or does if the font has a form
+/// of its own for them.
+fn stands_upright(c: char) -> bool {
+    match u32::from(c) {
+        0xFF61..=0xFFDC | 0xFFE8..=0xFFEE => false,
+        0xA7 | 0xA9 | 0xAE | 0xB1 | 0xBC..=0xBE | 0xD7 | 0xF7 => true,
+        0x203B | 0x2100..=0x2101 | 0x2103..=0x2109 | 0x2113..=0x2117 | 0x2121 | 0x2122 => true,
+        0x2150..=0x218B | 0x2460..=0x24FF | 0x25A0..=0x2767 | 0x2776..=0x2793 => true,
+        _ => Script::of(c) == Some(Script::EastAsian),
+    }
+}
+
+/// Whether a character lies on its side if the font has no vertical form.
+fn needs_vertical_form(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x3008..=0x3011 | 0x3014..=0x301F | 0x3030 | 0x30A0 | 0x30FC | 0xFE59..=0xFE5E
+            | 0xFF08 | 0xFF09 | 0xFF1A..=0xFF1E | 0xFF3B | 0xFF3D | 0xFF3F | 0xFF5B..=0xFF60
+            | 0xFFE3
+    )
 }
 
 /// Collects the content of one paragraph, then shapes it.
@@ -237,18 +356,24 @@ pub(crate) struct Shaper<'s, 'l> {
     script: Script,
 }
 
+/// Whether `at` is between two letters or digits.
+fn is_in_word(text: &str, at: usize) -> bool {
+    let joins = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    joins(text[..at].chars().next_back()) && joins(text[at..].chars().next())
+}
+
 /// Whether `at` is between two Korean letters. Unicode allows a break there,
 /// but Word and LibreOffice (`BreakIterator_CJK::getLineBreak`) keep words whole.
 fn is_in_korean_word(text: &str, at: usize) -> bool {
-    let korean = |c: Option<char>| {
-        c.is_some_and(|c| {
-            matches!(
-                u32::from(c),
-                0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF
-            )
-        })
-    };
+    let korean = |c: Option<char>| c.is_some_and(is_korean);
     korean(text[..at].chars().next_back()) && korean(text[at..].chars().next())
+}
+
+fn is_korean(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF
+    )
 }
 
 /// Whether an opening bracket at `at` follows a quotation mark and spaces.
@@ -291,6 +416,18 @@ impl<'s, 'l> Shaper<'s, 'l> {
             notes: Vec::new(),
             script: Script::Latin,
         }
+    }
+
+    /// Finds the script for shared characters at the start of a paragraph,
+    /// which is that of the first other one.
+    pub fn start_with(&mut self, runs: &[(&Run, RunProps)]) {
+        let content = runs.iter().flat_map(|(run, _)| &run.content);
+        let text = content.filter_map(|item| match item {
+            Inline::Text(text) => Some(text),
+            _ => None,
+        });
+        let script = text.flat_map(|text| text.chars()).find_map(Script::of);
+        self.script = script.unwrap_or(Script::Latin);
     }
 
     /// Ascent and height of an empty line with this formatting.
@@ -370,6 +507,8 @@ impl<'s, 'l> Shaper<'s, 'l> {
         });
         self.span_styles.push(SpanStyle {
             font,
+            is_east_asian: false,
+            writing: EastAsian::of(props.language_east_asia.as_deref()),
             bold: props.bold == Some(true),
             italic: props.italic == Some(true),
             spacing: props.spacing.unwrap_or_default().0 as f32,
@@ -510,8 +649,8 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 continue;
             }
             let start = self.text.len();
-            if !Script::is_shared(c) {
-                self.script = Script::of(c);
+            if let Some(script) = Script::of(c).or(Script::hinted(c, props.font_hint)) {
+                self.script = script;
             }
             let is_small = small_caps && c.is_lowercase();
             if (caps || small_caps) && c.is_lowercase() {
@@ -525,9 +664,13 @@ impl<'s, 'l> Shaper<'s, 'l> {
                     Some(style) => *style,
                     None => {
                         let scale = if is_small { SMALL_CAPS_SCALE } else { 1.0 };
-                        let sample = (key.0 != Script::Latin).then_some(c);
+                        // A shared sign says nothing about the font.
+                        let belongs = |c: &char| Script::of(*c) == Some(key.0);
+                        let sample = text.chars().find(belongs);
+                        let sample = sample.filter(|_| key.0 != Script::Latin);
                         let props = key.0.props(props);
                         let style = self.add_style(&props, link, scale, sample)?;
+                        self.span_styles[style].is_east_asian = key.0 == Script::EastAsian;
                         variants.0.insert(key, style);
                         style
                     }
@@ -610,32 +753,40 @@ impl<'s, 'l> Shaper<'s, 'l> {
                     style: span.style,
                     width,
                     break_before: false,
+                    upright: false,
+                    gap: 0.0,
+                    shares: 0,
+                    hangs: false,
                 });
                 continue;
             }
             // Split where the font or direction changes.
             let mut start = span.text.start;
-            let mut current: Option<(FontId, Level)> = None;
+            let mut current: Option<(FontId, Level, bool)> = None;
+            let has_upright = flow.upright && self.span_styles[span.style].is_east_asian;
             let chars: Vec<_> = self.text[span.text.clone()].char_indices().collect();
             for (offset, c) in chars {
                 let offset = span.text.start + offset;
                 let level = level_at(offset);
-                let font = match current {
-                    Some((font, _)) if joins_previous(c) => font,
-                    _ => self.font_for(span.style, c),
+                let (font, upright) = match current {
+                    Some((font, _, upright)) if joins_previous(c) => (font, upright),
+                    _ => (
+                        self.font_for(span.style, c),
+                        has_upright && stands_upright(c),
+                    ),
                 };
                 if let Some(previous) = current
-                    && previous != (font, level)
+                    && previous != (font, level, upright)
                 {
                     let segment = (start..offset, span.style, previous);
-                    self.shape(segment, &mut buffer, &mut atoms, &mut glyphs);
+                    self.shape(segment, flow.cells, &mut buffer, &mut atoms, &mut glyphs);
                     start = offset;
                 }
-                current = Some((font, level));
+                current = Some((font, level, upright));
             }
             if let Some(current) = current {
                 let segment = (start..span.text.end, span.style, current);
-                self.shape(segment, &mut buffer, &mut atoms, &mut glyphs);
+                self.shape(segment, flow.cells, &mut buffer, &mut atoms, &mut glyphs);
             }
         }
 
@@ -645,7 +796,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
         if let Some(rule) = flow.hyphenation {
             self.add_hyphens(rule, &mut atoms, &mut glyphs);
         }
-        let text: Arc<str> = self.text.into();
+        let text: Arc<str> = std::mem::take(&mut self.text).into();
         let mut opportunities = linebreaks(&text).map(|(at, _)| at);
         let mut next = opportunities.next();
         let mut after_hyphen = false;
@@ -657,6 +808,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             let start = atom.text.start;
             let allowed = next == Some(start)
                 && (flow.break_words || !is_in_korean_word(&text, start))
+                || flow.break_words && is_in_word(&text, start)
                 || is_quote_then_bracket(&text, start)
                 || matches!(&atom.kind, AtomKind::Piece(piece) if piece.start == Start::Operator);
             atom.break_before = (allowed || after_hyphen) && start > self.label_end;
@@ -667,6 +819,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             after_opening = opens;
             after_hyphen = matches!(atom.kind, AtomKind::AutoHyphen(..));
         }
+        self.space_east_asian(&text, flow, &mut atoms);
         let label = atoms.partition_point(|atom| atom.text.end <= self.label_end);
         let label = match &atoms[..label] {
             [label @ .., last] if matches!(last.kind, AtomKind::Space(_)) => label,
@@ -682,6 +835,56 @@ impl<'s, 'l> Shaper<'s, 'l> {
             glyphs,
             notes: self.notes,
         })
+    }
+
+    /// Finds the space around East Asian characters and those that may hang.
+    fn space_east_asian(&self, text: &str, flow: &TextFlow, atoms: &mut [Atom]) {
+        let is_text = |atom: &Atom| matches!(atom.kind, AtomKind::Glyphs(_) | AtomKind::Space(_));
+        let style = |atom: &Atom| &self.span_styles[atom.style];
+        // Korean text stretches between words (`lcl_AddSpace`).
+        let stretches = |atom: &Atom| {
+            let style = style(atom);
+            is_text(atom) && style.is_east_asian && style.writing != Some(EastAsian::Korean)
+        };
+        for i in 0..atoms.len() {
+            let atom = &atoms[i];
+            let own = &text[atom.text.clone()];
+            let next = atoms.get(i + 1).filter(|next| is_text(next));
+            let is_blank = matches!(atom.kind, AtomKind::Space(_)) || own == "\u{A0}";
+            let before_east_asian = is_text(atom) && next.is_some_and(stretches);
+            let shares = match stretches(atom) {
+                true => 1,
+                false => u8::from(is_blank) + u8::from(before_east_asian),
+            };
+            let hangs = flow.hanging
+                && style(atom).is_east_asian
+                && own.starts_with(|c| may_hang(c, style(atom).writing));
+            let gap = match (own.chars().next_back(), next) {
+                (Some(last), Some(next)) if is_text(atom) => {
+                    let first = text[next.text.clone()].chars().next();
+                    let scripts = [atom, next].map(|atom| style(atom).is_east_asian);
+                    let other = match scripts {
+                        [true, false] => first,
+                        [false, true] => Some(last),
+                        _ => None,
+                    };
+                    let has_space = |c: char| flow.spaced[usize::from(c.is_numeric())];
+                    let joins = |c: char| c.is_alphanumeric() && !is_korean(c);
+                    let separate = other.is_some_and(has_space)
+                        && joins(last)
+                        && first.is_some_and(joins)
+                        && atom.text.end > self.label_end;
+                    match separate {
+                        // `SwTextFormatter::BuildPortions`.
+                        true => (self.styles[atom.style].size / 5.0).floor(),
+                        false => 0.0,
+                    }
+                }
+                _ => 0.0,
+            };
+            let atom = &mut atoms[i];
+            (atom.gap, atom.shares, atom.hangs) = (gap, shares, hangs);
+        }
     }
 
     /// Adds the space that the ends of boxes around text need.
@@ -791,7 +994,8 @@ impl<'s, 'l> Shaper<'s, 'l> {
 
     fn shape(
         &self,
-        (range, style, (font, level)): (Range<usize>, usize, (FontId, Level)),
+        (range, style, (font, level, upright)): (Range<usize>, usize, (FontId, Level, bool)),
+        cells: Option<Cells>,
         buffer: &mut Buffer,
         atoms: &mut Vec<Atom>,
         glyphs: &mut Vec<Glyph>,
@@ -801,11 +1005,14 @@ impl<'s, 'l> Shaper<'s, 'l> {
         let size = self.styles[style].size.max(1.0);
         let stretch = self.styles[style].stretch;
         let spacing = self.span_styles[style].spacing;
-        let no_kerning = [Feature::new(Tag::new(b"kern"), 0, ..)];
-        let features = match self.span_styles[style].kerning {
-            true => &[][..],
-            false => &no_kerning[..],
-        };
+        let cells = cells.filter(|_| self.span_styles[style].is_east_asian);
+        let mut features = Vec::new();
+        if !self.span_styles[style].kerning {
+            features.push(Feature::new(Tag::new(b"kern"), 0, ..));
+        }
+        if upright {
+            features.push(Feature::new(Tag::new(b"vert"), 1, ..));
+        }
         let run = |text: &str, buffer: &mut Buffer| {
             buffer.reset();
             buffer.push_str(text);
@@ -814,7 +1021,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 false => Direction::LeftToRight,
             });
             buffer.guess_segment_properties();
-            let options = ShapeOptions::new().features(features);
+            let options = ShapeOptions::new().features(&features);
             // Only an unset direction or a foreign plan can fail here.
             let shaped = harfrust::shape(&shaper, buffer, options);
             debug_assert!(shaped.is_ok());
@@ -862,6 +1069,24 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 advance += glyph.advance;
                 glyphs.push(glyph);
             }
+            let first = source.chars().next();
+            if let Some(cells) = cells {
+                let (room, offset) = cells.room(first, advance * size);
+                let own = &mut glyphs[first_glyph..];
+                own.iter_mut()
+                    .for_each(|glyph| glyph.x_offset += offset / size);
+                if let Some(last) = own.last_mut() {
+                    last.advance += room / size - advance;
+                }
+                advance = room / size;
+            }
+            // Without a form for vertical lines, some signs lie on their side.
+            let is_plain = |c| {
+                let plain = face.glyph(c).map(|glyph| glyph.id);
+                plain == glyphs.get(first_glyph).map(|glyph| glyph.id)
+            };
+            let lies = |c| needs_vertical_form(c) && is_plain(c);
+            let upright = upright && !first.is_some_and(lies);
             let drawn = first_glyph..glyphs.len();
             atoms.push(Atom {
                 kind: match source {
@@ -875,6 +1100,10 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 level,
                 width: advance * size,
                 break_before: false,
+                upright,
+                gap: 0.0,
+                shares: 0,
+                hangs: false,
             });
         }
         if level.is_rtl() {

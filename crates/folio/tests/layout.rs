@@ -126,6 +126,22 @@ fn a_decimal_tab_stop_aligns_numbers_in_cells_without_tab_characters() {
 }
 
 #[test]
+fn a_right_tab_stop_past_the_right_indent_keeps_its_place() {
+    let numbers = |position: u32| {
+        let props = format!(
+            r#"<w:tabs><w:tab w:val="right" w:pos="{position}"/></w:tabs><w:ind w:right="1000"/>"#
+        );
+        let line = |text: &str| format!("<w:r><w:t>{text}</w:t><w:tab/><w:t>12</w:t></w:r>");
+        let body = format!("<w:p><w:pPr>{props}</w:pPr>{}</w:p>", line("entry"));
+        let mode = r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>"#;
+        word(&lay_out(&Docx::new(body).part("settings", mode)), "12").end
+    };
+    assert!(close(numbers(5700), LEFT + 5700.0));
+    // One in the margin of the page counts as the right indent.
+    assert!(close(numbers(6000), RIGHT - 1000.0));
+}
+
+#[test]
 fn tabs_reach_edges_of_the_column_without_tab_stops() {
     let tab = |align: &str, relative: &str, text: &str| {
         format!(
@@ -216,16 +232,133 @@ fn a_line_can_break_between_a_quotation_mark_and_a_bracket() {
 }
 
 #[test]
-fn korean_words_stay_whole_unless_the_paragraph_divides_them() {
-    let word_of = |c: char| c.to_string().repeat(8);
-    let text = ['가', '나', '다', '라', '마'].map(word_of).join(" ");
-    let lines = |props: &str| {
-        let words = lay_out(&Docx::new(p(props, &text)));
-        words.into_iter().map(|w| w.text).collect::<Vec<_>>()
+fn words_stay_whole_unless_the_paragraph_divides_them() {
+    for (letters, length) in [
+        (["가", "나", "다", "라", "마"], 8),
+        (["a", "b", "c", "d", "e"], 15),
+    ] {
+        let text = letters.map(|letter| letter.repeat(length)).join(" ");
+        let lines = |props: &str| {
+            let words = lay_out(&Docx::new(p(props, &text)));
+            words.into_iter().map(|w| w.text).collect::<Vec<_>>()
+        };
+        assert_eq!(lines("").join(" "), text);
+        // A divided word is found as two.
+        assert!(lines(r#"<w:wordWrap w:val="0"/>"#).len() > 5);
+    }
+}
+
+/// A paragraph whose characters are 12 points wide, so that 24 fill a line.
+fn east_asian(props: &str, language: &str, text: &str) -> String {
+    let run = format!(r#"<w:rPr><w:sz w:val="24"/><w:lang w:eastAsia="{language}"/></w:rPr>"#);
+    format!("<w:p><w:pPr>{props}</w:pPr><w:r>{run}<w:t>{text}</w:t></w:r></w:p>")
+}
+
+#[test]
+fn punctuation_hangs_past_the_end_of_a_line_unless_turned_off() {
+    let text = "\u{4E00}".repeat(24) + "\u{3002}" + &"\u{4E01}".repeat(3);
+    let first_line = |body: String| {
+        let words = lay_out(&Docx::new(body));
+        (words[0].text.chars().count(), words[0].end)
     };
-    assert_eq!(lines("").join(" "), text);
-    // A divided word is found as two.
-    assert!(lines(r#"<w:wordWrap w:val="0"/>"#).len() > 5);
+    let (count, end) = first_line(east_asian("", "ja-JP", &text));
+    assert_eq!(count, 25);
+    assert!(close(end, RIGHT + 240.0));
+    // The sign must not start a line, so it takes a character along.
+    let off = r#"<w:overflowPunct w:val="0"/>"#;
+    let (count, end) = first_line(east_asian(off, "ja-JP", &text));
+    assert_eq!(count, 23);
+    assert!(close(end, RIGHT - 240.0));
+}
+
+#[test]
+fn justified_lines_grow_between_east_asian_characters_except_korean() {
+    let text = "\u{4E00}".repeat(24) + "\u{3002}" + &"\u{4E01}".repeat(3);
+    let ends = |align: &str, language: &str| {
+        let props = format!(r#"<w:overflowPunct w:val="0"/><w:jc w:val="{align}"/>"#);
+        let words = lay_out(&Docx::new(east_asian(&props, language, &text)));
+        // Characters with space between them still form one run.
+        let line = |y: f32| words.iter().rfind(|w| w.y == y).map(|w| w.end);
+        let (first, last) = (words[0].y, words.last().map(|w| w.y));
+        [line(first), last.and_then(line)].map(|end| end.unwrap_or_default())
+    };
+    let natural_end = LEFT + 5.0 * 240.0;
+    let [first, last] = ends("both", "ja-JP");
+    assert!(close(first, RIGHT) && close(last, natural_end));
+    let [first, last] = ends("distribute", "ja-JP");
+    assert!(close(first, RIGHT) && close(last, RIGHT));
+    let [first, _] = ends("both", "ko-KR");
+    assert!(close(first, RIGHT - 240.0));
+}
+
+#[test]
+fn space_separates_east_asian_characters_from_letters_and_digits() {
+    let width = |props: &str| {
+        let words = lay_out(&Docx::new(east_asian(props, "ja-JP", "一a一1")));
+        words[words.len() - 1].end - words[0].x
+    };
+    // Around the letter and before the digit, but not at the end.
+    let (letters, digits) = (
+        r#"<w:autoSpaceDE w:val="0"/>"#,
+        r#"<w:autoSpaceDN w:val="0"/>"#,
+    );
+    let none = width(&format!("{letters}{digits}"));
+    assert!(close(width(""), none + 3.0 * 48.0));
+    assert!(close(width(letters), none + 48.0));
+    assert!(close(width(digits), none + 2.0 * 48.0));
+}
+
+#[test]
+fn a_character_grid_adds_its_space_to_east_asian_characters() {
+    let width = |kind: &str, text: &str| {
+        let mut docx = Docx::new(east_asian("", "ja-JP", text));
+        docx.section +=
+            &format!(r#"<w:docGrid w:type="{kind}" w:linePitch="360" w:charSpace="2048"/>"#);
+        let words = lay_out(&docx);
+        words[words.len() - 1].end - words[0].x
+    };
+    let text = "一一一一";
+    assert!(close(width("lines", text), 4.0 * 240.0));
+    assert!(close(width("linesAndChars", text), 4.0 * 250.0));
+    // A cell has the size of ordinary text, 11 points, and the space, so a
+    // character of 12 points takes two.
+    assert!(close(width("snapToChars", text), 8.0 * 230.0));
+    assert!(close(width("lines", "abc"), width("linesAndChars", "abc")));
+}
+
+#[test]
+fn vertical_lines_start_at_the_top_right() {
+    let mut docx = Docx::new(east_asian("", "ja-JP", "縦ab") + &p("", "next"));
+    docx.section += r#"<w:textDirection w:val="tbRl"/>"#;
+    let layout = pages(&docx);
+    let [Item::Group(group)] = &layout.pages[0].items[..] else {
+        panic!("one turned group");
+    };
+    let [a, b, c, d, e, f] = group.transform;
+    let runs: Vec<_> = group
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text(run) => Some((
+                run.upright,
+                a * run.x + c * run.y + e,
+                b * run.x + d * run.y + f,
+            )),
+            _ => None,
+        })
+        .collect();
+    let [
+        (true, x, y),
+        (false, letters_x, letters_y),
+        (false, next_x, next_y),
+    ] = runs[..]
+    else {
+        panic!("{runs:?}");
+    };
+    assert!(x < RIGHT && x > RIGHT - 480.0 && close(y, 1440.0));
+    // Letters follow below in the same line, the next paragraph at the left.
+    assert!((letters_x - x).abs() < 100.0 && letters_y >= 1440.0 + 240.0);
+    assert!(next_x < x - 200.0 && close(next_y, 1440.0));
 }
 
 #[test]

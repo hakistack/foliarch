@@ -278,9 +278,9 @@ impl Cursor {
                 {
                     tab.before_decimal = Some(tab.width);
                 }
-                tab.width += atom.width;
+                tab.width += atom.width + atom.gap;
             }
-            None => self.x += atom.width,
+            None => self.x += atom.width + atom.gap,
         }
     }
 }
@@ -302,8 +302,10 @@ struct Measured {
     width: f32,
     /// End of the atoms before trailing blanks.
     visible_end: usize,
-    /// Blanks that justification can stretch.
+    /// Blanks that justification can stretch or shrink.
     spaces: usize,
+    /// Shares of the space that justification adds.
+    shares: usize,
     space_width: f32,
     limit: f32,
 }
@@ -603,7 +605,13 @@ impl LineFormat<'_> {
                 AtomKind::Space(_) => cursor.advance(atom, &shaped.text),
                 _ => {
                     cursor.advance(atom, &shaped.text);
-                    if !fits(cursor.position(), cursor.limit) {
+                    if !fits(cursor.position() - atom.gap, cursor.limit) {
+                        if atom.hangs
+                            && fits(cursor.position() - atom.gap - atom.width, cursor.limit)
+                            && let Some(end) = after_hanging(&shaped.atoms, i)
+                        {
+                            return end;
+                        }
                         // A small gap is better than a divided word. The
                         // blank before the word counts as part of the text
                         // (`SwTextGuess::Guess`).
@@ -686,16 +694,17 @@ impl LineFormat<'_> {
             leader = None;
         }
         if stop > cursor.limit && custom.is_some() {
-            if align != TabAlign::Start {
+            let in_margin = stop > self.column;
+            if in_margin && align != TabAlign::Start {
                 align = TabAlign::End;
             }
             if old_word {
                 // Word 2010 and earlier let tabs reach into the margin.
                 cursor.limit = stop;
+            } else if !in_margin {
+                cursor.limit = self.column;
             } else if align == TabAlign::End {
                 stop = cursor.limit;
-            } else if stop <= self.column {
-                cursor.limit = self.column;
             }
         }
         if align != TabAlign::Start {
@@ -771,12 +780,13 @@ impl LineFormat<'_> {
         let mut cursor = self.cursor(shaped, atoms.start, from, self.column - self.end);
         let mut spaces = 0;
         let mut space_width = 0.0;
+        let mut shares = 0;
         for i in atoms.start..visible_end {
             let atom = &shaped.atoms[i];
             match atom.kind {
                 AtomKind::Tab(edge) => {
                     self.tab(&mut cursor, i, edge, true);
-                    (spaces, space_width) = (0, 0.0);
+                    (spaces, space_width, shares) = (0, 0.0, 0);
                 }
                 _ => cursor.advance(atom, &shaped.text),
             }
@@ -784,8 +794,20 @@ impl LineFormat<'_> {
                 spaces += 1;
                 space_width += atom.width;
             }
+            if i + 1 < visible_end {
+                shares += usize::from(atom.shares);
+            }
         }
         cursor.settle();
+        let mut width = cursor.x - from;
+        let mut hanging = 0.0;
+        if let Some(last) = line[..visible].last() {
+            width -= last.gap;
+            let limit = cursor.limit - from;
+            if last.hangs && !fits(width, limit) && fits(width - last.width, limit) {
+                hanging = width - limit;
+            }
+        }
         let hyphen = match line[..visible].last().map(|atom| &atom.kind) {
             Some(AtomKind::SoftHyphen(_, width) | AtomKind::AutoHyphen(_, width))
                 if atoms.end < shaped.atoms.len() =>
@@ -801,9 +823,10 @@ impl LineFormat<'_> {
         Measured {
             atoms,
             tabs: cursor.tabs,
-            width: cursor.x + hyphen + cut_edge - from,
+            width: width - hanging + hyphen + cut_edge,
             visible_end,
             spaces,
+            shares,
             space_width: space_width / spaces.max(1) as f32,
             limit: cursor.limit,
         }
@@ -961,8 +984,16 @@ impl LineFormat<'_> {
         };
         let mut stretch = 0.0;
         let mut offset = 0.0;
-        if justify && measured.spaces > 0 {
-            stretch = free / measured.spaces as f32;
+        // Lines grow between words and East Asian characters, but shrink only
+        // between words.
+        let grows = free > 0.0;
+        let places = if grows {
+            measured.shares
+        } else {
+            measured.spaces
+        };
+        if justify && places > 0 {
+            stretch = free / places as f32;
         } else {
             offset = match alignment {
                 Alignment::Center => free / 2.0,
@@ -971,7 +1002,7 @@ impl LineFormat<'_> {
             };
             offset = offset.max(0.0);
         }
-        let drawn_width = measured.width + stretch * measured.spaces as f32;
+        let drawn_width = measured.width + stretch * places as f32;
         let left = match self.rtl {
             true => self.column - from - offset - drawn_width,
             false => from + offset,
@@ -1000,10 +1031,15 @@ impl LineFormat<'_> {
         for i in order {
             let atom = &shaped.atoms[i];
             let tab = measured.tabs.iter().find(|tab| tab.atom == i);
-            let extra = match i > last_tab || measured.tabs.is_empty() {
-                true if stretches(atom, &shaped.text) => stretch,
-                _ => 0.0,
+            let is_last = i + 1 == visible.end;
+            let shares = match grows {
+                _ if i <= last_tab && !measured.tabs.is_empty() => 0,
+                true if !is_last => atom.shares,
+                true => 0,
+                false => u8::from(stretches(atom, &shaped.text)),
             };
+            let gap = if is_last { 0.0 } else { atom.gap };
+            let extra = stretch * f32::from(shares) + gap;
             let ends_line = i + 1 == visible.end && !last;
             painter.atom(atom, tab.copied(), extra, ends_line);
             at_end = shaped.cut_edge(i);
@@ -1022,6 +1058,21 @@ fn equation_alignment(shaped: &ShapedText, atoms: Range<usize>) -> Option<Alignm
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// Where the line ends whose last visible atom hangs past its end, if a line
+/// may end there.
+fn after_hanging(atoms: &[Atom], hanging: usize) -> Option<usize> {
+    let rest = &atoms[hanging + 1..];
+    let blanks = rest
+        .iter()
+        .take_while(|atom| matches!(atom.kind, AtomKind::Space(_)));
+    let next = hanging + 1 + blanks.count();
+    match atoms.get(next) {
+        Some(atom) if matches!(atom.kind, AtomKind::Break(_)) => Some(next + 1),
+        Some(atom) => atom.break_before.then_some(next),
+        None => Some(next),
     }
 }
 
@@ -1245,7 +1296,10 @@ impl Painter<'_> {
         let is_bare =
             matches!(atom.kind, AtomKind::Space(_)) && style.underline.is_some_and(|u| u.words);
         let joins = |run: &OpenRun| {
-            run.style == atom.style && run.glyphs.font == atom.font && run.is_bare == is_bare
+            run.style == atom.style
+                && run.glyphs.font == atom.font
+                && run.glyphs.upright == atom.upright
+                && run.is_bare == is_bare
         };
         if !self.run.as_ref().is_some_and(joins) {
             self.flush();
@@ -1257,6 +1311,7 @@ impl Painter<'_> {
                 y: self.baseline(style.ascent, style.height) - style.raise,
                 text: self.shaped.text.clone(),
                 glyphs: Vec::new(),
+                upright: atom.upright,
                 stretch: style.stretch,
                 mode: match style.outline {
                     true => TextMode::Hollow,
@@ -1421,6 +1476,7 @@ impl Painter<'_> {
                 y: baseline,
                 text: c.to_string().repeat(count).into(),
                 glyphs: glyphs.collect(),
+                upright: false,
                 stretch: style.stretch,
                 mode: TextMode::Filled,
             })

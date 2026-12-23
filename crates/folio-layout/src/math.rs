@@ -294,6 +294,7 @@ impl Builder {
                 y: 0.0,
                 text: std::mem::take(&mut self.text).into(),
                 glyphs: std::mem::take(&mut self.glyphs),
+                upright: false,
                 stretch: 1.0,
                 mode: TextMode::Filled,
             }));
@@ -1084,6 +1085,7 @@ impl Setter<'_, '_, '_> {
             y: if uniform { -raise } else { 0.0 },
             glyphs: glyphs.collect(),
             text,
+            upright: false,
             stretch: 1.0,
             mode: TextMode::Filled,
         });

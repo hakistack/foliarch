@@ -163,6 +163,17 @@ pub enum VerticalAlign {
     Subscript,
 }
 
+/// The font for signs that several scripts share, such as quotation marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FontHint {
+    /// The one of the text before them.
+    None,
+    /// The East Asian one.
+    EastAsian,
+    /// The one for complex scripts.
+    Complex,
+}
+
 properties! {
     /// Character formatting.
     RunProps {
@@ -174,6 +185,9 @@ properties! {
         font_east_asia: Option<String>,
         /// Font family for complex scripts.
         font_complex: Option<String>,
+        /// Which of these fonts signs without a script of their own use,
+        /// instead of the one of the text before them.
+        font_hint: Option<FontHint>,
         /// Language of East Asian text, such as `ja-JP`.
         language_east_asia: Option<String>,
         /// Language of Latin text, such as `es-PR`.
@@ -526,6 +540,14 @@ properties! {
         snap_to_grid: Option<bool>,
         /// Break lines inside words too.
         break_words: Option<bool>,
+        /// Let punctuation stand past the end of a line; on unless turned off.
+        hang_punctuation: Option<bool>,
+        /// Space between East Asian characters and Latin letters; on unless
+        /// turned off.
+        space_letters: Option<bool>,
+        /// Space between East Asian characters and digits; on unless turned
+        /// off.
+        space_digits: Option<bool>,
         /// Never divide words with hyphens.
         no_hyphens: Option<bool>,
         /// List membership.
@@ -812,7 +834,7 @@ pub enum VerticalMerge {
     Continue,
 }
 
-/// Direction of the lines of text in a cell or text box.
+/// Direction of the lines of text in a section, cell or text box.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextDirection {
     /// From left to right.
@@ -820,9 +842,20 @@ pub enum TextDirection {
     Horizontal,
     /// Turned clockwise: from top to bottom, with the first line at the right.
     Down,
+    /// The same, but East Asian letters and objects stand upright.
+    Upright,
+    /// The same with the first line at the left, as in Mongolian.
+    UprightFromLeft,
     /// Turned counterclockwise: from bottom to top, with the first line at the
     /// left.
     Up,
+}
+
+impl TextDirection {
+    /// Whether East Asian letters stand upright in vertical lines.
+    pub fn is_upright(self) -> bool {
+        matches!(self, Self::Upright | Self::UprightFromLeft)
+    }
 }
 
 /// Vertical position of content in a cell.
@@ -1120,6 +1153,16 @@ pub struct TextColumn {
     pub gap: Twips,
 }
 
+/// Character positions of a document grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GridCells {
+    /// Width of a cell beyond the font size of the default paragraph style.
+    pub space: Twips,
+    /// Whether every character stands in the middle of a cell instead of
+    /// getting the space after it.
+    pub snaps: bool,
+}
+
 /// Numbers beside the lines of the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LineNumbers {
@@ -1160,6 +1203,11 @@ pub struct Section {
     pub column_line: bool,
     /// Distance between the lines of the document grid, if it has one.
     pub grid_pitch: Option<Twips>,
+    /// Room that the document grid gives each East Asian character.
+    pub grid_cells: Option<GridCells>,
+    /// Direction of the lines of the body. Headers and footers stay
+    /// horizontal.
+    pub direction: TextDirection,
     /// First page number, when numbering restarts.
     pub page_number_start: Option<u32>,
     /// How page numbers are written.

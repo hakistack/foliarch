@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use folio_core::word::{
     Alignment, Border, BorderGap, BorderStyle, Borders, CellAlign, CellMargins, CellProps, Color,
-    Emphasis, LineAlign, LineHeight, LineRule, Numbering, ParagraphProps, ParagraphSpace, Relief,
-    Rgb, RunProps, TabAlign, TabStop, TableLook, TableProps, TextDirection, Underline,
+    Emphasis, FontHint, LineAlign, LineHeight, LineRule, Numbering, ParagraphProps, ParagraphSpace,
+    Relief, Rgb, RunProps, TabAlign, TabStop, TableLook, TableProps, TextDirection, Underline,
     UnderlinePattern, VerticalAlign, Width,
 };
 use folio_core::{DiagnosticKind, Diagnostics, Twips};
@@ -311,6 +311,11 @@ impl Context {
         }
         out.font_east_asia = font("eastAsiaTheme", &["eastAsia"]);
         out.font_complex = font("cstheme", &["cs"]);
+        out.font_hint = attr(n, "hint").map(|hint| match hint {
+            "eastAsia" => FontHint::EastAsian,
+            "cs" => FontHint::Complex,
+            _ => FontHint::None,
+        });
     }
 
     pub fn paragraph_props(&mut self, node: Node) -> ParagraphProps {
@@ -342,16 +347,10 @@ impl Context {
                 "widowControl" => out.widow_control = Some(flag(n)),
                 "snapToGrid" => out.snap_to_grid = Some(flag(n)),
                 "suppressAutoHyphens" => out.no_hyphens = Some(flag(n)),
-                "wordWrap" => {
-                    let breaks = !flag(n);
-                    if breaks {
-                        self.approximated(
-                            "docx.word-wrap",
-                            "only Korean words are divided at any character",
-                        );
-                    }
-                    out.break_words = Some(breaks);
-                }
+                "wordWrap" => out.break_words = Some(!flag(n)),
+                "overflowPunct" => out.hang_punctuation = Some(flag(n)),
+                "autoSpaceDE" => out.space_letters = Some(flag(n)),
+                "autoSpaceDN" => out.space_digits = Some(flag(n)),
                 "numPr" => {
                     let number = |name| {
                         super::xml::child(n, name)
@@ -514,13 +513,15 @@ impl Context {
     pub fn text_direction(&mut self, n: Node) -> TextDirection {
         match val(n) {
             Some("btLr" | "lr") => TextDirection::Up,
-            Some("tbRl" | "tbRlV" | "rl" | "rlV") => TextDirection::Down,
-            Some("tbLrV" | "lrV") => {
+            Some("tbRl" | "rl") => TextDirection::Upright,
+            Some("tbRlV" | "rlV") => TextDirection::Down,
+            Some("tbLrV" | "lrV") => TextDirection::UprightFromLeft,
+            Some("lrTbV" | "tbV") => {
                 self.approximated(
                     "docx.vertical-text",
-                    "vertical lines that follow each other from left to right are turned",
+                    "East Asian characters lying on their side in horizontal lines are upright",
                 );
-                TextDirection::Down
+                TextDirection::Horizontal
             }
             _ => TextDirection::Horizontal,
         }

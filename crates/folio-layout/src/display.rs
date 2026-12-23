@@ -44,6 +44,9 @@ pub struct GlyphRun {
     pub text: Arc<str>,
     /// Glyphs.
     pub glyphs: Vec<Glyph>,
+    /// Whether each glyph is turned counterclockwise by 90 degrees around the
+    /// middle of a square of the font size, because the line is vertical.
+    pub upright: bool,
     /// Width of the glyphs compared with their natural one. Distances in the
     /// glyphs already include it.
     pub stretch: f32,

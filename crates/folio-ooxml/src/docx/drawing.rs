@@ -333,8 +333,11 @@ impl BodyReader<'_, '_, '_> {
         if let Some(shared) = shared {
             let body = child(plain.unwrap_or(node), "bodyPr");
             let vertical = body.and_then(|n| n.attribute("vert")).unwrap_or("horz");
-            if !matches!(vertical, "horz" | "vert" | "vert270") {
-                self.upright_text();
+            if vertical.starts_with("wordArt") {
+                self.ctx.approximated(
+                    "docx.vertical-text",
+                    "letters that stand upright below each other are turned",
+                );
             }
             let warp = body.and_then(|n| child(n, "prstTxWarp")?.attribute("prst"));
             if warp.is_some_and(|warp| warp != "textNoShape") {
@@ -353,6 +356,8 @@ impl BodyReader<'_, '_, '_> {
                 direction: match vertical {
                     "horz" => TextDirection::Horizontal,
                     "vert270" => TextDirection::Up,
+                    "eaVert" => TextDirection::Upright,
+                    "mongolianVert" => TextDirection::UprightFromLeft,
                     _ => TextDirection::Down,
                 },
                 insets,
@@ -369,13 +374,6 @@ impl BodyReader<'_, '_, '_> {
             });
         }
         Ok(DrawingContent::Shape(out))
-    }
-
-    fn upright_text(&mut self) {
-        self.ctx.approximated(
-            "docx.vertical-text",
-            "characters that stand upright in vertical text are turned",
-        );
     }
 
     /// Reads the background of a drawing canvas or diagram.
@@ -790,17 +788,15 @@ impl BodyReader<'_, '_, '_> {
             }
             let style = css(n.attribute("style").unwrap_or_default());
             let flow = style.get("layout-flow").copied().unwrap_or_default();
-            if flow == "vertical-ideographic" {
-                self.upright_text();
-            }
             let upwards = style.get("mso-layout-flow-alt") == Some(&"bottom-to-top");
             let outer = css(node.attribute("style").unwrap_or_default());
             text = Some(TextBox {
                 area,
-                direction: match flow.starts_with("vertical") {
-                    true if upwards => TextDirection::Up,
-                    true => TextDirection::Down,
-                    false => TextDirection::Horizontal,
+                direction: match flow {
+                    _ if !flow.starts_with("vertical") => TextDirection::Horizontal,
+                    _ if upwards => TextDirection::Up,
+                    "vertical-ideographic" => TextDirection::Upright,
+                    _ => TextDirection::Down,
                 },
                 insets,
                 align: match outer.get("v-text-anchor") {

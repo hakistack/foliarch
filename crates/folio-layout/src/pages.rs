@@ -9,20 +9,21 @@ use std::time::Instant;
 
 use folio_core::drawing::{Offset, PathCommand, Placement, VerticalAnchor};
 use folio_core::word::{
-    Block, Border, BorderPages, BreakKind, CellAlign, HeaderFooter, LineNumberRestart, LineNumbers,
-    PageEndHyphen, PageGeometry, Rgb, RunProps, Section, SectionStart, WordDocument,
+    Block, Border, BorderPages, BreakKind, CellAlign, GridCells, HeaderFooter, LineNumberRestart,
+    LineNumbers, PageEndHyphen, PageGeometry, ParagraphProps, Rgb, RunProps, Section, SectionStart,
+    TextDirection, WordDocument,
 };
 use folio_core::{Diagnostics, Error, Limits, Result, Twips};
 
 use crate::borders::box_items;
 use crate::columns::{Area, Region, TablePart, split_lines};
 use crate::display::{self, Destination, Heading, Item, Layout, Outline, Page};
-use crate::drawing::{Float, Object, Site};
+use crate::drawing::{Float, Object, Site, turned, turned_page};
 use crate::flow::{Column, Content, Flow, Mark, Placed, Strip, rect, visible};
 use crate::fonts::{FontLibrary, FontSet};
 use crate::halo::PIXEL_BUDGET;
 use crate::numbering::Counters;
-use crate::shape::FieldValues;
+use crate::shape::{Cells, FieldValues};
 
 /// Smallest height of a header or footer: 1 mm, as in LibreOffice.
 const MIN_HEADER: i32 = 57;
@@ -108,6 +109,9 @@ struct OpenPage {
     geometry: PageGeometry,
     align: CellAlign,
     line_numbers: Option<LineNumbers>,
+    /// Direction of the lines. If they are vertical, all positions outside of
+    /// `page` are on the turned page.
+    direction: TextDirection,
 }
 
 struct Paginator<'d, 'l> {
@@ -161,7 +165,9 @@ impl<'d> Paginator<'d, '_> {
         for (index, section) in doc.sections.iter().enumerate() {
             let same_page = section.start == SectionStart::Continuous
                 && self.open.as_ref().is_some_and(|open| {
-                    open.page.width == section.page.width && open.page.height == section.page.height
+                    open.page.width == section.page.width
+                        && open.page.height == section.page.height
+                        && open.direction == section.direction
                 });
             if !same_page {
                 self.close_page()?;
@@ -174,7 +180,10 @@ impl<'d> Paginator<'d, '_> {
                 }
                 self.open_page(section, true, true)?;
             } else if let Some(open) = &mut self.open {
-                let geometry = page_geometry(doc, section, open.number);
+                let mut geometry = page_geometry(doc, section, open.number);
+                if section.direction != TextDirection::Horizontal {
+                    geometry = turned_page(&geometry);
+                }
                 let areas = areas(section, &geometry);
                 if areas.len() > 1
                     || open.region.areas != areas
@@ -186,7 +195,7 @@ impl<'d> Paginator<'d, '_> {
                     if let Some(open) = &mut self.open {
                         open.region = Region::new(areas, section.column_line, top, bottom);
                         // Space above the first paragraph stays.
-                        open.region.explicit = top == section.page.top.0.abs();
+                        open.region.explicit = top == geometry.top.0.abs();
                         open.region.follows = true;
                         open.line_numbers = section.line_numbers;
                     }
@@ -203,6 +212,8 @@ impl<'d> Paginator<'d, '_> {
             column.previous = previous.take();
             column.allows_breaks = true;
             column.grid = section.grid_pitch.map(|pitch| pitch.0);
+            column.cells = section.grid_cells.map(|cells| self.cells(cells));
+            column.upright = section.direction.is_upright();
             column.section_start = true;
             if !same_page && let Some(previous) = &mut column.previous {
                 previous.page_break = None;
@@ -320,6 +331,7 @@ impl<'d> Paginator<'d, '_> {
             },
             obstacles: region.obstacles(),
             page: Some((open.geometry, [0, 0])),
+            turned: open.direction != TextDirection::Horizontal,
         };
     }
 
@@ -486,6 +498,18 @@ impl<'d> Paginator<'d, '_> {
         Ok(())
     }
 
+    fn cells(&self, cells: GridCells) -> Cells {
+        let styles = &self.flow.doc.styles;
+        let props = ParagraphProps::default();
+        let text = styles.paragraph_run_props(&styles.default_run, &props);
+        let size = text.size.map_or(0, |size| size.0);
+        Cells {
+            width: (size + cells.space.0).max(20) as f32,
+            space: cells.space.0 as f32,
+            snaps: cells.snaps,
+        }
+    }
+
     fn fields(&self, section: &Section, page: u32) -> FieldValues {
         FieldValues {
             page,
@@ -507,6 +531,7 @@ impl<'d> Paginator<'d, '_> {
         self.add(line, section)?;
         column.previous = None;
         column.grid = None;
+        column.cells = None;
         let doc = self.flow.doc;
         for note in notes {
             for block in &doc.notes[note].blocks {
@@ -541,6 +566,7 @@ impl<'d> Paginator<'d, '_> {
         let doc = self.flow.doc;
         for note in notes {
             let mut column = Column::new(width, fields);
+            column.upright = open.direction.is_upright();
             let (mut own, own_height) = self.flow.stack(&doc.notes[note].blocks, &mut column)?;
             own.iter_mut().for_each(|line| line.y += height);
             lines.append(&mut own);
@@ -847,7 +873,15 @@ impl<'d> Paginator<'d, '_> {
             place(strips, left, y, &mut items);
         }
         items.extend(page_borders(section, geometry, first));
-        let areas = areas(section, geometry);
+        let mut body = *geometry;
+        if section.direction != TextDirection::Horizontal {
+            // Now the header and footer decide where the lines start and end.
+            body.top = Twips(top);
+            body.bottom = Twips(height - bottom);
+            body = turned_page(&body);
+            (top, bottom) = (body.top.0, body.height.0 - body.bottom.0);
+        }
+        let areas = areas(section, &body);
         let mut region = Region::new(areas, section.column_line, top, bottom);
         region.explicit = explicit;
         self.open = Some(OpenPage {
@@ -858,7 +892,8 @@ impl<'d> Paginator<'d, '_> {
             },
             number,
             region,
-            geometry: *geometry,
+            geometry: body,
+            direction: section.direction,
             align: section.align,
             line_numbers: section.line_numbers,
             behind: Vec::new(),
@@ -951,7 +986,10 @@ impl<'d> Paginator<'d, '_> {
                 }
                 let target = Destination {
                     page: index,
-                    y: y as f32,
+                    y: match open.direction {
+                        TextDirection::Horizontal => y as f32,
+                        _ => x as f32,
+                    },
                 };
                 for mark in marks {
                     match mark {
@@ -1012,11 +1050,16 @@ impl<'d> Paginator<'d, '_> {
         // Stable, so that objects of the same order keep the text's order.
         open.behind.sort_by_key(|(order, _)| *order);
         open.front.sort_by_key(|(order, _)| *order);
-        page.items
-            .extend(open.behind.into_iter().flat_map(|(_, items)| items));
-        page.items.append(&mut open.body);
-        page.items
-            .extend(open.front.into_iter().flat_map(|(_, items)| items));
+        let behind = open.behind.into_iter().flat_map(|(_, items)| items);
+        let front = open.front.into_iter().flat_map(|(_, items)| items);
+        let items = behind.chain(open.body).chain(front);
+        match open.direction {
+            TextDirection::Horizontal => page.items.extend(items),
+            direction => {
+                let area = [0.0, 0.0, page.width.0 as f32, page.height.0 as f32];
+                page.items.push(turned(items.collect(), direction, area));
+            }
+        }
         self.pages.push(page);
         Ok(())
     }

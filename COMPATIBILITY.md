@@ -26,8 +26,8 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Status | Meaning | Features |
 |---|---|---|
 | validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 24 |
-| supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 4 |
-| partial | Works with the listed limitations | 8 |
+| supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 5 |
+| partial | Works with the listed limitations | 7 |
 | experimental | Implemented, but not compared with a reference | 1 |
 | missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 3 |
 
@@ -40,16 +40,16 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Text | Tab stops and leaders | validated |  |
 | Text | Style inheritance, themes, toggles | validated |  |
 | Text | Right-to-left and complex scripts | validated |  |
-| Text | East Asian text | partial | The document grid sets line heights but not character widths; ruby beside vertical text is above it, and the distance that Word stores for ruby is ignored, as in LibreOffice; `w:wordWrap` divides Korean words only |
+| Text | East Asian text | partial | Ruby beside vertical text is above it, and the distance that Word stores for ruby is ignored, as in LibreOffice; two lines in one (`w:eastAsianLayout`) are not drawn |
 | Text | Character formatting | validated | Text fitted to a width is ignored; animations have no effect on paper |
 | Text | Borders of paragraphs and text | validated | `dashDotStroked` and art borders are drawn in a simpler style |
 | Text | Hyphenation | partial | In balanced columns and in rows that continue on another page, the last line can end with a divided word |
 | Text | Font substitution | partial | Unknown families get a font of the declared class. Installed fonts are preferred to those inside the document |
 | Lists | Multilevel numbering | validated | Spelled-out numbers and ordinals are always in English; counting in Hindi, Thai and Vietnamese and custom formats are written as decimal; picture bullets have the size LibreOffice gives them, whatever the size of the text |
-| Tables | Grid, merged cells, borders, shading, table styles | supported | Cell spacing is ignored, as in LibreOffice; shading patterns are drawn as one colour; East Asian characters in vertical cells are turned with the line |
+| Tables | Grid, merged cells, borders, shading, table styles | supported | Cell spacing is ignored, as in LibreOffice; shading patterns are drawn as one colour |
 | Tables | Rows across pages, repeated headers | validated |  |
 | Tables | Floating tables | validated | One inside another table takes a place in the text of its cell; in sections with several columns a floating table stays on its page, as in Word |
-| Pages | Sections, margins, gutter, headers and footers | validated | Text that is spread over the height of the page (`w:vAlign="both"`) stays at the top; vertical text in sections is ignored |
+| Pages | Sections, margins, gutter, headers and footers | validated | Text that is spread over the height of the page (`w:vAlign="both"`) stays at the top; vertical lines from left to right start at the right, and text from bottom to top is horizontal |
 | Pages | Text frames (`w:framePr`) | validated | A frame that only a style describes stays in the text, as in LibreOffice; frames in tables are ignored |
 | Pages | Page borders | supported | Shadows and art borders are not drawn |
 | Pages | Columns | validated |  |
@@ -61,7 +61,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Drawings | Shapes and text boxes (DrawingML and VML) | validated | Reflections, inner shadows and soft edges are left out. Linked text boxes of different width break their lines for the first one |
 | Drawings | SmartArt | partial | Needs the finished drawing that Word stores in the file; 15 of the 17 files with diagrams in the reference corpus have it |
 | Drawings | WordArt | partial | Text is stretched over its box, but not bent; one colour stands for gradients, patterns and pictures |
-| Drawings | Vertical text in text boxes | partial | East Asian characters are turned with the line instead of standing upright |
+| Drawings | Vertical text in text boxes | supported |  |
 | Drawings | Charts | partial | Bar, line, area, pie, doughnut, scatter, bubble, radar and stock charts, with data tables and shapes on top; bars and pies also in 3D. 3D lines and areas are drawn flat, and values are written in full instead of in display units. Surface charts and the types new in Office 2016 are missing |
 | Drawings | Equations | validated | Without an installed math font, signs are enlarged characters of a text font. Argument sizes (`m:argSz`), arrays spread over the width, and document settings for margins, small fractions and breaks after operators are ignored. Equation 3 and MathType objects show their preview image |
 | Content | Fields | partial | PAGE and NUMPAGES are computed; `EQ` shows ruby, raised, lowered and combined text, but no fractions, roots or integrals; others show the value stored in the file |

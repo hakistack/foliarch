@@ -8,9 +8,9 @@ use folio_core::drawing::{
 };
 use folio_core::word::{
     Alignment, Block, BorderPages, BreakKind, CellAlign, ChangeKind, EdgeTab, FieldKind, Frame,
-    HeaderFooter, Inline, LineNumberRestart, LineNumbers, LinkTarget, Note, NumberFormat,
-    PageBorders, PageGeometry, Paragraph, RowHeight, Run, RunProps, Section, SectionStart, Table,
-    TableCell, TableRow, TextColumn, TextDirection, VerticalMerge, Width,
+    GridCells, HeaderFooter, Inline, LineNumberRestart, LineNumbers, LinkTarget, Note,
+    NumberFormat, PageBorders, PageGeometry, Paragraph, RowHeight, Run, RunProps, Section,
+    SectionStart, Table, TableCell, TableRow, TextColumn, TextDirection, VerticalMerge, Width,
 };
 use folio_core::{Limits, Result, Twips};
 use roxmltree::{Node, NodeId};
@@ -875,6 +875,27 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             footers: previous.map(|s| s.footers.clone()).unwrap_or_default(),
             ..Default::default()
         };
+        if let Some(n) = child(node, "textDirection") {
+            // Word writes "tbRlV" for lines from left to right in sections.
+            out.direction = match val(n) {
+                Some("tbRl" | "rl") => TextDirection::Upright,
+                Some("tbRlV" | "rlV" | "tbLrV" | "lrV") => {
+                    self.ctx.approximated(
+                        "docx.vertical-text",
+                        "pages with vertical lines start at the right instead of the left",
+                    );
+                    TextDirection::Upright
+                }
+                Some("btLr" | "lr") => {
+                    self.ctx.approximated(
+                        "docx.vertical-text",
+                        "pages with lines from bottom to top are horizontal",
+                    );
+                    TextDirection::Horizontal
+                }
+                _ => TextDirection::Horizontal,
+            };
+        }
         for n in children(node) {
             match n.tag_name().name() {
                 "type" => {
@@ -911,19 +932,24 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                     }
                 }
                 "cols" => {
-                    out.columns = columns(n, &out.page);
+                    out.columns = columns(n, &out.page, out.direction);
                     out.column_line = attr(n, "sep").is_some_and(|v| is_on(Some(v)));
                 }
                 "docGrid" if !matches!(attr(n, "type"), None | Some("default")) => {
                     let legal = |pitch: &Twips| (1..=31680).contains(&pitch.0);
                     out.grid_pitch = length(n, "linePitch").filter(legal);
-                    let spacing = attr(n, "charSpace").and_then(integer);
-                    if attr(n, "type") != Some("lines") && spacing.is_some_and(|v| v != 0) {
-                        self.ctx.approximated(
-                            "docx.grid",
-                            "the document grid positions lines, but not characters",
-                        );
-                    }
+                    // In 1/4096 of a point. Some files have a negative number
+                    // without its sign.
+                    let space = attr(n, "charSpace").and_then(|v| v.parse::<i64>().ok());
+                    let space = space.map_or(0, |v| {
+                        (v as i32) / 4096 * 20 + (v as i32) % 4096 * 20 / 4096
+                    });
+                    let snaps = attr(n, "type") == Some("snapToChars");
+                    let has_cells = space != 0 && attr(n, "type") != Some("lines");
+                    out.grid_cells = has_cells.then_some(GridCells {
+                        space: Twips(space.clamp(-1000, 31680)),
+                        snaps,
+                    });
                 }
                 "pgBorders" => {
                     out.borders = PageBorders {
@@ -968,12 +994,6 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                         }
                         _ => CellAlign::Top,
                     }
-                }
-                "textDirection" if !matches!(val(n), Some("lrTb" | "tb")) => {
-                    self.ctx.approximated(
-                        "docx.property",
-                        format!("section formatting w:{} is ignored", n.tag_name().name()),
-                    );
                 }
                 _ => {}
             }
@@ -1119,12 +1139,15 @@ fn margins(n: Node, page: &mut PageGeometry) {
 }
 
 /// Reads `w:cols`. A single column gives no entry.
-fn columns(n: Node, page: &PageGeometry) -> Vec<TextColumn> {
+fn columns(n: Node, page: &PageGeometry, direction: TextDirection) -> Vec<TextColumn> {
     // Word allows 45 columns.
     let count = attr(n, "num").and_then(integer).unwrap_or(1).clamp(1, 45);
     let equal = attr(n, "equalWidth").is_none_or(|v| is_on(Some(v)));
     let gap = length(n, "space").unwrap_or(Twips(720)).max(Twips::ZERO);
-    let available = page.width.0 - page.left.0 - page.gutter.0 - page.right.0;
+    let available = match direction {
+        TextDirection::Horizontal => page.width.0 - page.left.0 - page.gutter.0 - page.right.0,
+        _ => page.height.0 - page.top.0.abs() - page.bottom.0.abs(),
+    };
     if !equal {
         let own: Vec<_> = children(n)
             .filter(|n| n.tag_name().name() == "col")
