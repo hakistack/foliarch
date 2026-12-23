@@ -3,10 +3,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use folio_core::drawing::{PathCommand, Picture};
+use folio_core::drawing::{Fill as Interior, GradientShape, Paint, PathCommand, Picture};
 use folio_core::word::{LinkTarget, Metadata, Rgb};
 use folio_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
-use folio_layout::{Area, Destination, FontId, GlyphRun, Heading, Item, Layout, Outline as Shape};
+use folio_layout::{
+    Area, Destination, FontId, GlyphRun, Group, Heading, Item, Layout, Outline as Shape,
+};
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{LinkAnnotation, Target};
 use krilla::color::rgb;
@@ -14,9 +16,13 @@ use krilla::destination::XyzDestination;
 use krilla::error::KrillaError;
 use krilla::geom::{PathBuilder, Point, Rect, Size, Transform};
 use krilla::image::Image;
+use krilla::num::NormalizedF32;
 use krilla::outline::{Outline, OutlineNode};
 use krilla::page::PageSettings;
-use krilla::paint::{Fill, FillRule, Stroke, StrokeDash};
+use krilla::paint::{
+    Fill, FillRule, LinearGradient, Paint as Color, RadialGradient, SpreadMethod, Stop, Stroke,
+    StrokeDash,
+};
 use krilla::surface::Surface;
 use krilla::text::{Font, GlyphId, KrillaGlyph};
 use krilla::{Data, Document};
@@ -25,6 +31,10 @@ use krilla::{Data, Document};
 const ITALIC_SLOPE: f32 = 1.0 / 3.0;
 /// Stroke that stands in for bold text, as a fraction of the font size.
 const BOLD_STROKE: f32 = 1.0 / 25.0;
+/// Thinnest line, in points.
+const MIN_LINE: f32 = 0.05;
+/// Most copies of an image that fill a shape, in each direction.
+const MAX_TILES: f32 = 100.0;
 
 /// Writes a document's pages as PDF 1.7 with selectable text, links and
 /// outline. The same input always gives the same bytes.
@@ -78,23 +88,12 @@ impl Exporter<'_, '_> {
             let settings = PageSettings::from_wh(width.max(1.0), height.max(1.0));
             let mut target = document.start_page_with(settings.unwrap_or_default());
             let mut surface = target.surface();
-            for item in &page.items {
-                match item {
-                    Item::Text(run) => self.text(run, &mut surface),
-                    Item::Rect(area, color) => fill(*area, *color, &mut surface),
-                    Item::Path(area, shape) => draw_shape(*area, shape, &mut surface),
-                    Item::Image(area, picture) => self.image(*area, picture, &mut surface),
-                    Item::Link(..) => {}
-                }
-            }
+            self.items(&page.items, &mut surface);
             surface.finish();
-            for item in &page.items {
-                if let Item::Link(area, link) = item
-                    && let Some(rect) = rect(*area)
-                    && let Some(link) = self.link(link)
-                {
-                    target.add_annotation(LinkAnnotation::new(rect, link).into());
-                }
+            let mut links = Vec::new();
+            self.links(&page.items, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &mut links);
+            for link in links {
+                target.add_annotation(link.into());
             }
             target.finish();
         }
@@ -106,6 +105,56 @@ impl Exporter<'_, '_> {
         }
         document.set_outline(outline);
         document.finish()
+    }
+
+    fn items(&mut self, items: &[Item], surface: &mut Surface) {
+        for item in items {
+            match item {
+                Item::Text(run) => self.text(run, surface),
+                Item::Rect(area, color) => fill(*area, *color, surface),
+                Item::Path(area, shape) => self.shape(*area, shape, surface),
+                Item::Image(area, picture) => self.image(*area, picture, surface),
+                Item::Link(..) => {}
+                Item::Group(group) => {
+                    let clip = match &group.clip {
+                        Some((area, path)) => match outline(*area, path) {
+                            Some(path) => Some(path),
+                            // Nothing shows through an empty outline.
+                            None => continue,
+                        },
+                        None => None,
+                    };
+                    surface.push_transform(&matrix(group));
+                    if let Some(clip) = &clip {
+                        surface.push_clip_path(clip, &FillRule::NonZero);
+                    }
+                    self.items(&group.items, surface);
+                    if clip.is_some() {
+                        surface.pop();
+                    }
+                    surface.pop();
+                }
+            }
+        }
+    }
+
+    fn links(&self, items: &[Item], transform: &[f32; 6], out: &mut Vec<LinkAnnotation>) {
+        for item in items {
+            match item {
+                Item::Link(area, link) => {
+                    let rect = rect(turned_box(*area, transform));
+                    if let Some(rect) = rect
+                        && let Some(link) = self.link(link)
+                    {
+                        out.push(LinkAnnotation::new(rect, link));
+                    }
+                }
+                Item::Group(group) => {
+                    self.links(&group.items, &concat(transform, &group.transform), out);
+                }
+                _ => {}
+            }
+        }
     }
 
     fn text(&mut self, run: &GlyphRun, surface: &mut Surface) {
@@ -184,13 +233,83 @@ impl Exporter<'_, '_> {
                 surface.push_clip_path(clip, &FillRule::NonZero);
             }
             let (x, y) = (area.x - left * width, area.y - top * height);
-            surface.push_transform(&Transform::from_translate(x / 20.0, y / 20.0));
+            let [mirror_x, mirror_y] = picture.mirror;
+            // Mirrors the visible part in its place.
+            let axis = |on: bool, from: f32, size: f32, start: f32| match on {
+                true => (-1.0, 2.0 * from + size - start),
+                false => (1.0, start),
+            };
+            let (scale_x, x) = axis(mirror_x, area.x, area.width, x);
+            let (scale_y, y) = axis(mirror_y, area.y, area.height, y);
+            surface.push_transform(&Transform::from_row(
+                scale_x,
+                0.0,
+                0.0,
+                scale_y,
+                x / 20.0,
+                y / 20.0,
+            ));
             surface.draw_image(image.clone(), size);
             surface.pop();
             if clip.is_some() {
                 surface.pop();
             }
         }
+    }
+
+    fn shape(&mut self, area: Area, shape: &Shape, surface: &mut Surface) {
+        let Some(path) = outline(area, &shape.path) else {
+            return;
+        };
+        if let Some(Interior {
+            paint: Paint::Picture(picture, tile),
+            opacity,
+            even_odd,
+        }) = &shape.fill
+        {
+            let whole = bounds(area, &shape.path);
+            surface.push_clip_path(&path, &rule(*even_odd));
+            surface.push_opacity(share(*opacity));
+            let [width, height] = tile.unwrap_or([whole.width, whole.height]);
+            let count = |size: f32, tile: f32| match tile > 0.0 {
+                true => (size / tile).ceil().min(MAX_TILES) as u32,
+                false => 0,
+            };
+            for row in 0..count(whole.height, height) {
+                for column in 0..count(whole.width, width) {
+                    let area = Area {
+                        x: whole.x + column as f32 * width,
+                        y: whole.y + row as f32 * height,
+                        width,
+                        height,
+                    };
+                    self.image(area, picture, surface);
+                }
+            }
+            surface.pop();
+            surface.pop();
+        }
+        surface.set_fill(
+            shape
+                .fill
+                .as_ref()
+                .and_then(|fill| interior(fill, area, &shape.path)),
+        );
+        surface.set_stroke(shape.stroke.map(|stroke| {
+            let width = (stroke.width / 20.0).max(MIN_LINE);
+            Stroke {
+                paint: color(stroke.color).into(),
+                width,
+                opacity: share(stroke.opacity),
+                dash: (!stroke.dash.is_empty()).then(|| StrokeDash {
+                    array: stroke.dash.iter().map(|part| part * width).collect(),
+                    offset: 0.0,
+                }),
+                ..Stroke::default()
+            }
+        }));
+        surface.draw_path(&path);
+        surface.set_stroke(None);
     }
 
     fn report_image(&mut self, message: &str) {
@@ -336,13 +455,144 @@ fn fill(area: Area, color: Rgb, surface: &mut Surface) {
     }
 }
 
-fn draw_shape(area: Area, shape: &Shape, surface: &mut Surface) {
+/// The transformation of a group, with its shift in points.
+fn matrix(group: &Group) -> Transform {
+    let [a, b, c, d, e, f] = group.transform;
+    Transform::from_row(a, b, c, d, e / 20.0, f / 20.0)
+}
+
+fn share(value: f32) -> NormalizedF32 {
+    NormalizedF32::new(value.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ONE)
+}
+
+fn rule(even_odd: bool) -> FillRule {
+    match even_odd {
+        true => FillRule::EvenOdd,
+        false => FillRule::NonZero,
+    }
+}
+
+/// The fill of a path; pictures are drawn separately.
+fn interior(fill: &Interior, area: Area, path: &[PathCommand]) -> Option<Fill> {
+    let paint: Color = match &fill.paint {
+        Paint::Solid(solid) => color(*solid).into(),
+        Paint::Picture(..) => return None,
+        Paint::Gradient(gradient) => {
+            let stops = gradient.stops.iter().map(|stop| Stop {
+                offset: share(stop.position),
+                color: color(stop.color).into(),
+                opacity: share(stop.opacity),
+            });
+            let stops = stops.collect();
+            let bounds = bounds(area, path);
+            let (width, height) = (bounds.width / 20.0, bounds.height / 20.0);
+            let (left, top) = (bounds.x / 20.0, bounds.y / 20.0);
+            let at = |x: f32, y: f32| (left + x * width, top + y * height);
+            match gradient.shape {
+                GradientShape::Linear(degrees) => {
+                    // The line is just long enough to reach the corners.
+                    let (sin, cos) = degrees.to_radians().sin_cos();
+                    let reach = (width * cos.abs() + height * sin.abs()) / 2.0;
+                    let (x, y) = at(0.5, 0.5);
+                    LinearGradient {
+                        x1: x - cos * reach,
+                        y1: y - sin * reach,
+                        x2: x + cos * reach,
+                        y2: y + sin * reach,
+                        transform: Transform::identity(),
+                        spread_method: SpreadMethod::Pad,
+                        stops,
+                        anti_alias: false,
+                    }
+                    .into()
+                }
+                GradientShape::Radial([x, y]) => {
+                    let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+                    let reach = (x.max(1.0 - x) * width).hypot(y.max(1.0 - y) * height);
+                    let (x, y) = at(x, y);
+                    RadialGradient {
+                        fx: x,
+                        fy: y,
+                        fr: 0.0,
+                        cx: x,
+                        cy: y,
+                        cr: reach,
+                        transform: Transform::identity(),
+                        spread_method: SpreadMethod::Pad,
+                        stops,
+                        anti_alias: false,
+                    }
+                    .into()
+                }
+            }
+        }
+    };
+    Some(Fill {
+        paint,
+        opacity: share(fill.opacity),
+        rule: rule(fill.even_odd),
+    })
+}
+
+/// Applies `inner` before `outer`.
+fn concat(outer: &[f32; 6], inner: &[f32; 6]) -> [f32; 6] {
+    let [a, b, c, d, e, f] = *outer;
+    let [p, q, r, s, t, u] = *inner;
+    [
+        a * p + c * q,
+        b * p + d * q,
+        a * r + c * s,
+        b * r + d * s,
+        a * t + c * u + e,
+        b * t + d * u + f,
+    ]
+}
+
+/// The upright rectangle around an area after a transformation.
+fn turned_box(area: Area, [a, b, c, d, e, f]: &[f32; 6]) -> Area {
+    let (right, bottom) = (area.x + area.width, area.y + area.height);
+    let corners = [
+        [area.x, area.y],
+        [right, area.y],
+        [area.x, bottom],
+        [right, bottom],
+    ];
+    around(corners.map(|[x, y]| [a * x + c * y + e, b * x + d * y + f]))
+}
+
+/// The rectangle around the points of a path.
+fn bounds(area: Area, path: &[PathCommand]) -> Area {
+    let points = path.iter().flat_map(|step| match *step {
+        PathCommand::Move(p) | PathCommand::Line(p) => vec![p],
+        PathCommand::Curve(a, b, c) => vec![a, b, c],
+        PathCommand::Close => vec![],
+    });
+    around(points.map(|[x, y]| [area.x + x * area.width, area.y + y * area.height]))
+}
+
+fn around(points: impl IntoIterator<Item = [f32; 2]>) -> Area {
+    let none = ([f32::MAX; 2], [f32::MIN; 2]);
+    let (low, high) = points.into_iter().fold(none, |(low, high), p| {
+        (
+            [low[0].min(p[0]), low[1].min(p[1])],
+            [high[0].max(p[0]), high[1].max(p[1])],
+        )
+    });
+    Area {
+        x: low[0],
+        y: low[1],
+        width: (high[0] - low[0]).max(0.0),
+        height: (high[1] - low[1]).max(0.0),
+    }
+}
+
+fn outline(area: Area, steps: &[PathCommand]) -> Option<krilla::geom::Path> {
     let at = |[x, y]: [f32; 2]| {
         let (x, y) = (area.x + x * area.width, area.y + y * area.height);
         (x / 20.0, y / 20.0)
     };
     let mut path = PathBuilder::new();
-    for command in shape.path.iter() {
+    for command in steps {
         match *command {
             PathCommand::Move(to) => {
                 let (x, y) = at(to);
@@ -359,20 +609,5 @@ fn draw_shape(area: Area, shape: &Shape, surface: &mut Surface) {
             PathCommand::Close => path.close(),
         }
     }
-    let Some(path) = path.finish() else { return };
-    surface.set_fill(shape.fill.map(solid));
-    surface.set_stroke(shape.stroke.map(|stroke| {
-        let width = stroke.width.to_points().max(0.05);
-        Stroke {
-            paint: color(stroke.color).into(),
-            width,
-            dash: stroke.dashed.then(|| StrokeDash {
-                array: vec![width * 4.0, width * 3.0],
-                offset: 0.0,
-            }),
-            ..Stroke::default()
-        }
-    }));
-    surface.draw_path(&path);
-    surface.set_stroke(None);
+    path.finish()
 }

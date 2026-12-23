@@ -961,9 +961,8 @@ pub(crate) fn border_items(x: i32, y: i32, width: i32, height: i32, border: Bord
                 path: path.as_slice().into(),
                 fill: None,
                 stroke: Some(Stroke {
-                    color: border.color,
-                    width: border.width,
-                    dashed: true,
+                    dash: Stroke::DASHED,
+                    ..Stroke::solid(border.color, border.width.0 as f32)
                 }),
             };
             let area = Area {

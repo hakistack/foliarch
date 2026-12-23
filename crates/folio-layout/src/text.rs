@@ -43,7 +43,7 @@ struct Writer<'d> {
 impl<'d> Writer<'d> {
     fn drawing(&mut self, drawing: &'d Drawing) {
         match &drawing.content {
-            DrawingContent::Picture(_) => {}
+            DrawingContent::Picture(_) | DrawingContent::Canvas(_) => {}
             DrawingContent::Shape(shape) => {
                 self.boxes
                     .extend(shape.text.as_ref().map(|t| &t.blocks[..]));

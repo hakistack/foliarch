@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use folio_core::drawing::{
-    Drawing, DrawingContent, GroupItem, HorizontalAnchor, Offset, Picture, Placement, Shape,
+    Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, Picture, Placement, Shape,
     Stroke, TextBox, VerticalAnchor, Wrap,
 };
 use folio_core::word::{CellAlign, Inline, Rgb};
@@ -75,6 +75,7 @@ impl BodyReader<'_, '_, '_> {
             content,
             width,
             height,
+            rotation: 0.0,
             description: description.filter(|d| !d.is_empty()).map(Into::into),
             placement,
         }))))
@@ -144,6 +145,7 @@ impl BodyReader<'_, '_, '_> {
         Ok(DrawingContent::Picture(Picture {
             data,
             crop: ["l", "t", "r", "b"].map(edge),
+            mirror: [false; 2],
         }))
     }
 
@@ -203,7 +205,8 @@ impl BodyReader<'_, '_, '_> {
                 );
                 first
             }
-        };
+        }
+        .map(Fill::from);
 
         let theme = &self.ctx.theme;
         let line = properties.and_then(|n| child(n, "ln"));
@@ -230,10 +233,13 @@ impl BodyReader<'_, '_, '_> {
                 None => Twips(15),
             };
             let dash = line.and_then(|n| child(n, "prstDash")?.attribute("val"));
+            let width = line.and_then(|n| emu(n, "w")).unwrap_or(default);
             Stroke {
-                color,
-                width: line.and_then(|n| emu(n, "w")).unwrap_or(default),
-                dashed: dash.is_some_and(|v| v != "solid"),
+                dash: match dash {
+                    None | Some("solid") => &[],
+                    Some(_) => Stroke::DASHED,
+                },
+                ..Stroke::solid(color, width.0 as f32)
             }
         });
 
@@ -353,6 +359,7 @@ impl BodyReader<'_, '_, '_> {
                     content,
                     width,
                     height,
+                    rotation: 0.0,
                     description: None,
                     placement: None,
                 },
@@ -463,6 +470,7 @@ impl BodyReader<'_, '_, '_> {
                 content,
                 width,
                 height,
+                rotation: 0.0,
                 description: n.attribute("alt").filter(|v| !v.is_empty()).map(Into::into),
                 placement,
             })));
@@ -497,6 +505,7 @@ impl BodyReader<'_, '_, '_> {
             return Ok(DrawingContent::Picture(Picture {
                 data,
                 crop: ["cropleft", "croptop", "cropright", "cropbottom"].map(edge),
+                mirror: [false; 2],
             }));
         }
         if child(node, "textpath").is_some() {
@@ -515,11 +524,14 @@ impl BodyReader<'_, '_, '_> {
         let fill = (!is_line && !is_off("filled")).then(|| color("fillcolor", Rgb(255, 255, 255)));
         let width_of_line = node.attribute("strokeweight").and_then(vml_length);
         let stroke = (!is_off("stroked")).then(|| Stroke {
-            color: color("strokecolor", Rgb(0, 0, 0)),
-            width: width_of_line.unwrap_or(Twips(15)),
-            dashed: child(node, "stroke")
-                .and_then(|n| n.attribute("dashstyle"))
-                .is_some_and(|v| v != "solid"),
+            dash: match child(node, "stroke").and_then(|n| n.attribute("dashstyle")) {
+                None | Some("solid") => &[],
+                Some(_) => Stroke::DASHED,
+            },
+            ..Stroke::solid(
+                color("strokecolor", Rgb(0, 0, 0)),
+                width_of_line.unwrap_or(Twips(15)).0 as f32,
+            )
         });
         let ratio = height.0.max(1) as f32 / width.0.max(1) as f32;
         let kind = node.attribute("type").unwrap_or_default();
@@ -572,7 +584,7 @@ impl BodyReader<'_, '_, '_> {
         }
         Ok(DrawingContent::Shape(Shape {
             path,
-            fill,
+            fill: fill.map(Fill::from),
             stroke,
             text,
         }))
@@ -628,6 +640,7 @@ impl BodyReader<'_, '_, '_> {
                     content: self.vml_object(n, width, height, depth + 1)?,
                     width,
                     height,
+                    rotation: 0.0,
                     description: None,
                     placement: None,
                 },
@@ -642,7 +655,7 @@ fn rule(node: Node) -> DrawingContent {
     let color = node.attribute("fillcolor").and_then(color::vml);
     DrawingContent::Shape(Shape {
         path: geometry::rectangle(),
-        fill: Some(color.unwrap_or(Rgb(160, 160, 160))),
+        fill: Some(color.unwrap_or(Rgb(160, 160, 160)).into()),
         ..Default::default()
     })
 }

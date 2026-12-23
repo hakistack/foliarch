@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::Twips;
-use crate::word::{Block, CellAlign, Rgb};
+use crate::word::{Block, CellAlign, Rgb, RunProps};
 
 /// An object in a document, either in a line of text or floating.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +14,8 @@ pub struct Drawing {
     pub width: Twips,
     /// Height.
     pub height: Twips,
+    /// Turn around the centre in degrees, clockwise.
+    pub rotation: f32,
     /// Alternative text.
     pub description: Option<String>,
     /// Position of a floating object; `None` places it in the line.
@@ -29,6 +31,8 @@ pub enum DrawingContent {
     Shape(Shape),
     /// Several objects.
     Group(Vec<GroupItem>),
+    /// Vector drawing, stretched to the size of the object.
+    Canvas(Arc<Canvas>),
 }
 
 /// An object inside a group.
@@ -49,6 +53,148 @@ pub struct Picture {
     pub data: Arc<[u8]>,
     /// Fractions of the image cut off at the left, top, right and bottom.
     pub crop: [f32; 4],
+    /// Whether it is mirrored from left to right and from top to bottom.
+    pub mirror: [bool; 2],
+}
+
+/// A vector drawing in units of its own, such as a metafile or a chart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Canvas {
+    /// Width and height.
+    pub size: [f32; 2],
+    /// Content in drawing order.
+    pub items: Vec<CanvasItem>,
+}
+
+/// Something on a [`Canvas`]. Positions count from the top left corner.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CanvasItem {
+    /// Filled or stroked outline.
+    Path {
+        /// Steps.
+        path: Vec<PathCommand>,
+        /// Interior.
+        fill: Option<Fill>,
+        /// Line around it, whose width is in units of the canvas.
+        stroke: Option<Stroke>,
+    },
+    /// One line of text.
+    Label(Label),
+    /// Image, with its left edge, top edge, width and height.
+    Picture([f32; 4], Picture),
+    /// Items with coordinates of their own.
+    Group {
+        /// Maps a point: `x' = a x + c y + e` and `y' = b x + d y + f`.
+        transform: [f32; 6],
+        /// Outline, in the coordinates of the items, outside of which
+        /// nothing shows.
+        clip: Option<Vec<PathCommand>>,
+        /// Content.
+        items: Vec<CanvasItem>,
+    },
+}
+
+/// One line of text on a [`Canvas`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Label {
+    /// Text.
+    pub text: String,
+    /// Point on the baseline that `align` refers to.
+    pub position: [f32; 2],
+    /// Which part of the text is at the position.
+    pub align: LabelAlign,
+    /// Font size in units of the canvas.
+    pub size: f32,
+    /// Formatting; its font size is not used.
+    pub props: RunProps,
+    /// Width to stretch or squeeze the text to.
+    pub width: Option<f32>,
+}
+
+/// Which part of a [`Label`] is at its position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LabelAlign {
+    /// The left end.
+    #[default]
+    Start,
+    /// The middle.
+    Center,
+    /// The right end.
+    End,
+}
+
+/// How the interior of an outline is painted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fill {
+    /// Colours.
+    pub paint: Paint,
+    /// From 0, invisible, to 1.
+    pub opacity: f32,
+    /// Whether areas that the outline surrounds twice stay empty.
+    pub even_odd: bool,
+}
+
+impl From<Rgb> for Fill {
+    fn from(color: Rgb) -> Self {
+        Self {
+            paint: Paint::Solid(color),
+            opacity: 1.0,
+            even_odd: false,
+        }
+    }
+}
+
+impl Fill {
+    /// One colour that stands for the fill, for text on top of it.
+    pub fn color(&self) -> Option<Rgb> {
+        match &self.paint {
+            _ if self.opacity < 0.5 => None,
+            Paint::Solid(color) => Some(*color),
+            Paint::Gradient(gradient) => gradient.stops.first().map(|stop| stop.color),
+            Paint::Picture(..) => None,
+        }
+    }
+}
+
+/// Colours of a [`Fill`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Paint {
+    /// One colour.
+    Solid(Rgb),
+    /// Several colours that run into each other.
+    Gradient(Gradient),
+    /// Image in tiles of this size, in units of the outline, or stretched
+    /// over the outline.
+    Picture(Picture, Option<[f32; 2]>),
+}
+
+/// Colours that run into each other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gradient {
+    /// Colours in order of their positions.
+    pub stops: Vec<GradientStop>,
+    /// Direction.
+    pub shape: GradientShape,
+}
+
+/// A colour of a [`Gradient`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientStop {
+    /// From 0 to 1.
+    pub position: f32,
+    /// Colour.
+    pub color: Rgb,
+    /// From 0, invisible, to 1.
+    pub opacity: f32,
+}
+
+/// Direction of a [`Gradient`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientShape {
+    /// Along a line at this angle in degrees, clockwise from left to right.
+    Linear(f32),
+    /// Outwards from a point, given in fractions of the outline's size.
+    Radial([f32; 2]),
 }
 
 /// A geometric shape.
@@ -56,8 +202,8 @@ pub struct Picture {
 pub struct Shape {
     /// Outline, in fractions of the width and height.
     pub path: Vec<PathCommand>,
-    /// Colour of the interior.
-    pub fill: Option<Rgb>,
+    /// Interior.
+    pub fill: Option<Fill>,
     /// Colour and line around it.
     pub stroke: Option<Stroke>,
     /// Text inside.
@@ -82,10 +228,28 @@ pub enum PathCommand {
 pub struct Stroke {
     /// Colour.
     pub color: Rgb,
-    /// Width.
-    pub width: Twips,
-    /// Whether the line is dashed.
-    pub dashed: bool,
+    /// From 0, invisible, to 1.
+    pub opacity: f32,
+    /// Width in twips, or in units of the [`Canvas`] that holds the line.
+    pub width: f32,
+    /// Lengths of dashes and gaps in multiples of the width; none for a solid
+    /// line.
+    pub dash: &'static [f32],
+}
+
+impl Stroke {
+    /// Short dashes.
+    pub const DASHED: &'static [f32] = &[4.0, 3.0];
+
+    /// A solid line.
+    pub fn solid(color: Rgb, width: f32) -> Self {
+        Self {
+            color,
+            opacity: 1.0,
+            width,
+            dash: &[],
+        }
+    }
 }
 
 /// Text inside a shape.

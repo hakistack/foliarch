@@ -1,12 +1,12 @@
 //! Lays out pictures, shapes, text boxes and frames.
 
 use folio_core::drawing::{
-    Drawing, DrawingContent, HorizontalAnchor, Offset, Placement, Shape, VerticalAnchor, Wrap,
+    Drawing, DrawingContent, Fill, HorizontalAnchor, Offset, Placement, Shape, VerticalAnchor, Wrap,
 };
 use folio_core::word::{Block, CellAlign, Color, Frame, PageGeometry, RowHeight, RunProps};
 use folio_core::{DiagnosticKind, Result};
 
-use crate::display::{Area, Item, Outline};
+use crate::display::{Area, Group, Item, Outline};
 use crate::flow::{Column, Flow, Placed};
 use crate::lines::Obstacle;
 
@@ -208,6 +208,16 @@ impl Flow<'_, '_> {
                     object.items.append(&mut inner.items);
                 }
             }
+            DrawingContent::Canvas(canvas) => {
+                let items = self.canvas(canvas, object.area())?;
+                object.items.extend(items);
+            }
+        }
+        if drawing.rotation != 0.0 {
+            let center = [object.width as f32 / 2.0, object.height as f32 / 2.0];
+            let items = std::mem::take(&mut object.items);
+            let turned = Group::turned(items, drawing.rotation, center);
+            object.items.push(Item::Group(turned));
         }
         Ok(object)
     }
@@ -225,7 +235,7 @@ impl Flow<'_, '_> {
                 color: source.color.map(Color::Rgb),
                 ..Default::default()
             };
-            inner.background = shape.fill;
+            inner.background = shape.fill.as_ref().and_then(Fill::color);
             let (lines, height) = self.stack(&source.blocks, &mut inner)?;
             if source.fit_height {
                 object.height = object.height.max(height + top + bottom);
@@ -243,7 +253,7 @@ impl Flow<'_, '_> {
         if !shape.path.is_empty() && (shape.fill.is_some() || shape.stroke.is_some()) {
             let outline = Outline {
                 path: shape.path.as_slice().into(),
-                fill: shape.fill,
+                fill: shape.fill.clone(),
                 stroke: shape.stroke,
             };
             object.items.push(Item::Path(object.area(), outline));

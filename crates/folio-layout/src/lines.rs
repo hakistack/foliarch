@@ -62,6 +62,31 @@ pub(crate) struct LineFormat<'a> {
     pub no_justify_before_break: bool,
 }
 
+impl<'a> LineFormat<'a> {
+    /// For one line of any length.
+    pub fn single(tabs: &'a TabStops, mark: (i32, i32)) -> Self {
+        Self {
+            column: 1e9,
+            start: 0.0,
+            end: 0.0,
+            first_line: 0.0,
+            alignment: Alignment::Start,
+            label_alignment: Alignment::Start,
+            spacing: LineSpacing::Multiple(240),
+            tabs,
+            default_tab: 720.0,
+            compatibility_mode: 15,
+            rtl: false,
+            grid: None,
+            mark,
+            background: None,
+            in_table: false,
+            decimal_symbol: '.',
+            no_justify_before_break: false,
+        }
+    }
+}
+
 /// A finished line. Item positions are relative to the column and line top.
 pub(crate) struct Line {
     pub height: i32,

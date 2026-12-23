@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use folio_core::Twips;
-use folio_core::drawing::{PathCommand, Picture, Stroke};
+use folio_core::drawing::{Fill, PathCommand, Picture, Stroke};
 use folio_core::word::{LinkTarget, Rgb};
 
 use crate::fonts::{FontId, FontSet};
@@ -59,6 +59,40 @@ pub enum Item {
     Image(Area, Picture),
     /// Clickable area.
     Link(Area, Arc<LinkTarget>),
+    /// Items that are turned, scaled or cut off together.
+    Group(Group),
+}
+
+/// Items with coordinates of their own.
+#[derive(Clone, Debug)]
+pub struct Group {
+    /// Maps a point: `x' = a x + c y + e` and `y' = b x + d y + f`.
+    pub transform: [f32; 6],
+    /// Outline, in the coordinates of the items, outside of which nothing
+    /// shows.
+    pub clip: Option<(Area, Arc<[PathCommand]>)>,
+    /// Content in drawing order.
+    pub items: Vec<Item>,
+}
+
+impl Group {
+    /// Turns items clockwise by an angle in degrees around a point.
+    pub(crate) fn turned(items: Vec<Item>, degrees: f32, [x, y]: [f32; 2]) -> Self {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let transform = [
+            cos,
+            sin,
+            -sin,
+            cos,
+            x - cos * x + sin * y,
+            y - sin * x - cos * y,
+        ];
+        Self {
+            transform,
+            clip: None,
+            items,
+        }
+    }
 }
 
 /// A filled or stroked outline.
@@ -66,8 +100,8 @@ pub enum Item {
 pub struct Outline {
     /// Steps, in fractions of the area.
     pub path: Arc<[PathCommand]>,
-    /// Colour of the interior.
-    pub fill: Option<Rgb>,
+    /// Interior.
+    pub fill: Option<Fill>,
     /// Line around it.
     pub stroke: Option<Stroke>,
 }
@@ -93,6 +127,10 @@ impl Item {
             | Item::Path(area, _)
             | Item::Image(area, _)
             | Item::Link(area, _) => (&mut area.x, &mut area.y),
+            Item::Group(Group { transform, .. }) => {
+                let [_, _, _, _, x, y] = transform;
+                (x, y)
+            }
         };
         *x += dx;
         *y += dy;

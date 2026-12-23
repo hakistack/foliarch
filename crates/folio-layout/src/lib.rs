@@ -1,5 +1,6 @@
 //! Turns documents into pages of positioned text, lines and images.
 
+mod canvas;
 mod columns;
 mod display;
 mod drawing;
@@ -12,7 +13,9 @@ mod shape;
 mod table;
 mod text;
 
-pub use display::{Area, Destination, Glyph, GlyphRun, Heading, Item, Layout, Outline, Page};
+pub use display::{
+    Area, Destination, Glyph, GlyphRun, Group, Heading, Item, Layout, Outline, Page,
+};
 pub use fonts::{DocumentFont, Face, FontId, FontLibrary, FontSet};
 pub use pages::layout_word;
 pub use text::word_text;
