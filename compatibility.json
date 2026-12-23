@@ -32,7 +32,7 @@
     { "area": "Drawings", "name": "WordArt", "status": "partial", "limits": "Text is stretched over its box, but not bent" },
     { "area": "Drawings", "name": "Vertical text in text boxes", "status": "partial", "limits": "East Asian characters are turned with the line instead of standing upright" },
     { "area": "Drawings", "name": "Charts, OLE previews in EMF", "status": "missing" },
-    { "area": "Drawings", "name": "Equations", "status": "missing" },
+    { "area": "Drawings", "name": "Equations", "status": "validated", "tests": ["math::a_fraction_has_its_bar_between_numerator_and_denominator", "math::scripts_are_smaller_and_away_from_the_baseline", "math::a_radical_covers_its_content", "math::neighbours_of_an_inline_equation_share_its_baseline", "math::a_display_equation_follows_its_justification", "math::a_long_display_equation_breaks_before_an_operator"], "limits": "Without an installed math font, signs are enlarged characters of a text font. Argument sizes (`m:argSz`), arrays spread over the width, and document settings for margins, small fractions and breaks after operators are ignored. Equation 3 and MathType objects show their preview image" },
     { "area": "Content", "name": "Fields", "status": "partial", "limits": "PAGE and NUMPAGES are computed; others show the value stored in the file" },
     { "area": "Content", "name": "Tracked changes", "status": "partial", "limits": "Shown as accepted, without marks" },
     { "area": "Content", "name": "Comments", "status": "missing" },

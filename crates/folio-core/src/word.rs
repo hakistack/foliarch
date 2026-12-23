@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::Twips;
 use crate::drawing::{Drawing, Placement};
+use crate::math::Equation;
 
 pub use crate::number_format::NumberFormat;
 
@@ -378,6 +379,8 @@ pub enum Inline {
     Field(FieldKind),
     /// Picture, shape or text box.
     Drawing(Arc<Drawing>),
+    /// Mathematical equation.
+    Equation(Arc<Equation>),
     /// Refers to an entry of [`WordDocument::notes`], whose number is part of
     /// the text around it.
     Note(usize),

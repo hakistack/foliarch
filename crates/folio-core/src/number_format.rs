@@ -139,8 +139,8 @@ impl NumberFormat {
             Self::DecimalFullWidth => Some(digits(value, '０')),
             Self::DecimalInCircle => match value {
                 ..=20 => symbol(0x2460, 20),
-                ..=35 => char::from_u32(0x3251 + value - 21).map(String::from),
-                ..=50 => char::from_u32(0x32B1 + value - 36).map(String::from),
+                21..=35 => char::from_u32(0x3251 + value - 21).map(String::from),
+                36..=50 => char::from_u32(0x32B1 + value - 36).map(String::from),
                 _ => None,
             },
             Self::DecimalWithStop => symbol(0x2488, 20),
@@ -317,8 +317,8 @@ fn english(value: u32, ordinal: bool) -> String {
     }
     let (unit, name) = match value {
         ..1_000 => (100, "hundred"),
-        ..1_000_000 => (1_000, "thousand"),
-        ..1_000_000_000 => (1_000_000, "million"),
+        1_000..1_000_000 => (1_000, "thousand"),
+        1_000_000..1_000_000_000 => (1_000_000, "million"),
         _ => (1_000_000_000, "billion"),
     };
     let head = format!("{} {name}", english(value / unit, false));

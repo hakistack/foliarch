@@ -14,6 +14,7 @@ use roxmltree::{Node, NodeId};
 
 use super::damaged_part;
 use super::drawing::{horizontal_anchor, vertical_anchor};
+use super::math::is_equation;
 use super::notes::{NotePart, NoteRules};
 use super::props::{Context, width};
 use super::tables::number_format;
@@ -198,6 +199,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         for n in parent.children().filter(Node::is_element) {
             match n.tag_name().name() {
                 "p" | "tbl" | "sectPr" if is_word(&n) => out.push(n),
+                "oMathPara" | "oMath" if is_equation(&n) => out.push(n),
                 "sdt" => {
                     if let Some(content) = child(n, "sdtContent") {
                         self.collect_blocks(content, out);
@@ -213,15 +215,9 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 "altChunk" => self
                     .ctx
                     .unsupported("docx.alt-chunk", "an embedded document was dropped"),
-                "oMathPara" | "oMath" => self.equation(),
                 _ => {}
             }
         }
-    }
-
-    fn equation(&mut self) {
-        self.ctx
-            .unsupported("docx.equation", "an equation was dropped");
     }
 
     fn push_block(&mut self, node: Node, out: &mut Vec<Block>) -> Result<()> {
@@ -302,7 +298,11 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 out.mark = self.ctx.run_props(mark);
             }
         }
-        self.inlines(node, None, &mut out)?;
+        // An equation between paragraphs is one of its own.
+        match is_equation(&node) {
+            true => self.equation(node, None, &mut out.runs)?,
+            false => self.inlines(node, None, &mut out)?,
+        }
         Ok(out)
     }
 
@@ -346,7 +346,9 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                     self.end_field(&RunProps::default(), link, &mut out.runs);
                 }
                 "bookmarkStart" => out.bookmarks.extend(bookmark(n)),
-                "oMathPara" | "oMath" => self.equation(),
+                "oMathPara" | "oMath" if is_equation(&n) => {
+                    self.equation(n, link, &mut out.runs)?;
+                }
                 _ => {}
             }
         }
@@ -376,7 +378,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         self.run_items(node, &props, link, &mut out.runs)
     }
 
-    fn run_items(
+    pub fn run_items(
         &mut self,
         parent: Node,
         props: &RunProps,
@@ -466,7 +468,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         Ok(())
     }
 
-    fn new_run(&self, props: &RunProps, link: Option<&Arc<LinkTarget>>, item: Inline) -> Run {
+    pub fn new_run(&self, props: &RunProps, link: Option<&Arc<LinkTarget>>, item: Inline) -> Run {
         let field_link = self.fields.iter().rev().find_map(|f| f.link.as_ref());
         Run {
             props: props.clone(),
@@ -474,6 +476,12 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             link: field_link.or(link).cloned(),
             content: vec![item],
         }
+    }
+
+    /// Whether content here is shown, and not hidden or replaced by a field.
+    pub fn keeps_content(&self) -> bool {
+        let blocks = |f: &Field| !f.in_result || f.hidden || f.computed.is_some();
+        !self.fields.iter().any(blocks)
     }
 
     fn gate(&mut self) -> Gate {

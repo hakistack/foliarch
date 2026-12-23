@@ -19,7 +19,6 @@ them contain other unsupported features as well.
 | Tracked changes | 105 | LibreOffice prints them with colours and change bars; Folio shows them as accepted. Decide whether to offer both |
 | Floating tables across pages | 56 | They go into the text flow now |
 | EMF and WMF images | 60 | Convert to outlines and text of the display list |
-| Equations | 37 | OMML layout; needs the `MATH` table of a font |
 | Comments | 34 | LibreOffice leaves them out by default, so this is an option |
 | Vertical text | 16 | In cells and sections; text boxes have it |
 
