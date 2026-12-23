@@ -7,6 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
+use folio_core::drawing::{Offset, Placement, VerticalAnchor};
 use folio_core::word::{
     Block, Border, BorderPages, BreakKind, CellAlign, HeaderFooter, LineNumberRestart, LineNumbers,
     PageGeometry, Rgb, RunProps, Section, SectionStart, WordDocument,
@@ -14,9 +15,9 @@ use folio_core::word::{
 use folio_core::{Diagnostics, Error, Limits, Result, Twips};
 
 use crate::borders::box_items;
-use crate::columns::{Area, Region, split_lines};
+use crate::columns::{Area, Region, TablePart, split_lines};
 use crate::display::{Destination, Heading, Item, Layout, Page};
-use crate::drawing::Site;
+use crate::drawing::{Float, Object, Site};
 use crate::flow::{Column, Content, Flow, Mark, Placed, Strip, rect, visible};
 use crate::fonts::{FontLibrary, FontSet};
 use crate::numbering::Counters;
@@ -62,6 +63,7 @@ pub fn layout_word<'l>(
             separator: 0,
             carried: Vec::new(),
             next_line: 1,
+            divided: None,
             started,
         };
         paginator.document()?;
@@ -114,7 +116,18 @@ struct Paginator<'d, 'l> {
     carried: Vec<Placed>,
     /// Number of the next line.
     next_line: u32,
+    /// A floating table that goes on on the next page.
+    divided: Option<DividedTable>,
     started: Instant,
+}
+
+/// The rest of a floating table that does not fit on its page.
+struct DividedTable {
+    rows: VecDeque<Strip>,
+    placement: Placement,
+    /// Distance from the left edge of the text, and width.
+    left: i32,
+    width: i32,
 }
 
 impl<'d> Paginator<'d, '_> {
@@ -171,9 +184,14 @@ impl<'d> Paginator<'d, '_> {
             if !same_page && let Some(previous) = &mut column.previous {
                 previous.page_break = None;
             }
-            for block in &section.blocks {
-                self.block(block, &mut column, section)?;
+            for (i, block) in section.blocks.iter().enumerate() {
+                if !self.floating_table(&section.blocks[i..], &mut column, section)? {
+                    self.block(block, &mut column, section)?;
+                }
                 column.section_start = false;
+            }
+            while self.divided.is_some() {
+                self.next_column(section, false)?;
             }
             self.set_site(&mut column, section);
             let mut strips = Vec::new();
@@ -242,7 +260,7 @@ impl<'d> Paginator<'d, '_> {
             return false;
         };
         let slot = open.region.slot();
-        !slot.is_empty()
+        !open.region.is_blank()
             && strip.force_break.is_none()
             && strip.height + strip.closing.height
                 > open.region.text_bottom(self.separator) - slot.position(strip, &open.region)
@@ -266,10 +284,172 @@ impl<'d> Paginator<'d, '_> {
                 Some(_) => None,
                 None => Some(region.explicit && region.is_first_slot()),
             },
-            bottom: Some(region.text_bottom(self.separator)),
             obstacles: region.obstacles(),
             page: Some((open.geometry, [0, 0])),
         };
+    }
+
+    /// Lays out a floating table, the first of the given blocks, if it does not
+    /// fit on the page. The text that it is anchored to then goes on beside the
+    /// last part (`SwFlyAtContentFrame`).
+    fn floating_table(
+        &mut self,
+        blocks: &[Block],
+        column: &mut Column,
+        section: &'d Section,
+    ) -> Result<bool> {
+        let settings = &self.flow.doc.settings;
+        let [Block::Frame(frame), rest @ ..] = blocks else {
+            return Ok(false);
+        };
+        let [table @ Block::Table(_)] = &frame.blocks[..] else {
+            return Ok(false);
+        };
+        let grows_up = frame.placement.vertical == (VerticalAnchor::Margin, Offset::End);
+        if settings.keep_floating_tables || section.columns.len() > 1 || grows_up {
+            return Ok(false);
+        }
+        self.set_site(column, section);
+        let counters = self.flow.counters.clone();
+        let mut inner = Column::new(column.width, column.fields);
+        inner.floating = true;
+        let mut rows = Vec::new();
+        self.flow.block(table, &mut inner, &mut rows)?;
+
+        // The anchor is the next paragraph.
+        let anchor = rest.iter().find(|block| !matches!(block, Block::Frame(_)));
+        let mut lines = Vec::new();
+        if let Some(anchor @ Block::Paragraph(_)) = anchor {
+            let mut probe = column.clone();
+            probe.frames.clear();
+            let counters = self.flow.counters.clone();
+            self.flow.block(anchor, &mut probe, &mut lines)?;
+            self.flow.counters = counters;
+        }
+        let mut line = lines.into_iter().next().unwrap_or_else(Strip::empty);
+        if let Some(kind) = line.force_break.take()
+            && let Some(open) = &mut self.open
+            && open.region.can_end(kind)
+        {
+            if kind != BreakKind::Column {
+                open.region.skip_columns();
+            }
+            self.next_column(section, true)?;
+        }
+
+        let height = rows.iter().map(|row| row.height).sum::<i32>()
+            + rows.last().map_or(0, |row| row.closing.height);
+        let placement = frame.placement.moved_left(inner.outdent);
+        let (kind, _) = placement.vertical;
+        let (left, y, bottom) = loop {
+            self.set_site(column, section);
+            let Some(open) = &self.open else {
+                return Ok(false);
+            };
+            let region = &open.region;
+            let anchor = region.slot().position(&line, region);
+            let object = Object {
+                width: inner.extent,
+                height: if kind == VerticalAnchor::Paragraph {
+                    0
+                } else {
+                    height
+                },
+                is_table: true,
+                ..Default::default()
+            };
+            let place = column.site.place(object, &placement, column.width, anchor);
+            let y = place.y(anchor);
+            let mut bottom = region.text_bottom(self.separator);
+            if settings.compatibility_mode < 15 && kind == VerticalAnchor::Page {
+                // Word 2010 lets such a table reach into the footer.
+                let body = region.bottom - region.top;
+                bottom = open.geometry.height.0.min(y.max(region.top) + body);
+            }
+            if y + height <= bottom {
+                self.flow.counters = counters;
+                return Ok(false);
+            }
+            // The table moves together with its anchor if not even the first
+            // rows fit.
+            let moves = kind == VerticalAnchor::Paragraph && !region.is_blank();
+            let page = region.bottom - region.top;
+            if !moves || can_start(&rows, bottom - y, page) {
+                break (place.left, y, bottom);
+            }
+            self.next_column(section, false)?;
+        };
+
+        while self.divided.is_some() {
+            self.next_column(section, false)?;
+        }
+        self.divided = Some(DividedTable {
+            rows: rows.into(),
+            placement,
+            left,
+            width: inner.extent,
+        });
+        self.continue_table(Some((y, bottom)), section)?;
+        if !self.flow.doc.settings.text_beside_divided_tables {
+            while self.divided.is_some() {
+                self.next_column(section, false)?;
+            }
+        }
+        // The break has taken effect.
+        column.pending_break = None;
+        if let Some(previous) = &mut column.previous {
+            previous.page_break = None;
+        }
+        Ok(true)
+    }
+
+    /// Puts the next part of a divided table on the page: between the given
+    /// positions, or from the top of the text area.
+    fn continue_table(&mut self, at: Option<(i32, i32)>, section: &'d Section) -> Result<()> {
+        let separator = self.separator;
+        let Some(open) = &mut self.open else {
+            return Ok(());
+        };
+        let Some(mut table) = self.divided.take() else {
+            return Ok(());
+        };
+        let page = &open.region;
+        let (top, bottom) = at.unwrap_or((page.top, page.text_bottom(separator)));
+        let area = Area {
+            x: page.area().x + table.left,
+            width: table.width,
+        };
+        let mut part = Region::new(vec![area], false, top, bottom);
+        part.explicit = at.is_some();
+        let page = std::mem::replace(&mut open.region, part);
+        let is_done = self.fill(&mut table.rows, section)?.is_none();
+        let Some(open) = &mut self.open else {
+            return Ok(());
+        };
+        let mut region = std::mem::replace(&mut open.region, page);
+
+        // Footnotes go below the text of the page.
+        let slot = region.slot_mut();
+        let notes = std::mem::take(&mut slot.notes);
+        let overflow = std::mem::take(&mut slot.overflow);
+        let end = slot.end(top);
+        let page = &mut open.region;
+        for note in notes {
+            page.slot_mut().add_notes(None, note.lines);
+        }
+        page.slot_mut().overflow.extend(overflow);
+        if end > top {
+            let object = Object {
+                width: table.width,
+                height: end - top,
+                is_table: true,
+                ..Default::default()
+            };
+            let float = Float::fixed(object, table.left, top, &table.placement);
+            page.table_parts.push(TablePart { region, float });
+        }
+        self.divided = (!is_done).then_some(table);
+        Ok(())
     }
 
     fn fields(&self, section: &Section, page: u32) -> FieldValues {
@@ -338,8 +518,17 @@ impl<'d> Paginator<'d, '_> {
 
     /// Adds a strip, moving to a new column or page when it does not fit.
     fn add(&mut self, strip: Strip, section: &'d Section) -> Result<()> {
-        let separator = self.separator;
         let mut queue = VecDeque::from([strip]);
+        while let Some(explicit) = self.fill(&mut queue, section)? {
+            self.next_column(section, explicit)?;
+        }
+        Ok(())
+    }
+
+    /// Adds strips to the current column. Returns whether the document asks for
+    /// a new one when the rest must go there.
+    fn fill(&mut self, queue: &mut VecDeque<Strip>, section: &'d Section) -> Result<Option<bool>> {
+        let separator = self.separator;
         while let Some(mut strip) = queue.pop_front() {
             let footnotes = self.footnotes(&strip, section)?;
             let Some(open) = &mut self.open else {
@@ -349,19 +538,13 @@ impl<'d> Paginator<'d, '_> {
             };
             let region = &mut open.region;
             if let Some(kind) = strip.force_break.take()
-                && !(region.slot().is_empty() && region.is_unused(kind))
+                && region.can_end(kind)
             {
-                match kind {
-                    BreakKind::Column => self.next_column(section, true)?,
-                    _ => {
-                        if let Some(open) = &mut self.open {
-                            open.region.skip_columns();
-                        }
-                        self.next_column(section, true)?;
-                    }
+                if kind != BreakKind::Column {
+                    region.skip_columns();
                 }
                 queue.push_front(strip);
-                continue;
+                return Ok(Some(true));
             }
             let starts_page =
                 region.slot().is_empty() && !(region.explicit && region.is_first_slot());
@@ -393,7 +576,8 @@ impl<'d> Paginator<'d, '_> {
                 continue;
             }
 
-            let is_first = region.slot().strips.len() == region.slot().repeated;
+            let is_first = region.slot().strips.len() == region.slot().repeated
+                && region.table_parts.is_empty();
             // A footnote may go on in the next column if it starts in this one.
             if extra > 0 && strip.height <= available {
                 let space = if region.slot().notes.is_empty() {
@@ -405,12 +589,13 @@ impl<'d> Paginator<'d, '_> {
                 if !head.is_empty() || is_first {
                     region.push(strip, head);
                     region.slot_mut().overflow = tail;
-                    self.next_column(section, false)?;
-                    continue;
+                    return Ok(Some(false));
                 }
             } else if let Content::Row(row) = &strip.content
                 && (is_first || !row.cant_split)
-                && let Some((head, tail)) = row.split(available - extra)
+                && let Some((head, tail)) = row
+                    .split(available - extra, false)
+                    .or_else(|| row.split(available - extra, true).filter(|_| is_first))
             {
                 let part = |(row, height): (_, i32)| Strip {
                     height,
@@ -426,9 +611,8 @@ impl<'d> Paginator<'d, '_> {
                 if let Some(open) = &mut self.open {
                     open.region.push(head, footnotes);
                 }
-                self.next_column(section, false)?;
                 queue.push_front(rest);
-                continue;
+                return Ok(Some(false));
             }
             if is_first {
                 // Nothing would change in another column.
@@ -448,9 +632,9 @@ impl<'d> Paginator<'d, '_> {
             for strip in moved.into_iter().rev() {
                 queue.push_front(strip);
             }
-            self.next_column(section, false)?;
+            return Ok(Some(false));
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Moves on to the next column, which may be on a new page.
@@ -574,7 +758,7 @@ impl<'d> Paginator<'d, '_> {
             body: Vec::new(),
         });
         self.place_carried();
-        Ok(())
+        self.continue_table(None, section)
     }
 
     /// Turns the strips of the current region into items of the page.
@@ -589,7 +773,15 @@ impl<'d> Paginator<'d, '_> {
         let empty = Region::new(open.region.areas.clone(), false, 0, 0);
         let region = std::mem::replace(&mut open.region, empty);
         open.body.extend(region.lines(separator));
-        for (area, slot) in region.areas.iter().zip(region.slots) {
+        let parts = region.table_parts.into_iter().flat_map(|part| {
+            let order = part.float.order();
+            let slots = part.region.areas.into_iter().zip(part.region.slots);
+            slots.map(move |(area, slot)| (area, slot, Some(order)))
+        });
+        let columns = region.areas.into_iter().zip(region.slots);
+        let columns = columns.map(|(area, slot)| (area, slot, None));
+        for (area, slot, order) in parts.chain(columns) {
+            let mut text = Vec::new();
             let x = area.x;
             let mut y = region.bottom - slot.notes_height(separator);
             if !slot.notes.is_empty() {
@@ -602,12 +794,12 @@ impl<'d> Paginator<'d, '_> {
                     thickness,
                     color,
                 );
-                open.body.push(line);
+                text.push(line);
                 y += separator;
             }
             for note in slot.notes {
                 let height = note.height();
-                place(note.lines, x, y, &mut open.body);
+                place(note.lines, x, y, &mut text);
                 y += height;
             }
             self.carried.extend(slot.overflow);
@@ -630,9 +822,9 @@ impl<'d> Paginator<'d, '_> {
                         (items, marks)
                     }
                 };
-                add_items(items, x, y, &mut open.body);
+                add_items(items, x, y, &mut text);
                 if !strips.peek().is_some_and(|(_, (_, next))| next.continues) {
-                    add_items(strip.closing.items, x, y + height, &mut open.body);
+                    add_items(strip.closing.items, x, y + height, &mut text);
                 }
                 if i < slot.repeated {
                     continue;
@@ -659,6 +851,10 @@ impl<'d> Paginator<'d, '_> {
                         }),
                     }
                 }
+            }
+            match order {
+                Some(order) => open.front.push((order, text)),
+                None => open.body.append(&mut text),
             }
         }
         if numbers.is_empty() {
@@ -710,6 +906,24 @@ impl<'d> Paginator<'d, '_> {
         self.pages.push(page);
         Ok(())
     }
+}
+
+/// Whether the first rows of a table that have to stay together, or a part of
+/// the last of them, fit into a height. Only a row that is higher than the page
+/// is divided against its settings.
+fn can_start(rows: &[Strip], room: i32, page: i32) -> bool {
+    let next = rows.iter().skip(1).position(|row| row.can_break);
+    let mut count = next.map_or(rows.len(), |next| next + 1);
+    if rows[..count].iter().map(|row| row.height).sum::<i32>() > page {
+        count = count.min(1);
+    }
+    let Some((last, above)) = rows[..count].split_last() else {
+        return true;
+    };
+    let room = room - above.iter().map(|row| row.height).sum::<i32>();
+    last.height + last.closing.height <= room
+        || matches!(&last.content, Content::Row(row)
+            if (!row.cant_split || last.height > page) && row.split(room, false).is_some())
 }
 
 /// Size and margins of a page, with its margins exchanged on the back of a

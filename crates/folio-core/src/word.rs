@@ -1235,6 +1235,11 @@ pub struct Settings {
     pub hyphenation: Option<Hyphenation>,
     /// Exchange the left and right margins on even pages.
     pub mirror_margins: bool,
+    /// Keep every floating table on one page.
+    pub keep_floating_tables: bool,
+    /// Continue the text next to a floating table on the first of its pages
+    /// instead of the last.
+    pub text_beside_divided_tables: bool,
 }
 
 /// How words are divided at the end of lines.
@@ -1265,6 +1270,8 @@ impl Default for Settings {
             decimal_symbol: '.',
             hyphenation: None,
             mirror_margins: false,
+            keep_floating_tables: false,
+            text_beside_divided_tables: false,
         }
     }
 }

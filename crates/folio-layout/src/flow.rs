@@ -51,6 +51,8 @@ pub(crate) struct Strip {
     pub before: i32,
     /// Space above when the document itself starts a page here.
     pub top_before: i32,
+    /// Space above at the top of the second part of a divided table row.
+    pub cell_before: i32,
     pub height: i32,
     /// Part of the height that disappears at the top of a page.
     pub leading: i32,
@@ -99,6 +101,7 @@ impl Strip {
         Self {
             before: 0,
             top_before: 0,
+            cell_before: 0,
             height: 0,
             leading: 0,
             content: Content::Items(Vec::new()),
@@ -179,6 +182,8 @@ pub(crate) struct Column {
     pub displaced: bool,
     /// Width that the content needs.
     pub extent: i32,
+    /// How far a floating table starts to the left of its position.
+    pub outdent: i32,
 }
 
 impl Column {
@@ -202,6 +207,7 @@ impl Column {
             pending_break: None,
             displaced: false,
             extent: 0,
+            outdent: 0,
         }
     }
 }
@@ -211,6 +217,11 @@ impl Column {
 pub(crate) struct Placed {
     pub y: i32,
     pub height: i32,
+    /// Space above it at the top of a cell, for a table row or the first line
+    /// of a paragraph.
+    pub starts: Option<i32>,
+    /// Whether an automatic page break may come before the line.
+    pub can_break: bool,
     pub items: Vec<Item>,
     pub marks: Vec<Mark>,
     pub notes: Vec<usize>,
@@ -241,14 +252,7 @@ impl Flow<'_, '_> {
             }
             Block::Paragraph(paragraph) => self.paragraph(paragraph, column, out),
             Block::Table(table) => self.table(table, column, out),
-            Block::Frame(frame) => {
-                if !self.frame(frame, column)? {
-                    for block in &frame.blocks {
-                        self.block(block, column, out)?;
-                    }
-                }
-                Ok(())
-            }
+            Block::Frame(frame) => self.frame(frame, column),
         }
     }
 
@@ -305,6 +309,9 @@ impl Flow<'_, '_> {
                     false => strip.before,
                 };
                 let height = strip.height;
+                let is_start = !strip.continues || matches!(strip.content, Content::Row(_));
+                let starts = is_start.then_some(strip.cell_before);
+                let can_break = strip.can_break;
                 closing = Some(strip.closing);
                 let (mut items, marks, mut notes) = match strip.content {
                     Content::Items(items) => (items, strip.marks, Vec::new()),
@@ -331,6 +338,8 @@ impl Flow<'_, '_> {
                 placed.push(Placed {
                     y,
                     height,
+                    starts,
+                    can_break,
                     items,
                     marks,
                     notes,
@@ -707,6 +716,7 @@ impl Flow<'_, '_> {
         Spacing {
             before,
             top_before,
+            cell_before: own,
             joined: boxed.is_some() && boxed == previous.boxed,
             after: size(props.space_after),
             boxed,
@@ -770,6 +780,7 @@ impl Flow<'_, '_> {
             out.push(Strip {
                 before: if first && !joined { between } else { 0 },
                 top_before: if first { spacing.top_before } else { 0 },
+                cell_before: if first { spacing.cell_before } else { 0 },
                 height,
                 leading: line.leading,
                 content: Content::Items(items),
@@ -810,6 +821,7 @@ struct Spacing {
     /// Above, below other content and at the top of a page.
     before: i32,
     top_before: i32,
+    cell_before: i32,
     /// Below.
     after: i32,
     /// Whether the paragraph continues the box of the one above.
@@ -883,6 +895,8 @@ fn place_closing(closing: Closing, y: i32, out: &mut Vec<Placed>) -> i32 {
         out.push(Placed {
             y,
             height,
+            starts: None,
+            can_break: true,
             items: closing.items,
             marks: Vec::new(),
             notes: Vec::new(),

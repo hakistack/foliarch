@@ -360,6 +360,17 @@ pub struct Placement {
     pub order: i64,
 }
 
+impl Placement {
+    /// The same place, further left unless the object is aligned.
+    #[must_use]
+    pub fn moved_left(mut self, distance: i32) -> Self {
+        if let Offset::Fixed(x) = &mut self.horizontal.1 {
+            x.0 = x.0.saturating_sub(distance);
+        }
+        self
+    }
+}
+
 /// What a horizontal position counts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HorizontalAnchor {

@@ -25,9 +25,9 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 20 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 21 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 5 |
-| partial | Works with the listed limitations | 10 |
+| partial | Works with the listed limitations | 9 |
 | experimental | Implemented, but not compared with a reference | 1 |
 | missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 3 |
 
@@ -48,7 +48,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Lists | Multilevel numbering | validated | Spelled-out numbers and ordinals are always in English; counting in Hindi, Thai and Vietnamese and custom formats are written as decimal; picture bullets have the size LibreOffice gives them, whatever the size of the text |
 | Tables | Grid, merged cells, borders, shading, table styles | supported | Cell spacing is ignored, as in LibreOffice; shading patterns are drawn as one colour; East Asian characters in vertical cells are turned with the line |
 | Tables | Rows across pages, repeated headers | validated |  |
-| Tables | Floating tables | partial | One that does not fit on its page goes into the text flow |
+| Tables | Floating tables | validated | One inside another table takes a place in the text of its cell; in sections with several columns a floating table stays on its page, as in Word |
 | Pages | Sections, margins, gutter, headers and footers | validated | Text that is spread over the height of the page (`w:vAlign="both"`) stays at the top; vertical text in sections is ignored |
 | Pages | Text frames (`w:framePr`) | validated | A frame that only a style describes stays in the text, as in LibreOffice; frames in tables are ignored |
 | Pages | Page borders | supported | Shadows and art borders are not drawn |

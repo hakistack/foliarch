@@ -16,8 +16,8 @@ them contain other unsupported features as well.
 | Work | Files | Notes |
 |---|---|---|
 | Tracked changes | 105 | LibreOffice prints them with colours and change bars; Folio shows them as accepted. Decide whether to offer both |
-| Floating tables across pages | 56 | They go into the text flow now |
 | Comments | 34 | LibreOffice leaves them out by default, so this is an option |
+| Floating tables in cells | 31 | They take a place in the text of the cell |
 | Vertical text in sections | 3 | Cells, frames and text boxes have it |
 
 Known differences without a diagnostic:

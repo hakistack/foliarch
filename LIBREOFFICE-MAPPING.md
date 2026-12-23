@@ -75,6 +75,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Border widths, shades and dashes | `editeng/source/items/borderline.cxx`, `ConvertBorderWidthFromWord`; `svtools/source/control/ctrlbox.cxx` | `props.rs`, `borders.rs` |
 | Text on the top, middle or bottom of lines | `sw/source/core/text/itrtxt.cxx`, `SwTextIter::AdjustBaseLine` | `lines.rs` |
 | Text frame defaults | `DomainMapper_Impl.cxx`, `MakeFrameProperties` | `body.rs` |
+| Floating tables across pages | `sw/source/core/layout/flycnt.cxx`, `SwFlyAtContentFrame`; `fly.cxx`, `GetFlyAnchorBottom`; `tabfrm.cxx`, `SwTabFrame::Split` | `pages.rs`, `table.rs` |
 | Borders of text frames | `DomainMapper_Impl.cxx`, `lcl_MoveBorderPropertiesToFrame` | `drawing.rs` |
 | Picture bullets | `NumberingManager.cxx`, `ListsManager::lcl_sprm` | `body.rs` |
 | Column widths | `sw/source/writerfilter/dmapper/PropertyMap.cxx`, `ApplyColumnProperties` | `body.rs` |

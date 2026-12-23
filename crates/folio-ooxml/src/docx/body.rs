@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use folio_core::drawing::{Drawing, Offset, Placement, VerticalAnchor, Wrap, WrapSide};
 use folio_core::word::{
-    Block, BorderPages, BreakKind, CellAlign, FieldKind, Frame, HeaderFooter, Inline,
+    Alignment, Block, BorderPages, BreakKind, CellAlign, FieldKind, Frame, HeaderFooter, Inline,
     LineNumberRestart, LineNumbers, LinkTarget, Note, PageBorders, PageGeometry, Paragraph,
     RowHeight, Run, RunProps, Section, SectionStart, Table, TableCell, TableRow, TextColumn,
     TextDirection, VerticalMerge, Width,
@@ -236,18 +236,33 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         if node.tag_name().name() == "tbl" {
             self.join_next = false;
             self.open_frame = None;
-            let table = self.table(node)?;
+            let mut table = self.table(node)?;
             let position = child(node, "tblPr").and_then(|n| child(n, "tblpPr"));
-            out.push(match position.filter(|_| self.table_depth == 0) {
-                Some(position) => Block::Frame(Frame {
-                    placement: table_placement(position),
-                    width: None,
-                    height: None,
-                    direction: TextDirection::Horizontal,
-                    blocks: vec![Block::Table(table)],
-                }),
-                None => Block::Table(table),
-            });
+            let Some(placement) = position.map(table_placement) else {
+                out.push(Block::Table(table));
+                return Ok(());
+            };
+            if self.table_depth > 0 {
+                self.ctx.approximated(
+                    "docx.nested-floating-table",
+                    "a floating table inside another table takes a place in the text of its cell",
+                );
+                match placement.horizontal.1 {
+                    Offset::Fixed(x) => table.props.indent = Some(x),
+                    Offset::Center => table.props.alignment = Some(Alignment::Center),
+                    Offset::End => table.props.alignment = Some(Alignment::End),
+                    _ => {}
+                }
+                out.push(Block::Table(table));
+                return Ok(());
+            }
+            out.push(Block::Frame(Frame {
+                placement,
+                width: None,
+                height: None,
+                direction: TextDirection::Horizontal,
+                blocks: vec![Block::Table(table)],
+            }));
             return Ok(());
         }
         let mut paragraph = self.paragraph(node)?;

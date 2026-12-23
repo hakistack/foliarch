@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use folio_core::Result;
 use folio_core::drawing::{
     Drawing, DrawingContent, Fill, HorizontalAnchor, Offset, Placement, Shape, VerticalAnchor, Wrap,
 };
@@ -9,7 +10,6 @@ use folio_core::word::{
     Block, Border, Borders, CellAlign, Color, Frame, PageGeometry, ParagraphProps, RowHeight,
     RunProps, TextDirection,
 };
-use folio_core::{DiagnosticKind, Result};
 
 use crate::borders::box_items;
 use crate::display::{Area, Group, Item, Outline};
@@ -51,6 +51,16 @@ pub(crate) struct Float {
 }
 
 impl Float {
+    /// An object at a position in the column and on the canvas.
+    pub fn fixed(object: Object, left: i32, y: i32, placement: &Placement) -> Self {
+        Self {
+            object,
+            left,
+            top: Top::Canvas(y),
+            placement: *placement,
+        }
+    }
+
     /// Items at their place, for a strip at `y` in a column at `x`.
     pub fn items(self, x: i32, y: i32) -> Vec<Item> {
         let y = self.y(y);
@@ -61,7 +71,7 @@ impl Float {
         items
     }
 
-    fn y(&self, strip: i32) -> i32 {
+    pub fn y(&self, strip: i32) -> i32 {
         match self.top {
             Top::Strip(offset) => strip + offset,
             Top::Canvas(y) => y,
@@ -144,8 +154,6 @@ pub(crate) struct Site {
     /// Set when there is nothing above: whether the document itself starts
     /// the page here.
     pub top: Option<bool>,
-    /// End of the page body.
-    pub bottom: Option<i32>,
     pub obstacles: Vec<Obstacle>,
     /// The page, and the position of the canvas on it.
     pub page: Option<(PageGeometry, [i32; 2])>,
@@ -185,17 +193,29 @@ impl Site {
 
     /// Positions an object whose anchor is a strip at `y`.
     pub fn place(&self, object: Object, placement: &Placement, column: i32, y: i32) -> Float {
-        let align = |(from, size): (i32, i32), own: i32, offset| match offset {
-            Offset::Fixed(distance) => from.saturating_add(distance.0),
-            Offset::Start => from,
-            Offset::Center => from + (size - own) / 2,
-            Offset::End => from + size - own,
-            Offset::Fraction(part) => from + (size as f32 * part) as i32,
+        // The space around a table also counts where it is aligned
+        // (`SwAnchoredObjectPosition::CalcRelPosX`).
+        let gaps = match object.is_table {
+            true => placement.distance.map(|d| d.0),
+            false => [0; 4],
         };
+        let align =
+            |(from, size): (i32, i32), own: i32, [before, after]: [i32; 2], offset| match offset {
+                Offset::Fixed(distance) => from.saturating_add(distance.0),
+                Offset::Start => from + before,
+                Offset::Center => from + (size - own) / 2,
+                Offset::End => from + size - own - after,
+                Offset::Fraction(part) => from + (size as f32 * part) as i32,
+            };
         let base = self.horizontal(placement.horizontal.0, column);
-        let left = align(base, object.width, placement.horizontal.1);
+        let sides = [gaps[0], gaps[2]];
+        let left = align(base, object.width, sides, placement.horizontal.1);
         let top = match self.vertical(placement.vertical.0) {
-            Some(base) => Top::Canvas(align(base, object.height, placement.vertical.1)),
+            Some(base) => {
+                let sides = [gaps[1], gaps[3]];
+                let y = align(base, object.height, sides, placement.vertical.1);
+                Top::Canvas(y)
+            }
             None => {
                 let mut offset = match placement.vertical.1 {
                     Offset::Fixed(distance) => distance.0,
@@ -380,15 +400,14 @@ impl Flow<'_, '_> {
     }
 
     /// Lays out a frame. It waits in the column for the paragraph it is
-    /// anchored to. Returns false for a table that does not fit on the page
-    /// and must go into the text flow, where it can be divided.
-    pub(crate) fn frame(&mut self, frame: &Frame, column: &mut Column) -> Result<bool> {
+    /// anchored to.
+    pub(crate) fn frame(&mut self, frame: &Frame, column: &mut Column) -> Result<()> {
         let counters = self.counters.clone();
         let edges = self.frame_edges(frame);
         if frame.direction != TextDirection::Horizontal {
             let object = self.turned_frame(frame, &edges, column)?;
             column.frames.push((object, frame.placement));
-            return Ok(true);
+            return Ok(());
         }
         let [left, top, right, bottom] = edges.insets;
         let width = edges.outer_width(frame).unwrap_or(column.width) - left - right;
@@ -399,23 +418,11 @@ impl Flow<'_, '_> {
         let is_table = matches!(frame.blocks[..], [Block::Table(_)]);
         if frame.width.is_none() && !is_table && inner.extent < width {
             // Repeat with the width of the text, for its alignment.
-            self.counters = counters.clone();
+            self.counters = counters;
             let extent = inner.extent;
             inner = Column::new(extent + 1, column.fields);
             inner.bordered = edges.are_drawn();
             (lines, height) = self.stack(&frame.blocks, &mut inner)?;
-        }
-        if is_table
-            && let Some(bottom) = column.site.bottom
-            && column.site.y + height > bottom
-        {
-            self.counters = counters;
-            self.diagnostics.report(
-                DiagnosticKind::Approximated,
-                "layout.floating-table",
-                "a floating table that does not fit on its page is placed in the text flow",
-            );
-            return Ok(false);
         }
         // Space below the last paragraph has no effect.
         if !is_table && let Some(last) = &inner.previous {
@@ -438,8 +445,9 @@ impl Flow<'_, '_> {
             is_table,
             ..Default::default()
         };
-        column.frames.push((object, frame.placement));
-        Ok(true)
+        let placement = frame.placement.moved_left(inner.outdent);
+        column.frames.push((object, placement));
+        Ok(())
     }
 }
 

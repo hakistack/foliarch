@@ -426,6 +426,7 @@ pub(super) fn settings(root: Node) -> Settings {
                         "noColumnBalance" => out.no_column_balance = flag(n),
                         "doNotExpandShiftReturn" => out.no_justify_before_break = flag(n),
                         "noLeading" => out.no_leading = flag(n),
+                        "doNotBreakWrappedTables" => out.keep_floating_tables = flag(n),
                         "adjustLineHeightInTable" => out.grid_in_tables = flag(n),
                         "doNotUseHTMLParagraphAutoSpacing" => {
                             out.add_paragraph_spacing = flag(n);
@@ -435,6 +436,11 @@ pub(super) fn settings(root: Node) -> Settings {
                                 == Some("overrideTableStyleFontSizeAndJustification") =>
                         {
                             out.default_style_wins_in_tables = flag(n);
+                        }
+                        "compatSetting"
+                            if attr(n, "name") == Some("allowTextAfterFloatingTableBreak") =>
+                        {
+                            out.text_beside_divided_tables = flag(n);
                         }
                         "compatSetting" if attr(n, "name") == Some("compatibilityMode") => {
                             let mode = number(val(n));

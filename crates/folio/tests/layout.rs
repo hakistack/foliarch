@@ -487,3 +487,41 @@ fn mirrored_margins_change_sides_on_even_pages() {
     assert!(close(word(&words, "odd").x, 2100.0));
     assert!(close(word(&words, "even").x, 1440.0));
 }
+
+/// A floating table of ten rows, each 600 high, next to the anchor `text`.
+fn floating_rows(settings: &str) -> Vec<Word> {
+    let row = |i| {
+        let height = r#"<w:trPr><w:trHeight w:val="600" w:hRule="exact"/></w:trPr>"#;
+        format!("<w:tr>{height}{}</w:tr>", cell("", &format!("r{i}")))
+    };
+    let rows: String = (0..10).map(row).collect();
+    let position = r#"<w:tblPr><w:tblpPr w:vertAnchor="text" w:horzAnchor="margin" w:tblpX="0" w:tblpY="0"/></w:tblPr>"#;
+    let table = table(&rows).replace("<w:tblPr/>", position);
+    let body = p("", "above") + &table + &p("", "anchor") + &p("", "after");
+    lay_out(&Docx::new(body).part("settings", settings))
+}
+
+#[test]
+fn a_floating_table_continues_on_the_next_page() {
+    // A page holds 2880, less one line on the first.
+    let words = floating_rows("");
+    let page = |text: &str| word(&words, text).page;
+    let rows: Vec<_> = (0..10).map(|i| page(&format!("r{i}"))).collect();
+    assert_eq!(rows, [0, 0, 0, 0, 1, 1, 1, 1, 2, 2]);
+    // The text goes on beside the last part, not the first.
+    let (anchor, last) = (word(&words, "anchor"), word(&words, "r8"));
+    assert_eq!((anchor.page, page("after")), (2, 2));
+    assert!(close(anchor.y, last.y));
+    assert!(anchor.x > last.x + 2000.0, "{anchor:?}");
+}
+
+#[test]
+fn a_document_can_keep_text_beside_the_first_part_of_a_table() {
+    let setting = r#"<w:compat><w:compatSetting w:name="allowTextAfterFloatingTableBreak" w:uri="http://schemas.microsoft.com/office/word" w:val="1"/></w:compat>"#;
+    let words = floating_rows(setting);
+    let pages = ["anchor", "after", "r0", "r9"].map(|text| word(&words, text).page);
+    assert_eq!(pages, [0, 0, 0, 2]);
+
+    let words = floating_rows("<w:compat><w:doNotBreakWrappedTables/></w:compat>");
+    assert!(words.iter().all(|word| word.page == 0));
+}

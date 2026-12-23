@@ -3,6 +3,7 @@
 use folio_core::word::{BreakKind, Rgb};
 
 use crate::display::Item;
+use crate::drawing::Float;
 use crate::flow::{Placed, Strip, rect};
 use crate::lines::Obstacle;
 
@@ -82,7 +83,7 @@ impl Slot {
     }
 
     /// Position below the last strip.
-    fn end(&self, top: i32) -> i32 {
+    pub fn end(&self, top: i32) -> i32 {
         let end = |(y, strip): &(i32, Strip)| y + strip.height + strip.closing.height;
         self.strips.last().map_or(top, end)
     }
@@ -101,6 +102,15 @@ pub(crate) struct Region {
     pub explicit: bool,
     /// Whether other text is above on the same page.
     pub follows: bool,
+    /// Parts of floating tables that go on on other pages.
+    pub table_parts: Vec<TablePart>,
+}
+
+/// The rows of a divided floating table on one page.
+pub(crate) struct TablePart {
+    pub region: Region,
+    /// The area they take up.
+    pub float: Float,
 }
 
 impl Region {
@@ -114,7 +124,13 @@ impl Region {
             bottom,
             explicit: false,
             follows: false,
+            table_parts: Vec::new(),
         }
+    }
+
+    /// Whether nothing takes up space in the current column.
+    pub fn is_blank(&self) -> bool {
+        self.slot().is_empty() && self.table_parts.is_empty()
     }
 
     pub fn slot(&self) -> &Slot {
@@ -133,9 +149,11 @@ impl Region {
         self.current == 0
     }
 
-    /// Whether a break of this kind has no effect because nothing precedes it.
-    pub fn is_unused(&self, kind: BreakKind) -> bool {
-        self.is_first_slot() && !self.follows || kind == BreakKind::Column && self.is_first_slot()
+    /// Whether a break of this kind has an effect, because something precedes
+    /// it.
+    pub fn can_end(&self, kind: BreakKind) -> bool {
+        let is_start = kind == BreakKind::Column || !self.follows;
+        !self.slot().is_empty() || !self.is_first_slot() || !is_start
     }
 
     /// Moves to the next column, if there is one.
@@ -185,8 +203,11 @@ impl Region {
     pub fn obstacles(&self) -> Vec<Obstacle> {
         let slots = self.areas.iter().zip(&self.slots);
         let strips = slots.flat_map(|(area, slot)| slot.strips.iter().map(|s| (area.x, s)));
-        strips
-            .flat_map(|(x, (y, strip))| strip.floats.iter().filter_map(move |f| f.obstacle(x, *y)))
+        let own = strips
+            .flat_map(|(x, (y, strip))| strip.floats.iter().filter_map(move |f| f.obstacle(x, *y)));
+        let x = self.area().x;
+        let parts = self.table_parts.iter();
+        own.chain(parts.filter_map(|part| part.float.obstacle(x, 0)))
             .collect()
     }
 

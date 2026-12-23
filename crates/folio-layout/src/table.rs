@@ -59,6 +59,8 @@ struct RowCell {
     end: Option<Border>,
     /// Content, positioned from the top of the row.
     lines: Vec<Placed>,
+    /// Space below the last line.
+    below: i32,
     /// Diagonal lines.
     diagonals: Vec<Item>,
 }
@@ -86,26 +88,57 @@ pub(crate) struct Row {
     /// Height the document asks for.
     minimum: i32,
     pub cant_split: bool,
+    /// Whether the row belongs to a floating table. As in LibreOffice, only
+    /// these avoid widows and orphans and keep the least height of a row.
+    floating: bool,
 }
 
 impl Row {
     /// Divides the row so that the first part is at most `available` high.
     /// Every cell with content must keep at least one line in the first part.
-    pub fn split(&self, available: i32) -> Option<((Self, i32), (Self, i32))> {
+    /// `anywhere` lifts the rules of `floating`, for a row higher than a page.
+    pub fn split(&self, available: i32, anywhere: bool) -> Option<((Self, i32), (Self, i32))> {
+        if self.floating && !anywhere && self.minimum > available {
+            return None;
+        }
         let (mut head, mut tail) = (self.clone(), self.clone());
         let mut remains = false;
         for (head, tail) in head.cells.iter_mut().zip(&mut tail.cells) {
             let fits = |line: &Placed| line.y + line.height + self.bottom <= available;
-            let count = head.lines.iter().take_while(|line| fits(line)).count();
+            let mut count = head.lines.iter().take_while(|line| fits(line)).count();
+            // The last line stays with the space below it.
+            if count == head.lines.len()
+                && !anywhere
+                && let Some(last) = head.lines.last()
+                && last.y + last.height + head.below + self.bottom > available
+            {
+                count -= 1;
+            }
+            while self.floating
+                && !anywhere
+                && count > 0
+                && let Some(next) = head.lines.get(count)
+                && next.starts.is_none()
+                && !next.can_break
+            {
+                count -= 1;
+            }
             if count == 0 && !head.lines.is_empty() {
                 return None;
             }
             tail.diagonals.clear();
             head.lines.truncate(count);
             tail.lines.drain(..count);
-            if let Some(shift) = tail.lines.first().map(|line| line.y - self.top) {
+            if let Some(shift) = tail
+                .lines
+                .first()
+                .map(|line| line.y - self.top - line.starts.unwrap_or(0))
+            {
                 remains = true;
                 tail.lines.iter_mut().for_each(|line| line.y -= shift);
+                head.below = 0;
+            } else {
+                tail.below = 0;
             }
         }
         let head_height = head.content_height();
@@ -115,8 +148,11 @@ impl Row {
     }
 
     fn content_height(&self) -> i32 {
-        let lines = self.cells.iter().filter_map(|cell| cell.lines.last());
-        let end = lines.map(|line| line.y + line.height).max();
+        let ends = self.cells.iter().filter_map(|cell| {
+            let last = cell.lines.last()?;
+            Some(last.y + last.height + cell.below)
+        });
+        let end = ends.max();
         end.unwrap_or(self.top) + self.bottom
     }
 
@@ -334,6 +370,11 @@ impl Flow<'_, '_> {
         let first_edges = edges[0].first().copied().unwrap_or_default();
         let half_border = first_edges.start.map_or(0, |b| b.width.0 / 2);
         let geometry = self.geometry(table, &props, column, half_border);
+        // Word 2010 and earlier align the text of a floating table with its
+        // position, not the border (`endTableGetTableStyle`).
+        if column.floating && self.doc.settings.compatibility_mode < 15 {
+            column.outdent = props.cell_margins.start.map_or(DEFAULT_PADDING, |m| m.0);
+        }
         let rights = geometry.iter().flatten().map(|cell| cell.1);
         column.extent = rights.fold(column.extent, i32::max);
         let rows = self.rows(table, &props, &geometry, &edges, &formats, &inner)?;
@@ -349,7 +390,8 @@ impl Flow<'_, '_> {
         let mut header = Vec::new();
         let mut shared_header = None;
         let mut keep_with_next = !previous.allows_break();
-        for (r, (row, height)) in rows.into_iter().enumerate() {
+        for (r, (mut row, height)) in rows.into_iter().enumerate() {
+            row.floating = column.floating;
             let closing: Vec<_> = geometry[r]
                 .iter()
                 .zip(&edges[r])
@@ -361,6 +403,7 @@ impl Flow<'_, '_> {
             let strip = Strip {
                 before: if r == 0 { previous.space_below() } else { 0 },
                 top_before: 0,
+                cell_before: 0,
                 height,
                 leading: 0,
                 content: Content::Row(Box::new(row)),
@@ -452,13 +495,9 @@ impl Flow<'_, '_> {
         let indent = i64::from(props.indent.unwrap_or_default().0);
         let half = i64::from(half_border);
         let left = match props.alignment {
+            _ if column.floating => 0,
             Some(Alignment::Center) => free / 2,
             Some(Alignment::End) => free,
-            // `endTableGetTableStyle` moves floating tables this way.
-            _ if column.floating && self.doc.settings.compatibility_mode < 15 => {
-                -i64::from(props.cell_margins.start.map_or(DEFAULT_PADDING, |m| m.0))
-            }
-            _ if column.floating => 0,
             // Word 2010 and earlier align the text, not the border, with the
             // margin; later versions do so for nested tables only.
             _ if self.doc.settings.compatibility_mode < 15 && !column.in_table => {
@@ -535,6 +574,7 @@ impl Flow<'_, '_> {
                     start: visible(edges[r][c].start),
                     end: visible(edges[r][c].end),
                     lines: Vec::new(),
+                    below: 0,
                     diagonals: Vec::new(),
                 });
                 if cell.vertical_merge == VerticalMerge::Continue {
@@ -588,6 +628,7 @@ impl Flow<'_, '_> {
                     Some(RowHeight::Exact(height)) => height.0,
                     None => 0,
                 },
+                floating: false,
                 cant_split: source.cant_split || matches!(source.height, Some(RowHeight::Exact(_))),
             });
             contents.push(content);
@@ -676,6 +717,8 @@ impl Flow<'_, '_> {
             target.lines.push(Placed {
                 y,
                 height: length,
+                starts: Some(0),
+                can_break: true,
                 items: vec![Item::Group(items)],
                 marks,
                 notes,
@@ -729,6 +772,12 @@ impl Flow<'_, '_> {
                     CellAlign::Center => free / 2,
                     CellAlign::Bottom => free,
                 } + rows[r].top;
+                let end = lines.last().map_or(0, |line| line.y + line.height);
+                let from = geometry[r][c].0;
+                let lowest = rows[last].cells.iter_mut().find(|cell| cell.from == from);
+                if let Some(cell) = lowest {
+                    cell.below = (height - end).max(0);
+                }
                 for mut line in lines {
                     // Content of a merged cell goes to the row it lies in, so
                     // a page break between the rows divides it as well.
@@ -741,7 +790,6 @@ impl Flow<'_, '_> {
                     if line.y >= heights[target] && is_exact(target) {
                         continue;
                     }
-                    let from = geometry[r][c].0;
                     let cell = rows[target].cells.iter_mut().find(|cell| cell.from == from);
                     if let Some(cell) = cell {
                         cell.lines.push(line);
