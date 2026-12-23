@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::drawing::{Fill, Stroke};
+use crate::drawing::{Fill, Halo, Stroke};
 use crate::word::RunProps;
 
 /// A chart with its data and formatting.
@@ -79,6 +79,8 @@ pub struct Frame {
     pub fill: Option<Fill>,
     /// Outline, whose width is in twips.
     pub stroke: Option<Stroke>,
+    /// Shadows and glows, the lowest first.
+    pub halos: Vec<Halo>,
 }
 
 /// A piece of text with uniform formatting.
@@ -97,6 +99,8 @@ pub struct Title {
     pub text: Vec<Vec<Span>>,
     /// Turn in degrees, clockwise.
     pub rotation: f32,
+    /// Shadows and glows of the letters, the lowest first.
+    pub halos: Vec<Halo>,
     /// Background.
     pub frame: Frame,
     /// Top left corner in fractions of the chart's size; `None` for the

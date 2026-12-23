@@ -17,7 +17,7 @@ use folio_core::chart::{
     SecondPlot, Series, SeriesGroup, Side, Solid, Span, Stacking, Symbol, Ticks, Title, Trend,
     TrendLine, UpDownBars, View, is_date_format,
 };
-use folio_core::drawing::{Drawing, DrawingContent, Fill, GroupItem, Paint, Picture, Stroke};
+use folio_core::drawing::{Drawing, DrawingContent, Fill, GroupItem, Halo, Paint, Picture, Stroke};
 use folio_core::word::{Color, Rgb, RunProps, Underline, UnderlinePattern};
 use folio_core::{DiagnosticKind, Diagnostics, Result, Twips};
 use roxmltree::{Document, Node};
@@ -26,6 +26,7 @@ use super::body::BodyReader;
 use super::color::{self, linear};
 use super::damaged_part;
 use super::drawing::child;
+use super::effects;
 use super::paint::{dashes, gradient, pattern_fill, style_fill, tiling};
 use super::props::Theme;
 use super::xml::{find, integer, is_on, qualified_attr};
@@ -314,6 +315,9 @@ struct Reader<'t> {
     diagnostics: Diagnostics,
 }
 
+/// Message for effects of filled parts that are left out.
+const LEFT_OUT: &str = "a bevel, inner shadow or similar effect in a chart is left out";
+
 impl Reader<'_> {
     fn unsupported(&mut self, code: &'static str, message: impl Into<String>) {
         self.diagnostics
@@ -412,10 +416,11 @@ impl Reader<'_> {
         for n in root.descendants() {
             let on = |value: &str| n.attribute("val").is_some_and(|v| v != value);
             let (code, message) = match n.tag_name().name() {
-                "effectLst" | "sp3d" if n.children().any(|n| n.is_element()) => (
+                "effectLst" if n.first_element_child().is_some() && !has_halos(n) => (
                     "docx.chart-effects",
-                    "shadows and similar effects in a chart are left out",
+                    "a shadow or glow of a line, text or solid body in a chart is left out",
                 ),
+                "sp3d" if effects::is_embossed(n) => ("docx.chart-effects", LEFT_OUT),
                 "tickMarkSkip" if on("1") => (
                     "docx.chart-axis",
                     "an axis of a chart has a tick at every category",
@@ -646,12 +651,46 @@ impl Reader<'_> {
         }
     }
 
-    fn frame(&mut self, node: Node, fill: Option<Fill>, stroke: Option<Stroke>) -> Frame {
+    /// Reads `c:spPr` on top of the default formatting.
+    fn frame(&mut self, node: Node, default: Frame) -> Frame {
         let properties = child(node, "spPr");
         Frame {
-            fill: self.fill(properties, fill),
-            stroke: self.stroke(properties, stroke),
+            fill: self.fill(properties, default.fill),
+            stroke: self.stroke(properties, default.stroke),
+            halos: match properties.and_then(|n| child(n, "effectLst")) {
+                Some(list) => self.effects(list, self.colors),
+                None => default.halos,
+            },
         }
+    }
+
+    /// Reads `a:effectLst`.
+    fn effects(&mut self, list: Node, colors: &Theme) -> Vec<Halo> {
+        let mut ignored = false;
+        let halos = effects::read(list, colors, &mut ignored);
+        if ignored {
+            self.approximated("docx.chart-effects", LEFT_OUT);
+        }
+        halos
+    }
+
+    /// Default effects of points, markers, and bars between lines, from the
+    /// tables of `ST_Style` in the standard. Solid bodies have none.
+    fn point_halos(&mut self) -> Vec<Halo> {
+        let number = match self.style {
+            _ if self.is_solid => return Vec::new(),
+            9..=16 => 1,
+            17..=24 => 2,
+            25..=32 | 41.. => 3,
+            _ => return Vec::new(),
+        };
+        let colors = self.colors.with_placeholder(self.scheme("dk1"));
+        let mut ignored = false;
+        let halos = effects::of_theme(&self.theme.effects, number, &colors, &mut ignored);
+        if ignored {
+            self.approximated("docx.chart-effects", LEFT_OUT);
+        }
+        halos
     }
 
     fn chart_frame(&mut self, root: Node) -> Frame {
@@ -663,7 +702,12 @@ impl Reader<'_> {
         // Word draws this line when the file does not set any
         // (`LineFormatter::LineFormatter`).
         let line = Stroke::solid(Rgb(0xD9, 0xD9, 0xD9), 15.0);
-        self.frame(root, Some(fill.into()), Some(line))
+        let default = Frame {
+            fill: Some(fill.into()),
+            stroke: Some(line),
+            ..Default::default()
+        };
+        self.frame(root, default)
     }
 
     /// The direction that a chart is seen from
@@ -711,9 +755,14 @@ impl Reader<'_> {
     /// Formatting of a wall or the floor.
     fn wall(&mut self, node: Option<Node>, fill: Option<Fill>) -> Frame {
         let stroke = (self.style < 41).then(|| self.part_line(Part::Axis));
+        let default = Frame {
+            fill,
+            stroke,
+            ..Default::default()
+        };
         match node {
-            Some(n) => self.frame(n, fill, stroke),
-            None => Frame { fill, stroke },
+            Some(n) => self.frame(n, default),
+            None => default,
         }
     }
 
@@ -769,7 +818,11 @@ impl Reader<'_> {
             let fill = self.wall_fill();
             return self.wall(wall, fill);
         }
-        self.frame(plot, fill, None)
+        let default = Frame {
+            fill,
+            ..Default::default()
+        };
+        self.frame(plot, default)
     }
 
     // Text
@@ -895,9 +948,24 @@ impl Reader<'_> {
         Some(Title {
             text,
             rotation: body.map_or(rotation, |n| turn(n).unwrap_or(rotation)),
-            frame: self.frame(node, None, None),
+            halos: self.title_halos(node),
+            frame: self.frame(node, Frame::default()),
             position: child(node, "layout").and_then(position),
         })
+    }
+
+    /// Shadows and glows of the letters of a title: those of its first run.
+    fn title_halos(&mut self, node: Node) -> Vec<Halo> {
+        let rich = child(node, "tx").and_then(|n| child(n, "rich"));
+        let bodies = [rich, child(node, "txPr")].into_iter().flatten();
+        let mut runs = bodies.flat_map(|body| {
+            let run = child(body, "p").and_then(|n| child(n, "r"));
+            [run.and_then(|n| child(n, "rPr")), default_run(body)]
+        });
+        match runs.find_map(|n| child(n?, "effectLst")) {
+            Some(list) => self.effects(list, self.colors),
+            None => Vec::new(),
+        }
     }
 
     /// The title of the chart, which can come from its only series
@@ -980,7 +1048,7 @@ impl Reader<'_> {
             position,
             size: size.filter(|[w, h]| *w > 0.0 && *h > 0.0),
             overlay: self.is_set(node, "overlay", false),
-            frame: self.frame(node, None, None),
+            frame: self.frame(node, Frame::default()),
             text: self.text_props(node, &text),
             hidden: children(node, "legendEntry")
                 .filter(|n| self.is_set(*n, "delete", false))
@@ -1191,12 +1259,17 @@ impl Reader<'_> {
             17..=32 | 41.. => None,
             _ => Some(self.part_line(Part::Other)),
         };
-        let mut frame = |name, color: Rgb| match child(node, name) {
-            Some(n) => self.frame(n, Some(color.into()), line),
-            None => Frame {
+        let halos = self.point_halos();
+        let mut frame = |name, color: Rgb| {
+            let default = Frame {
                 fill: Some(color.into()),
                 stroke: line,
-            },
+                halos: halos.clone(),
+            };
+            match child(node, name) {
+                Some(n) => self.frame(n, default),
+                None => default,
+            }
         };
         UpDownBars {
             up: frame("upBars", up),
@@ -1482,20 +1555,30 @@ impl Reader<'_> {
             GroupKind::Line { .. } | GroupKind::Scatter | GroupKind::Radar { filled: false }
         );
         if !is_line {
-            let outline = self.filled_outline(index);
+            let default = Frame {
+                fill: Some(self.series_fill(color)),
+                stroke: self.filled_outline(index),
+                halos: self.point_halos(),
+            };
             return PointStyle {
-                frame: self.frame(node, Some(self.series_fill(color)), outline),
+                frame: self.frame(node, default),
                 marker: None,
                 explosion,
             };
         }
-        let line = self.series_line(index);
-        let stroke = self.stroke(child(node, "spPr"), Some(line));
+        let default = Frame {
+            stroke: Some(self.series_line(index)),
+            ..Default::default()
+        };
+        let frame = Frame {
+            fill: None,
+            ..self.frame(node, default)
+        };
         // `VDataSeries::getSymbolProperties` skips the first symbol.
         let is_pair = usize::from(child(node, "xVal").is_some());
-        let color = stroke.map_or(color, |stroke| stroke.color);
+        let color = frame.stroke.map_or(color, |stroke| stroke.color);
         PointStyle {
-            frame: Frame { fill: None, stroke },
+            frame,
             marker: self.marker(child(node, "marker"), index + is_pair, color, None),
             explosion: 0.0,
         }
@@ -1543,13 +1626,14 @@ impl Reader<'_> {
             None => Frame {
                 fill: Some(color.into()),
                 stroke: Some(line),
+                halos: self.point_halos(),
             },
         };
         Some(Marker {
             symbol,
             size: size.unwrap_or(base.map_or(100.0, |base| base.size)),
             frame: match node {
-                Some(n) => self.frame(n, frame.fill, frame.stroke),
+                Some(n) => self.frame(n, frame),
                 None => frame,
             },
         })
@@ -1558,7 +1642,7 @@ impl Reader<'_> {
     /// Reads `c:dPt` on top of the formatting of the series.
     fn point_style(&mut self, node: Node, base: PointStyle, kind: &GroupKind) -> PointStyle {
         let explosion = number_of(node, "explosion");
-        let frame = self.frame(node, base.frame.fill, base.frame.stroke);
+        let frame = self.frame(node, base.frame);
         let is_line = matches!(
             kind,
             GroupKind::Line { .. } | GroupKind::Scatter | GroupKind::Radar { filled: false }
@@ -1731,7 +1815,7 @@ impl Reader<'_> {
             offset: [shift("x"), shift("y")],
             props,
             rotation: own_text.and_then(|n| turn(n)).unwrap_or(base.rotation),
-            frame: self.frame(node, base.frame.fill.clone(), base.frame.stroke),
+            frame: self.frame(node, base.frame.clone()),
             leader: match cell {
                 Some(_) => base.leader,
                 // The extension for other charts than pies comes last.
@@ -1811,7 +1895,7 @@ impl Reader<'_> {
             fit,
             props: label.map_or(base.clone(), |n| self.text_props(n, &base)),
             frame: match label {
-                Some(n) => self.frame(n, None, None),
+                Some(n) => self.frame(n, Frame::default()),
                 None => Frame::default(),
             },
         })
@@ -1991,6 +2075,40 @@ impl Reader<'_> {
             }),
         }
     }
+}
+
+/// Whether what has these effects is drawn with shadows and glows.
+fn has_halos(list: Node) -> bool {
+    let named =
+        |n: Option<Node>, names: &[&str]| n.is_some_and(|n| names.contains(&n.tag_name().name()));
+    if named(list.parent(), &["defRPr", "rPr"]) {
+        return list.ancestors().any(|n| named(Some(n), &["title"]));
+    }
+    let owner = list.parent().and_then(|n| n.parent());
+    let is_point = named(owner, &["ser", "dPt"]);
+    let is_solid = |n| named(Some(n), &["bar3DChart", "pie3DChart"]);
+    if is_point && list.ancestors().any(is_solid) {
+        return false;
+    }
+    let others = [
+        "chartSpace",
+        "plotArea",
+        "plotSurface",
+        "title",
+        "legend",
+        "marker",
+        "dLbls",
+        "dLbl",
+        "upBars",
+        "downBars",
+        "trendlineLbl",
+        // Those of the charts of Office 2016.
+        "series",
+        "dataPt",
+        "dataLabels",
+        "dataLabel",
+    ];
+    is_point || named(owner, &others)
 }
 
 fn label_position(name: &str) -> Option<LabelPosition> {

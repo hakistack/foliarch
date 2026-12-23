@@ -24,7 +24,6 @@ pages like those of a new sheet in Calc.
 | Work | Files | Notes |
 |---|---|---|
 | Maps in charts | 1 | The file has no outlines of the countries, only a cache for Bing without a public description |
-| Shadows and similar effects in charts | 6 | |
 | Date, time and folder in headers; `TODAY` in conditions | 6 | They need the time from outside, so that the same input gives the same output |
 | Cells without a stored result | 5 | This needs calculation. IronCalc is a candidate |
 
@@ -34,6 +33,9 @@ Known differences without a diagnostic:
   that Excel printed are needed to check them.
 - The charts of Office 2016 follow pictures and descriptions by Microsoft.
   Pages that Excel printed are needed to check them.
+- Shadows in charts were compared with one picture of bars in Excel. That those
+  of lines, sectors and areas lie behind all points, too, is an assumption, and
+  so is the exact angle of shadows that lean.
 - Some charts have other steps on an axis, or turn or wrap long labels
   differently (`tdf90839-3`, `chart_label_text_break`).
 - The printed area does not grow for the shadow of an object
@@ -50,6 +52,7 @@ them contain other unsupported features as well.
 | Shadows, glows, outlines and gradients of ordinary letters | 36 | LibreOffice leaves them out too |
 | Spacing between table cells | 20 | LibreOffice ignores it |
 | Reflections, inner shadows and soft edges | 6 | |
+| Bevels and inner shadows in charts | 1 | |
 | Lines of linked text boxes with different widths | 4 | |
 | 23 details in one or two files each | 28 | Among them surface charts, `w:eastAsianLayout`, `w:mirrorIndents` and formatting in embedded web pages |
 

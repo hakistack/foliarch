@@ -544,6 +544,10 @@ impl DocumentFont {
     pub const ITALIC_SLOPE: f32 = 1.0 / 3.0;
     /// Stroke that stands in for bold text, as a fraction of the font size.
     pub const BOLD_STROKE: f32 = 1.0 / 25.0;
+
+    /// Height of the middle of an East Asian character above the baseline, as a
+    /// fraction of the font size.
+    pub const EM_MIDDLE: f32 = 0.38;
 }
 
 /// A family, whether it is bold and italic, and what its substitute must be

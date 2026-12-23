@@ -167,6 +167,7 @@ fn assert_finite(items: &[CanvasItem]) {
                 check_path(clip.as_deref().unwrap_or_default());
                 assert_finite(items);
             }
+            CanvasItem::Halos { items, .. } => assert_finite(items),
         }
     }
 }

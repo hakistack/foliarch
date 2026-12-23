@@ -18,7 +18,7 @@ use crate::changes::author_color;
 use crate::columns::split_lines;
 use crate::display::{Area, Group, Item, Outline};
 use crate::flow::{Column, Flow, Placed, paragraph_props, visible};
-use crate::halo::halo;
+use crate::halo::add_halos;
 use crate::line_ends::with_ends;
 use crate::lines::{Contour, MIN_BESIDE, MIN_BESIDE_TABLE, Obstacle};
 
@@ -537,13 +537,16 @@ impl Flow<'_, '_> {
             let warp = shape.text.as_ref().and_then(|text| text.warp.as_ref());
             let is_hollow = shape.outlines.iter().all(|outline| outline.fill.is_none())
                 && warp.is_none_or(|warp| warp.fill == Some(None));
-            let size = [object.width as f32, object.height as f32];
-            let budget = &mut self.halo_pixels;
-            // As in LibreOffice and Word, a shadow includes the glow before it.
-            for source in &shape.halos {
-                let halo = halo(&object.items, size, source, is_hollow, budget);
-                object.items.insert(0, halo);
-            }
+            let area = Some(object.area());
+            let (halos, budget) = (&shape.halos, &mut self.halo_pixels);
+            add_halos(
+                &mut object.items,
+                area,
+                halos,
+                is_hollow,
+                &self.fonts,
+                budget,
+            );
         }
         Ok(object)
     }

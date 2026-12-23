@@ -8,41 +8,90 @@ use tiny_skia::{
     PremultipliedColorU8, Rect, SpreadMode, Stroke as Pen, Transform,
 };
 
-use crate::display::{Area, Group, Item, Outline, TextMode};
+use crate::display::{Area, GlyphRun, Group, Item, Outline, TextMode};
+use crate::fonts::FontSet;
+use crate::warp::letters;
 
 /// Most pixels of one image, as in LibreOffice's `ShadowPrimitive2D`.
 const MAX_PIXELS: f32 = 250_000.0;
+/// Most times that a halo is as large as its object. Office offers up to 2.
+const MAX_SCALE: f32 = 10.0;
 /// Pixels per twip of small images: 150 per inch.
 const RESOLUTION: f32 = 150.0 / 1440.0;
 /// Pixels of all such images in a document. Later ones have sharp edges.
 pub(crate) const PIXEL_BUDGET: u64 = 50_000_000;
 
-/// The halo of the items of an object of this size. Text only has one when
-/// `with_text` is set.
-pub(crate) fn halo(
+/// Puts halos behind the items of an object, whose area is the one that the
+/// items cover if it is not given. Text only has a halo when `with_text` is
+/// set.
+pub(crate) fn add_halos(
+    items: &mut Vec<Item>,
+    area: Option<Area>,
+    halos: &[Halo],
+    with_text: bool,
+    fonts: &FontSet,
+    budget: &mut u64,
+) {
+    let covered = || {
+        let [left, top, right, bottom] = bounds(&parts(items, fonts))?;
+        // The bar of a point without a value covers nothing.
+        (right > left && bottom > top).then_some(Area {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        })
+    };
+    let Some(area) = area.or_else(covered) else {
+        return;
+    };
+    // As in LibreOffice and Word, a shadow includes the glow before it.
+    for source in halos.iter().filter(|halo| is_visible(halo)) {
+        let halo = halo(items, area, source, with_text, fonts, budget);
+        items.insert(0, halo);
+    }
+}
+
+/// Whether a halo has an area that is neither empty nor endless, which PDF
+/// needs, too.
+fn is_visible(halo: &Halo) -> bool {
+    let ([scale_x, scale_y], [skew_x, skew_y]) = (halo.scale, halo.skew);
+    let area = (scale_x * scale_y - skew_x * skew_y).abs();
+    let all = [scale_x, scale_y, skew_x, skew_y];
+    all.iter().all(|part| part.abs() <= MAX_SCALE) && area > 1e-4
+}
+
+fn halo(
     items: &[Item],
-    size: [f32; 2],
+    area: Area,
     halo: &Halo,
     with_text: bool,
+    fonts: &FontSet,
     budget: &mut u64,
 ) -> Item {
     let mut copy = silhouette(items, halo.color, with_text, budget);
     let mut opacity = halo.opacity;
     if halo.blur.0 > 0 || halo.spread.0 > 0 {
         let [spread, blur] = [halo.spread, halo.blur].map(|v| v.0.max(0) as f32);
-        if let Some(image) = blurred(&copy, halo.color, spread, blur, budget) {
+        if let Some(image) = blurred(&parts(&copy, fonts), halo.color, spread, blur, budget) {
             copy = vec![image];
         } else if halo.offset.iter().all(|v| v.0 == 0) && halo.scale == [1.0; 2] {
             // Only the soft edge would show around the object.
             opacity = 0.0;
         }
     }
+    let kept = [
+        area.x + halo.origin[0] * area.width,
+        area.y + halo.origin[1] * area.height,
+    ];
     let [x, y] = [0, 1].map(|axis: usize| {
-        let kept = halo.origin[axis] * size[axis];
-        kept * (1.0 - halo.scale[axis]) + halo.offset[axis].0 as f32
+        let other = 1 - axis;
+        kept[axis] * (1.0 - halo.scale[axis]) - kept[other] * halo.skew[axis]
+            + halo.offset[axis].0 as f32
     });
+    let ([scale_x, scale_y], [skew_x, skew_y]) = (halo.scale, halo.skew);
     Item::Group(Group {
-        transform: [halo.scale[0], 0.0, 0.0, halo.scale[1], x, y],
+        transform: [scale_x, skew_y, skew_x, scale_y, x, y],
         clip: None,
         opacity,
         items: copy,
@@ -134,29 +183,9 @@ struct Interior {
 /// Draws a silhouette, extends it by `spread` and blurs it. As in
 /// LibreOffice's `ProcessAndBlurAlphaMask`, all that is visible is opaque if
 /// it is extended.
-fn blurred(items: &[Item], color: Rgb, spread: f32, blur: f32, budget: &mut u64) -> Option<Item> {
-    let mut parts = Vec::new();
-    collect(items, Transform::identity(), &mut parts);
-    let mut bounds: Option<[f32; 4]> = None;
-    for part in &parts {
-        let reach = part.line.map_or(0.0, |(width, _)| width / 2.0);
-        let path = part.path.bounds();
-        let new = [
-            path.left() - reach,
-            path.top() - reach,
-            path.right() + reach,
-            path.bottom() + reach,
-        ];
-        let old = bounds.unwrap_or(new);
-        bounds = Some([
-            old[0].min(new[0]),
-            old[1].min(new[1]),
-            old[2].max(new[2]),
-            old[3].max(new[3]),
-        ]);
-    }
+fn blurred(parts: &[Part], color: Rgb, spread: f32, blur: f32, budget: &mut u64) -> Option<Item> {
     let margin = spread + blur;
-    let [left, top, right, bottom] = bounds?;
+    let [left, top, right, bottom] = bounds(parts)?;
     let [left, top] = [left - margin, top - margin];
     let [width, height] = [right + margin - left, bottom + margin - top];
     let scale = (MAX_PIXELS / (width * height)).sqrt().min(RESOLUTION);
@@ -170,7 +199,7 @@ fn blurred(items: &[Item], color: Rgb, spread: f32, blur: f32, budget: &mut u64)
         ink.set_color_rgba8(0, 0, 0, (opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
         ink
     };
-    for part in &parts {
+    for part in parts {
         if let Some((width, opacity)) = part.line {
             let pen = Pen {
                 width,
@@ -302,7 +331,35 @@ fn average(
     }
 }
 
-fn collect(items: &[Item], transform: Transform, out: &mut Vec<Part>) {
+/// Left, top, right and bottom edge of parts with their lines.
+fn bounds(parts: &[Part]) -> Option<[f32; 4]> {
+    let edges = parts.iter().filter_map(|part| {
+        let reach = part.line.map_or(0.0, |(width, _)| width / 2.0);
+        let path = part.path.compute_tight_bounds()?;
+        Some([
+            path.left() - reach,
+            path.top() - reach,
+            path.right() + reach,
+            path.bottom() + reach,
+        ])
+    });
+    edges.reduce(|a, b| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    })
+}
+
+fn parts(items: &[Item], fonts: &FontSet) -> Vec<Part> {
+    let mut out = Vec::new();
+    collect(items, fonts, Transform::identity(), &mut out);
+    out
+}
+
+fn collect(items: &[Item], fonts: &FontSet, transform: Transform, out: &mut Vec<Part>) {
     for item in items {
         match item {
             Item::Path(area, outline) => {
@@ -334,11 +391,39 @@ fn collect(items: &[Item], transform: Transform, out: &mut Vec<Part>) {
             Item::Group(group) => {
                 let [a, b, c, d, e, f] = group.transform;
                 let inner = Transform::from_row(a, b, c, d, e, f);
-                collect(&group.items, transform.pre_concat(inner), out);
+                collect(&group.items, fonts, transform.pre_concat(inner), out);
             }
-            Item::Text(_) | Item::Link(..) => {}
+            Item::Text(run) => out.extend(text(run, fonts, transform)),
+            Item::Link(..) => {}
         }
     }
+}
+
+/// The outlines of letters.
+fn text(run: &GlyphRun, fonts: &FontSet, transform: Transform) -> Option<Part> {
+    let letters = letters(run, fonts);
+    let mut path = PathBuilder::new();
+    for contour in letters.iter().flat_map(|letter| &letter.contours) {
+        for (index, [x, y]) in contour.iter().enumerate() {
+            match index {
+                0 => path.move_to(*x, *y),
+                _ => path.line_to(*x, *y),
+            }
+        }
+        path.close();
+    }
+    Some(Part {
+        path: path.finish()?.transform(transform)?,
+        fill: Some(Interior {
+            rule: FillRule::Winding,
+            opacity: 1.0,
+            image: None,
+        }),
+        line: letters
+            .iter()
+            .find_map(|l| l.weight)
+            .map(|weight| (weight, 1.0)),
+    })
 }
 
 fn rectangle(area: Area, picture: Option<&Picture>, transform: Transform) -> Option<Part> {

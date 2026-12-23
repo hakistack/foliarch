@@ -217,6 +217,7 @@ fn count(items: &[CanvasItem]) -> usize {
         CanvasItem::Group { clip, items, .. } => {
             count(items) + clip.as_ref().map_or(0, |clip| clip.len())
         }
+        CanvasItem::Halos { items, .. } => count(items),
     };
     items.iter().map(|item| 1 + count(item)).sum()
 }

@@ -192,7 +192,7 @@ impl Painter<'_, '_, '_> {
         let [left, top] = view.corner;
         let white = Frame {
             fill: Some(Rgb(255, 255, 255).into()),
-            stroke: None,
+            ..Default::default()
         };
         self.frame(bounds, &white);
 

@@ -31,9 +31,6 @@ use krilla::surface::Surface;
 use krilla::text::{Font, GlyphId, KrillaGlyph};
 use krilla::{Data, Document};
 
-/// Height of the middle of an East Asian character above the baseline, as a
-/// fraction of the font size.
-const EM_MIDDLE: f32 = 0.38;
 /// Width of the outline of hollow letters, in points.
 const HOLLOW_STROKE: f32 = 0.25;
 /// Thinnest line, in points.
@@ -237,10 +234,16 @@ impl Exporter<'_, '_> {
             let mut from = start.x;
             for glyph in &glyphs {
                 let middle = from + (glyph.x_offset + 0.5) * size;
-                let transform =
-                    Transform::from_row(0.0, -1.0, 1.0, 0.0, middle, start.y - EM_MIDDLE * size);
+                let transform = Transform::from_row(
+                    0.0,
+                    -1.0,
+                    1.0,
+                    0.0,
+                    middle,
+                    start.y - DocumentFont::EM_MIDDLE * size,
+                );
                 surface.push_transform(&transform);
-                let at = Point::from_xy(-0.5 * size, EM_MIDDLE * size);
+                let at = Point::from_xy(-0.5 * size, DocumentFont::EM_MIDDLE * size);
                 let glyph_in_square = KrillaGlyph {
                     x_offset: 0.0,
                     ..glyph.clone()

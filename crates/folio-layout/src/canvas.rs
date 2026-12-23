@@ -6,6 +6,7 @@ use folio_core::{Result, Twips};
 
 use crate::display::{Area, Group, Item, Outline};
 use crate::flow::Flow;
+use crate::halo::add_halos;
 use crate::lines::{LineFormat, break_lines};
 use crate::shape::{FieldValues, Shaper, TextFlow};
 
@@ -112,6 +113,15 @@ impl Flow<'_, '_> {
                     opacity: 1.0,
                     items: self.canvas_items(items)?,
                 }),
+                CanvasItem::Halos { halos, items } => {
+                    let mut items = self.canvas_items(items)?;
+                    let count = items.len();
+                    let budget = &mut self.halo_pixels;
+                    add_halos(&mut items, None, halos, true, &self.fonts, budget);
+                    items.truncate(items.len() - count);
+                    out.extend(items);
+                    continue;
+                }
                 CanvasItem::Label(label) => self.label(label)?,
             });
         }

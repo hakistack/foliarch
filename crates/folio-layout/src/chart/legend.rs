@@ -310,7 +310,8 @@ impl Painter<'_, '_, '_> {
         }
     }
 
-    /// `VLegendSymbolFactory::createSymbol`
+    /// Draws a symbol of the legend, without shadows
+    /// (`VLegendSymbolFactory::createSymbol`).
     pub fn key(&mut self, key: &Key, area: Area) {
         let limited = |stroke: Option<Stroke>, most: f32| {
             stroke.map(|stroke| Stroke {
@@ -334,10 +335,11 @@ impl Painter<'_, '_, '_> {
                 let stroke = &limited(*stroke, area.height);
                 self.line([area.x, y], [area.x + area.width, y], *stroke);
                 if let Some(marker) = marker {
-                    let marker = Marker {
+                    let mut marker = Marker {
                         size: area.width.min(area.height),
                         ..marker.clone()
                     };
+                    marker.frame.halos.clear();
                     self.marker(&marker, [area.x + area.width / 2.0, y]);
                 }
             }
@@ -406,10 +408,15 @@ impl Painter<'_, '_, '_> {
                     .and_then(|fill| fill.paint_color());
                 let stroke = marker.frame.stroke;
                 let stroke = stroke.or(color.map(|color| Stroke::solid(color, 15.0)));
-                return self.path(path, None, stroke);
+                let frame = Frame {
+                    fill: None,
+                    stroke,
+                    halos: marker.frame.halos.clone(),
+                };
+                return self.shape(path, &frame);
             }
         };
-        self.path(path, marker.frame.fill.clone(), marker.frame.stroke);
+        self.shape(path, &marker.frame);
     }
 }
 

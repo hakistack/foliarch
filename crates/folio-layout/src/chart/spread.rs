@@ -5,7 +5,7 @@ use folio_core::chart::Series;
 use super::axis::Grid;
 use super::label::Spot;
 use super::plot::{LABEL_GAP, Layer, corners};
-use super::text::{Painter, Place};
+use super::text::{Painter, Place, rectangle};
 
 /// Share of its room that a box fills.
 const FILLED: f64 = 0.95;
@@ -59,23 +59,26 @@ impl Painter<'_, '_, '_> {
         let is_visible = |value: f64| grid.y.reaches(value, value);
         let [first, median, third] = spread.quartiles;
 
-        for (from, to) in [(first, spread.low), (third, spread.high)] {
-            if from == to || !grid.y.reaches(from, to) {
-                continue;
+        self.with_halos(&frame.halos, |painter| {
+            for (from, to) in [(first, spread.low), (third, spread.high)] {
+                if from == to || !grid.y.reaches(from, to) {
+                    continue;
+                }
+                let end = at(x, to);
+                painter.line(at(x, from), end, frame.stroke);
+                if is_visible(to) {
+                    let [x, y] = end;
+                    painter.line([x - CAP, y], [x + CAP, y], frame.stroke);
+                }
             }
-            let end = at(x, to);
-            self.line(at(x, from), end, frame.stroke);
-            if is_visible(to) {
-                let [x, y] = end;
-                self.line([x - CAP, y], [x + CAP, y], frame.stroke);
+            if grid.y.reaches(first, third) {
+                let area = corners(at(x - half, first), at(x + half, third));
+                painter.path(rectangle(area), frame.fill.clone(), frame.stroke);
             }
-        }
-        if grid.y.reaches(first, third) {
-            self.frame(corners(at(x - half, first), at(x + half, third)), frame);
-        }
-        if is_visible(median) {
-            self.line(at(x - half, median), at(x + half, median), frame.stroke);
-        }
+            if is_visible(median) {
+                painter.line(at(x - half, median), at(x + half, median), frame.stroke);
+            }
+        });
         let marker = series.point(index).marker.as_ref();
         let marker = marker.or(series.style.marker.as_ref());
         for value in spread.points.iter().filter(|value| is_visible(**value)) {

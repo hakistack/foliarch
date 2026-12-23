@@ -257,7 +257,7 @@ impl<'d> Scene<'d> {
             CanvasItem::Path { path, .. } => path.len(),
             CanvasItem::Label(label) => label.text.len(),
             CanvasItem::Picture(..) => 1,
-            CanvasItem::Group { items, .. } => items.len(),
+            CanvasItem::Group { items, .. } | CanvasItem::Halos { items, .. } => items.len(),
         };
         if !self.charge(steps) {
             return;

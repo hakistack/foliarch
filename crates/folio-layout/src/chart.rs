@@ -57,6 +57,7 @@ impl Flow<'_, '_> {
             flow: self,
             size,
             items: Vec::new(),
+            has_halos: false,
         };
         painter.chart(chart)?;
         Ok(Canvas {
@@ -92,13 +93,15 @@ impl Painter<'_, '_, '_> {
     /// `ChartView::createShapes2D`
     fn chart(&mut self, chart: &Chart) -> Result<()> {
         let [width, height] = self.size;
-        let mut rest = Area {
+        let whole = Area {
             x: 0.0,
             y: 0.0,
             width,
             height,
         };
+        let mut rest = whole;
         self.frame(rest, &chart.frame);
+        self.has_halos = false;
         let background = self.items.len();
         if let Some(title) = &chart.title {
             let place = TitlePlace {
@@ -148,6 +151,11 @@ impl Painter<'_, '_, '_> {
         for (title, place) in titles {
             self.title(title, &place, used)?;
         }
+        // Only the shadow of the chart itself can lie outside of it.
+        let content = self.items.split_off(background);
+        self.clipped(whole, self.has_halos, |painter| {
+            painter.items.extend(content);
+        });
         Ok(())
     }
 
@@ -175,6 +183,7 @@ impl Painter<'_, '_, '_> {
     fn title_block(&mut self, title: &Title, place: &TitlePlace) -> Result<Block> {
         let mut block = self.block(&title.text, Some(place.limit))?;
         block.pad(TITLE_PAD[0], TITLE_PAD[1]);
+        block.halos.clone_from(&title.halos);
         Ok(block)
     }
 

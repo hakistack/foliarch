@@ -198,13 +198,13 @@ impl Painter<'_, '_, '_> {
         let mut branches = tree(chart, group);
         sort(&mut branches);
         self.frame(room, &chart.plot);
+        let start = self.items.len();
         match &group.kind {
             GroupKind::Treemap { parents } => {
                 let values: Vec<f64> = branches.iter().map(|branch| branch.value).collect();
                 for (branch, area) in branches.iter().zip(divided(&values, room)) {
                     self.outer_rectangle(chart, group, branch, area, parents)?;
                 }
-                Ok(())
             }
             _ => {
                 // Everything that is drawn fills the room, which can move the
@@ -228,9 +228,11 @@ impl Painter<'_, '_, '_> {
                     x - (left + right) / 2.0 * place.ring,
                     y - (top + bottom) / 2.0 * place.ring,
                 ];
-                self.rings(chart, group, &branches, 1, &place)
+                self.rings(chart, group, &branches, 1, &place)?;
             }
         }
+        self.lower_halos(start, None);
+        Ok(())
     }
 
     /// An outermost group of a treemap, with its name.
@@ -347,7 +349,7 @@ impl Painter<'_, '_, '_> {
                 let radii = [inner, inner + place.ring];
                 let frame = frame(group, branch.first);
                 let path = ring_part(place.center, radii, [place.from, place.to]);
-                self.path(path, frame.fill, frame.stroke);
+                self.shape(path, &frame);
             }
             self.rings(chart, group, &branch.children, level + 1, &place)?;
             let labels = group

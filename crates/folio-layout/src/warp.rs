@@ -11,7 +11,7 @@ use folio_core::word::{Alignment, Block, CellAlign, ParagraphProps, Rgb};
 use folio_core::{DiagnosticKind, Result};
 use skrifa::outline::OutlinePen;
 
-use crate::display::{Area, Item, Outline, TextMode};
+use crate::display::{Area, GlyphRun, Item, Outline, TextMode};
 use crate::flow::{Column, Flow, paragraph_props};
 use crate::fonts::{DocumentFont, FontSet};
 
@@ -27,12 +27,12 @@ const MAX_LETTERS: usize = 5000;
 const GUIDE_PARTS: usize = 32;
 
 /// A letter whose outline counts from the start of its line.
-struct Letter {
+pub(crate) struct Letter {
     /// Points of each contour.
-    contours: Vec<Vec<Point>>,
+    pub contours: Vec<Vec<Point>>,
     color: Rgb,
     /// Width of a line that makes it bold, if the font has no bold letters.
-    weight: Option<f32>,
+    pub weight: Option<f32>,
 }
 
 /// A line of text.
@@ -174,6 +174,54 @@ fn paint(lines: &[Line], warp: &Warp, area: Area) -> Vec<Item> {
     out
 }
 
+/// The outlines of the letters of a run.
+pub(crate) fn letters(run: &GlyphRun, fonts: &FontSet) -> Vec<Letter> {
+    let font = fonts.get(run.font);
+    let slope = if font.synthetic_italic {
+        DocumentFont::ITALIC_SLOPE
+    } else {
+        0.0
+    };
+    let mut out = Vec::new();
+    let mut x = run.x;
+    for glyph in &run.glyphs {
+        let from = [
+            x + glyph.x_offset * run.size,
+            run.y - glyph.y_offset * run.size,
+        ];
+        x += glyph.advance * run.size;
+        let mut pen = Pen {
+            contours: Vec::new(),
+            scale: run.size / font.face.units_per_em,
+        };
+        if !font.face.outline(glyph.id, &mut pen) {
+            continue;
+        }
+        pen.contours.retain(|contour| contour.len() > 2);
+        for point in pen.contours.iter_mut().flatten() {
+            let [right, up] = *point;
+            let across = right + slope * up;
+            *point = match run.upright {
+                false => [from[0] + across * run.stretch, from[1] - up],
+                // Turned around the middle of its square.
+                true => {
+                    let half = run.size / 2.0;
+                    let middle = DocumentFont::EM_MIDDLE * run.size;
+                    [from[0] + half + middle - up, run.y - middle + half - across]
+                }
+            };
+        }
+        out.push(Letter {
+            contours: pen.contours,
+            color: run.color,
+            weight: font
+                .synthetic_bold
+                .then_some(run.size * DocumentFont::BOLD_STROKE),
+        });
+    }
+    out
+}
+
 impl Line {
     fn new(items: &[Item], fonts: &FontSet, size: f32) -> Self {
         let mut line = Self {
@@ -189,39 +237,7 @@ impl Line {
                 continue;
             }
             line.size = line.size.max(run.size);
-            let font = fonts.get(run.font);
-            let slope = if font.synthetic_italic {
-                DocumentFont::ITALIC_SLOPE
-            } else {
-                0.0
-            };
-            let mut x = run.x;
-            for glyph in &run.glyphs {
-                let from = [
-                    x + glyph.x_offset * run.size,
-                    run.y - glyph.y_offset * run.size,
-                ];
-                x += glyph.advance * run.size;
-                let mut pen = Pen {
-                    contours: Vec::new(),
-                    scale: run.size / font.face.units_per_em,
-                };
-                if !font.face.outline(glyph.id, &mut pen) {
-                    continue;
-                }
-                pen.contours.retain(|contour| contour.len() > 2);
-                for point in pen.contours.iter_mut().flatten() {
-                    let [right, up] = *point;
-                    *point = [from[0] + (right + slope * up) * run.stretch, from[1] - up];
-                }
-                line.letters.push(Letter {
-                    contours: pen.contours,
-                    color: run.color,
-                    weight: font
-                        .synthetic_bold
-                        .then_some(run.size * DocumentFont::BOLD_STROKE),
-                });
-            }
+            line.letters.extend(letters(run, fonts));
         }
         // Lines without text are as high as the one before.
         if line.size == 0.0 {

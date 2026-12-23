@@ -29,6 +29,8 @@ struct Drawn {
     shapes: Vec<Shape>,
     /// Texts with the middle of their baseline.
     texts: Vec<(String, [f32; 2])>,
+    /// Edges of the images.
+    images: Vec<[f32; 4]>,
 }
 
 impl Drawn {
@@ -89,6 +91,12 @@ impl Drawn {
                     assert!(at.iter().all(|v| v.is_finite()));
                     self.texts.push((run.text.to_string(), at));
                 }
+                Item::Image(area, _) => {
+                    let [left, top] = place(outer, [area.x, area.y]);
+                    let end = [area.x + area.width, area.y + area.height];
+                    let [right, bottom] = place(outer, end);
+                    self.images.push([left, top, right, bottom]);
+                }
                 _ => {}
             }
         }
@@ -112,6 +120,11 @@ fn document_with(object: &str, part: String, shapes: &str) -> Vec<u8> {
     let package = format!("{open}/package/2006");
     let kind = "application/vnd.openxmlformats-officedocument";
     let [width, height] = SIZE.map(|v| v * 635.0);
+    let effects = [100, 200, 300].map(|distance| {
+        let shadow = shadow(&format!(r#"dist="{}""#, distance * 635));
+        format!("<a:effectStyle>{shadow}</a:effectStyle>")
+    });
+    let effects = effects.concat();
     zip(vec![
         (
             "[Content_Types].xml".into(),
@@ -141,7 +154,7 @@ fn document_with(object: &str, part: String, shapes: &str) -> Vec<u8> {
         (
             "word/theme.xml".into(),
             format!(
-                r#"<a:theme xmlns:a="{open}/drawingml/2006/main"><a:themeElements><a:clrScheme><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="FF0000"/></a:accent1><a:accent2><a:srgbClr val="00FF00"/></a:accent2></a:clrScheme></a:themeElements></a:theme>"#
+                r#"<a:theme xmlns:a="{open}/drawingml/2006/main"><a:themeElements><a:clrScheme><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="FF0000"/></a:accent1><a:accent2><a:srgbClr val="00FF00"/></a:accent2></a:clrScheme><a:fmtScheme><a:effectStyleLst>{effects}</a:effectStyleLst></a:fmtScheme></a:themeElements></a:theme>"#
             ),
         ),
         (
@@ -203,6 +216,13 @@ fn series(index: usize, color: Rgb, values: &[&str]) -> String {
     )
 }
 
+/// A blue shadow.
+fn shadow(attributes: &str) -> String {
+    format!(
+        r#"<a:effectLst><a:outerShdw {attributes}><a:srgbClr val="0000FF"/></a:outerShdw></a:effectLst>"#
+    )
+}
+
 const AXES: &str = r#"<c:catAx><c:axId val="1"/><c:axPos val="b"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/></c:valAx>"#;
 
 /// A chart whose axes have the ids 1 and 2.
@@ -236,6 +256,79 @@ fn bars_are_as_high_as_their_values() {
         assert!(close(x, (bar[0] + bar[2]) / 2.0), "{name}");
         assert!(y > bar[3], "{name}");
     }
+}
+
+#[test]
+fn a_shadow_leans_away_from_the_foot_of_its_bar() {
+    let shadow = shadow(r#"sy="50000" kx="-2700000" algn="bl""#);
+    let series = series(0, RED, &["10", "20", "15"]);
+    let content = format!(
+        r#"<c:barDir val="col"/>{}"#,
+        series.replace("</c:spPr>", &format!("{shadow}</c:spPr>"))
+    );
+    let chart = plot("barChart", &content);
+    let (drawn, diagnostics) = draw_object(r#"<c:chart r:id="rId1"/>"#, &chart);
+    let colors: Vec<Rgb> = drawn.shapes.iter().map(|(color, _)| *color).collect();
+    // It never falls on another bar.
+    assert!(colors.ends_with(&[BLUE, BLUE, BLUE, RED, RED, RED]));
+    for (shadow, bar) in drawn.shapes(BLUE).iter().zip(drawn.shapes(RED)) {
+        let height = bar[3] - bar[1];
+        assert!(close(shadow[0], bar[0]) && close(shadow[3], bar[3]));
+        assert!(close(shadow[3] - shadow[1], height / 2.0));
+        // It leans by 45 degrees before it is made lower.
+        assert!(close(shadow[2], bar[2] + height));
+    }
+    let is_reported = |diagnostics: &Diagnostics| {
+        let mut all = diagnostics.iter();
+        all.any(|diagnostic| diagnostic.code == "docx.chart-effects")
+    };
+    assert!(!is_reported(&diagnostics));
+
+    // Lines have none, which is reported.
+    let grid = format!("<c:majorGridlines><c:spPr>{shadow}</c:spPr></c:majorGridlines></c:valAx>");
+    let chart = chart.replace("</c:valAx>", &grid);
+    let (_, diagnostics) = draw_object(r#"<c:chart r:id="rId1"/>"#, &chart);
+    assert!(is_reported(&diagnostics));
+}
+
+#[test]
+fn the_shadow_of_a_title_is_not_text() {
+    let shadow = shadow(r#"blurRad="12700" dist="127000" dir="5400000""#);
+    let title = format!(
+        r#"<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr>{shadow}</a:defRPr></a:pPr><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title>"#
+    );
+    let content = format!(r#"<c:barDir val="col"/>{}"#, series(0, RED, &["10"]));
+    let drawn = draw(&(title + &plot("barChart", &content)));
+    let [x, baseline] = drawn.text("Sales");
+    let [[left, top, right, bottom]] = drawn.images[..] else {
+        panic!("{:?}", drawn.images);
+    };
+    assert!((x - (left + right) / 2.0).abs() < 20.0);
+    // Ten points below the letters, and blurred by one.
+    let feet = baseline + 200.0;
+    assert!(top < feet - 100.0 && (feet..feet + 40.0).contains(&bottom));
+}
+
+#[test]
+fn the_style_of_a_chart_gives_bars_a_shadow_of_the_theme() {
+    let shift = |style: u8, effects: &str| {
+        let bar = series(0, RED, &["10"]).replace("</c:spPr>", &format!("{effects}</c:spPr>"));
+        let content = format!(r#"<c:barDir val="col"/>{bar}"#);
+        let chart = plot("barChart", &content);
+        let part = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:style val="{style}"/><c:chart><c:autoTitleDeleted val="1"/>{chart}</c:chart></c:chartSpace>"#
+        );
+        let (drawn, _) = draw_document(&document_with(r#"<c:chart r:id="rId1"/>"#, part, ""));
+        let shadow = drawn.shapes(BLUE).first().copied()?;
+        Some((shadow[0] - drawn.shapes(RED)[0][0]).round())
+    };
+    let styles = [8, 9, 16, 17, 24, 25, 32, 33, 40, 41, 48];
+    let (none, subtle, moderate, intense) = (None, Some(100.0), Some(200.0), Some(300.0));
+    let expected = [
+        none, subtle, subtle, moderate, moderate, intense, intense, none, none, intense, intense,
+    ];
+    assert_eq!(styles.map(|style| shift(style, "")), expected);
+    assert_eq!(shift(26, "<a:effectLst/>"), None);
 }
 
 #[test]

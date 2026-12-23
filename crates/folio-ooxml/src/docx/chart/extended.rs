@@ -153,9 +153,9 @@ impl Reader<'_> {
         let area = self.look(looks, "chartArea", Rgb(0, 0, 0)).frame;
         let plot_area = self.look(looks, "plotArea", Rgb(0, 0, 0)).frame;
         let mut chart = Chart {
-            frame: self.frame(root, area.fill, area.stroke),
+            frame: self.frame(root, area),
             plot: match child(region, "plotSurface") {
-                Some(n) => self.frame(n, plot_area.fill, plot_area.stroke),
+                Some(n) => self.frame(n, plot_area),
                 None => plot_area,
             },
             title: child(node, "title")
@@ -252,16 +252,20 @@ impl Reader<'_> {
             })
         });
         let fill = paint(properties);
-        let effects = properties.and_then(|n| child(n, "effectLst"));
+        let list = properties.and_then(|n| child(n, "effectLst"));
+        let halos = match list {
+            Some(list) => self.effects(list, &self.colors.with_placeholder(color)),
+            None => Vec::new(),
+        };
         let mut text = self.run_props(node.and_then(|n| child(n, "defRPr")), &self.text);
         let own = node.and_then(|n| color::read(child(n, "fontRef")?, self.colors));
         text.color = own.map(Color::Rgb).or(text.color);
-        if effects.is_some_and(|n| n.first_element_child().is_some()) {
-            let message = "shadows and similar effects in a chart are left out";
-            self.approximated("docx.chart-effects", message);
-        }
         Look {
-            frame: Frame { fill, stroke },
+            frame: Frame {
+                fill,
+                stroke,
+                halos,
+            },
             text,
         }
     }
@@ -344,7 +348,8 @@ impl Reader<'_> {
         Some(Title {
             text,
             rotation: body.and_then(turn_if_set).unwrap_or(rotation),
-            frame: self.frame(node, None, None),
+            halos: self.title_halos(node),
+            frame: self.frame(node, Frame::default()),
             position: None,
         })
     }
@@ -361,7 +366,7 @@ impl Reader<'_> {
             side,
             corner: side == Side::Right && node.attribute("align") == Some("min"),
             overlay: node.attribute("overlay").is_some_and(|v| is_on(Some(v))),
-            frame: self.frame(node, None, None),
+            frame: self.frame(node, Frame::default()),
             text: self.own_text(node, &text),
             ..Default::default()
         }
@@ -466,7 +471,7 @@ impl Reader<'_> {
             let index = n.attribute("idx").and_then(integer);
             let index = index.and_then(|v| usize::try_from(v).ok());
             if let Some(index) = index.filter(|index| *index < values.len()) {
-                let frame = self.frame(n, frame.fill.clone(), frame.stroke);
+                let frame = self.frame(n, frame.clone());
                 points.insert(index, plain(frame));
             }
         }
@@ -485,7 +490,7 @@ impl Reader<'_> {
     /// Formatting of the points of a series.
     fn point_frame(&mut self, source: &Source, looks: Looks) -> Frame {
         let frame = self.look(looks, "dataPoint", source.color).frame;
-        self.frame(source.node, frame.fill, frame.stroke)
+        self.frame(source.node, frame)
     }
 
     /// Reads `cx:dataLabels`, which show the value or the name of the category
@@ -545,7 +550,7 @@ impl Reader<'_> {
             rotation: child(node, "txPr")
                 .and_then(turn_if_set)
                 .unwrap_or(base.rotation),
-            frame: self.frame(node, base.frame.fill.clone(), base.frame.stroke),
+            frame: self.frame(node, base.frame.clone()),
             ..base.clone()
         }
     }
@@ -609,7 +614,7 @@ impl Reader<'_> {
             let look = self.look(looks, "dataPointLine", color).frame;
             let frame = Frame {
                 fill: None,
-                stroke: self.stroke(child(node, "spPr"), look.stroke),
+                ..self.frame(node, look)
             };
             let kind = GroupKind::Line {
                 stacking: Stacking::None,
@@ -782,19 +787,18 @@ impl Reader<'_> {
                 dots += spread.points.len();
             }
 
-            let look = self.look(looks, "dataPoint", source.color).frame;
-            let properties = child(source.node, "spPr");
-            let fill = self.fill(properties, look.fill);
-            let base = fill.as_ref().and_then(Fill::paint_color);
+            let mut frame = self.point_frame(source, looks);
+            let base = frame.fill.as_ref().and_then(Fill::paint_color);
             let dark = mix(base.unwrap_or(source.color), Rgb(0, 0, 0), BOX_LINE);
+            let properties = child(source.node, "spPr");
             let stroke = self.stroke(properties, Some(Stroke::solid(dark, LINE)));
+            frame.stroke = stroke;
             let format = source.data.format.as_str();
             let labels = self.extended_labels(source, looks, false, LabelPosition::Right, format);
             let medians = spreads
                 .iter()
                 .map(|spread| Some(spread.as_ref()?.quartiles[1]));
             let medians = medians.collect();
-            let frame = Frame { fill, stroke };
             let mut series = self.extended_series(source, medians, frame.clone(), labels);
             series.style.marker = Some(Marker {
                 symbol: Symbol::Circle,
@@ -804,7 +808,10 @@ impl Reader<'_> {
             let mean = Marker {
                 symbol: Symbol::Cross,
                 size: MEAN,
-                frame: Frame { fill: None, stroke },
+                frame: Frame {
+                    stroke,
+                    ..Default::default()
+                },
             };
             series.means = Means {
                 marker: source.shows("meanMarker", true).then_some(mean),
@@ -893,6 +900,7 @@ impl Reader<'_> {
         Frame {
             fill: own.fill.or(Some(Rgb(166, 166, 166).into())),
             stroke: own.stroke.or(Some(Stroke::solid(self.scheme("bg1"), 30.0))),
+            halos: own.halos,
         }
     }
 

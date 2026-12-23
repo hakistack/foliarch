@@ -117,6 +117,13 @@ pub enum CanvasItem {
         /// Content.
         items: Vec<CanvasItem>,
     },
+    /// Shadows and glows of items, which are not drawn themselves.
+    Halos {
+        /// Shadows and glows of all items together, the lowest first.
+        halos: Vec<Halo>,
+        /// What has them.
+        items: Vec<CanvasItem>,
+    },
 }
 
 /// One line of text on a [`Canvas`].
@@ -319,7 +326,10 @@ pub struct Halo {
     pub offset: [Twips; 2],
     /// Width and height compared with those of the shape.
     pub scale: [f32; 2],
-    /// The point of the shape that the scale keeps in its place, from 0 for
+    /// How far a point moves to the right for each unit it is below `origin`,
+    /// and downwards for each unit it is to the right of it.
+    pub skew: [f32; 2],
+    /// The point of the shape that scale and skew keep in its place, from 0 for
     /// left and top to 1 for right and bottom.
     pub origin: [f32; 2],
     /// How far it reaches beyond the shape on every side.

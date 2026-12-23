@@ -181,6 +181,14 @@ algorithms. Their results were compared with LibreOffice.
   none of this, and it makes VML shapes without `trim` as high as their text.
 - Pattern fills repeat Office's squares of 8 by 8 pixels. LibreOffice hatches
   lines instead.
+- Charts have shadows and glows, which LibreOffice never draws. Without own
+  effects, points have those of the theme that ECMA-376 lists for the style of
+  the chart (`ST_Style`, tables 4 and 5). As in Excel, the shadow of a bar falls
+  neither on other bars nor beyond the axes, and keys of legends have none; the
+  picture of the example for bar charts in the documentation of openpyxl shows
+  this.
+- Shadows lean by `kx` and `ky`, or by the matrix of a VML shadow. LibreOffice
+  ignores both.
 - A glow reaches as far as its radius. LibreOffice draws a second one around
   the first on shapes of its own.
 - `grayscale` on VML images applies, and `ArabicDash` page numbers have dashes

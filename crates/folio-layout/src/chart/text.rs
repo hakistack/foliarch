@@ -2,7 +2,7 @@
 
 use folio_core::Result;
 use folio_core::chart::{Frame, Span};
-use folio_core::drawing::{CanvasItem, Fill, Label, PathCommand, Stroke};
+use folio_core::drawing::{CanvasItem, Fill, Halo, Label, PathCommand, Stroke};
 use folio_core::word::RunProps;
 
 use crate::display::Area;
@@ -31,6 +31,8 @@ pub(super) struct Block {
     pub broken: bool,
     /// Whether lines start at the left instead of being centred.
     pub flush: bool,
+    /// Shadows and glows of its letters.
+    pub halos: Vec<Halo>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -121,6 +123,8 @@ pub(super) struct Painter<'p, 'l, 'd> {
     /// Width and height of the chart.
     pub size: [f32; 2],
     pub items: Vec<CanvasItem>,
+    /// Whether there are shadows or glows.
+    pub has_halos: bool,
 }
 
 impl Painter<'_, '_, '_> {
@@ -304,31 +308,71 @@ impl Painter<'_, '_, '_> {
                     label.position[1] += y;
                 }
             }
-            self.items.append(&mut items);
-            return;
+        } else {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            items = vec![CanvasItem::Group {
+                transform: [cos, sin, -sin, cos, x, y],
+                clip: None,
+                items,
+            }];
         }
-        let (sin, cos) = degrees.to_radians().sin_cos();
-        self.items.push(CanvasItem::Group {
-            transform: [cos, sin, -sin, cos, x, y],
-            clip: None,
-            items,
-        });
+        self.with_halos(&block.halos, |painter| painter.items.append(&mut items));
     }
 
     /// Draws a block of text on a background that turns with it.
     pub fn framed_text(&mut self, block: &Block, center: [f32; 2], degrees: f32, frame: &Frame) {
-        let outside = std::mem::take(&mut self.items);
-        self.frame(block.bounds([0.0; 2], 0.0), frame);
-        let items = std::mem::replace(&mut self.items, outside);
-        if !items.is_empty() {
-            let (sin, cos) = degrees.to_radians().sin_cos();
-            self.items.push(CanvasItem::Group {
-                transform: [cos, sin, -sin, cos, center[0], center[1]],
-                clip: None,
-                items,
-            });
-        }
+        // Shadows do not turn with it.
+        self.with_halos(&frame.halos, |painter| {
+            let path = rectangle(block.bounds([0.0; 2], 0.0));
+            let items = painter.apart(|p| p.path(path, frame.fill.clone(), frame.stroke));
+            if !items.is_empty() {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                painter.items.push(CanvasItem::Group {
+                    transform: [cos, sin, -sin, cos, center[0], center[1]],
+                    clip: None,
+                    items,
+                });
+            }
+        });
         self.text(block, center, degrees);
+    }
+
+    /// What `draw` draws, instead of adding it to the chart.
+    fn apart(&mut self, draw: impl FnOnce(&mut Self)) -> Vec<CanvasItem> {
+        let outside = std::mem::take(&mut self.items);
+        draw(self);
+        std::mem::replace(&mut self.items, outside)
+    }
+
+    /// Runs `draw`, and puts halos behind all that it draws.
+    pub fn with_halos(&mut self, halos: &[Halo], draw: impl FnOnce(&mut Self)) {
+        if halos.is_empty() {
+            return draw(self);
+        }
+        let items = self.apart(draw);
+        if !items.is_empty() {
+            self.has_halos = true;
+            self.items.push(CanvasItem::Halos {
+                halos: halos.to_vec(),
+                items: items.clone(),
+            });
+            self.items.extend(items);
+        }
+    }
+
+    /// Moves the halos of all items from `start` on behind these items, and
+    /// cuts them off at the edges of an area. In Excel, the shadow of a bar
+    /// falls neither on other bars nor beyond the axes.
+    pub fn lower_halos(&mut self, start: usize, area: Option<Area>) {
+        if !self.has_halos {
+            return;
+        }
+        let (halos, items) = divided(self.items.split_off(start));
+        match area {
+            Some(area) => self.clipped(area, true, |painter| painter.items.extend(halos)),
+            None => self.items.extend(halos),
+        }
+        self.items.extend(items);
     }
 
     pub fn path(&mut self, path: Vec<PathCommand>, fill: Option<Fill>, stroke: Option<Stroke>) {
@@ -337,8 +381,15 @@ impl Painter<'_, '_, '_> {
         }
     }
 
+    /// Draws an outline with all its formatting.
+    pub fn shape(&mut self, path: Vec<PathCommand>, frame: &Frame) {
+        self.with_halos(&frame.halos, |painter| {
+            painter.path(path, frame.fill.clone(), frame.stroke);
+        });
+    }
+
     pub fn frame(&mut self, area: Area, frame: &Frame) {
-        self.path(rectangle(area), frame.fill.clone(), frame.stroke);
+        self.shape(rectangle(area), frame);
     }
 
     pub fn line(&mut self, from: [f32; 2], to: [f32; 2], stroke: Option<Stroke>) {
@@ -353,9 +404,7 @@ impl Painter<'_, '_, '_> {
         if !is_beyond {
             return draw(self);
         }
-        let outside = std::mem::take(&mut self.items);
-        draw(self);
-        let items = std::mem::replace(&mut self.items, outside);
+        let items = self.apart(draw);
         if !items.is_empty() {
             self.items.push(CanvasItem::Group {
                 transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
@@ -379,6 +428,37 @@ impl Line {
         });
         self.width += width;
     }
+}
+
+/// Halos, and everything else.
+fn divided(items: Vec<CanvasItem>) -> (Vec<CanvasItem>, Vec<CanvasItem>) {
+    let (mut halos, mut rest) = (Vec::new(), Vec::new());
+    for item in items {
+        match item {
+            CanvasItem::Halos { .. } => halos.push(item),
+            CanvasItem::Group {
+                transform,
+                clip,
+                items,
+            } => {
+                let (inner, items) = divided(items);
+                if !inner.is_empty() {
+                    halos.push(CanvasItem::Group {
+                        transform,
+                        clip: clip.clone(),
+                        items: inner,
+                    });
+                }
+                rest.push(CanvasItem::Group {
+                    transform,
+                    clip,
+                    items,
+                });
+            }
+            item => rest.push(item),
+        }
+    }
+    (halos, rest)
 }
 
 pub(super) fn rectangle(area: Area) -> Vec<PathCommand> {

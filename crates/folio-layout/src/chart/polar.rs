@@ -457,18 +457,20 @@ impl Painter<'_, '_, '_> {
             }
         };
         let ground = Ground(scene.as_ref());
+        let start = self.items.len();
         match &scene {
             Some(scene) => self.solid_sectors(group, &plan.sectors, scene),
             None => {
                 for sector in &plan.sectors {
                     let style = group.series[sector.series].point(sector.index);
-                    self.path(sector.path(), style.frame.fill.clone(), style.frame.stroke);
+                    self.shape(sector.path(), &style.frame);
                 }
             }
         }
         for cell in &plan.cells {
             self.frame(cell.area, &group.series[0].point(cell.index).frame);
         }
+        self.lower_halos(start, None);
         for [from, to] in &plan.links {
             self.line(*from, *to, Some(Stroke::solid(Rgb(0, 0, 0), 1.0)));
         }
@@ -812,6 +814,7 @@ impl Painter<'_, '_, '_> {
 
     fn net(&mut self, chart: &Chart, net: &Net, layer: &Layer) -> Result<()> {
         let is_filled = layer.group.kind == GroupKind::Radar { filled: true };
+        let start = self.items.len();
         let mut spots = Vec::new();
         for (s, (series, points)) in layer.group.series.iter().zip(&layer.points).enumerate() {
             let mut run = Vec::new();
@@ -862,12 +865,11 @@ impl Painter<'_, '_, '_> {
                     }
                     if path.len() > 1 {
                         path.push(PathCommand::Close);
-                        let frame = &series.style.frame;
-                        self.path(path, frame.fill.clone(), frame.stroke);
+                        self.shape(path, &series.style.frame);
                     }
                     continue;
                 }
-                self.run(series, run);
+                self.runs(series, std::slice::from_ref(run));
                 let count = run.len() - usize::from(is_closed && !run.is_empty());
                 for (index, at) in run.iter().take(count) {
                     if let Some(marker) = &series.point(*index).marker {
@@ -876,6 +878,7 @@ impl Painter<'_, '_, '_> {
                 }
             }
         }
+        self.lower_halos(start, None);
         self.labels(chart, layer.group, &spots)
     }
 }

@@ -370,6 +370,7 @@ impl Painter<'_, '_, '_> {
                 continue;
             };
             let mut own = Vec::new();
+            let start = self.items.len();
             match layer.group.kind {
                 GroupKind::Bar { .. } => match &grid.scene {
                     Some(scene) => self.solid_bars(grid, scene, layer, &mut own),
@@ -380,6 +381,7 @@ impl Painter<'_, '_, '_> {
                 GroupKind::Bubble { .. } => self.bubbles(grid, layer, largest, &mut own)?,
                 _ => self.lines(chart, grid, layer, &mut own)?,
             }
+            self.lower_halos(start, Some(grid.area));
             spots.push((layer.group, own));
         }
         if let Some(table) = &table {
@@ -604,7 +606,7 @@ impl Painter<'_, '_, '_> {
                 }
             }
             self.clipped(grid.area, is_beyond, |painter| {
-                runs.iter().for_each(|run| painter.run(series, run));
+                painter.runs(series, &runs);
             });
             self.trend_lines(grid, layer, s)?;
             self.error_bars(grid, layer, s, &|index| layer.position(grid, s, index));
@@ -632,9 +634,16 @@ impl Painter<'_, '_, '_> {
         Ok(())
     }
 
+    /// Draws the lines through the points of a series.
+    pub fn runs(&mut self, series: &Series, runs: &[Run]) {
+        self.with_halos(&series.style.frame.halos, |painter| {
+            runs.iter().for_each(|run| painter.run(series, run));
+        });
+    }
+
     /// Draws the line through some points, whose parts can have strokes of
     /// their own.
-    pub fn run(&mut self, series: &Series, run: &[(usize, [f32; 2])]) {
+    fn run(&mut self, series: &Series, run: &[(usize, [f32; 2])]) {
         let steps = match series.smooth {
             true => smooth(&run.iter().map(|(_, at)| *at).collect::<Vec<_>>()),
             false => run
@@ -746,7 +755,7 @@ impl Painter<'_, '_, '_> {
             path.push(PathCommand::Close);
             let frame = &series.style.frame;
             self.clipped(grid.area, is_beyond, |painter| {
-                painter.path(path, frame.fill.clone(), frame.stroke);
+                painter.shape(path, frame);
             });
             self.trend_lines(grid, layer, s)?;
             self.error_bars(grid, layer, s, &|index| layer.position(grid, s, index));
@@ -789,7 +798,7 @@ impl Painter<'_, '_, '_> {
                 let radius = most * part as f32;
                 let at = grid.at(x, y);
                 let frame = &series.point(index).frame;
-                self.path(disc(at, radius), frame.fill.clone(), frame.stroke);
+                self.shape(disc(at, radius), frame);
                 if let Some(labels) = series.label(index) {
                     let place = point_label(labels.position);
                     spots.push(Spot {
