@@ -10,12 +10,14 @@ use folio_core::drawing::{
 };
 use folio_core::word::{Alignment, Block, CellAlign, Color, Inline, Rgb, RunProps, TextDirection};
 use folio_core::{Result, Twips};
+use folio_image::Recolor;
 use roxmltree::Node;
 
 use super::body::BodyReader;
 use super::color;
+use super::effects::vml_shadow;
 use super::geometry::{self, Geometry, flip, vector};
-use super::image::{StoredImage, cropped};
+use super::image::{StoredImage, cropped, vml_effects};
 use super::paint::{LineStyle, shade, style_reference, vml_line};
 use super::vml_path;
 use super::xml::{find, is_on, limited, qualified_attr};
@@ -135,22 +137,14 @@ impl BodyReader<'_, '_, '_> {
         let Some(blip) = find(node, "blip") else {
             return Ok(self.missing_image());
         };
+        let effects = self.effects(blip);
         let data = match qualified_attr(blip, "embed") {
-            Some(id) => self.related_image(id)?,
+            Some(id) => self.related_image(id, &effects.colors)?,
             None => None,
         };
         let Some(data) = data else {
             return Ok(self.missing_image());
         };
-        let effect = blip
-            .children()
-            .find(|n: &Node| n.is_element() && n.tag_name().name() != "extLst");
-        if let Some(effect) = effect {
-            self.ctx.approximated(
-                "docx.image-effect",
-                format!("the image effect {} is ignored", effect.tag_name().name()),
-            );
-        }
         let edge = |name| {
             let value = find(node, "srcRect").and_then(|n| n.attribute(name));
             let value = value.and_then(geometry::fraction).unwrap_or(0.0);
@@ -164,7 +158,9 @@ impl BodyReader<'_, '_, '_> {
             || properties.is_some_and(|n| child(n, "custGeom").is_some());
         // Without a line of its own, `line` returns a default one.
         let has_line = properties.is_some_and(|n| child(n, "ln").is_some());
-        if !cut && (!has_line || line.0.is_none()) {
+        let is_faint = effects.opacity < 1.0;
+        let halos = self.halos(properties, None);
+        if !cut && !is_faint && halos.is_empty() && (!has_line || line.0.is_none()) {
             return Ok(content);
         }
         let geometry = properties.and_then(|n| geometry::read(n, [width.0, height.0]));
@@ -177,9 +173,15 @@ impl BodyReader<'_, '_, '_> {
                     "a vector image is not cut to the shape around it",
                 );
             }
+            if is_faint {
+                self.ctx.approximated(
+                    "docx.image-effect",
+                    "a transparent vector image is drawn opaque",
+                );
+            }
             let border = DrawingContent::Shape(Shape {
                 outlines: outlines(geometry, None, line),
-                text: None,
+                ..Shape::default()
             });
             let items = [content, border].map(|content| GroupItem {
                 x: Twips::ZERO,
@@ -190,13 +192,21 @@ impl BodyReader<'_, '_, '_> {
         };
         let fill = Fill {
             paint: Paint::Picture(picture, None),
-            opacity: 1.0,
+            opacity: effects.opacity,
             even_odd: false,
         };
         Ok(DrawingContent::Shape(Shape {
             outlines: outlines(geometry, Some(&fill), line),
             text: None,
+            halos,
         }))
+    }
+
+    fn straightened_text(&mut self) {
+        self.ctx.approximated(
+            "docx.word-art",
+            "text that follows a shape is drawn on straight lines",
+        );
     }
 
     fn missing_image(&mut self) -> DrawingContent {
@@ -206,8 +216,8 @@ impl BodyReader<'_, '_, '_> {
         )
     }
 
-    /// The image a relationship refers to.
-    pub fn related_image(&mut self, id: &str) -> Result<Option<StoredImage>> {
+    /// The image a relationship refers to, with changed colours.
+    pub fn related_image(&mut self, id: &str, colors: &[Recolor]) -> Result<Option<StoredImage>> {
         let relationship = self.relationships.get(id).filter(|r| !r.external);
         let Some(part) = relationship.map(|r| r.target.clone()) else {
             return Ok(None);
@@ -225,9 +235,13 @@ impl BodyReader<'_, '_, '_> {
                     self.ctx.unsupported("docx.image", message);
                     StoredImage::Canvas(Arc::default(), 0)
                 });
-                self.images.insert(part, image.clone());
+                self.images.insert(part.clone(), image.clone());
                 image
             }
+        };
+        let image = match colors {
+            [] => image,
+            _ => self.recolored(part, image, colors),
         };
         match self.image_items.checked_sub(image.weight()) {
             Some(rest) => {
@@ -244,6 +258,30 @@ impl BodyReader<'_, '_, '_> {
         }
     }
 
+    /// Changes the colours of the image in `part`, once for all its uses.
+    fn recolored(&mut self, part: String, image: StoredImage, colors: &[Recolor]) -> StoredImage {
+        let key = format!("{part} {colors:?}");
+        if let Some(known) = self.images.get(&key) {
+            return known.clone();
+        }
+        let changed = match &image {
+            StoredImage::File(data) => {
+                folio_image::recolor(data, colors, self.limits, &mut self.recolor_pixels)
+            }
+            StoredImage::Canvas(..) => Err("it is a vector image".into()),
+        };
+        let image = match changed {
+            Ok(data) => StoredImage::File(data.into()),
+            Err(error) => {
+                let message = format!("an image keeps its own colours: {error}");
+                self.ctx.approximated("docx.image-effect", message);
+                image
+            }
+        };
+        self.images.insert(key, image.clone());
+        image
+    }
+
     pub fn shape(&mut self, node: Node, width: Twips, height: Twips) -> Result<DrawingContent> {
         let properties = child(node, "spPr");
         let style = child(node, "style");
@@ -251,18 +289,13 @@ impl BodyReader<'_, '_, '_> {
             Some(n) => self.fill(n)?,
             None => None,
         };
-        let fill = own_fill.unwrap_or_else(|| {
-            let (n, index) = style_reference(style, "fillRef")?;
-            let theme = &self.ctx.theme;
-            let color = color::read(n, theme)?;
-            if theme.plain_fills.get(index as usize - 1) == Some(&false) {
-                self.ctx.approximated(
-                    "docx.shape-fill",
-                    "a gradient of the theme is drawn in one colour",
-                );
-            }
-            Some(color.into())
-        });
+        let fill = match own_fill {
+            Some(fill) => fill,
+            None => style_reference(style, "fillRef").and_then(|(n, index)| {
+                let color = color::read(n, &self.ctx.theme)?;
+                Some(self.theme_fill(color, index as usize - 1))
+            }),
+        };
         let line = properties.and_then(|n| child(n, "ln"));
         let line = self.line(line, style_reference(style, "lnRef"))?;
         let geometry = match properties {
@@ -276,17 +309,11 @@ impl BodyReader<'_, '_, '_> {
             );
             geometry::rectangle()
         });
-        let effects = properties.and_then(|n| child(n, "effectLst"));
-        if effects.is_some_and(|n| n.has_children()) {
-            self.ctx.approximated(
-                "docx.shape-effect",
-                "a shadow, glow or similar effect of a shape is left out",
-            );
-        }
         let area = geometry.text;
         let mut out = Shape {
             outlines: outlines(geometry, fill.as_ref(), line),
             text: None,
+            halos: self.halos(properties, style),
         };
 
         // Text of Word, or that of other programs in a locked canvas.
@@ -309,10 +336,7 @@ impl BodyReader<'_, '_, '_> {
             }
             let warp = body.and_then(|n| child(n, "prstTxWarp")?.attribute("prst"));
             if warp.is_some_and(|warp| warp != "textNoShape") {
-                self.ctx.approximated(
-                    "docx.word-art",
-                    "text that follows a shape is drawn on straight lines",
-                );
+                self.straightened_text();
             }
             let font = style.and_then(|n| child(n, "fontRef"));
             let mut insets = [
@@ -374,7 +398,7 @@ impl BodyReader<'_, '_, '_> {
         };
         let background = DrawingContent::Shape(Shape {
             outlines: outlines(geometry::rectangle(), fill.as_ref(), line),
-            text: None,
+            ..Shape::default()
         });
         Ok(GroupItem {
             x: Twips::ZERO,
@@ -607,6 +631,7 @@ impl BodyReader<'_, '_, '_> {
         let label = DrawingContent::Shape(Shape {
             outlines: Vec::new(),
             text,
+            halos: Vec::new(),
         });
         let items = [drawing, Drawing::new(label, width, height)].map(|drawing| GroupItem {
             x: Twips::ZERO,
@@ -652,7 +677,7 @@ impl BodyReader<'_, '_, '_> {
         if let Some(image) = child(node, "imagedata") {
             let id = qualified_attr(image, "id").or_else(|| qualified_attr(image, "pict"));
             let data = match id {
-                Some(id) => self.related_image(id)?,
+                Some(id) => self.related_image(id, &vml_effects(image))?,
                 None => None,
             };
             let Some(data) = data else {
@@ -670,7 +695,20 @@ impl BodyReader<'_, '_, '_> {
         if let Some(text) = child(node, "textpath")
             && let Some(string) = text.attribute("string").filter(|s| !s.trim().is_empty())
         {
+            // Of the types of shapes for text, only this one is straight.
+            let number = kind.and_then(|kind| qualified_attr(kind, "spt"));
+            if number.is_some_and(|number| number != "136") {
+                self.straightened_text();
+            }
             let fill = self.vml_fill(&nodes)?;
+            if let Some(fill) = &fill
+                && !matches!(fill.paint, Paint::Solid(_))
+            {
+                self.ctx.approximated(
+                    "docx.word-art",
+                    "text in several colours is drawn in their mean",
+                );
+            }
             return Ok(word_art(string, text, fill.as_ref(), [width, height]));
         }
 
@@ -692,6 +730,7 @@ impl BodyReader<'_, '_, '_> {
             return Ok(DrawingContent::Shape(Shape {
                 outlines: outlines(geometry, fill.as_ref(), line),
                 text: None,
+                halos: vml_shadow(&nodes).into_iter().collect(),
             }));
         }
         let fill = self.vml_fill(&nodes)?;
@@ -782,6 +821,7 @@ impl BodyReader<'_, '_, '_> {
         Ok(DrawingContent::Shape(Shape {
             outlines: outlines(geometry, fill.as_ref(), line),
             text,
+            halos: vml_shadow(&nodes).into_iter().collect(),
         }))
     }
 
@@ -929,6 +969,9 @@ fn outlines(
     paths.filter(visible).collect()
 }
 
+/// Most pixels of an image whose mean colour is computed.
+const MAX_FILL_PIXELS: u64 = 25_000_000;
+
 /// Text that is stretched over an area.
 fn word_art(text: &str, node: Node, fill: Option<&Fill>, size: [Twips; 2]) -> DrawingContent {
     // Height of common fonts and of their part above the baseline, in
@@ -941,9 +984,13 @@ fn word_art(text: &str, node: Node, fill: Option<&Fill>, size: [Twips; 2]) -> Dr
         .get("font-family")
         .map(|v| v.trim_matches(['"', '\'']).to_owned());
     // Labels are opaque, so a transparent colour is mixed with the paper.
-    let color = fill.map(|fill| {
-        let color = fill.paint_color().unwrap_or(Rgb(0, 0, 0));
-        color::blend(color, 255, fill.opacity)
+    let color = fill.and_then(|fill| match &fill.paint {
+        Paint::Picture(picture, _) => {
+            let pixels = folio_image::pixels(&picture.data, MAX_FILL_PIXELS).ok()?;
+            let [r, g, b] = pixels.average();
+            Some(color::blend(Rgb(r, g, b), 255, fill.opacity))
+        }
+        _ => fill.color(),
     });
     let props = RunProps {
         font: font.clone(),
@@ -1027,7 +1074,7 @@ fn rule(node: Node) -> DrawingContent {
     let fill = color.unwrap_or(Rgb(160, 160, 160)).into();
     DrawingContent::Shape(Shape {
         outlines: outlines(geometry::rectangle(), Some(&fill), (None, [None; 2])),
-        text: None,
+        ..Shape::default()
     })
 }
 

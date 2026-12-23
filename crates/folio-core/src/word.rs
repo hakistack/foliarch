@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::Twips;
-use crate::drawing::{Drawing, Placement};
+use crate::drawing::{Drawing, Fill, Placement};
 use crate::math::Equation;
 
 pub use crate::number_format::NumberFormat;
@@ -544,10 +544,10 @@ pub enum BreakKind {
 /// A computed field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FieldKind {
-    /// Current page number.
-    Page,
+    /// Current page number, in this format or in that of the section.
+    Page(Option<NumberFormat>),
     /// Number of pages in the document.
-    PageCount,
+    PageCount(NumberFormat),
 }
 
 /// A piece of content inside a run.
@@ -1383,6 +1383,8 @@ pub struct WordDocument {
     pub metadata: Metadata,
     /// Settings.
     pub settings: Settings,
+    /// What every page is painted with, unless it is white paper.
+    pub background: Option<Fill>,
     /// Styles.
     pub styles: Styles,
     /// Descriptions of fonts by name.

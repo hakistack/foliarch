@@ -23,8 +23,10 @@ pub(super) struct Theme {
     colors: HashMap<String, Rgb>,
     /// Widths of the line styles that shapes refer to.
     pub lines: Vec<Twips>,
-    /// Whether the fill styles that shapes refer to are plain colours.
-    pub plain_fills: Vec<bool>,
+    /// An XML document whose root has the fill styles that shapes refer to.
+    pub fills: String,
+    /// The same for the effect styles.
+    pub effects: String,
 }
 
 #[derive(Debug, Default)]
@@ -32,6 +34,23 @@ struct ThemeFonts {
     latin: Option<String>,
     east_asia: Option<String>,
     complex: Option<String>,
+}
+
+/// Longest source of a list of styles that is kept; Office's have 3 KB.
+const MAX_STYLES: usize = 32 << 10;
+
+/// Copies an element with its DrawingML namespace, so that it can be read
+/// again for every shape that refers to it.
+fn own_document(node: Node) -> String {
+    let source = node.document().input_text().get(node.range());
+    let uri = node.tag_name().namespace().unwrap_or_default();
+    match source.filter(|source| source.len() <= MAX_STYLES) {
+        Some(source) => match node.lookup_prefix(uri) {
+            Some(prefix) => format!("<styles xmlns:{prefix}=\"{uri}\">{source}</styles>"),
+            None => format!("<styles xmlns=\"{uri}\">{source}</styles>"),
+        },
+        None => String::new(),
+    }
 }
 
 impl Theme {
@@ -60,9 +79,8 @@ impl Theme {
         };
         Self {
             lines: styles("lnStyleLst").map(width).collect(),
-            plain_fills: styles("fillStyleLst")
-                .map(|fill| fill.tag_name().name() == "solidFill")
-                .collect(),
+            fills: find(root, "fillStyleLst").map_or_else(String::new, own_document),
+            effects: find(root, "effectStyleLst").map_or_else(String::new, own_document),
             major: fonts("majorFont"),
             minor: fonts("minorFont"),
             colors: find(root, "clrScheme")
@@ -73,6 +91,16 @@ impl Theme {
                     Some((name, super::color::read(n, &Self::default())?))
                 })
                 .collect(),
+        }
+    }
+
+    /// The theme with a colour for the placeholder in its styles.
+    pub fn with_placeholder(&self, color: Rgb) -> Self {
+        let mut colors = self.colors.clone();
+        colors.insert("phClr".into(), color);
+        Self {
+            colors,
+            ..Self::default()
         }
     }
 

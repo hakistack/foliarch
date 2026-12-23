@@ -8,10 +8,13 @@ license.workspace = true
 
 [dependencies]
 folio-core.workspace = true
+folio-image.workspace = true
 fontdb.workspace = true
 harfrust.workspace = true
 hypher.workspace = true
+png.workspace = true
 read-fonts.workspace = true
+tiny-skia.workspace = true
 unicode-bidi.workspace = true
 unicode-linebreak.workspace = true
 

@@ -88,6 +88,9 @@ pub struct Group {
     /// Outline, in the coordinates of the items, outside of which nothing
     /// shows.
     pub clip: Option<(Area, Arc<[PathCommand]>)>,
+    /// From 0, invisible, to 1. Items that overlap do not show through each
+    /// other.
+    pub opacity: f32,
     /// Content in drawing order.
     pub items: Vec<Item>,
 }
@@ -107,6 +110,7 @@ impl Group {
         Self {
             transform,
             clip: None,
+            opacity: 1.0,
             items,
         }
     }

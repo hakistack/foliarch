@@ -18,10 +18,10 @@ use folio_core::{DiagnosticKind, Diagnostics, Result, Twips};
 use roxmltree::Node;
 
 use super::body::BodyReader;
-use super::color::{self, linear, mix};
+use super::color::{self, linear};
 use super::damaged_part;
 use super::drawing::child;
-use super::paint::{dashes, gradient};
+use super::paint::{dashes, gradient, pattern_fill, tiling};
 use super::props::Theme;
 use super::xml::{find, integer, is_on, qualified_attr};
 use crate::package::{parse_xml, part_of_kind};
@@ -501,13 +501,7 @@ impl Reader<'_> {
                 }),
                 None => default,
             },
-            "pattFill" => {
-                let message = "a pattern in a chart is drawn in one colour";
-                self.approximated("docx.chart-fill", message);
-                let read = |name| color::read(child(n, name)?, self.colors);
-                let back = read("bgClr").unwrap_or(Rgb(255, 255, 255));
-                Some(mix(read("fgClr")?, back, 0.5).into())
-            }
+            "pattFill" => Some(pattern_fill(n, self.colors)),
             "blipFill" => {
                 let id = find(n, "blip").and_then(|n| qualified_attr(n, "embed"));
                 let Some(data) = id.and_then(|id| self.pictures.get(id)) else {
@@ -520,8 +514,10 @@ impl Reader<'_> {
                     crop: [0.0; 4],
                     mirror: [false; 2],
                 };
+                let size = folio_image::natural_size(&picture.data);
+                let tiling = size.and_then(|size| tiling(child(n, "tile")?, size));
                 Some(Fill {
-                    paint: Paint::Picture(picture, None),
+                    paint: Paint::Picture(picture, tiling),
                     opacity: 1.0,
                     even_odd: false,
                 })

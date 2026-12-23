@@ -6,9 +6,9 @@ use std::sync::Arc;
 use folio_core::drawing::{Drawing, Offset, Placement, VerticalAnchor, Wrap, WrapSide};
 use folio_core::word::{
     Alignment, Block, BorderPages, BreakKind, CellAlign, ChangeKind, FieldKind, Frame,
-    HeaderFooter, Inline, LineNumberRestart, LineNumbers, LinkTarget, Note, PageBorders,
-    PageGeometry, Paragraph, RowHeight, Run, RunProps, Section, SectionStart, Table, TableCell,
-    TableRow, TextColumn, TextDirection, VerticalMerge, Width,
+    HeaderFooter, Inline, LineNumberRestart, LineNumbers, LinkTarget, Note, NumberFormat,
+    PageBorders, PageGeometry, Paragraph, RowHeight, Run, RunProps, Section, SectionStart, Table,
+    TableCell, TableRow, TextColumn, TextDirection, VerticalMerge, Width,
 };
 use folio_core::{Limits, Result, Twips};
 use roxmltree::{Node, NodeId};
@@ -63,6 +63,8 @@ pub(super) struct BodyReader<'p, 'a, 'x> {
     pub images: HashMap<String, StoredImage>,
     /// Items of vector images that may still be used.
     pub image_items: usize,
+    /// Pixels of images whose colours may still be changed.
+    pub recolor_pixels: u64,
     pub charts: Charts,
     /// Open footnote and endnote parts.
     pub note_parts: [Option<NotePart<'x>>; 2],
@@ -98,6 +100,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             relationships: Relationships::new(),
             images: HashMap::new(),
             image_items: MAX_IMAGE_ITEMS,
+            recolor_pixels: limits.max_image_pixels.saturating_mul(4),
             charts: Charts::default(),
             note_parts: [None, None],
             note_rules: NoteRules::default(),
@@ -589,8 +592,14 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         let mut arguments = tokens.iter().skip(1).map(String::as_str);
         match tokens.first().map(|t| t.to_ascii_uppercase()).as_deref() {
             Some("ASK" | "SET" | "TC" | "XE" | "RD" | "TA" | "PRIVATE") => field.hidden = true,
-            Some("PAGE") => field.computed = Some(FieldKind::Page),
-            Some("NUMPAGES") => field.computed = Some(FieldKind::PageCount),
+            Some("PAGE") => {
+                let format = field_format(&tokens, &mut self.ctx);
+                field.computed = Some(FieldKind::Page(format));
+            }
+            Some("NUMPAGES") => {
+                let format = field_format(&tokens, &mut self.ctx);
+                field.computed = Some(FieldKind::PageCount(format.unwrap_or_default()));
+            }
             Some("HYPERLINK") => {
                 let mut uri = None;
                 let mut bookmark = None;
@@ -610,19 +619,6 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 field.link = target.map(Arc::new);
             }
             _ => {}
-        }
-        if field.computed.is_some() {
-            let formats = tokens.windows(2).filter(|pair| pair[0] == "\\*");
-            for pair in formats {
-                if !["mergeformat", "arabic", "charformat"]
-                    .contains(&pair[1].to_ascii_lowercase().as_str())
-                {
-                    self.ctx.approximated(
-                        "docx.field-format",
-                        format!("field format {} is written as decimal", pair[1]),
-                    );
-                }
-            }
         }
     }
 
@@ -955,6 +951,63 @@ fn unwrapped<'x, 'i>(parent: Node<'x, 'i>, name: &str, out: &mut Vec<Node<'x, 'i
             _ => {}
         }
     }
+}
+
+/// The number format that the `\*` switches of a field ask for.
+fn field_format(tokens: &[String], ctx: &mut Context) -> Option<NumberFormat> {
+    let switches = tokens.windows(2).filter(|pair| pair[0] == "\\*");
+    let mut names = switches.map(|pair| pair[1].as_str());
+    names.find_map(|name| {
+        let is_upper = name.starts_with(|c: char| c.is_ascii_uppercase());
+        // The same formats have other names in lists.
+        let format = match name.to_ascii_lowercase().as_str() {
+            "mergeformat" | "charformat" | "lower" | "upper" | "firstcap" | "caps" => return None,
+            "arabic" | "sbchar" => "decimal",
+            "roman" if is_upper => "upperRoman",
+            "roman" => "lowerRoman",
+            "alphabetic" if is_upper => "upperLetter",
+            "alphabetic" => "lowerLetter",
+            "arabicdash" => "numberInDash",
+            "ordinal" => "ordinal",
+            "cardtext" => "cardinalText",
+            "ordtext" => "ordinalText",
+            "hex" => "hex",
+            "dbchar" => "decimalFullWidth",
+            "circlenum" | "gb3" => "decimalEnclosedCircle",
+            "gb1" => "decimalEnclosedFullstop",
+            "gb2" => "decimalEnclosedParen",
+            "gb4" => "ideographEnclosedCircle",
+            "aiueo" => "aiueoFullWidth",
+            "iroha" => "irohaFullWidth",
+            "zodiac1" => "ideographTraditional",
+            "zodiac2" => "ideographZodiac",
+            "zodiac3" => "ideographZodiacTraditional",
+            "chinesenum1" => "chineseCounting",
+            "chinesenum2" => "chineseLegalSimplified",
+            "chinesenum3" => "chineseCountingThousand",
+            "koreancounting" => "koreanCounting",
+            "koreanlegal" => "koreanLegal",
+            "koreandigital" => "koreanDigital",
+            "koreandigital2" => "koreanDigital2",
+            "ganada" => "ganada",
+            "chosung" => "chosung",
+            "arabicalpha" => "arabicAlpha",
+            "arabicabjad" => "arabicAbjad",
+            "hebrew1" => "hebrew1",
+            "hebrew2" => "hebrew2",
+            "thaiarabic" => "thaiNumbers",
+            "thailetter" => "thaiLetters",
+            "hindiarabic" => "hindiNumbers",
+            "hindiletter1" => "hindiConsonants",
+            "hindiletter2" => "hindiVowels",
+            _ => {
+                let message = format!("field format {name} is written as decimal");
+                ctx.approximated("docx.field-format", message);
+                "decimal"
+            }
+        };
+        Some(number_format(format, ctx))
+    })
 }
 
 /// Number of grid columns; Word allows 63.

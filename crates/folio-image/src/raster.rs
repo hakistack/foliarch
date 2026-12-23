@@ -5,7 +5,9 @@ use png::{BitDepth, ColorType, Compression, Encoder};
 /// An image of 8 bits per channel, top row first.
 #[derive(Clone, Debug)]
 pub struct Raster {
+    /// Pixels per row.
     pub width: u32,
+    /// Number of rows.
     pub height: u32,
     /// Red, green, blue and opacity of each pixel.
     pub pixels: Vec<[u8; 4]>,
@@ -34,6 +36,7 @@ impl Raster {
         })
     }
 
+    /// One row of pixels.
     pub fn row_mut(&mut self, y: u32) -> &mut [[u8; 4]] {
         let width = self.width as usize;
         let start = y as usize * width;
@@ -42,6 +45,7 @@ impl Raster {
             .unwrap_or_default()
     }
 
+    /// Changes every pixel.
     pub fn map(&mut self, change: impl Fn([u8; 4]) -> [u8; 4]) {
         for pixel in &mut self.pixels {
             *pixel = change(*pixel);
@@ -78,6 +82,11 @@ impl Raster {
         sum.map(|sum| (sum / self.pixels.len().max(1) as u64) as u8)
     }
 
+    /// Writes a PNG file.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an explanation when the file cannot be written.
     pub fn to_png(&self) -> Result<Vec<u8>, String> {
         let opaque = self.pixels.iter().all(|[_, _, _, a]| *a == 255);
         let mut out = Vec::new();

@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use folio_core::drawing::{Fill as Interior, GradientShape, Paint, PathCommand, Picture};
+use folio_core::drawing::{
+    Fill as Interior, GradientShape, Paint, PathCommand, Pattern as Squares, Picture, Tiling,
+};
 use folio_core::word::{LinkTarget, Metadata, Rgb};
 use folio_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use folio_layout::{
@@ -20,8 +22,8 @@ use krilla::num::NormalizedF32;
 use krilla::outline::{Outline, OutlineNode};
 use krilla::page::PageSettings;
 use krilla::paint::{
-    Fill, FillRule, LinearGradient, Paint as Color, RadialGradient, SpreadMethod, Stop, Stroke,
-    StrokeDash,
+    Fill, FillRule, LinearGradient, Paint as Color, Pattern, RadialGradient, SpreadMethod, Stop,
+    Stroke, StrokeDash,
 };
 use krilla::surface::Surface;
 use krilla::text::{Font, GlyphId, KrillaGlyph};
@@ -37,6 +39,8 @@ const HOLLOW_STROKE: f32 = 0.25;
 const MIN_LINE: f32 = 0.05;
 /// Most copies of an image that fill a shape, in each direction.
 const MAX_TILES: f32 = 100.0;
+/// Width of a square of a pattern, in points.
+const SQUARE: f32 = 0.75;
 
 /// Writes a document's pages as PDF 1.7 with selectable text, links and
 /// outline. The same input always gives the same bytes.
@@ -130,7 +134,13 @@ impl Exporter<'_, '_> {
                     if let Some(clip) = &clip {
                         surface.push_clip_path(clip, &FillRule::NonZero);
                     }
+                    if group.opacity < 1.0 {
+                        surface.push_opacity(share(group.opacity));
+                    }
                     self.items(&group.items, surface);
+                    if group.opacity < 1.0 {
+                        surface.pop();
+                    }
                     if clip.is_some() {
                         surface.pop();
                     }
@@ -290,20 +300,20 @@ impl Exporter<'_, '_> {
             let whole = bounds(area, &shape.path);
             surface.push_clip_path(&path, &rule(*even_odd));
             surface.push_opacity(share(*opacity));
-            let [width, height] = tile.unwrap_or([whole.width, whole.height]);
-            let count = |size: f32, tile: f32| match tile > 0.0 {
-                true => (size / tile).ceil().min(MAX_TILES) as u32,
-                false => 0,
-            };
-            for row in 0..count(whole.height, height) {
-                for column in 0..count(whole.width, width) {
+            let tiling = tile.unwrap_or(Tiling::new([whole.width, whole.height]));
+            let columns = tiles(&tiling, 0, whole.width);
+            for (y, mirror_y) in tiles(&tiling, 1, whole.height) {
+                for &(x, mirror_x) in &columns {
                     let area = Area {
-                        x: whole.x + column as f32 * width,
-                        y: whole.y + row as f32 * height,
-                        width,
-                        height,
+                        x: whole.x + x,
+                        y: whole.y + y,
+                        width: tiling.size[0],
+                        height: tiling.size[1],
                     };
-                    self.image(area, picture, surface);
+                    let mut picture = picture.clone();
+                    picture.mirror[0] ^= mirror_x;
+                    picture.mirror[1] ^= mirror_y;
+                    self.image(area, &picture, surface);
                 }
             }
             surface.pop();
@@ -312,7 +322,7 @@ impl Exporter<'_, '_> {
         let fill = shape
             .fill
             .as_ref()
-            .and_then(|fill| interior(fill, area, &shape.path));
+            .and_then(|fill| interior(fill, area, &shape.path, surface));
         // A path without either would be drawn in black.
         if fill.is_none() && shape.stroke.is_none() {
             return;
@@ -496,11 +506,80 @@ fn rule(even_odd: bool) -> FillRule {
     }
 }
 
+/// Where the tiles of an image start along one axis of an outline, and
+/// whether they are mirrored.
+fn tiles(tiling: &Tiling, axis: usize, whole: f32) -> Vec<(f32, bool)> {
+    let size = tiling.size[axis];
+    if size.is_nan() || size <= 0.0 {
+        return Vec::new();
+    }
+    let first = tiling.align[axis] * (whole - size) + tiling.offset[axis];
+    let before = (first / size).ceil();
+    let start = first - before * size;
+    let count = ((whole - start) / size).ceil().clamp(0.0, MAX_TILES) as i32;
+    (0..count)
+        .map(|index| {
+            let odd = (index as f32 - before).rem_euclid(2.0) == 1.0;
+            (start + index as f32 * size, tiling.mirror[axis] && odd)
+        })
+        .collect()
+}
+
+/// Draws one repetition of a pattern.
+fn pattern(squares: &Squares, transform: Transform, surface: &mut Surface) -> Option<Pattern> {
+    let size = 8.0 * SQUARE;
+    let mut builder = surface.stream_builder();
+    let mut tile = builder.surface();
+    let mut draw = |paint: Rgb, [x, y, width, height]: [f32; 4]| {
+        let mut path = PathBuilder::new();
+        path.push_rect(Rect::from_xywh(x, y, width, height)?);
+        tile.set_fill(Some(Fill {
+            paint: color(paint).into(),
+            ..Fill::default()
+        }));
+        tile.draw_path(&path.finish()?);
+        Some(())
+    };
+    draw(squares.back, [0.0, 0.0, size, size])?;
+    for (y, row) in squares.rows.iter().enumerate() {
+        let mut x = 0;
+        while x < 8 {
+            // Squares side by side are one rectangle, which has no seams.
+            let rest = row << x;
+            let width = rest.leading_ones();
+            if width == 0 {
+                x += rest.leading_zeros().max(1);
+                continue;
+            }
+            let [left, top, width] = [x as f32, y as f32, width as f32].map(|v| v * SQUARE);
+            draw(squares.front, [left, top, width, SQUARE])?;
+            x += rest.leading_ones();
+        }
+    }
+    tile.finish();
+    Some(Pattern {
+        stream: builder.finish(),
+        transform,
+        width: size,
+        height: size,
+    })
+}
+
 /// The fill of a path; pictures are drawn separately.
-fn interior(fill: &Interior, area: Area, path: &[PathCommand]) -> Option<Fill> {
+fn interior(
+    fill: &Interior,
+    area: Area,
+    path: &[PathCommand],
+    surface: &mut Surface,
+) -> Option<Fill> {
     let paint: Color = match &fill.paint {
         Paint::Solid(solid) => color(*solid).into(),
         Paint::Picture(..) => return None,
+        Paint::Pattern(squares) => {
+            let bounds = bounds(area, path);
+            let (x, y) = (bounds.x / 20.0, bounds.y / 20.0);
+            pattern(squares, Transform::from_translate(x, y), surface)?.into()
+        }
         Paint::Gradient(gradient) => {
             let stops = gradient.stops.iter().map(|stop| Stop {
                 offset: share(stop.position),

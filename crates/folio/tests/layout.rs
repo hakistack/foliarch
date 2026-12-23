@@ -3,9 +3,12 @@
 
 mod common;
 
+use std::sync::LazyLock;
+
 use common::{Docx, SECTION, Word, find_words, p, word, words};
 use folio::Engine;
-use folio::layout::{FontLibrary, Item, layout_word};
+use folio::layout::{FontLibrary, Item, Layout, layout_word};
+use folio::word::Rgb;
 
 /// Left margin, and right edge and bottom of the text area.
 const LEFT: f32 = 1440.0;
@@ -13,11 +16,15 @@ const RIGHT: f32 = 7200.0;
 const BOTTOM: f32 = 4320.0;
 
 fn lay_out(docx: &Docx) -> Vec<Word> {
+    find_words(&pages(docx))
+}
+
+fn pages(docx: &Docx) -> Layout<'static> {
+    static LIBRARY: LazyLock<FontLibrary> =
+        LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
     let engine = Engine::builder().build();
     let (doc, _) = engine.read_word(&docx.build()).unwrap();
-    let library = FontLibrary::new(true, &[""; 0]).unwrap();
-    let (layout, _) = layout_word(&doc, &library, engine.limits()).unwrap();
-    find_words(&layout)
+    layout_word(&doc, &LIBRARY, engine.limits()).unwrap().0
 }
 
 fn cell(props: &str, text: &str) -> String {
@@ -226,6 +233,86 @@ fn text_flows_around_a_floating_shape() {
     assert!(beside.iter().all(|w| w.x >= LEFT + 1999.0));
     assert!(below.iter().any(|w| close(w.x, LEFT)));
     assert!(below.iter().all(|w| w.y > top + 1200.0));
+}
+
+#[test]
+fn a_shadow_lies_behind_its_object() {
+    let shadow = r#"<a:effectLst><a:outerShdw dist="63500" dir="0"><a:srgbClr val="0000FF"><a:alpha val="50000"/></a:srgbClr></a:outerShdw></a:effectLst></wps:spPr>"#;
+    let shape = anchored_shape().replace("</wps:spPr>", shadow);
+    let layout = pages(&Docx::new(format!("<w:p>{shape}</w:p>")));
+    let mut found = Vec::new();
+    collect_fills(&layout.pages[0].items, [0.0; 2], 1.0, &mut found);
+    let [(shadow, blue, 0.5), (object, green, 1.0)] = found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!((blue, green), (Rgb(0, 0, 255), Rgb(0, 255, 0)));
+    // Five points to the right.
+    assert!(close(shadow[0], object[0] + 100.0) && close(shadow[1], object[1]));
+}
+
+/// Position, colour and opacity of the filled paths, in drawing order.
+fn collect_fills(items: &[Item], at: [f32; 2], opacity: f32, out: &mut Vec<([f32; 2], Rgb, f32)>) {
+    for item in items {
+        match item {
+            Item::Path(area, outline) => {
+                let color = outline.fill.as_ref().and_then(|fill| fill.paint_color());
+                out.extend(color.map(|color| ([at[0] + area.x, at[1] + area.y], color, opacity)));
+            }
+            Item::Group(group) => {
+                let [_, _, _, _, x, y] = group.transform;
+                let at = [at[0] + x, at[1] + y];
+                collect_fills(&group.items, at, opacity * group.opacity, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn automatic_text_stands_out_from_the_fill_behind_it() {
+    let colors = |fill: &str| -> Vec<Rgb> {
+        let text = "<wps:txbx><w:txbxContent><w:p><w:r><w:t>text</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/>";
+        let shape = anchored_shape()
+            .replace(
+                r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>"#,
+                fill,
+            )
+            .replace("<wps:bodyPr/>", text);
+        let layout = pages(&Docx::new(format!("<w:p>{shape}</w:p>")));
+        let runs = layout.pages[0].items.iter().filter_map(|item| match item {
+            Item::Text(run) => Some(run.color),
+            _ => None,
+        });
+        runs.collect()
+    };
+    let solid = |alpha: u32| {
+        format!(
+            r#"<a:solidFill><a:srgbClr val="000080"><a:alpha val="{alpha}"/></a:srgbClr></a:solidFill>"#
+        )
+    };
+    let gradient = r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="000000"/></a:gs><a:gs pos="100000"><a:srgbClr val="FFFFC0"/></a:gs></a:gsLst></a:gradFill>"#;
+    let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+    assert_eq!(colors(&solid(100_000)), [white]);
+    assert_eq!(colors(&solid(20_000)), [black]);
+    assert_eq!(colors(gradient), [white]);
+    assert_eq!(colors(&gradient.replace("000000", "FFFF00")), [black]);
+}
+
+#[test]
+fn page_numbers_have_the_format_of_their_field() {
+    let field = |code: &str| {
+        format!(r#"<w:fldSimple w:instr="{code}"><w:r><w:t>stored</w:t></w:r></w:fldSimple>"#)
+    };
+    let line = format!(
+        r#"<w:p>{}<w:r><w:t xml:space="preserve"> </w:t></w:r>{}</w:p>"#,
+        field(r"PAGE \* ROMAN"),
+        field(r"NUMPAGES \* alphabetic")
+    );
+    let found = lay_out(&Docx::new(
+        p("", "first") + &p("<w:pageBreakBefore/>", "") + &line,
+    ));
+    let texts: Vec<_> = found.iter().map(|w| w.text.as_str()).collect();
+    assert_eq!(texts, ["first", "II", "b"]);
 }
 
 #[test]

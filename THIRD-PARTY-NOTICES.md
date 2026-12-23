@@ -122,6 +122,7 @@ texts are in the packages on <https://crates.io>. This list was written with
 | thiserror | 2.0.21 | MIT OR Apache-2.0 |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 |
 | tiff | 0.11.3 | MIT |
+| tiny-skia | 0.12.0 | BSD-3-Clause |
 | tiny-skia-path | 0.12.0 | BSD-3-Clause |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 |

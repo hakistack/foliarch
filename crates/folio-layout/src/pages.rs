@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
-use folio_core::drawing::{Offset, Placement, VerticalAnchor};
+use folio_core::drawing::{Offset, PathCommand, Placement, VerticalAnchor};
 use folio_core::word::{
     Block, Border, BorderPages, BreakKind, CellAlign, HeaderFooter, LineNumberRestart, LineNumbers,
     PageGeometry, Rgb, RunProps, Section, SectionStart, WordDocument,
@@ -16,10 +16,11 @@ use folio_core::{Diagnostics, Error, Limits, Result, Twips};
 
 use crate::borders::box_items;
 use crate::columns::{Area, Region, TablePart, split_lines};
-use crate::display::{Destination, Heading, Item, Layout, Page};
+use crate::display::{self, Destination, Heading, Item, Layout, Outline, Page};
 use crate::drawing::{Float, Object, Site};
 use crate::flow::{Column, Content, Flow, Mark, Placed, Strip, rect, visible};
 use crate::fonts::{FontLibrary, FontSet};
+use crate::halo::PIXEL_BUDGET;
 use crate::numbering::Counters;
 use crate::shape::FieldValues;
 
@@ -52,6 +53,7 @@ pub fn layout_word<'l>(
                 counters: Counters::default(),
                 shows_page_count: false,
                 endnotes: Vec::new(),
+                halo_pixels: PIXEL_BUDGET,
             },
             limits,
             page_count,
@@ -699,6 +701,22 @@ impl<'d> Paginator<'d, '_> {
         let left = (geometry.left + geometry.gutter).0;
         let width = geometry.width.0 - left - geometry.right.0;
         let mut items = Vec::new();
+        items.extend(self.flow.doc.background.clone().map(|fill| {
+            let page = display::Area {
+                x: 0.0,
+                y: 0.0,
+                width: geometry.width.0 as f32,
+                height: height as f32,
+            };
+            let corners = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(PathCommand::Line);
+            let path = [PathCommand::Move([0.0; 2])].into_iter().chain(corners);
+            let outline = Outline {
+                path: path.chain([PathCommand::Close]).collect(),
+                fill: Some(fill),
+                stroke: None,
+            };
+            Item::Path(page, outline)
+        }));
         let fields = self.fields(section, number);
         // Lists in headers do not count along with those in the body.
         let counters = std::mem::take(&mut self.flow.counters);

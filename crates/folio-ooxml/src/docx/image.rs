@@ -4,7 +4,13 @@ use std::sync::Arc;
 
 use folio_core::drawing::{Canvas, CanvasItem, DrawingContent, PathCommand, Picture};
 use folio_core::{Diagnostics, Limits};
-use folio_image::Image;
+use folio_image::{Image, Recolor};
+use roxmltree::Node;
+
+use super::body::BodyReader;
+use super::color;
+use super::drawing::{child, vml_fraction};
+use super::geometry::fraction;
 
 /// An image of a document.
 #[derive(Clone)]
@@ -51,6 +57,117 @@ impl StoredImage {
             Self::Canvas(canvas, _) => {
                 DrawingContent::Canvas(cropped(&canvas, crop, mirror).into())
             }
+        }
+    }
+}
+
+/// What `a:blip` changes about an image.
+pub struct Effects {
+    pub colors: Vec<Recolor>,
+    pub opacity: f32,
+}
+
+/// Brightness and contrast from -100 to 100. As in LibreOffice's
+/// `Bitmap::Adjust`, Office adds half of the brightness before it applies the
+/// contrast.
+fn levels(brightness: f32, contrast: f32) -> Option<Recolor> {
+    let [brightness, contrast] = [brightness, contrast].map(|v| v.round().clamp(-100.0, 100.0));
+    if brightness == 0.0 && contrast == 0.0 {
+        return None;
+    }
+    let slope = match contrast < 0.0 {
+        true => (128.0 + 1.27 * contrast) / 128.0,
+        false => 128.0 / (128.0 - 1.27 * contrast),
+    };
+    let light = brightness * 2.55;
+    let offset = (light / 2.0 - 128.0) * slope + 128.0 + light / 2.0;
+    Some(Recolor::Levels { slope, offset })
+}
+
+/// Office's "washout" for watermarks, with the values of LibreOffice's
+/// watermark mode.
+const WASHOUT: Recolor = Recolor::Levels {
+    slope: 0.305_468_75,
+    offset: 216.4,
+};
+
+/// Reads the colour changes of `v:imagedata`.
+pub fn vml_effects(image: Node) -> Vec<Recolor> {
+    let number = |name| image.attribute(name).and_then(vml_fraction);
+    let is_set = |name| matches!(image.attribute(name), Some("t" | "true"));
+    let gain = number("gain").unwrap_or(1.0).max(0.0);
+    let contrast = match gain <= 1.0 {
+        true => gain - 1.0,
+        false => 1.0 - 1.0 / gain,
+    };
+    let contrast = (contrast * 100.0).round();
+    let brightness = (number("blacklevel").unwrap_or(0.0) * 200.0).round();
+    let mut out = Vec::new();
+    if is_set("bilevel") {
+        out.push(Recolor::BlackWhite(0.5));
+    } else if is_set("grayscale") {
+        out.push(Recolor::Grey);
+    }
+    out.extend(match (brightness, contrast) {
+        (70.0, -70.0) if out.is_empty() => Some(WASHOUT),
+        _ => levels(brightness, contrast),
+    });
+    out
+}
+
+impl BodyReader<'_, '_, '_> {
+    /// Reads the effects inside `a:blip`. They apply in LibreOffice's order
+    /// (`GraphicProperties::pushToPropMap`), whatever their order in the file.
+    pub fn effects(&mut self, blip: Node) -> Effects {
+        let theme = &self.ctx.theme;
+        let color = |n: Node| color::read_transparent(n, theme);
+        let [mut replace, mut duotone, mut grey] = [None; 3];
+        let mut light = None;
+        let mut opacity = 1.0;
+        let mut ignored = None;
+        for n in blip.children().filter(Node::is_element) {
+            let number = |name| n.attribute(name).and_then(fraction);
+            match n.tag_name().name() {
+                "extLst" => {}
+                "alphaModFix" => opacity = number("amt").unwrap_or(1.0).clamp(0.0, 1.0),
+                "clrChange" => {
+                    let part = |name| color(child(n, name)?);
+                    if let (Some((from, _)), Some((to, alpha))) = (part("clrFrom"), part("clrTo")) {
+                        let alpha = (alpha * 255.0).round() as u8;
+                        let to = [to.0, to.1, to.2, alpha];
+                        replace = Some(Recolor::Replace([from.0, from.1, from.2], to));
+                    }
+                }
+                "duotone" => {
+                    let mut colors = n.children().filter_map(|n| color::element(n, theme));
+                    if let (Some((first, _)), Some((second, _))) = (colors.next(), colors.next()) {
+                        let colors = [first, second].map(|c| [c.0, c.1, c.2]);
+                        duotone = Some(Recolor::Duotone(colors));
+                    }
+                }
+                "grayscl" => grey = Some(Recolor::Grey),
+                "biLevel" => grey = Some(Recolor::BlackWhite(number("thresh").unwrap_or(0.5))),
+                "lum" => {
+                    let value = |name| (number(name).unwrap_or(0.0) * 100.0).round();
+                    light = Some((value("bright"), value("contrast")));
+                }
+                name => ignored = Some(name.to_owned()),
+            }
+        }
+        let light = light.and_then(|light| match light {
+            (70.0, -70.0) if grey.is_none() => Some(WASHOUT),
+            (brightness, contrast) => levels(brightness, contrast),
+        });
+        if let Some(name) = ignored {
+            let message = format!("the image effect {name} is ignored");
+            self.ctx.approximated("docx.image-effect", message);
+        }
+        Effects {
+            colors: [replace, duotone, grey, light]
+                .into_iter()
+                .flatten()
+                .collect(),
+            opacity,
         }
     }
 }

@@ -391,7 +391,11 @@ impl Painter<'_, '_, '_> {
                     _ => strokes(&diagonal),
                 };
                 // These have no interior; its colour stands in for a line.
-                let color = marker.frame.fill.as_ref().and_then(|fill| fill.color());
+                let color = marker
+                    .frame
+                    .fill
+                    .as_ref()
+                    .and_then(|fill| fill.paint_color());
                 let stroke = marker.frame.stroke;
                 let stroke = stroke.or(color.map(|color| Stroke::solid(color, 15.0)));
                 return self.path(path, None, stroke);

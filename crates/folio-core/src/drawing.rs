@@ -170,16 +170,33 @@ impl From<Rgb> for Fill {
 }
 
 impl Fill {
-    /// One colour that stands for the fill, for text on top of it.
+    /// One colour that stands for the fill on white paper, for text on top of
+    /// it. Images have none, as in LibreOffice's
+    /// `SdrAllFillAttributesHelper::getAverageColor`.
     pub fn color(&self) -> Option<Rgb> {
-        self.paint_color().filter(|_| self.opacity >= 0.5)
+        let mix = |Rgb(r, g, b): Rgb, Rgb(x, y, z): Rgb, share: f32| {
+            let part = |a, b| (f32::from(a) * share + f32::from(b) * (1.0 - share)).round() as u8;
+            Rgb(part(r, x), part(g, y), part(b, z))
+        };
+        let (color, opacity) = match &self.paint {
+            Paint::Gradient(gradient) => {
+                let (first, last) = (gradient.stops.first()?, gradient.stops.last()?);
+                let opacity = (first.opacity + last.opacity) / 2.0;
+                (mix(first.color, last.color, 0.5), opacity)
+            }
+            _ => (self.paint_color()?, 1.0),
+        };
+        let opacity = (opacity * self.opacity).clamp(0.0, 1.0);
+        Some(mix(color, Rgb(255, 255, 255), opacity))
     }
 
-    /// The colour or the first of several colours, whatever the opacity.
+    /// The colour, the first of several colours or the mean of a pattern,
+    /// whatever the opacity.
     pub fn paint_color(&self) -> Option<Rgb> {
         match &self.paint {
             Paint::Solid(color) => Some(*color),
             Paint::Gradient(gradient) => gradient.stops.first().map(|stop| stop.color),
+            Paint::Pattern(pattern) => Some(pattern.mean()),
             Paint::Picture(..) => None,
         }
     }
@@ -192,9 +209,63 @@ pub enum Paint {
     Solid(Rgb),
     /// Several colours that run into each other.
     Gradient(Gradient),
-    /// Image in tiles of this size, in units of the outline, or stretched
-    /// over the outline.
-    Picture(Picture, Option<[f32; 2]>),
+    /// Two colours in small squares.
+    Pattern(Pattern),
+    /// Image in tiles, or stretched over the outline.
+    Picture(Picture, Option<Tiling>),
+}
+
+/// Squares of two colours that repeat in both directions. Each square is
+/// 3/4 pt wide, a pixel on the screens that such patterns were made for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pattern {
+    /// Eight rows from the top. The highest bit is the left square, and a set
+    /// bit has the colour `front`.
+    pub rows: [u8; 8],
+    /// Colour of the set squares.
+    pub front: Rgb,
+    /// Colour of the other squares.
+    pub back: Rgb,
+}
+
+impl Pattern {
+    /// The colour that the squares have from afar.
+    pub fn mean(&self) -> Rgb {
+        let front: u32 = self.rows.iter().map(|row| row.count_ones()).sum();
+        let part = |front_part: u8, back_part: u8| {
+            let sum = u32::from(front_part) * front + u32::from(back_part) * (64 - front);
+            (sum / 64) as u8
+        };
+        let (Rgb(r, g, b), Rgb(x, y, z)) = (self.front, self.back);
+        Rgb(part(r, x), part(g, y), part(b, z))
+    }
+}
+
+/// How an image repeats inside an outline. Lengths are in units of the
+/// outline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tiling {
+    /// Width and height of one tile.
+    pub size: [f32; 2],
+    /// Where the first tile lies in the outline, from 0 for left and top to 1
+    /// for right and bottom.
+    pub align: [f32; 2],
+    /// Distance of the first tile from there.
+    pub offset: [f32; 2],
+    /// Whether every second column and row is mirrored.
+    pub mirror: [bool; 2],
+}
+
+impl Tiling {
+    /// Tiles of this size from the top left corner of the outline.
+    pub fn new(size: [f32; 2]) -> Self {
+        Self {
+            size,
+            align: [0.0; 2],
+            offset: [0.0; 2],
+            mirror: [false; 2],
+        }
+    }
 }
 
 /// Colours that run into each other.
@@ -233,6 +304,28 @@ pub struct Shape {
     pub outlines: Vec<ShapeOutline>,
     /// Text inside.
     pub text: Option<TextBox>,
+    /// Shadows and glows, the lowest first.
+    pub halos: Vec<Halo>,
+}
+
+/// A copy of a shape in one colour behind it, such as a shadow or a glow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Halo {
+    /// Colour.
+    pub color: Rgb,
+    /// From 0, invisible, to 1.
+    pub opacity: f32,
+    /// Distance from the shape to the right and downwards.
+    pub offset: [Twips; 2],
+    /// Width and height compared with those of the shape.
+    pub scale: [f32; 2],
+    /// The point of the shape that the scale keeps in its place, from 0 for
+    /// left and top to 1 for right and bottom.
+    pub origin: [f32; 2],
+    /// How far it reaches beyond the shape on every side.
+    pub spread: Twips,
+    /// Distance over which its edge fades away, inwards and outwards.
+    pub blur: Twips,
 }
 
 /// A part of a [`Shape`].

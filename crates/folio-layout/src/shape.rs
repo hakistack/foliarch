@@ -20,6 +20,7 @@ use crate::drawing::Object;
 use crate::flow::visible;
 use crate::fonts::{FontId, FontSet, TextLine};
 use crate::math::{MathPiece, Start};
+use crate::symbols::{SymbolFont, lookalike};
 
 /// Size of superscript and subscript text (`DFLT_ESC_PROP` in Writer).
 const SCRIPT_SCALE: f32 = 0.58;
@@ -403,8 +404,10 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 }
                 Inline::Field(kind) => {
                     let value = match kind {
-                        FieldKind::Page => fields.page_format.format(fields.page),
-                        FieldKind::PageCount => fields.page_count.to_string(),
+                        FieldKind::Page(format) => {
+                            format.unwrap_or(fields.page_format).format(fields.page)
+                        }
+                        FieldKind::PageCount(format) => format.format(fields.page_count),
                     };
                     self.push_text(&value, props, link, style, &mut variants)?;
                     continue;
@@ -514,19 +517,22 @@ impl<'s, 'l> Shaper<'s, 'l> {
     /// Maps a character of a symbol font to Unicode, because such fonts are
     /// rarely installed and others have no glyphs at their private codes.
     fn symbol(&mut self, font: &SymbolFont, c: char) -> char {
-        let code = match u32::from(c) {
-            code @ 0xF020..=0xF0FF => code - 0xF000,
-            code @ 0x20..=0xFF => code,
-            _ => return c,
+        let Some(code) = SymbolFont::code(c) else {
+            return c;
         };
-        font.to_unicode(code as u8).unwrap_or_else(|| {
-            self.diagnostics.report(
-                DiagnosticKind::Approximated,
-                "font.symbol",
-                format!("{} character {code:#04x} is drawn as a bullet", font.name()),
-            );
-            '\u{2022}'
-        })
+        let mut drawn = |c: &char| self.fonts.fallback(*c, false, false).is_some();
+        let known = font.to_unicode(code);
+        known
+            .filter(&mut drawn)
+            .or_else(|| known.and_then(lookalike).filter(&mut drawn))
+            .unwrap_or_else(|| {
+                self.diagnostics.report(
+                    DiagnosticKind::Approximated,
+                    "font.symbol",
+                    format!("{} character {code:#04x} is drawn as a bullet", font.name()),
+                );
+                '\u{2022}'
+            })
     }
 
     /// Shapes everything added so far.
@@ -897,96 +903,4 @@ fn is_invisible(c: char) -> bool {
         0xAD | 0x034F | 0x061C | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F
             | 0xFE00..=0xFE0F | 0xFEFF | 0xE0000..=0xE0FFF
     )
-}
-
-/// Fonts whose characters are pictures at Latin or private-use codes.
-enum SymbolFont {
-    Symbol,
-    Wingdings,
-}
-
-impl SymbolFont {
-    fn of(family: &str) -> Option<Self> {
-        match family.to_ascii_lowercase().as_str() {
-            "symbol" => Some(Self::Symbol),
-            "wingdings" => Some(Self::Wingdings),
-            _ => None,
-        }
-    }
-
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Symbol => "Symbol",
-            Self::Wingdings => "Wingdings",
-        }
-    }
-
-    fn to_unicode(&self, code: u8) -> Option<char> {
-        if code == b' ' {
-            return Some(' ');
-        }
-        let table: &[(u8, char)] = match self {
-            Self::Symbol => {
-                // Digits and most punctuation match ASCII.
-                if matches!(code, b'0'..=b'9' | b'!' | b'#' | b'%' | b'&' | b'('..=b')' | b'+'..=b',' | b'.'..=b'/' | b':'..=b'?' | b'[' | b']' | b'_' | b'{'..=b'}')
-                {
-                    return Some(char::from(code));
-                }
-                const LETTERS: &str = "ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ";
-                const SMALL: &str = "αβχδεφγηιϕκλμνοπθρστυϖωξψζ";
-                match code {
-                    b'A'..=b'Z' => return LETTERS.chars().nth(usize::from(code - b'A')),
-                    b'a'..=b'z' => return SMALL.chars().nth(usize::from(code - b'a')),
-                    _ => {}
-                }
-                &[
-                    (0x2A, '∗'),
-                    (0x2D, '−'),
-                    (0x7E, '∼'),
-                    (0xA3, '≤'),
-                    (0xA5, '∞'),
-                    (0xAB, '↔'),
-                    (0xAC, '←'),
-                    (0xAD, '↑'),
-                    (0xAE, '→'),
-                    (0xAF, '↓'),
-                    (0xB0, '°'),
-                    (0xB1, '±'),
-                    (0xB3, '≥'),
-                    (0xB4, '×'),
-                    (0xB6, '∂'),
-                    (0xB7, '•'),
-                    (0xB8, '÷'),
-                    (0xB9, '≠'),
-                    (0xBA, '≡'),
-                    (0xBB, '≈'),
-                    (0xBC, '…'),
-                    (0xCE, '∈'),
-                    (0xD6, '√'),
-                    (0xD7, '⋅'),
-                    (0xE5, '∑'),
-                    (0xF2, '∫'),
-                ]
-            }
-            Self::Wingdings => &[
-                (0x6C, '●'),
-                (0x6E, '■'),
-                (0x6F, '□'),
-                (0x71, '❑'),
-                (0x75, '◆'),
-                (0x76, '❖'),
-                (0x9F, '•'),
-                (0xA7, '▪'),
-                (0xA8, '◻'),
-                (0xD8, '➢'),
-                (0xE0, '→'),
-                (0xF0, '⇨'),
-                (0xFB, '✗'),
-                (0xFC, '✓'),
-                (0xFD, '☒'),
-                (0xFE, '☑'),
-            ],
-        };
-        table.iter().find(|(c, _)| *c == code).map(|(_, u)| *u)
-    }
 }

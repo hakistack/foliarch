@@ -9,6 +9,7 @@ mod display;
 mod drawing;
 mod flow;
 mod fonts;
+mod halo;
 mod line_ends;
 mod lines;
 mod math;
@@ -17,6 +18,7 @@ mod math_symbols;
 mod numbering;
 mod pages;
 mod shape;
+mod symbols;
 mod table;
 mod text;
 

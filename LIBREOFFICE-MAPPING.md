@@ -61,10 +61,15 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Preset shapes | `oox/source/drawingml/customshapes/presetShapeDefinitions.xml`, packed by `tools/presets.py` | `presets.txt` |
 | Arcs of shapes, lighter and darker faces | `svx/source/customshapes/EnhancedCustomShape2d.cxx` | `geometry.rs` |
 | Gradients of VML | `oox/source/vml/vmlformatting.cxx`, `FillModel::pushToPropMap` | `paint.rs` |
+| Tiled and cropped picture fills, theme gradients | `oox/source/drawingml/fillproperties.cxx`, `FillProperties::pushToPropMap` | `paint.rs` |
+| Image effects | the same file, `GraphicProperties::pushToPropMap`; `vcl/source/bitmap/bitmap.cxx`, `Bitmap::Adjust`; `Color::GetLuminance` | `effects.rs`, `folio-image`: `recolor.rs` |
+| Shadows and glows | `drawinglayer/source/primitive2d/glowprimitive2d.cxx`, `shadowprimitive2d.cxx`, `GlowSoftEgdeShadowTools.cxx` | `halo.rs` |
+| When a page background shows | `sw/source/writerfilter/dmapper/DomainMapper.cxx`, `SettingsTable.cxx` | `paint.rs`, `tables.rs` |
+| Number formats of fields | `DomainMapper_Impl.cxx`, `lcl_ParseNumberingType` | `body.rs` |
 | Arrowheads | `oox/source/drawingml/lineproperties.cxx`, `lclPushMarkerProperties` | `line_ends.rs` |
 | Defaults of charts | `oox/source/drawingml/chart/`, files named in the comments | `chart.rs` in `folio-ooxml` |
 | Changes of theme colours | `oox/source/drawingml/color.cxx`, `Color::getColor` | `color.rs` |
-| Automatic text colour | `tools/source/generic/color.cxx`, `Color::IsDark` | `lines.rs` |
+| Automatic text colour | `tools/source/generic/color.cxx`, `Color::IsDark`; `svx/source/sdr/attribute/sdrallfillattributeshelper.cxx`, `getAverageColor` | `lines.rs`, `folio-core`: `drawing.rs` |
 | Superscript size | `include/editeng/escapementitem.hxx`, `DFLT_ESC_PROP` | `shape.rs` |
 | Space between paragraphs | `sw/source/core/layout/flowfrm.cxx`, `SwFlowFrame::CalcUpperSpace`, `lcl_PartiallyCollapseUpper` | `flow.rs` |
 | Space at the top of a page | `sw/source/core/layout/calcmove.cxx`, `SwFrame::IsCollapseUpper` | `pages.rs` |
@@ -118,3 +123,11 @@ algorithms. Their results were compared with LibreOffice.
 - Metafiles: bitmaps have the size in the record; LibreOffice adds a pixel.
   Pattern brushes have pixels of 1/96 inch. The regions of `FillRgn` have no
   outline. Bitmaps for `AlphaBlend` keep their transparency.
+- Pattern fills repeat Office's squares of 8 by 8 pixels. LibreOffice hatches
+  lines instead.
+- A glow reaches as far as its radius. LibreOffice draws a second one around
+  the first on shapes of its own.
+- `grayscale` on VML images applies, and `ArabicDash` page numbers have dashes
+  (`- 2 -`). LibreOffice ignores both.
+- Characters of symbol fonts are public Unicode characters, also when text is
+  extracted. LibreOffice keeps their private codes.

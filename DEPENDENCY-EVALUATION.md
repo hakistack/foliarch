@@ -21,6 +21,9 @@ parts where Word's or Writer's behaviour matters.
 | png | 0.18.1 | MIT/Apache | 2026-02 | Writes converted bitmaps; krilla already contains it |
 | flate2 | 1.1.11 | MIT/Apache | 2026-11 | Unpacks EMZ and WMZ; zip already contains it |
 | tiff | 0.11.3 | MIT | 2026-02 | Reads TIFF with deflate, fax, JPEG and LZW. Refuses palettes, which `folio-image` works around |
+| gif | 0.14.2 | MIT/Apache | 2026-04 | Pixels of GIF images whose colours change; krilla already contains it |
+| zune-jpeg | 0.5.17 | MIT/Apache/Zlib | 2026-12 | The same for JPEG; tiff already contains it |
+| tiny-skia | 0.12.0 | BSD | 2026-02 | Draws the outlines of soft shadows and glows |
 | encoding_rs | 0.8.44 | Apache/MIT, BSD | 2026-10 | Old code pages in metafiles |
 | tempfile | 3.27.0 | MIT/Apache | 2026-03 | Atomic output |
 | thiserror, clap, serde_json | | MIT/Apache | 2026 | Errors, arguments, JSON output |
@@ -51,7 +54,7 @@ Not evaluated beyond licence and activity.
 | umya-spreadsheet | 3.1.1 | MIT | Reading and writing XLSX |
 | rust_xlsxwriter | 0.107.0 | MIT/Apache | Writing XLSX |
 | hayro | 0.10.0 | Apache/MIT | Reading PDF, and rendering it for visual tests |
-| vello_cpu, tiny-skia, resvg | 0.5.0, 0.12.0, 0.51.0 | Apache/MIT, BSD | PNG and SVG |
+| vello_cpu, resvg | 0.5.0, 0.51.0 | Apache/MIT | PNG and SVG |
 | icu_segmenter | 2.4.0 | Unicode-3.0 | Line breaks in Thai, Lao and Khmer |
 | moxcms | 0.9.3 | BSD/Apache | Colour profiles |
 | rtf-parser | 0.5.0 | MIT | RTF |

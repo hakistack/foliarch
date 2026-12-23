@@ -1085,6 +1085,7 @@ impl Setter<'_, '_, '_> {
             false => Item::Group(Group {
                 transform: [x_scale, 0.0, 0.0, y_scale, 0.0, -raise],
                 clip: None,
+                opacity: 1.0,
                 items: vec![run],
             }),
         };

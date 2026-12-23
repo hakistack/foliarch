@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use folio_core::drawing::Placement;
+use folio_core::drawing::{Fill, Placement};
 use folio_core::word::{
     Alignment, Block, Border, Borders, BreakKind, Color, FieldKind, Inline, LabelSuffix, LineAlign,
     NoteKind, Numbering, Paragraph, ParagraphProps, ParagraphSpace, Rgb, Run, RunProps, StyleKind,
@@ -241,6 +241,8 @@ pub(crate) struct Flow<'d, 'l> {
     pub shows_page_count: bool,
     /// Endnotes referred to so far, in order.
     pub endnotes: Vec<usize>,
+    /// Pixels that images of shadows may still take.
+    pub halo_pixels: u64,
 }
 
 impl Flow<'_, '_> {
@@ -449,7 +451,9 @@ impl Flow<'_, '_> {
             }
         }
 
+        let page = self.doc.background.as_ref().and_then(Fill::color);
         let background = props.background.flatten().or(column.background);
+        let background = background.or(page);
         let indents = [props.indent_start, props.indent_end, props.first_line];
         let [start, end, first] = indents.map(|indent| indent.unwrap_or_default().0);
         let room = column.width - start - end - first.max(0);
@@ -490,8 +494,8 @@ impl Flow<'_, '_> {
             label_alignment = Some(level.alignment);
         }
         for (run, props) in &runs {
-            let page_count = Inline::Field(FieldKind::PageCount);
-            self.shows_page_count |= run.content.contains(&page_count);
+            let is_count = |item: &Inline| matches!(item, Inline::Field(FieldKind::PageCount(_)));
+            self.shows_page_count |= run.content.iter().any(is_count);
             shaper.changed = !run.changes.is_empty();
             shaper.push(&run.content, props, run.link.as_ref(), column.fields)?;
         }
@@ -561,7 +565,7 @@ impl Flow<'_, '_> {
                 rtl,
                 grid: grid.filter(|_| !column.in_table || doc.settings.grid_in_tables),
                 mark: mark_height,
-                background: background.or(column.background),
+                background: background.or(column.background).or(page),
                 in_table: column.in_table,
                 decimal_symbol: doc.settings.decimal_symbol,
                 no_justify_before_break: doc.settings.no_justify_before_break,

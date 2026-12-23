@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use folio_core::drawing::{Fill, LabelAlign, Paint, PathCommand, Picture, Stroke};
+use folio_core::drawing::{Fill, LabelAlign, Paint, PathCommand, Picture, Stroke, Tiling};
 use folio_core::word::Rgb;
 
 use super::geometry::{Matrix, Point, Rect, limited, polyline, transform};
@@ -680,7 +680,7 @@ impl Gdi {
                     mirror: [false; 2],
                 };
                 Some(Fill {
-                    paint: Paint::Picture(picture, Some(size)),
+                    paint: Paint::Picture(picture, Some(Tiling::new(size))),
                     ..solid(background)
                 })
             }

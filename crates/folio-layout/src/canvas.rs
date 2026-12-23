@@ -72,6 +72,7 @@ impl Flow<'_, '_> {
         Ok(Some(Item::Group(Group {
             transform: [x, 0.0, 0.0, y, area.x, area.y],
             clip: None,
+            opacity: 1.0,
             items: self.canvas_items(&canvas.items)?,
         })))
     }
@@ -104,6 +105,7 @@ impl Flow<'_, '_> {
                 } => Item::Group(Group {
                     transform: *transform,
                     clip: clip.as_ref().map(|path| (UNIT, path.as_slice().into())),
+                    opacity: 1.0,
                     items: self.canvas_items(items)?,
                 }),
                 CanvasItem::Label(label) => self.label(label)?,
@@ -129,6 +131,7 @@ impl Flow<'_, '_> {
         Ok(Item::Group(Group {
             transform: [width, 0.0, 0.0, height, x, y],
             clip: None,
+            opacity: 1.0,
             items: line.items,
         }))
     }

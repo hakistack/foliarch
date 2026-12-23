@@ -95,6 +95,7 @@ impl BodyReader<'_, '_, '_> {
                     area: WHOLE,
                     ..text
                 }),
+                halos: Vec::new(),
             });
             let mut drawing = Drawing::new(content, width, height);
             let angle = area.and_then(|n| n.attribute("rot")).and_then(integer);

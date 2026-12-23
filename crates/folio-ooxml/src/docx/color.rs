@@ -15,9 +15,14 @@ pub(super) fn read(node: Node, theme: &Theme) -> Option<Rgb> {
 
 /// Reads the colour element inside `node` and its opacity from 0 to 1.
 pub(super) fn read_transparent(node: Node, theme: &Theme) -> Option<(Rgb, f32)> {
-    let (base, n) = node.children().find_map(|n| {
+    node.children().find_map(|n| element(n, theme))
+}
+
+/// Reads a colour element and its opacity.
+pub(super) fn element(n: Node, theme: &Theme) -> Option<(Rgb, f32)> {
+    let base = {
         let value = n.attribute("val");
-        let base = match n.tag_name().name() {
+        match n.tag_name().name() {
             "srgbClr" => hex(value?)?,
             "schemeClr" => theme.color(value?)?,
             "sysClr" => n
@@ -33,9 +38,8 @@ pub(super) fn read_transparent(node: Node, theme: &Theme) -> Option<(Rgb, f32)> 
                 Rgb(part("r")?, part("g")?, part("b")?)
             }
             _ => return None,
-        };
-        Some((base, n))
-    })?;
+        }
+    };
     let mut color = base;
     let mut opacity = 1.0;
     for change in n.children().filter(Node::is_element) {

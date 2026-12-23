@@ -2,11 +2,13 @@
 
 use folio_core::drawing::{Drawing, DrawingContent};
 use folio_core::word::{
-    Block, BreakKind, Inline, LabelSuffix, ParagraphProps, Table, VerticalMerge, WordDocument,
+    Block, BreakKind, Inline, LabelSuffix, ParagraphProps, RunProps, Table, VerticalMerge,
+    WordDocument,
 };
 
 use crate::flow::paragraph_props;
 use crate::numbering::Counters;
+use crate::symbols::SymbolFont;
 
 /// The text of the document body, with one line per paragraph. Table cells
 /// follow each other row by row, text boxes follow their paragraph, and notes
@@ -42,6 +44,22 @@ struct Writer<'d> {
 }
 
 impl<'d> Writer<'d> {
+    /// Adds text, in public characters if its font is one of symbols.
+    fn text(&mut self, text: &str, props: &RunProps) {
+        let font = props.font.as_deref().and_then(SymbolFont::of);
+        self.out.extend(text.chars().map(|c| {
+            let code = font.and_then(|_| SymbolFont::code(c));
+            match font
+                .zip(code)
+                .and_then(|(font, code)| font.to_unicode(code))
+            {
+                Some(symbol) => symbol,
+                None if matches!(c, '\u{F020}'..='\u{F0FF}') => '\u{2022}',
+                None => c,
+            }
+        }));
+    }
+
     fn drawing(&mut self, drawing: &'d Drawing) {
         match &drawing.content {
             DrawingContent::Picture(_) | DrawingContent::Canvas(_) | DrawingContent::Chart(_) => {}
@@ -65,9 +83,7 @@ impl<'d> Writer<'d> {
                         self.counters.next(&self.doc.lists, item, change)
                     });
                     if let Some(label) = label.filter(|label| !label.text.is_empty()) {
-                        // Bullets of symbol fonts have private codes.
-                        let symbol = |c: char| matches!(c, '\u{F020}'..='\u{F0FF}');
-                        self.out.push_str(&label.text.replace(symbol, "\u{2022}"));
+                        self.text(&label.text, &label.level.run);
                         if label.level.suffix != LabelSuffix::Nothing {
                             self.out.push(' ');
                         }
@@ -76,12 +92,13 @@ impl<'d> Writer<'d> {
                         let styles = &self.doc.styles;
                         let base =
                             styles.paragraph_run_props(&styles.default_run, &paragraph.props);
-                        if styles.resolve_run(&base, &run.props).hidden == Some(true) {
+                        let props = styles.resolve_run(&base, &run.props);
+                        if props.hidden == Some(true) {
                             continue;
                         }
                         for item in &run.content {
                             match item {
-                                Inline::Text(text) => self.out.push_str(text),
+                                Inline::Text(text) => self.text(text, &props),
                                 Inline::Tab => self.out.push('\t'),
                                 Inline::Break(BreakKind::Line | BreakKind::Clear) => {
                                     self.out.push('\n')

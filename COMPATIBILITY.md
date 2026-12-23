@@ -25,8 +25,8 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 22 |
-| supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 5 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 23 |
+| supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 4 |
 | partial | Works with the listed limitations | 8 |
 | experimental | Implemented, but not compared with a reference | 1 |
 | missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 3 |
@@ -55,12 +55,12 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Pages | Columns | validated |  |
 | Pages | Footnotes and endnotes | validated | Numbering that restarts on every page counts through |
 | Pages | Widow, orphan and keep-together rules | supported |  |
-| Drawings | Raster images, inline and floating | supported | PNG, JPEG, GIF, WebP, BMP and TIFF, of which the first page counts. SVG and image effects are missing |
+| Drawings | Raster images, inline and floating | supported | PNG, JPEG, GIF, WebP, BMP and TIFF, of which the first page counts. SVG images use the picture that Word stores beside them. Soft edges, reflections and artistic effects are missing |
 | Drawings | EMF, EMF+ and WMF images, also as previews of OLE objects | validated | Drawn as vectors. Text as glyph numbers, text in paths, OpenGL, masked bitmaps, flood fills and some raster operations are missing or approximated; the diagnostic image.metafile says which |
 | Drawings | Text wrap | validated | An outline without a polygon in the file counts as a box |
-| Drawings | Shapes and text boxes (DrawingML and VML) | supported | Shadows, glow and other effects are left out, patterns are drawn as one colour, and pictures inside shapes do not repeat. Text does not continue in linked text boxes |
+| Drawings | Shapes and text boxes (DrawingML and VML) | validated | Reflections, inner shadows and soft edges are left out. Text does not continue in linked text boxes |
 | Drawings | SmartArt | partial | Needs the finished drawing that Word stores in the file; 15 of the 17 files with diagrams in the reference corpus have it |
-| Drawings | WordArt | partial | Text is stretched over its box, but not bent |
+| Drawings | WordArt | partial | Text is stretched over its box, but not bent; one colour stands for gradients, patterns and pictures |
 | Drawings | Vertical text in text boxes | partial | East Asian characters are turned with the line instead of standing upright |
 | Drawings | Charts | partial | Bar, line, area, pie, doughnut, scatter, bubble, radar and stock charts; 3D charts are drawn flat. Surface charts, the types new in Office 2016, data tables, trend line equations, display units and shapes on top of charts are missing |
 | Drawings | Equations | validated | Without an installed math font, signs are enlarged characters of a text font. Argument sizes (`m:argSz`), arrays spread over the width, and document settings for margins, small fractions and breaks after operators are ignored. Equation 3 and MathType objects show their preview image |

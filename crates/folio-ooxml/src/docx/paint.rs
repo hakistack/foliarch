@@ -2,18 +2,21 @@
 
 use folio_core::drawing::{
     DrawingContent, Fill, Gradient, GradientShape, GradientStop, LineEnd, LineEndKind, Paint,
-    Stroke,
+    Pattern, Stroke, Tiling,
 };
 use folio_core::word::Rgb;
 use folio_core::{Result, Twips};
-use roxmltree::Node;
+use folio_image::Recolor;
+use roxmltree::{Document, Node};
 
 use super::body::BodyReader;
-use super::color::{self, blend, mix};
+use super::color::{self, blend};
 use super::drawing::{child, emu, vml_fraction, vml_length};
+use super::effects::origin;
 use super::geometry::{fraction, vector};
-use super::props::Theme;
-use super::xml::{integer, qualified_attr};
+use super::pattern;
+use super::props::{Theme, hex};
+use super::xml::{attr, integer, qualified_attr};
 
 /// A line and what is at its start and end.
 pub(super) type LineStyle = (Option<Stroke>, [Option<LineEnd>; 2]);
@@ -97,11 +100,68 @@ pub(super) fn gradient(node: Node, theme: &Theme) -> Option<Gradient> {
     (!stops.is_empty()).then_some(Gradient { stops, shape })
 }
 
+fn gradient_fill(gradient: Gradient) -> Fill {
+    Fill {
+        paint: Paint::Gradient(gradient),
+        opacity: 1.0,
+        even_odd: false,
+    }
+}
+
 fn solid((color, opacity): (Rgb, f32)) -> Fill {
     Fill {
         opacity,
         ..color.into()
     }
+}
+
+/// Reads `a:pattFill`.
+pub(super) fn pattern_fill(node: Node, theme: &Theme) -> Fill {
+    let color = |name| color::read_transparent(child(node, name)?, theme);
+    let (front, opacity) = color("fgClr").unwrap_or((Rgb(0, 0, 0), 1.0));
+    let back = color("bgClr").map_or(Rgb(255, 255, 255), |(color, _)| color);
+    let rows = pattern::preset(node.attribute("prst").unwrap_or_default());
+    Fill {
+        paint: match rows {
+            Some(rows) => Paint::Pattern(Pattern { rows, front, back }),
+            None => Paint::Solid(front),
+        },
+        opacity,
+        even_odd: false,
+    }
+}
+
+/// Fractions of an image outside a shape that it fills, at the left, top,
+/// right and bottom: those that `a:srcRect` cuts off and those where
+/// `a:fillRect` lets the image reach beyond the shape.
+fn visible_part(fill: Node) -> [f32; 4] {
+    let edges = |node: Option<Node>| {
+        ["l", "t", "r", "b"].map(|name| {
+            let value = node.and_then(|n| n.attribute(name)).and_then(fraction);
+            value.unwrap_or(0.0)
+        })
+    };
+    let source = edges(child(fill, "srcRect")).map(|v| v.clamp(0.0, 1.0));
+    let stretch = child(fill, "stretch").and_then(|n| child(n, "fillRect"));
+    let beyond = edges(stretch).map(|v| (-v).clamp(0.0, 100.0));
+    [0, 1, 2, 3].map(|side: usize| {
+        let other = (side + 2) % 4;
+        let kept = (1.0 - source[side] - source[other]).max(0.0);
+        source[side] + kept * beyond[side] / (1.0 + beyond[side] + beyond[other])
+    })
+}
+
+/// Reads `a:tile` for an image of this natural size.
+pub(super) fn tiling(node: Node, size: [f32; 2]) -> Option<Tiling> {
+    let scale = |name| node.attribute(name).and_then(fraction).unwrap_or(1.0);
+    let offset = |name| emu(node, name).map_or(0.0, |v| v.0 as f32);
+    let flip = node.attribute("flip").unwrap_or("none");
+    Some(Tiling {
+        size: [size[0] * scale("sx"), size[1] * scale("sy")],
+        align: origin(node.attribute("algn").unwrap_or("tl")),
+        offset: [offset("tx"), offset("ty")],
+        mirror: [flip.contains('x'), flip.contains('y')],
+    })
 }
 
 /// The fill with a changed brightness, from -1 for black to 1 for white.
@@ -117,6 +177,10 @@ pub(super) fn shade(fill: &Fill, change: f32) -> Fill {
                 stop.color = shaded(stop.color);
             }
         }
+        Paint::Pattern(pattern) => {
+            pattern.front = shaded(pattern.front);
+            pattern.back = shaded(pattern.back);
+        }
         Paint::Picture(..) => {}
     }
     fill
@@ -131,31 +195,21 @@ impl BodyReader<'_, '_, '_> {
             return Ok(Some(match n.tag_name().name() {
                 "noFill" => None,
                 "solidFill" => color::read_transparent(n, theme).map(solid),
-                "gradFill" => gradient(n, theme).map(|gradient| Fill {
-                    paint: Paint::Gradient(gradient),
-                    opacity: 1.0,
-                    even_odd: false,
-                }),
+                "gradFill" => gradient(n, theme).map(gradient_fill),
                 "blipFill" => {
-                    let blip = child(n, "blip").and_then(|n| qualified_attr(n, "embed"));
-                    self.picture_fill(blip, child(n, "tile").is_some())?
+                    let blip = child(n, "blip");
+                    let effects = blip.map(|blip| self.effects(blip));
+                    let (colors, opacity) = match &effects {
+                        Some(effects) => (&*effects.colors, effects.opacity),
+                        None => (&[][..], 1.0),
+                    };
+                    let id = blip.and_then(|n| qualified_attr(n, "embed"));
+                    let crop = visible_part(n);
+                    let fill = self
+                        .picture_fill(id, colors, crop, |size| tiling(child(n, "tile")?, size))?;
+                    fill.map(|fill| Fill { opacity, ..fill })
                 }
-                "pattFill" => {
-                    let color = |name| color::read(child(n, name)?, theme);
-                    let front = color("fgClr").unwrap_or(Rgb(0, 0, 0));
-                    let back = color("bgClr").unwrap_or(Rgb(255, 255, 255));
-                    // Names such as `pct20` say how much is covered.
-                    let preset = n.attribute("prst").unwrap_or_default();
-                    let share = preset
-                        .strip_prefix("pct")
-                        .and_then(|v| v.parse::<f32>().ok());
-                    let share = share.unwrap_or(40.0) / 100.0;
-                    self.ctx.approximated(
-                        "docx.shape-fill",
-                        "a pattern is drawn as the mean of its colours",
-                    );
-                    Some(mix(front, back, share).into())
-                }
+                "pattFill" => Some(pattern_fill(n, theme)),
                 "grpFill" => {
                     self.ctx
                         .approximated("docx.shape-fill", "the fill of a group is left out");
@@ -167,9 +221,16 @@ impl BodyReader<'_, '_, '_> {
         Ok(None)
     }
 
-    fn picture_fill(&mut self, id: Option<&str>, tiled: bool) -> Result<Option<Fill>> {
+    /// An image as a fill. `tiling` gets its natural size.
+    fn picture_fill(
+        &mut self,
+        id: Option<&str>,
+        colors: &[Recolor],
+        crop: [f32; 4],
+        tiling: impl FnOnce([f32; 2]) -> Option<Tiling>,
+    ) -> Result<Option<Fill>> {
         let image = match id {
-            Some(id) => self.related_image(id)?.map(|image| image.content([0.0; 4])),
+            Some(id) => self.related_image(id, colors)?,
             None => None,
         };
         let Some(image) = image else {
@@ -179,21 +240,16 @@ impl BodyReader<'_, '_, '_> {
             );
             return Ok(None);
         };
-        if tiled {
-            self.ctx.approximated(
-                "docx.shape-fill",
-                "a picture that repeats inside a shape is stretched over it",
-            );
-        }
-        let DrawingContent::Picture(picture) = image else {
+        let DrawingContent::Picture(picture) = image.content(crop) else {
             self.ctx.unsupported(
                 "docx.shape-fill",
                 "a vector image that fills a shape is left out",
             );
             return Ok(None);
         };
+        let tiling = folio_image::natural_size(&picture.data).and_then(tiling);
         Ok(Some(Fill {
-            paint: Paint::Picture(picture, None),
+            paint: Paint::Picture(picture, tiling),
             opacity: 1.0,
             even_odd: false,
         }))
@@ -217,7 +273,7 @@ impl BodyReader<'_, '_, '_> {
         };
         let color = match painted {
             Some(None) => None,
-            Some(Some(fill)) => fill.color().map(|color| (color, fill.opacity)),
+            Some(Some(fill)) => fill.paint_color().map(|color| (color, fill.opacity)),
             None => default,
         };
         let Some((color, opacity)) = color else {
@@ -237,6 +293,46 @@ impl BodyReader<'_, '_, '_> {
         Ok((Some(stroke), ends))
     }
 
+    /// The fill style of the theme at `index`, for a colour.
+    pub fn theme_fill(&mut self, color: Rgb, index: usize) -> Fill {
+        let theme = &self.ctx.theme;
+        let style = Document::parse(&theme.fills).ok();
+        let style = style.as_ref().and_then(|doc| {
+            let mut styles = child(doc.root_element(), "fillStyleLst")?.children();
+            styles.by_ref().filter(Node::is_element).nth(index)
+        });
+        let Some(style) = style else {
+            return color.into();
+        };
+        let fill = match style.tag_name().name() {
+            "solidFill" => {
+                color::read_transparent(style, &theme.with_placeholder(color)).map(solid)
+            }
+            "gradFill" => gradient(style, &theme.with_placeholder(color)).map(gradient_fill),
+            "pattFill" => Some(pattern_fill(style, &theme.with_placeholder(color))),
+            _ => {
+                let message = "a picture of the theme that fills a shape is drawn in one colour";
+                self.ctx.approximated("docx.shape-fill", message);
+                None
+            }
+        };
+        fill.unwrap_or(color.into())
+    }
+
+    /// Reads `w:background`. As in LibreOffice, which found Word to do so, the
+    /// VML fill inside it only counts when the element has a colour as well.
+    pub fn page_background(&mut self, node: Node) -> Result<Option<Fill>> {
+        let Some(color) = attr(node, "color").and_then(hex) else {
+            return Ok(None);
+        };
+        let shape = child(node, "background").filter(|n| child(*n, "fill").is_some());
+        let fill = match shape {
+            Some(shape) => self.vml_fill(&[shape])?,
+            None => Some(color.into()),
+        };
+        Ok(fill.filter(|fill| fill.paint != Paint::Solid(Rgb(255, 255, 255))))
+    }
+
     /// Reads how a VML shape is filled. `nodes` are the shape and its type.
     pub fn vml_fill(&mut self, nodes: &[Node]) -> Result<Option<Fill>> {
         let fill = nodes.iter().find_map(|n| child(*n, "fill"));
@@ -253,11 +349,32 @@ impl BodyReader<'_, '_, '_> {
         let number = |name| attribute(name).and_then(vml_fraction);
         let opacity = number("opacity").unwrap_or(1.0).clamp(0.0, 1.0);
         let kind = attribute("type").unwrap_or("solid");
-        if matches!(kind, "frame" | "tile" | "pattern") {
-            let id = fill.and_then(|n| qualified_attr(n, "id"));
-            if id.is_some() {
-                return self.picture_fill(id, kind != "frame");
+        let id = fill.and_then(|n| qualified_attr(n, "id"));
+        if id.is_some() && matches!(kind, "frame" | "tile" | "pattern") {
+            let picture = self.picture_fill(id, &[], [0.0; 4], |size| {
+                (kind != "frame").then(|| Tiling::new(size))
+            })?;
+            let Some(mut fill) = picture else {
+                return Ok(None);
+            };
+            // Patterns are images of 8 by 8 pixels, white in the foreground.
+            if kind == "pattern"
+                && let Paint::Picture(picture, _) = &fill.paint
+                && let Some(rows) = folio_image::squares(&picture.data)
+            {
+                let front = match own("fillcolor").or_else(|| attribute("color")) {
+                    Some(_) => color,
+                    // As LibreOffice observed in Word.
+                    None => Rgb(192, 192, 192),
+                };
+                let back = attribute("color2").and_then(|v| color::vml_relative(v, front));
+                fill.paint = Paint::Pattern(Pattern {
+                    rows,
+                    front,
+                    back: back.unwrap_or(Rgb(255, 255, 255)),
+                });
             }
+            return Ok(Some(Fill { opacity, ..fill }));
         }
         if !matches!(kind, "gradient" | "gradientRadial") {
             return Ok(Some(solid((color, opacity))));
@@ -319,11 +436,7 @@ impl BodyReader<'_, '_, '_> {
             }
             GradientShape::Linear(90.0 - angle)
         };
-        Ok(Some(Fill {
-            paint: Paint::Gradient(Gradient { stops, shape }),
-            opacity: 1.0,
-            even_odd: false,
-        }))
+        Ok(Some(gradient_fill(Gradient { stops, shape })))
     }
 }
 

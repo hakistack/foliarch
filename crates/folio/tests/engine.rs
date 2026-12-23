@@ -46,6 +46,17 @@ fn converts_to_pdf_and_text() {
 }
 
 #[test]
+fn characters_of_symbol_fonts_are_extracted_as_unicode() {
+    let body = r#"<w:p><w:r><w:sym w:font="Symbol" w:char="F061"/><w:sym w:font="Wingdings" w:char="F0FC"/></w:r><w:r><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/></w:rPr><w:t>J</w:t></w:r><w:r><w:t>J</w:t></w:r></w:p>"#;
+    let input = Docx::new(body).build();
+    let (text, _) = engine().convert(&input, &to(Format::Txt)).unwrap();
+    assert_eq!(
+        String::from_utf8(text).unwrap().trim(),
+        "\u{3b1}\u{2714}\u{263a}J"
+    );
+}
+
+#[test]
 fn accepted_changes_leave_the_final_text() {
     let list = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
     let gone = r#"<w:del w:id="1" w:author="A"/>"#;

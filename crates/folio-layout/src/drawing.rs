@@ -16,6 +16,7 @@ use crate::borders::box_items;
 use crate::changes::author_color;
 use crate::display::{Area, Group, Item, Outline};
 use crate::flow::{Column, Flow, Placed, paragraph_props, visible};
+use crate::halo::halo;
 use crate::line_ends::with_ends;
 use crate::lines::{Contour, MIN_BESIDE, MIN_BESIDE_TABLE, Obstacle};
 
@@ -242,8 +243,6 @@ impl Site {
 }
 
 impl Flow<'_, '_> {
-    /// Draws an object. One in a line of text gets the space around it as part
-    /// of its box.
     /// Draws an object, crossed out if a tracked change deletes it.
     pub(crate) fn draw_changed(
         &mut self,
@@ -275,6 +274,8 @@ impl Flow<'_, '_> {
         Ok(object)
     }
 
+    /// Draws an object. One in a line of text gets the space around it as part
+    /// of its box.
     pub(crate) fn draw(&mut self, drawing: &Drawing, column: &Column) -> Result<Object> {
         let mut object = self.draw_box(drawing, column)?;
         object.around = drawing.overflow.map(|side| side.0);
@@ -358,6 +359,19 @@ impl Flow<'_, '_> {
             let items = std::mem::take(&mut object.items);
             let turned = Group::turned(items, drawing.rotation, center);
             object.items.push(Item::Group(turned));
+        }
+        // They do not turn with the object, as in LibreOffice.
+        if let DrawingContent::Shape(shape) = &drawing.content
+            && !shape.halos.is_empty()
+        {
+            let is_hollow = shape.outlines.iter().all(|outline| outline.fill.is_none());
+            let size = [object.width as f32, object.height as f32];
+            let budget = &mut self.halo_pixels;
+            // As in LibreOffice and Word, a shadow includes the glow before it.
+            for source in &shape.halos {
+                let halo = halo(&object.items, size, source, is_hollow, budget);
+                object.items.insert(0, halo);
+            }
         }
         Ok(object)
     }
@@ -591,6 +605,7 @@ pub(crate) fn sideways(
     Group {
         transform,
         clip: None,
+        opacity: 1.0,
         items,
     }
 }

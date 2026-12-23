@@ -6,11 +6,13 @@ mod chart;
 mod color;
 mod diagram;
 mod drawing;
+mod effects;
 mod geometry;
 mod image;
 mod math;
 mod notes;
 mod paint;
+mod pattern;
 mod props;
 mod tables;
 mod vml_path;
@@ -55,6 +57,7 @@ pub fn import_docx(
         ..Default::default()
     };
     let mut note_rules = NoteRules::default();
+    let mut shows_background = false;
     let mut part = |rels: &Relationships, kind, ctx: &mut Context, read: Reader| {
         read_optional(&mut package, limits, rels, kind, ctx, read)
     };
@@ -68,6 +71,7 @@ pub fn import_docx(
         ctx.accept_changes |= tables::hides_changes(n);
         ctx.before_word_2010 = out.settings.compatibility_mode < 14;
         note_rules.read(n, ctx);
+        shows_background = xml::child(n, "displayBackgroundShape").is_some_and(xml::flag);
     })?;
     part(&relationships, "fontTable", &mut ctx, &mut |n, _| {
         out.fonts = tables::fonts(n);
@@ -111,6 +115,9 @@ pub fn import_docx(
             relationships,
         })
     });
+    if shows_background && let Some(n) = xml::child(doc.root_element(), "background") {
+        out.background = reader.page_background(n)?;
+    }
     out.sections = reader.sections(body)?;
     if out.lists.values().any(has_picture) {
         let part = part_of_kind(&relationships, "numbering");

@@ -10,8 +10,10 @@ license.workspace = true
 encoding_rs.workspace = true
 flate2.workspace = true
 folio-core.workspace = true
+gif.workspace = true
 png.workspace = true
 tiff.workspace = true
+zune-jpeg.workspace = true
 
 [lints]
 workspace = true
