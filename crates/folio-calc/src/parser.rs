@@ -312,8 +312,12 @@ impl<'t> Parser<'t> {
         if self.rest.starts_with('(') {
             self.accept("(");
             let name = name.to_ascii_uppercase();
-            let name = name.trim_start_matches("_XLFN.").to_owned();
-            return Ok(Expr::Call(name, self.arguments(start)?));
+            let name = name.trim_start_matches("_XLFN.");
+            let name = name.trim_start_matches("_XLWS.");
+            // LibreOffice writes some functions with the names that it has for
+            // them itself.
+            let name = name.trim_start_matches("COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET");
+            return Ok(Expr::Call(name.to_owned(), self.arguments(start)?));
         }
         if self.accept("!") {
             return self.reference(Some(name.to_owned()));

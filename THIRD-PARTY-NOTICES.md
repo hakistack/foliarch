@@ -23,6 +23,13 @@ derived from presetTableStyles.xml, which Ecma International publishes with
 ECMA-376 Part 1, fifth edition. The file itself states no licence. Source:
 <https://ecma-international.org/publications-and-standards/standards/ecma-376/>.
 
+## ExcelFinancialFunctions
+
+The rules for days, accrued interest, prices of securities, `AMORLINC` and
+`AMORDEGRC` in `crates/folio-calc/src/bonds.rs`, and for parts of periods in
+`finance.rs`, follow this library, which its authors compared with Excel.
+Copyright 2010-2013, Apache License 2.0. Source: <https://github.com/fsprojects/ExcelFinancialFunctions>.
+
 ## Crates
 
 A build of Folio contains these crates, depending on the platform. Their licence
@@ -88,6 +95,7 @@ texts are in the packages on <https://crates.io>. This list was written with
 | krilla | 0.8.2 | MIT OR Apache-2.0 |
 | kurbo | 0.13.2 | Apache-2.0 OR MIT |
 | libc | 0.2.192 | MIT OR Apache-2.0 |
+| libm | 0.2.16 | MIT |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | log | 0.4.35 | MIT OR Apache-2.0 |
 | memchr | 2.8.4 | Unlicense OR MIT |

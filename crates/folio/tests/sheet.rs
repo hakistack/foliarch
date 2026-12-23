@@ -1020,6 +1020,32 @@ fn formulas_show_their_last_result_or_are_calculated() {
     assert!(matches!(strict, Err(Error::Strict(_))), "{strict:?}");
 }
 
+#[test]
+fn subtotals_leave_out_rows_that_a_filter_hides_but_not_those_hidden_by_hand() {
+    let own = |number: u32| format!("<c><v>{number}</v></c>");
+    let hidden = r#"hidden="1""#;
+    let totals = concat!(
+        "<c><f>SUBTOTAL(9,A1:A4)</f></c><c><f>SUBTOTAL(109,A1:A4)</f></c>",
+        "<c><f>_xlfn.AGGREGATE(9,4,A1:A4)</f></c><c><f>_xlfn.AGGREGATE(9,5,A1:A4)</f></c>",
+    );
+    let rows = row("", &own(1)) + &row("", &own(2)) + &row(hidden, &own(4));
+    let rows = rows + &row(hidden, &own(8)) + &row("", totals);
+    let shown = |filter: &str| {
+        let input = Xlsx::new("", &rows, &format!("{filter}{SETUP}")).build();
+        let engine = Engine::builder().build();
+        let (text, _) = engine
+            .convert(&input, &ConvertOptions::new(Format::Txt))
+            .unwrap();
+        let text = String::from_utf8(text).unwrap();
+        text.lines().last().unwrap().trim_end().to_owned()
+    };
+    let filter = |inner: &str| format!(r#"<autoFilter ref="A1:A3">{inner}</autoFilter>"#);
+    let used =
+        filter(r#"<filterColumn colId="0"><filters><filter val="2"/></filters></filterColumn>"#);
+    assert_eq!(shown(&used), "11\t3\t11\t3");
+    assert_eq!(shown(&filter("")), "15\t3\t15\t3");
+}
+
 /// Words of a table in a text file, without those in the header and footer.
 fn table_words(content: &str) -> Vec<Word> {
     let engine = Engine::builder().build();

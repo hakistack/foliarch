@@ -16,7 +16,7 @@ without tests.
 | `editeng` | 84,025 | Text attributes, text in shapes | `folio-core::word` |
 | `sot` | 12,684 | OLE storage | crate `cfb`, for detection |
 | `filter` | 66,210 | Filter registry, assorted filters | `folio::format` |
-| `sc` | 833,612 | Calc: XLSX import, calculation, layout, UI | `folio-ooxml::xlsx`, `folio-csv`, `folio-core::sheet`, `folio-layout::sheet`; about 180 functions in `folio-calc` |
+| `sc` | 833,612 | Calc: XLSX import, calculation, layout, UI | `folio-ooxml::xlsx`, `folio-csv`, `folio-core::sheet`, `folio-layout::sheet`; about 460 functions in `folio-calc` |
 | `sd` | 298,060 | Impress and Draw | none yet |
 | `xmloff` | 185,398 | ODF | none yet |
 | `starmath` | | Equations | `folio-core::math`, `folio-ooxml::docx::math`, `folio-layout::math` |

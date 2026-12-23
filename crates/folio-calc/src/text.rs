@@ -68,6 +68,22 @@ fn named_date(text: &str) -> Option<(i64, u32, u32)> {
     Some((full_year(year)?, month, digits(day, 2)?))
 }
 
+/// Reads a date without a year, such as `Jan 5` or `1/5`.
+pub(crate) fn date_of_year(text: &str, year: i64) -> Option<f64> {
+    let is_slashed = text.contains('/');
+    let parts = text.trim().split([' ', '-', '/']);
+    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+    let [a, b] = parts[..] else { return None };
+    let (month, day) = match (month(a), month(b)) {
+        (Some(month), None) => (month, b),
+        (None, Some(month)) => (month, a),
+        (None, None) if is_slashed => (digits(a, 2)?, b),
+        _ => return None,
+    };
+    let date = (year, month, digits(day, 2)?);
+    Some(serial(&Moment::new(date, (0, 0, 0))?))
+}
+
 fn digits(text: &str, most: usize) -> Option<u32> {
     let is_number = (1..=most).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
     is_number.then(|| text.parse().ok())?
@@ -215,6 +231,12 @@ impl Pattern {
             out.push(part);
         }
         Some(Self(out))
+    }
+
+    /// A pattern for all that starts with a text.
+    pub fn start(text: &str) -> Self {
+        let parts = text.to_lowercase().chars().map(Part::One).collect();
+        Self(parts).at_start()
     }
 
     /// The same pattern with any text after it.

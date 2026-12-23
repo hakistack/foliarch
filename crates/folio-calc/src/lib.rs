@@ -10,13 +10,23 @@
 //! Comparisons and conversions follow Excel, not LibreOffice, where the two
 //! differ: numbers are less than text, and text less than truth values.
 
+mod bessel;
+mod bonds;
 mod cells;
+mod complex;
+mod convert;
 mod criteria;
+mod database;
+mod distribution;
 mod finance;
 mod functions;
 mod lookup;
 mod matrix;
 mod parser;
+mod regression;
+mod statistics;
+mod tables;
+mod technical;
 mod text;
 pub mod value_format;
 
@@ -184,9 +194,37 @@ fn is_near(a: f64, b: f64) -> bool {
     a == b || (a - b).abs() < a.abs().max(b.abs()) * 1e-15 * 4.0
 }
 
-/// A number with 15 digits, as in cells without a format.
+/// A number as text, with up to 15 digits. Exponents only stand where 20
+/// characters are not enough, unlike in cells. Apache POI's
+/// `NumberToTextConverter` lists what Excel writes.
 fn shown(value: f64) -> String {
-    value_format::rounded(value, value_format::MAX_DIGITS)
+    let text = format!("{value:.14E}");
+    let (_, exponent) = text.split_once('E').unwrap_or_default();
+    let exponent: i32 = exponent.parse().unwrap_or_default();
+    // Exponents of three digits leave less space.
+    let digits = if exponent.abs() > 98 { 13 } else { 14 };
+    let text = format!("{value:.digits$E}");
+    let (own, exponent) = text.split_once('E').unwrap_or_default();
+    let exponent: i32 = exponent.parse().unwrap_or_default();
+    let own = own.trim_end_matches('0').trim_end_matches('.');
+    let count = own.chars().filter(char::is_ascii_digit).count() as i32;
+    if value == 0.0 {
+        return "0".into();
+    }
+    if exponent > 19 || exponent < 0 && 1 - exponent + count > 20 {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        return format!("{own}E{sign}{:02}", exponent.abs());
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    let mut digits: String = own.chars().filter(char::is_ascii_digit).collect();
+    if exponent < 0 {
+        return format!("{sign}0.{}{digits}", "0".repeat(-exponent as usize - 1));
+    }
+    let whole = exponent as usize + 1;
+    if digits.len() > whole {
+        digits.insert(whole, '.');
+    }
+    format!("{sign}{digits:0<whole$}")
 }
 
 /// A formula that has been read.
@@ -244,6 +282,8 @@ pub struct Calculator<'b> {
     kept: usize,
     /// Formulas of names that have been read.
     names: HashMap<(Option<usize>, String), Result<Rc<Expr>, Unsupported>>,
+    /// Names that a formula itself gives to values, the last one first valid.
+    bound: Vec<(String, Rc<Expr>)>,
     /// Number of values inside of each other that are being evaluated.
     depth: usize,
     reads: u64,
@@ -272,6 +312,7 @@ impl<'b> Calculator<'b> {
             texts: HashMap::new(),
             kept: 0,
             names: HashMap::new(),
+            bound: Vec::new(),
             depth: 0,
             reads: 0,
         }
@@ -353,6 +394,15 @@ impl<'b> Calculator<'b> {
         action: impl FnOnce(&mut Self, &Expr, Place) -> Result<T, Unsupported>,
     ) -> Result<T, Unsupported> {
         let unknown = || Unsupported(format!("\"{}\"", name.name));
+        let mut bound = self.bound.iter().rev();
+        let is_own = |own: &str| name.sheet.is_none() && own == name.name.to_lowercase();
+        if let Some((_, own)) = bound.find(|(own, _)| is_own(own)) {
+            let own = own.clone();
+            if let Expr::Array(matrix) = &*own {
+                self.read(matrix.values.len() as u64)?;
+            }
+            return self.nested(|calculator| action(calculator, &own, place));
+        }
         let sheet = match &name.sheet {
             Some(sheet) => Some(self.find(sheet).ok_or_else(unknown)?),
             None => Some(self.current),
@@ -829,6 +879,256 @@ mod tests {
             ("MONTH(59)&\"-\"&DAY(59)", "2-28"),
             ("MONTH(60)&\"-\"&DAY(60)", "2-29"),
             ("MONTH(61)&\"-\"&DAY(61)", "3-1"),
+            // Numbers become text as in Apache POI's list of Excel's results.
+            ("123456789012345678901&\"\"", "1.23456789012346E+20"),
+            ("12345678901234567890&\"\"", "12345678901234600000"),
+            ("0.000012345678901234568&\"\"", "1.23456789012346E-05"),
+            ("0.000000056789012345&\"\"", "0.000000056789012345"),
+            ("-0.0123&\"\"", "-0.0123"),
+            // A date without a year is in the present one.
+            ("VALUE(\"FEB \"&\"1\")-DATE(2024,2,1)", "0"),
+            ("DATEVALUE(\"1/2\")-DATE(2024,1,2)", "0"),
+            // From here on, most results are those of Microsoft's examples.
+            ("ROUND(EFFECT(0.0525,4),7)", "0.0535427"),
+            ("ROUND(NOMINAL(0.053543,4),8)", "0.05250032"),
+            ("ROUND(DB(1000000,100000,6,1,7),2)", "186083.33"),
+            ("ROUND(DB(1000000,100000,6,7,7),2)", "15845.1"),
+            ("ROUND(DDB(2400,300,10,2,1.5),2)", "306"),
+            ("ROUND(DDB(2400,300,10,10),2)", "22.12"),
+            ("ROUND(VDB(2400,300,10*12,6,18),2)", "396.31"),
+            ("ROUND(VDB(2400,300,10,0,0.875,1.5),2)", "315"),
+            (
+                "AMORDEGRC(2400,\"2008-08-19\",\"2008-12-31\",300,1,0.15,1)",
+                "776",
+            ),
+            (
+                "AMORLINC(2400,\"2008-08-19\",\"2008-12-31\",300,1,0.15,1)",
+                "360",
+            ),
+            (
+                "ROUND(ODDFPRICE(\"2008-11-11\",\"2021-03-01\",\"2008-10-15\",\"2009-03-01\",\
+                 0.0785,0.0625,100,2,1),6)",
+                "113.597717",
+            ),
+            (
+                "ROUND(ODDFYIELD(\"2008-11-11\",\"2021-03-01\",\"2008-10-15\",\"2009-03-01\",\
+                 0.0575,84.5,100,2,0),7)",
+                "0.0772455",
+            ),
+            (
+                "ROUND(ODDLPRICE(\"2008-02-07\",\"2008-06-15\",\"2007-10-15\",\
+                 0.0375,0.0405,100,2,0),5)",
+                "99.87829",
+            ),
+            (
+                "ROUND(ODDLYIELD(\"2008-04-20\",\"2008-06-15\",\"2007-12-24\",\
+                 0.0375,99.875,100,2,0),6)",
+                "0.045192",
+            ),
+            // The results of Excel 2010 for a first period of two years, for
+            // parts of periods and for more than all of the money lost.
+            (
+                "ROUND(ODDFPRICE(\"1999-02-28\",\"2010-06-30\",\"1998-02-28\",\"2009-06-30\",\
+                 0.07,0.03,100,1,2),10)",
+                "127.9031273745",
+            ),
+            ("ROUND(DB(100,10,13,0.3,9),10)", "12.15"),
+            ("ROUND(DDB(100,10,13,0.3,3),10)", "23.0769230769"),
+            ("ROUND(CUMIPMT(0.6,10,100,1.3,3,0),10)", "-118.8104762107"),
+            ("FV(-1.5,-2,0,-5.4,1)&\" \"&PV(-2,1,30,100)", "21.6 130"),
+            (
+                "ROUND(CUMIPMT(0.09/12,360,125000,13,24,0),5)",
+                "-11135.23213",
+            ),
+            (
+                "ROUND(CUMPRINC(0.09/12,360,125000,13,24,0),7)",
+                "-934.1071234",
+            ),
+            ("DOLLARDE(1.02,16)&\" \"&DOLLARFR(1.125,16)", "1.125 1.02"),
+            (
+                "ROUND(YEARFRAC(\"2012-01-01\",\"2012-07-30\"),8)",
+                "0.58055556",
+            ),
+            (
+                "ROUND(YEARFRAC(\"2012-01-01\",\"2012-07-30\",1),8)",
+                "0.57650273",
+            ),
+            (
+                "ROUND(YEARFRAC(\"2012-01-01\",\"2012-07-30\",3),8)",
+                "0.57808219",
+            ),
+            (
+                "ROUND(PRICE(\"2008-02-15\",\"2017-11-15\",0.0575,0.065,100,2,0),8)",
+                "94.63436162",
+            ),
+            (
+                "ROUND(YIELD(\"2008-02-15\",\"2016-11-15\",0.0575,95.04287,100,2,0),6)",
+                "0.065",
+            ),
+            (
+                "ROUND(DURATION(\"2018-07-01\",\"2048-01-01\",0.08,0.09,2,1),7)",
+                "10.9191453",
+            ),
+            (
+                "ROUND(MDURATION(\"2008-01-01\",\"2016-01-01\",0.08,0.09,2,1),5)",
+                "5.73567",
+            ),
+            (
+                "ROUND(ACCRINT(\"2008-03-01\",\"2008-08-31\",\"2008-05-01\",0.1,1000,2,0),6)",
+                "16.666667",
+            ),
+            (
+                "COUPDAYBS(\"2011-01-25\",\"2011-11-15\",2,1)&\" \"&COUPDAYS(\"2011-01-25\",\"2011-11-15\",2,1)&\" \"&COUPDAYSNC(\"2011-01-25\",\"2011-11-15\",2,1)",
+                "71 181 110",
+            ),
+            (
+                "ROUND(TBILLEQ(\"2008-03-31\",\"2008-06-01\",0.0914),8)",
+                "0.09415149",
+            ),
+            (
+                "ROUND(DISC(\"2018-07-01\",\"2048-01-01\",97.975,100,1),9)",
+                "0.000686384",
+            ),
+            (
+                "NETWORKDAYS.INTL(DATE(2006,2,28),DATE(2006,1,31))&\" \"&WORKDAY.INTL(DATE(2012,1,1),90,11)",
+                "-21 41013",
+            ),
+            (
+                "NETWORKDAYS.INTL(DATE(2024,2,26),DATE(2024,3,3),\"0000011\")",
+                "5",
+            ),
+            (
+                "IMSUM(\"3+4i\",\"5-3i\")&\" \"&IMDIV(\"-238+240i\",\"10+24i\")",
+                "8+i 5+12i",
+            ),
+            ("IMCOS(\"1+i\")", "0.833730025131149-0.988897705762865i"),
+            ("COMPLEX(0,-1,\"j\")&IMREAL(\"1E-5-2i\")", "-j0.00001"),
+            (
+                "CONVERT(1,\"lbm\",\"kg\")&\" \"&CONVERT(68,\"F\",\"C\")",
+                "0.45359237 20",
+            ),
+            ("CONVERT(2.5,\"ft\",\"sec\")", "#N/A"),
+            (
+                "CONVERT(1,\"km2\",\"m^2\")&\" \"&CONVERT(1,\"kibyte\",\"bit\")",
+                "1000000 8192",
+            ),
+            (
+                "ROUND(BESSELI(1.5,1),6)&\" \"&ROUND(BESSELK(1.5,1),9)",
+                "0.981666 0.277387804",
+            ),
+            (
+                "ROUND(BESSELJ(1.9,2),8)&\" \"&ROUND(BESSELY(2.5,1),6)",
+                "0.32992573 0.145918",
+            ),
+            (
+                "ROUND(F.INV(0.01,6,4),8)&\" \"&ROUND(GAMMA.DIST(10.00001131,9,2,TRUE),6)",
+                "0.10930991 0.068094",
+            ),
+            (
+                "ROUND(T.TEST({3,4,5,8,9,1,2,4,5},{6,19,3,2,14,4,5,17,1},2,1),6)",
+                "0.196016",
+            ),
+            (
+                "ROUND(FORECAST(30,{6,7,9,15,21},{20,28,31,38,40}),5)",
+                "10.60725",
+            ),
+            ("ROUND(PERCENTILE.EXC({1,2,3,6,6,6,7,8,9},0.25),1)", "2.5"),
+            (
+                "ROMAN(499,0)&\" \"&ROMAN(499,4)&\" \"&ARABIC(\"mcmxii\")",
+                "CDXCIX ID 1912",
+            ),
+            (
+                "BASE(7,2,5)&\" \"&DEC2HEX(-54)&\" \"&HEX2DEC(\"FFFFFFFF5B\")",
+                "00111 FFFFFFFFCA -165",
+            ),
+            (
+                "FIXED(-1234.567,-1)&\" \"&DOLLAR(-0.123,4)&\" \"&CODE(CHAR(128))",
+                "-1,230 ($0.1230) 128",
+            ),
+            // Totals leave out others, and errors if asked to.
+            (
+                "AGGREGATE(9,6,B4,A1:A4)&\" \"&AGGREGATE(14,6,A1:A4/(A1:A4<5),1)",
+                "11.5 3",
+            ),
+            ("AGGREGATE(4,4,B1:B5)", "#N/A"),
+            // The criterion below "Yes" is text that starts with two words.
+            (
+                "DSUM(A1:B5,\"3\",B1:B2)&\" \"&DCOUNTA(A1:B5,\"yes\",B1:B2)",
+                "-1.5 1",
+            ),
+            // Tables, row by row.
+            (
+                "TEXTJOIN(\"|\",FALSE,FREQUENCY({79,85,78,85,50,81,95,88,97},{89,70,79}))",
+                "4|1|2|2",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,MODE.MULT({1,2,3,4,3,2,1,2,3,5,6,1}))",
+                "1|2|3",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,_xlfn._xlws.SORT({\"b\",TRUE,3;\"a\",FALSE,10},{3},-1))",
+                "a|FALSE|10|b|TRUE|3",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,SORTBY({1,2,3},{2,1,2},1,{1,1,5},-1))",
+                "2|3|1",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,UNIQUE({\"a\",\"A\",\"b\",\"c\",\"c\"},TRUE))",
+                "a|b|c",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,UNIQUE({\"a\",\"A\",\"b\",\"c\",\"c\"},TRUE,TRUE))",
+                "b",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,IFNA(FILTER(A1:B4,A1:A4>=3),0))",
+                "3|Yes|10|0",
+            ),
+            ("SUM(FILTER(A1:A4,A1:A4>99))", "#CALC!"),
+            (
+                "TEXTJOIN(\"|\",FALSE,TAKE(DROP(SEQUENCE(3,3),1),-1,2))",
+                "7|8",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,CHOOSECOLS(SEQUENCE(2,3,0,2),-1,1))",
+                "4|0|10|6",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,IFNA(HSTACK({1;2},VSTACK(3,{4;5})),0))",
+                "1|3|2|4|0|5",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,WRAPCOLS(TOROW({1,2;3,4},0,TRUE),3,0))",
+                "1|4|3|0|2|0",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,IFNA(TEXTSPLIT(\"a, b;c\",{\",\",\", \"},\";\"),0))",
+                "a|b|c|0",
+            ),
+            (
+                "TEXTBEFORE(\"a-b+c\",{\"-\",\"+\"},-1)&TEXTAFTER(\"aXbxc\",\"x\",2,1)",
+                "a-bc",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,MMULT({1,3;7,2},{2,0;0,2}))",
+                "2|6|14|4",
+            ),
+            (
+                "TEXTJOIN(\"|\",FALSE,MINVERSE({4,-1;2,0}))&ROUND(MDETERM({3,6,1;1,1,0;3,10,2}),9)",
+                "0|0.5|-1|21",
+            ),
+            ("TEXTJOIN(\"|\",FALSE,LINEST({1,9,5,7},{0,4,2,3}))", "2|1"),
+            (
+                "ROUND(SUM(LOGEST({33100;47300;69000;102000;150000;220000},{11;12;13;14;15;16})*{1000,0}),3)",
+                "1463.276",
+            ),
+            ("XMATCH(4,{1,3,5},1)&XMATCH(4,{1,3,5},-1)", "32"),
+            (
+                "LET(_xlpm.x,A1:A4,_xlpm.y,SUM(_xlpm.x),SUM(_xlpm.x*2)+_xlpm.y)",
+                "34.5",
+            ),
+            ("SUM(_xlfn.LET(_xlpm.a1b,{1,2},_xlpm.a1b*2))", "6"),
             // The name of a sheet comes before that of the workbook.
             ("Limit+1", "24"),
             ("'It''s 2'!limit", "0"),
@@ -851,6 +1151,42 @@ mod tests {
                 other => other.text().unwrap(),
             };
             assert_eq!(shown, expected, "{formula}");
+        }
+    }
+
+    /// Values of office buildings, from Microsoft's description of `LINEST`.
+    #[test]
+    fn a_plane_through_values_has_the_facts_that_excel_shows() {
+        let formula = "LINEST({142000;144000;151000;150000;139000;169000;126000;142900;163000;\
+             169000;149000},{2310,2,2,20;2333,2,2,12;2356,3,1.5,33;2379,3,2,43;2402,2,3,53;\
+             2425,4,2,23;2448,2,1.5,99;2471,2,2,34;2494,3,3,23;2517,4,4,55;2540,2,3,22},TRUE,TRUE)";
+        let expected = [
+            [
+                -234.237_164_5,
+                2_553.210_66,
+                12_529.768_17,
+                27.641_387_37,
+                52_317.830_51,
+            ],
+            [
+                13.268_011_48,
+                530.669_151_9,
+                400.066_838_2,
+                5.429_374_042,
+                12_237.361_6,
+            ],
+            [0.996_747_993, 970.578_462_9, 0.0, 0.0, 0.0],
+            [459.753_674_2, 6.0, 0.0, 0.0, 0.0],
+            [1_732_393_319.0, 5_652_135.316, 0.0, 0.0, 0.0],
+        ];
+        for (row, line) in expected.iter().enumerate() {
+            for (column, expected) in line.iter().enumerate() {
+                let own = format!("IFNA(INDEX({formula},{},{}),0)", row + 1, column + 1);
+                let Value::Number(value) = evaluate(&own, HERE).unwrap() else {
+                    panic!("{row} {column}");
+                };
+                assert!((value - expected).abs() <= expected.abs() * 1e-8, "{value}");
+            }
         }
     }
 
@@ -965,12 +1301,23 @@ mod tests {
             "{1,2;3}",
             "{A1}",
             "[1]Data!A1",
-            // Excel would read these as dates of the present year or could.
-            "VALUE(\"1/2\")",
+            // Excel would read this as a date of the present year.
             "IFERROR(\"Jan 5\"+1,0)",
             // The result depends on how Excel searches.
             "MATCH(3,{1,5,2,7})",
             "SUM(A1:A4*{1,2})",
+            "XMATCH(D9,A1:A4)",
+            // Excel has rules of its own for these, which are not public.
+            "VDB(100,10,13,0.5,1,1)",
+            "COUPDAYS(\"2012-01-01\",\"2016-02-29\",2,1)",
+            "AMORLINC(2400,39679,39679,300,1,0.15,1)",
+            "XIRR({-100,60,70},{40000,40200,\"\"})",
+            // More periods than Folio calculates.
+            "VDB(100,10,20000,0,1)",
+            // Names that a formula gives are only known inside of it.
+            "LET(_xlpm.x,1,_xlpm.x)+_xlpm.x",
+            "MINVERSE({1,2,3;4,5,6;7,8,9})",
+            "LINEST({1;2;3},{1,2;2,4;3,6})",
             "RAND()",
             "A1:A2:A3",
             "A",

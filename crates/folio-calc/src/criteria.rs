@@ -16,7 +16,7 @@ enum Wanted {
 }
 
 /// What cells are compared with, such as `>=5`.
-struct Criterion {
+pub(crate) struct Criterion {
     comparison: Comparison,
     wanted: Wanted,
 }
@@ -61,7 +61,24 @@ impl Criterion {
         Self { comparison, wanted }
     }
 
-    fn meets(&self, value: &Value) -> bool {
+    /// A criterion in the table for a function such as `DSUM`, where text
+    /// without a sign stands for all that starts with it. `None` for empty text,
+    /// whose meaning is not known.
+    pub fn of_database(value: Value) -> Option<Self> {
+        if value == Value::Text("".into()) {
+            return None;
+        }
+        let is_start = matches!(&value, Value::Text(own) if !own.starts_with(['=', '<', '>']));
+        let mut out = Self::new(value);
+        if is_start && let Wanted::Value(Value::Text(own)) = &out.wanted {
+            out.wanted = Wanted::Pattern(Pattern::start(own));
+        } else if is_start && let Wanted::Pattern(own) = out.wanted {
+            out.wanted = Wanted::Pattern(own.at_start());
+        }
+        Some(out)
+    }
+
+    pub fn meets(&self, value: &Value) -> bool {
         let is_equal = match (&self.wanted, value) {
             (Wanted::Nothing, value) => *value == Value::Blank,
             (Wanted::Pattern(pattern), Value::Text(text)) => {
@@ -92,7 +109,7 @@ impl Criterion {
         }
     }
 
-    fn cost(&self, value: &Value) -> u64 {
+    pub fn cost(&self, value: &Value) -> u64 {
         match (&self.wanted, value) {
             (Wanted::Pattern(pattern), Value::Text(text)) => pattern.cost(text.len()),
             _ => 1,

@@ -32,8 +32,8 @@ output always has the changes applied.
 
 Workbooks are printed with the page setup of each sheet. Cells show the results
 that the file stores, even if they are out of date. Files that a program wrote
-without Excel often store none; Folio calculates those formulas with about 180
-functions. A cell with any other function stays empty and is reported.
+without Excel often store none; Folio calculates those formulas with about 460
+of Excel's functions. A cell with any other function stays empty and is reported.
 
 Headers and conditional formats can ask for the date and time. They get the local
 time, or the one in `--now 2026-12-23T11:04`, which gives the same output every

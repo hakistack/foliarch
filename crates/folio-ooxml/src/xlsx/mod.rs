@@ -226,9 +226,11 @@ fn read_sheet(reader: &mut BodyReader, part: &str, sheet: &mut Sheet, book: &Boo
         };
         match parse_xml(name, &xml, reader.limits) {
             Err(error) => damaged_part(error, &mut reader.ctx)?,
-            Ok(doc) => sheet
-                .tables
-                .extend(table::read(doc.root_element(), book.styles)),
+            Ok(doc) => {
+                let root = doc.root_element();
+                sheet.tables.extend(table::read(root, book.styles));
+                sheet.filters.extend(sheet::filter(root));
+            }
         }
     }
     let pivots = relationships.values();

@@ -216,6 +216,7 @@ pub(super) fn read(
         }
     }
     keep_separate(&mut sheet.merges);
+    sheet.filters.extend(filter(root));
     for n in items(child(root, "hyperlinks"), "hyperlink") {
         let Some(area) = n.attribute("ref").and_then(range) else {
             continue;
@@ -233,6 +234,13 @@ pub(super) fn read(
     print_setup(root, sheet, book, fit, ctx);
     report(root, ctx);
     missing
+}
+
+/// The area of a sheet or table with a filter that is in use.
+pub(super) fn filter(root: Node) -> Option<CellRange> {
+    let filter = child(root, "autoFilter")?;
+    let is_used = items(Some(filter), "filterColumn").any(|n| n.children().any(|n| n.is_element()));
+    filter.attribute("ref").filter(|_| is_used).and_then(range)
 }
 
 /// Removes merged areas that overlap an earlier one, which Excel calls

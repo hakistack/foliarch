@@ -3,10 +3,11 @@
 use folio_core::sheet::CellRange;
 
 use crate::parser::Expr;
+use crate::tables::makes_table;
 use crate::{Area, Calculator, Place, Unsupported, Value, binary, number};
 
 /// Values of one matrix. Whole columns have more.
-const MAX_VALUES: u64 = 200_000;
+pub(crate) const MAX_VALUES: u64 = 200_000;
 
 /// Bytes of the texts that a matrix makes, and of those that all formulas make.
 pub(crate) const MAX_TEXTS: usize = 100_000_000;
@@ -65,21 +66,33 @@ fn is_list(name: &str, index: usize) -> bool {
         | "STDEV" | "STDEV.S" | "STDEV.P" | "STDEVP" | "VAR" | "VAR.S" | "VAR.P" | "VARP"
         | "SUMPRODUCT" | "AND" | "OR" | "XOR" | "COUNTBLANK" | "CONCAT" | "ROWS" | "COLUMNS"
         | "ROW" | "COLUMN" | "TRANSPOSE" | "MODE" | "MODE.SNGL" | "AVEDEV" | "DEVSQ" | "MAXA"
-        | "MINA" | "AVERAGEA" | "ISREF" => true,
+        | "MINA" | "AVERAGEA" | "ISREF" | "STDEVA" | "STDEVPA" | "VARA" | "VARPA" | "CORREL"
+        | "PEARSON" | "RSQ" | "SLOPE" | "INTERCEPT" | "STEYX" | "COVAR" | "COVARIANCE.P"
+        | "COVARIANCE.S" | "SUMX2MY2" | "SUMX2PY2" | "SUMXMY2" | "F.TEST" | "FTEST"
+        | "CHISQ.TEST" | "CHITEST" | "GEOMEAN" | "HARMEAN" | "SKEW" | "SKEW.P" | "KURT" | "GCD"
+        | "LCM" | "MULTINOMIAL" | "IMSUM" | "IMPRODUCT" => true,
         "LARGE" | "SMALL" | "PERCENTILE" | "PERCENTILE.INC" | "QUARTILE" | "QUARTILE.INC"
-        | "COUNTIF" | "INDEX" | "OFFSET" | "IRR" => index == 0,
+        | "COUNTIF" | "INDEX" | "OFFSET" | "IRR" | "MIRR" | "TRIMMEAN" | "PERCENTILE.EXC"
+        | "QUARTILE.EXC" | "PERCENTRANK" | "PERCENTRANK.INC" | "PERCENTRANK.EXC" | "Z.TEST"
+        | "ZTEST" => index == 0,
         "SUMIF" | "AVERAGEIF" => index != 1,
         "COUNTIFS" => index.is_multiple_of(2),
         "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => index == 0 || index % 2 == 1,
-        "RANK" | "RANK.EQ" | "VLOOKUP" | "HLOOKUP" | "MATCH" => index == 1,
-        "LOOKUP" | "XLOOKUP" => index == 1 || index == 2,
+        "RANK" | "RANK.EQ" | "RANK.AVG" | "VLOOKUP" | "HLOOKUP" | "MATCH" | "XMATCH"
+        | "FVSCHEDULE" => index == 1,
+        "T.TEST" | "TTEST" | "PROB" | "XIRR" => index < 2,
+        "SERIESSUM" => index == 3,
+        "LOOKUP" | "XLOOKUP" | "FORECAST" | "FORECAST.LINEAR" | "XNPV" => index == 1 || index == 2,
         "SUBTOTAL" | "NPV" => index > 0,
+        "AGGREGATE" => index == 2,
         "TEXTJOIN" | "NETWORKDAYS" | "WORKDAY" => index > 1,
+        "NETWORKDAYS.INTL" | "WORKDAY.INTL" => index > 2,
         _ => false,
     }
 }
 
-/// Whether an expression has many values because of those in braces.
+/// Whether an expression has many values because of those in braces, or of
+/// functions that make them.
 pub(crate) fn has_constant(mut expr: &Expr) -> bool {
     // Long sums are nested at the left.
     while let Expr::Binary(_, first, second) = expr {
@@ -91,6 +104,7 @@ pub(crate) fn has_constant(mut expr: &Expr) -> bool {
     match expr {
         Expr::Array(_) => true,
         Expr::Negative(inner) | Expr::Percent(inner) => has_constant(inner),
+        Expr::Call(name, _) if makes_table(name) => true,
         Expr::Call(name, arguments) => {
             let mut arguments = arguments.iter().enumerate();
             arguments.any(|(i, own)| !is_list(name, i) && has_constant(own))
@@ -239,6 +253,9 @@ impl Calculator<'_> {
         arguments: &[Expr],
         place: Place,
     ) -> Result<Matrix, Unsupported> {
+        if let Some(table) = self.tabled(name, arguments, place)? {
+            return Ok(table);
+        }
         match (name, arguments) {
             ("TRANSPOSE", [own]) => return Ok(self.matrix(own, place)?.transposed()),
             ("INDEX", [own, indexes @ ..]) => {

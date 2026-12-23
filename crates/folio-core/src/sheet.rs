@@ -75,6 +75,9 @@ pub struct Sheet {
     pub default_row: Row,
     /// Merged areas, which do not overlap.
     pub merges: Vec<CellRange>,
+    /// Areas with a filter that hides rows. Other hidden rows were hidden by
+    /// hand.
+    pub filters: Vec<CellRange>,
     /// Tables whose style shows.
     pub tables: Vec<Table>,
     /// Pivot tables whose style shows.

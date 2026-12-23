@@ -27,6 +27,7 @@ parts where Word's or Writer's behaviour matters.
 | subsetter | 0.2.6 | MIT/Apache | 2026 | Checks that fonts inside documents can be copied into a PDF; krilla already contains it |
 | tiny-skia | 0.12.0 | BSD | 2026-02 | Draws the outlines of soft shadows and glows |
 | encoding_rs | 0.8.44 | Apache/MIT, BSD | 2026-10 | Old code pages in metafiles and CSV files |
+| libm | 0.2.16 | MIT | 2026 | The error, gamma and Bessel functions for statistics in workbooks; the standard library has none on stable Rust |
 | jiff | 1.1.1 | Unlicense/MIT | 2026-12 | The local time, for the command line only; the standard library knows no time zones |
 | tempfile | 3.27.0 | MIT/Apache | 2026-03 | Atomic output |
 | thiserror, clap, serde_json | | MIT/Apache | 2026 | Errors, arguments, JSON output |
@@ -43,7 +44,7 @@ parts where Word's or Writer's behaviour matters.
 | rustybuzz | 0.20.1 | MIT | No release since 2024; harfrust continues it |
 | cosmic-text, parley | 0.19.0, 0.14.0 | MIT/Apache | Break lines by their own rules, without tab stops or pages |
 | chrono, time | 0.4.46, 0.3.55 | MIT/Apache | The local time as well, with more crates than jiff |
-| ironcalc_base | 0.9.1 | MIT/Apache | A whole engine that calculates a workbook in its own model, with bitcode, chrono, regex, statrs and others. Tried on the workbooks of the corpus without their stored results: 24,650 cells as in Excel, 4,145 different, 11 files with a panic and one without an end. It reads the clock itself, and functions that it does not know result in `#NAME?` instead of a report. `folio-calc` has no dependency |
+| ironcalc_base | 0.9.1 | MIT/Apache | A whole engine that calculates a workbook in its own model, with bitcode, chrono, regex, statrs and others. Tried on the workbooks of the corpus without their stored results: 24,650 cells as in Excel, 4,145 different, 11 files with a panic and one without an end. It reads the clock itself, and functions that it does not know result in `#NAME?` instead of a report. `folio-calc` only needs `libm` |
 | formualizer-eval | 0.18.0 | MIT/Apache | The same, on top of eight arrow crates and rayon |
 | pdf-writer, lopdf, printpdf | 0.16.0, 0.48.0, 0.14.0 | MIT and others | Lower level than krilla, or less control over glyphs |
 | pdfium-render | 0.9.8 | MIT/Apache | Needs the native PDFium library |

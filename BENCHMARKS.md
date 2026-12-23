@@ -130,9 +130,9 @@ comparison was also used to find mistakes, so it is not an independent check.
 
 | Cells | |
 |---|---|
-| The same result | 27,115 |
-| Another result | 1,841 |
-| Left empty and reported | 2,152 |
+| The same result | 28,788 |
+| Another result | 1,843 |
+| Left empty and reported | 477 |
 
 The other results have these reasons:
 
@@ -146,16 +146,30 @@ The other results have these reasons:
   know the function, or were stored as text or in another way by the program
   that wrote the file.
 
-Of the cells left empty, 974 are in two copies of a test of statistical
-functions, 437 need `FREQUENCY`, and 464 depend on a text such as `JAN 1`, which
-Excel reads as a date in the present year.
+Of the cells left empty, 276 calculate with every cell of two whole columns, 66
+need `FORECAST.ETS`, 54 call a function in another workbook, and the rest are
+spread over 25 workbooks.
 
-In 97 workbooks, all cells have the same result. Their pages are the same with
+In 108 workbooks, all cells have the same result. Their pages are the same with
 and without the stored results, compared as images with 50 dpi.
 
 The functions were also compared with the test documents of LibreOffice
 (`sc/qa/unit/data/functions`), which led to several fixes, among them `MOD` of
 large numbers and lists in braces.
+
+The financial functions were compared with results of Excel 2010 that the library
+ExcelFinancialFunctions publishes for its own tests. Its rules were followed when
+these functions were written, but its results are Excel's. The files contain some
+calculations twice.
+
+| Calculations with 52 functions | |
+|---|---|
+| The same result, to 12 digits | 199,345 |
+| Nearly the same: `XIRR`, `RATE`, `ODDFYIELD` | 28 |
+| Not calculated: `XIRR` | 2 |
+
+The 28 results differ by less than 0.00000001. Excel searches for these rates and
+stops earlier.
 
 ## Pages of CSV files match unless Folio keeps what Calc rewrites
 

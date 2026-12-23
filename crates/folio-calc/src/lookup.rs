@@ -12,20 +12,20 @@ use crate::text::Pattern;
 use crate::{Area, Calculator, Place, Unsupported, Value};
 
 /// Where values are looked up.
-enum Source {
+pub(crate) enum Source {
     Area(Area),
     Matrix(Matrix),
 }
 
 impl Source {
-    fn rows(&self) -> u32 {
+    pub fn rows(&self) -> u32 {
         match self {
             Self::Area((_, range)) => range.bottom - range.top + 1,
             Self::Matrix(matrix) => matrix.rows as u32,
         }
     }
 
-    fn columns(&self) -> u32 {
+    pub fn columns(&self) -> u32 {
         match self {
             Self::Area((_, range)) => range.right - range.left + 1,
             Self::Matrix(matrix) => matrix.columns as u32,
@@ -210,6 +210,25 @@ impl Calculator<'_> {
                     Err(error) => error,
                 }
             }
+            ("XMATCH", [wanted, list, rest @ ..]) if rest.len() <= 2 => {
+                let mut modes = [0.0, 1.0];
+                for (i, mode) in modes.iter_mut().enumerate() {
+                    *mode = match self.optional(rest, i, *mode, place)? {
+                        Ok(own) => own,
+                        Err(error) => return Ok(Some(error)),
+                    };
+                }
+                let wanted = self.value(wanted, place)?;
+                let list = match self.source(list, place, true)? {
+                    Ok(list) => list,
+                    Err(error) => return Ok(Some(error)),
+                };
+                match self.nearest(&wanted, &list, modes)? {
+                    Ok(Some(found)) => Value::Number(found as f64 + 1.0),
+                    Ok(None) => Value::error("#N/A"),
+                    Err(error) => error,
+                }
+            }
             ("INDEX", [own, _] | [own, _, _]) => {
                 let source = match self.source(own, place, true)? {
                     Ok(Source::Matrix(matrix)) => matrix,
@@ -235,7 +254,7 @@ impl Calculator<'_> {
 
     /// The area or the values that an argument stands for. `is_free` if the
     /// function calculates with all values even outside of array formulas.
-    fn source(
+    pub(crate) fn source(
         &mut self,
         expr: &Expr,
         place: Place,
@@ -272,7 +291,7 @@ impl Calculator<'_> {
     }
 
     /// The values of a single row or column that are not empty.
-    fn line(&mut self, source: &Source) -> Result<List, Unsupported> {
+    pub(crate) fn line(&mut self, source: &Source) -> Result<List, Unsupported> {
         Ok(match source {
             Source::Area(area) => self.list(*area)?,
             Source::Matrix(matrix) => {
@@ -370,7 +389,7 @@ impl Calculator<'_> {
         Ok(found.map(|(place, _)| *place))
     }
 
-    /// The place that `XLOOKUP` finds with its modes of comparing and of
+    /// The place that `XLOOKUP` and `XMATCH` find with its modes of comparing and of
     /// searching.
     fn nearest(
         &mut self,
@@ -378,10 +397,10 @@ impl Calculator<'_> {
         source: &Source,
         [comparing, searching]: [f64; 2],
     ) -> Result<Result<Option<u64>, Value>, Unsupported> {
-        let zero = Value::Number(0.0);
         let wanted = match wanted {
             Value::Error(_) => return Ok(Err(wanted.clone())),
-            Value::Blank => &zero,
+            // These two find empty cells.
+            Value::Blank => return Err(Unsupported("a search for an empty cell".into())),
             wanted => wanted,
         };
         if source.rows() != 1 && source.columns() != 1 {
