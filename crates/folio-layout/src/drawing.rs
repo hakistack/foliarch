@@ -482,10 +482,25 @@ impl Flow<'_, '_> {
             height: height.unwrap_or(drawing.height.0).max(0),
             ..Default::default()
         };
+        let mut upright = None;
         match &drawing.content {
             DrawingContent::Picture(picture) => {
                 let area = object.area();
                 object.items.push(Item::Image(area, picture.clone()));
+            }
+            DrawingContent::Shape(shape) if drawing.rotation != 0.0 => {
+                let is_upright = |text: &&TextBox| text.stays_upright;
+                match shape.text.as_ref().filter(is_upright) {
+                    Some(text) => {
+                        let plain = Shape {
+                            text: None,
+                            ..shape.clone()
+                        };
+                        self.shape(&plain, &mut object, column)?;
+                        upright = Some(self.upright_text(text, &object, drawing, column)?);
+                    }
+                    None => self.shape(shape, &mut object, column)?,
+                }
             }
             DrawingContent::Shape(shape) => self.shape(shape, &mut object, column)?,
             DrawingContent::Group(items) => {
@@ -514,6 +529,7 @@ impl Flow<'_, '_> {
             let turned = Group::turned(items, drawing.rotation, center);
             object.items.push(Item::Group(turned));
         }
+        object.items.extend(upright.into_iter().flatten());
         // They do not turn with the object, as in LibreOffice.
         if let DrawingContent::Shape(shape) = &drawing.content
             && !shape.halos.is_empty()
@@ -530,6 +546,38 @@ impl Flow<'_, '_> {
             }
         }
         Ok(object)
+    }
+
+    /// The text of a turned shape that itself is not turned.
+    fn upright_text(
+        &mut self,
+        text: &TextBox,
+        turned: &Object,
+        drawing: &Drawing,
+        column: &Column,
+    ) -> Result<Vec<Item>> {
+        let shape = Shape {
+            text: Some(text.clone()),
+            ..Default::default()
+        };
+        let (width, height) = (turned.width, turned.height);
+        let mut object = Object {
+            width,
+            height,
+            ..Default::default()
+        };
+        // What is above the text is now one of the other sides.
+        if (45.0..135.0).contains(&drawing.rotation.rem_euclid(180.0)) {
+            (object.width, object.height) = (height, width);
+        }
+        self.shape(&shape, &mut object, column)?;
+        for item in &mut object.items {
+            item.translate(
+                (width - object.width) as f32 / 2.0,
+                (height - object.height) as f32 / 2.0,
+            );
+        }
+        Ok(object.items)
     }
 
     fn shape(&mut self, shape: &Shape, object: &mut Object, column: &Column) -> Result<()> {

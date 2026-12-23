@@ -1,6 +1,7 @@
 //! XLSX import.
 
 mod condition;
+mod control;
 mod drawing;
 mod header;
 mod sheet;
@@ -145,10 +146,14 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
     }));
     let mut objects = Vec::new();
     for (sheet, rest) in sheets.iter().zip(rests) {
-        objects.push(match rest.drawing {
+        let mut own = match rest.drawing {
             Some(part) => drawing::read(&mut reader, &part, sheet)?,
             None => Vec::new(),
-        });
+        };
+        if let Some(part) = rest.legacy {
+            own.extend(control::read(&mut reader, &part, sheet)?);
+        }
+        objects.push(own);
     }
     reader.charts.cells = None;
     out.sheets = Rc::unwrap_or_clone(sheets);
@@ -167,6 +172,8 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
 struct Rest {
     /// The part with the drawing.
     drawing: Option<String>,
+    /// The part with form controls and embedded objects.
+    legacy: Option<String>,
     sparklines: Vec<sparkline::Group>,
 }
 
@@ -194,11 +201,15 @@ fn read_sheet(reader: &mut BodyReader, part: &str, sheet: &mut Sheet, book: &Boo
                 .extend(table::read(doc.root_element(), book.styles)),
         }
     }
-    let drawing = child(root, "drawing").and_then(|n| qualified_attr(n, "id"));
-    let drawing = drawing.and_then(|id| relationships.get(id));
-    let drawing = drawing.filter(|r| !r.external);
+    let related = |name| {
+        let id = child(root, name).and_then(|n| qualified_attr(n, "id"));
+        let target = id.and_then(|id| relationships.get(id));
+        let target = target.filter(|r| !r.external);
+        target.map(|target| target.target.clone())
+    };
     Ok(Rest {
-        drawing: drawing.map(|target| target.target.clone()),
+        drawing: related("drawing"),
+        legacy: related("legacyDrawing"),
         sparklines: sparkline::read(root, &book.styles.colors),
     })
 }

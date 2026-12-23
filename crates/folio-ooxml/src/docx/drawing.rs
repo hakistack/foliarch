@@ -370,6 +370,9 @@ impl BodyReader<'_, '_, '_> {
                     _ => TextDirection::Down,
                 },
                 insets,
+                stays_upright: body
+                    .and_then(|n| n.attribute("upright"))
+                    .is_some_and(|v| is_on(Some(v))),
                 align: match body.and_then(|n| n.attribute("anchor")) {
                     Some("ctr") => CellAlign::Center,
                     Some("b") => CellAlign::Bottom,
@@ -872,6 +875,7 @@ impl BodyReader<'_, '_, '_> {
                     _ => TextDirection::Down,
                 },
                 insets,
+                stays_upright: false,
                 align: match outer.get("v-text-anchor") {
                     Some(v) if v.starts_with("middle") => CellAlign::Center,
                     Some(v) if v.starts_with("bottom") => CellAlign::Bottom,
@@ -1083,6 +1087,7 @@ fn word_art(text: &str, node: Node, warp: Warp) -> TextBox {
         area: geometry::WHOLE,
         insets: [Twips::ZERO; 4],
         direction: TextDirection::Horizontal,
+        stays_upright: false,
         align: CellAlign::Center,
         fit_height: false,
         color: None,

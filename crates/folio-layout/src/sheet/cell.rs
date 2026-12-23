@@ -619,7 +619,8 @@ impl Composer<'_, '_> {
         }))
     }
 
-    /// The number with as many decimals as fit, if its integer part does.
+    /// The number with as many decimals as fit. Large ones get an exponent if
+    /// not even their integer part does.
     fn shortened(&mut self, value: f64, font: &RunProps, room: f32) -> Result<Option<String>> {
         let full = show_number("", value, false).text;
         let (mantissa, exponent) = match full.split_once('E') {
@@ -637,6 +638,19 @@ impl Composer<'_, '_> {
                     format!("{}E{exponent}", trimmed(&format!("{number:.decimals$}")))
                 }
             };
+            if self.simple(&shown, font)?.1 <= room {
+                return Ok(Some(shown));
+            }
+        }
+        if exponent.is_some() || value.abs() < 1e5 {
+            return Ok(None);
+        }
+        for decimals in (0..10).rev() {
+            let shown = format!("{value:.decimals$e}");
+            let Some((mantissa, exponent)) = shown.split_once('e') else {
+                break;
+            };
+            let shown = format!("{}E+{exponent:0>2}", trimmed(mantissa));
             if self.simple(&shown, font)?.1 <= room {
                 return Ok(Some(shown));
             }

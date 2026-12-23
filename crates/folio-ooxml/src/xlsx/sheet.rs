@@ -529,15 +529,11 @@ fn paper(number: i32) -> Option<[Twips; 2]> {
 /// Reports content that is not read.
 fn report(root: Node, ctx: &mut Context) {
     let has = |name: &str| root.descendants().any(|n| n.tag_name().name() == name);
-    let known = [
-        ("control", "xlsx.control", "form controls were dropped"),
-        ("oleObject", "xlsx.object", "embedded objects were dropped"),
-        (
-            "picture",
-            "xlsx.background-picture",
-            "the background picture of a sheet was dropped",
-        ),
-    ];
+    let known = [(
+        "picture",
+        "xlsx.background-picture",
+        "the background picture of a sheet was dropped",
+    )];
     for (name, code, message) in known {
         if has(name) {
             ctx.diagnostics

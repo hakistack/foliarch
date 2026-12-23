@@ -462,6 +462,8 @@ pub struct TextBox {
     pub insets: [Twips; 4],
     /// Direction of the lines.
     pub direction: TextDirection,
+    /// Whether the text does not turn with the shape.
+    pub stays_upright: bool,
     /// Vertical position of the text.
     pub align: CellAlign,
     /// Whether the shape gets as high as its text.

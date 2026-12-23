@@ -124,7 +124,7 @@ fn point(anchor: Node, name: &str) -> Option<CellPoint> {
 
 /// Whether an object starts to the left of or above the first cell. Calc leaves
 /// those out, too.
-fn is_before_sheet(place: &ObjectPlace) -> bool {
+pub(super) fn is_before_sheet(place: &ObjectPlace) -> bool {
     match place {
         ObjectPlace::Between(from, _) | ObjectPlace::At(from, _) => {
             from.column == 0 && from.x < Twips::ZERO || from.row == 0 && from.y < Twips::ZERO
@@ -176,7 +176,7 @@ fn place(anchor: Node, object: Node, sheet: &Sheet) -> Option<(ObjectPlace, [Twi
 /// About how large the area between two positions is. Only the layout knows
 /// the size exactly, because it depends on fonts, but shapes on top of a chart
 /// need one now.
-fn usual_size(sheet: &Sheet, from: CellPoint, to: CellPoint) -> [Twips; 2] {
+pub(super) fn usual_size(sheet: &Sheet, from: CellPoint, to: CellPoint) -> [Twips; 2] {
     // A digit of Calibri with 11 points is seven pixels wide.
     let width = |column| {
         let span = sheet

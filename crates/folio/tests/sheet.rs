@@ -142,7 +142,7 @@ impl Xlsx {
     }
 }
 
-/// Takes the items out of groups that only scale or clip.
+/// Takes the items out of groups that only scale, move or clip.
 fn flatten(items: Vec<Item>, out: &mut Vec<Item>) {
     for item in items {
         let Item::Group(group) = item else {
@@ -151,16 +151,18 @@ fn flatten(items: Vec<Item>, out: &mut Vec<Item>) {
         };
         let start = out.len();
         flatten(group.items, out);
-        let [scale, ..] = group.transform;
+        let [scale, _, _, _, left, top] = group.transform;
         for item in &mut out[start..] {
             match item {
                 Item::Text(run) => {
-                    (run.x, run.y, run.size) = (run.x * scale, run.y * scale, run.size * scale);
+                    (run.x, run.y, run.size) =
+                        (run.x * scale + left, run.y * scale + top, run.size * scale);
                 }
                 Item::Rect(area, _) => {
                     for side in [&mut area.x, &mut area.y, &mut area.width, &mut area.height] {
                         *side *= scale;
                     }
+                    (area.x, area.y) = (area.x + left, area.y + top);
                 }
                 _ => {}
             }
@@ -252,17 +254,20 @@ fn numbers_follow_their_format_and_never_lose_digits() {
         "1,234.50\t2026-12-23 18:00\t(3.0)\t0.1\t1E+20"
     );
 
-    // A number without room for its integer part shows signs instead. One in
-    // the general format loses the decimals for which 626 twips have no room.
-    let narrow = r#"<cols><col min="1" max="2" width="6"/></cols>"#;
-    let rows = row("", &(number(1, "1234567") + &number(0, "3.14159265")));
+    // A number without room for its integer part shows signs instead. In the
+    // general format it gets an exponent, and loses the decimals for which 626
+    // or 1125 twips have no room.
+    let narrow =
+        r#"<cols><col min="1" max="2" width="6"/><col min="3" max="3" width="10"/></cols>"#;
+    let numbers = number(1, "1234567") + &number(0, "3.14159265") + &number(0, "123456789012");
+    let rows = row("", &numbers);
     let words = Xlsx {
         formats: r#"<xf numFmtId="3"/>"#,
         ..Xlsx::new(narrow, &rows, SETUP)
     }
     .words();
     let shown: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
-    assert_eq!(shown, ["###", "3.1416"]);
+    assert_eq!(shown, ["###", "3.1416", "1.235E+11"]);
 }
 
 #[test]
@@ -617,6 +622,59 @@ fn charts_show_the_visible_cells_that_they_refer_to() {
     let mut shown: Vec<_> = words[6..].iter().map(|word| word.text.as_str()).collect();
     shown.sort_unstable();
     assert_eq!(shown, ["11", "13", "north", "south"]);
+}
+
+#[test]
+fn turned_shapes_can_keep_their_text_upright() {
+    const DRAWING: &str = r#"<d:wsDr xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><d:twoCellAnchor><d:from><d:col>0</d:col><d:colOff>0</d:colOff><d:row>1</d:row><d:rowOff>0</d:rowOff></d:from><d:to><d:col>1</d:col><d:colOff>0</d:colOff><d:row>3</d:row><d:rowOff>0</d:rowOff></d:to><d:sp><d:nvSpPr><d:cNvPr id="1" name="a"/></d:nvSpPr><d:spPr><a:xfrm rot="5400000"><a:off x="0" y="0"/><a:ext cx="323850" cy="704850"/></a:xfrm><a:prstGeom prst="rect"/></d:spPr><d:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" upright="1"/><a:p><a:r><a:rPr sz="1000"/><a:t>up</a:t></a:r></a:p></d:txBody></d:sp><d:clientData/></d:twoCellAnchor></d:wsDr>"#;
+    let book = Xlsx {
+        parts: &[("drawing", DRAWING)],
+        ..Xlsx::new(
+            WIDTHS,
+            &row(ROW, "").repeat(4),
+            &format!(r#"{SETUP}<drawing r:id="p0"/>"#),
+        )
+    };
+    let words = book.words();
+    assert_eq!(words.len(), 1, "{words:?}");
+    // The first line starts at the top left corner that the shape has on the
+    // sheet.
+    assert!(close(words[0].x, LEFT), "{words:?}");
+    let top = 1440.0 + 255.0;
+    assert!((top..top + 240.0).contains(&words[0].y), "{words:?}");
+}
+
+#[test]
+fn controls_show_their_state() {
+    const CONTROLS: &str = r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel">
+<v:shape><v:textbox><div style="text-align:left"><font face="Arial" size="160">Check
+   me<br></font></div></v:textbox><x:ClientData ObjectType="Checkbox"><x:Anchor>1, 0, 0, 0, 3, 0, 1, 0</x:Anchor><x:TextVAlign>Center</x:TextVAlign><x:Checked>1</x:Checked></x:ClientData></v:shape>
+<v:shape><x:ClientData ObjectType="Drop"><x:Anchor>1, 0, 1, 0, 3, 0, 2, 0</x:Anchor><x:FmlaRange>$A$1:$A$3</x:FmlaRange><x:Sel>2</x:Sel></x:ClientData></v:shape>
+<v:shape><v:textbox><div>Run</div></v:textbox><x:ClientData ObjectType="Button"><x:Anchor>1, 0, 2, 0, 3, 0, 3, 0</x:Anchor><x:PrintObject>False</x:PrintObject></x:ClientData></v:shape>
+<v:shape><v:textbox><div>Remark</div></v:textbox><x:ClientData ObjectType="Note"><x:Anchor>1, 0, 2, 0, 3, 0, 3, 0</x:Anchor></x:ClientData></v:shape></xml>"#;
+    let rows = ["one", "two", "three"].map(|name| row(ROW, &text(0, name)));
+    let book = Xlsx {
+        parts: &[("vmlDrawing", CONTROLS)],
+        ..Xlsx::new(
+            WIDTHS,
+            &rows.concat(),
+            &format!(r#"{SETUP}<legacyDrawing r:id="p0"/>"#),
+        )
+    };
+    let layout = book.pages();
+    let words = find_words(&layout);
+    let beside = words.iter().filter(|word| word.x > LEFT + 1110.0);
+    let shown: Vec<_> = beside.map(|word| word.text.as_str()).collect();
+    assert_eq!(shown, ["Check", "me", "two"]);
+    // Only a box that is checked has a tick, which is a line without a fill.
+    let ticks = |layout: &Layout| {
+        let items = layout.pages[0].items.iter();
+        let ticks = items.filter(|item| {
+            matches!(item, Item::Path(_, outline) if outline.fill.is_none() && outline.stroke.is_some())
+        });
+        ticks.count()
+    };
+    assert_eq!(ticks(&layout), 1);
 }
 
 #[test]
