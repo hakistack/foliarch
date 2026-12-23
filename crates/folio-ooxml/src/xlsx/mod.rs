@@ -208,6 +208,12 @@ fn read_sheet(reader: &mut BodyReader, part: &str, sheet: &mut Sheet, book: &Boo
                 .extend(table::read(doc.root_element(), book.styles)),
         }
     }
+    if !sheet.hidden && relationships.values().any(|r| r.kind == "pivotTable") {
+        reader.ctx.approximated(
+            "xlsx.pivot-table-style",
+            "a pivot table was drawn without its style",
+        );
+    }
     let related = |name| {
         let id = child(root, name).and_then(|n| qualified_attr(n, "id"));
         let target = id.and_then(|id| relationships.get(id));
