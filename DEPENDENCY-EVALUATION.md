@@ -1,0 +1,54 @@
+# Dependency evaluation
+
+Versions, licences and dates are from crates.io on 2026-12-23. The rule: take a
+crate for a hard, well-defined problem with a maintained solution, and write the
+parts where Word's or Writer's behaviour matters.
+
+## In use
+
+| Crate | Version | Licence | Updated | Why |
+|---|---|---|---|---|
+| zip | 9.10.1 | MIT | 2026-12 | Reads and checks archives; only deflate, in pure Rust |
+| roxmltree | 0.21.3 | MIT/Apache | 2026-12 | A tree suits WordprocessingML, where meaning depends on neighbours. Refuses DTDs and limits nodes |
+| cfb | 0.17.0 | MIT | 2026-12 | OLE containers, to detect old and encrypted files |
+| fontdb | 0.24.0 | MIT | 2026-07 | Finds system fonts, also through fontconfig |
+| harfrust | 0.16.2 | MIT | 2026-11 | Shaping; the maintained port of HarfBuzz |
+| read-fonts | 0.47.0 | MIT/Apache | 2026-11 | Metric tables, already needed by harfrust |
+| unicode-bidi | 0.3.18 | MIT/Apache | 2024-12 | The bidirectional algorithm |
+| unicode-linebreak | 0.1.5 | Apache | 2023-07 | Line break opportunities. Old, but small and stable |
+| krilla | 0.8.2 | MIT/Apache | 2026-06 | PDF: [ADR 2](docs/adr/0002-krilla-for-pdf.md) |
+| tempfile | 3.27.0 | MIT/Apache | 2026-03 | Atomic output |
+| thiserror, clap, serde_json | | MIT/Apache | 2026 | Errors, arguments, JSON output |
+
+## Considered and not used
+
+| Crate | Version | Licence | Reason |
+|---|---|---|---|
+| office2pdf | 0.12.1 | Apache-2.0 | Generates Typst source, so pages follow Typst's rules. Used for comparison only |
+| typst | 0.15.1 | Apache-2.0 | The same: [ADR 1](docs/adr/0001-port-layout-rules-from-writer.md) |
+| rwml | 0.1.5 | MIT | Reads DOC and DOCX, edits, and draws preview PDFs with parley. Its public paragraph model has no tab stops, no exact line heights and no rules for keeping lines together. Candidate for reading DOC |
+| docx-rs, rdocx | 0.4.22, 0.18.0 | MIT, MIT/Apache | Not examined in depth: both centre on writing or editing documents |
+| quick-xml | 0.43.0 | MIT | Faster and smaller in memory, but every reader would keep its own state. Candidate for spreadsheets |
+| rustybuzz | 0.20.1 | MIT | No release since 2024; harfrust continues it |
+| cosmic-text, parley | 0.19.0, 0.14.0 | MIT/Apache | Break lines by their own rules, without tab stops or pages |
+| pdf-writer, lopdf, printpdf | 0.16.0, 0.48.0, 0.14.0 | MIT and others | Lower level than krilla, or less control over glyphs |
+| pdfium-render | 0.9.8 | MIT/Apache | Needs the native PDFium library |
+
+## Candidates for later phases
+
+Not evaluated beyond licence and activity.
+
+| Crate | Version | Licence | For |
+|---|---|---|---|
+| ironcalc | 0.9.1 | MIT/Apache | Formulas |
+| formualizer | 0.18.0 | MIT/Apache | Formulas |
+| calamine | 0.40.0 | MIT | Reading cell values of XLSX, XLS and ODS; keeps little formatting |
+| umya-spreadsheet | 3.1.1 | MIT | Reading and writing XLSX |
+| rust_xlsxwriter | 0.107.0 | MIT/Apache | Writing XLSX |
+| hayro | 0.10.0 | Apache/MIT | Reading PDF, and rendering it for visual tests |
+| vello_cpu, tiny-skia, resvg | 0.5.0, 0.12.0, 0.51.0 | Apache/MIT, BSD | PNG and SVG |
+| hypher | 0.1.8 | MIT/Apache | Hyphenation |
+| icu_segmenter | 2.4.0 | Unicode-3.0 | Line breaks in Thai, Lao and Khmer |
+| encoding_rs | 0.8.44 | Apache/MIT, BSD | Old code pages in RTF and DOC |
+| tiff, moxcms | 0.11.3, 0.9.3 | MIT, BSD/Apache | TIFF and colour profiles |
+| rtf-parser | 0.5.0 | MIT | RTF |

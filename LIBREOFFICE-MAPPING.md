@@ -1,0 +1,79 @@
+# LibreOffice mapping
+
+Reference: tag `libreoffice-26.8.3.1`, commit
+`861effc5289d539f15c4c18d1ba8579ffd78728b`. Lines count `.cxx` and `.hxx` files
+without tests.
+
+## Modules
+
+| LibreOffice | Lines | Role | Folio |
+|---|---|---|---|
+| `sw/source/writerfilter` | 71,244 | DOCX and RTF import | `folio-ooxml` (DOCX) |
+| `sw` | 1,027,156 | Writer: model, layout, UI | `folio-core::word`, `folio-layout` |
+| `oox` | 113,989 | DrawingML, PPTX, XLSX | `folio-ooxml::docx::{drawing, geometry, color}` in part |
+| `vcl` | 548,644 | Fonts, drawing, PDF export | `folio-layout::fonts`, `folio-pdf`; crates for the rest |
+| `editeng` | 84,025 | Text attributes, text in shapes | `folio-core::word` |
+| `sot` | 12,684 | OLE storage | crate `cfb`, for detection |
+| `filter` | 66,210 | Filter registry, assorted filters | `folio::format` |
+| `sc` | 833,612 | Calc | none yet |
+| `sd` | 298,060 | Impress and Draw | none yet |
+| `xmloff` | 185,398 | ODF | none yet |
+| `chart2`, `starmath` | | Charts, equations | none yet |
+
+## Filters
+
+LibreOffice defines 294 filters for 188 file types. 197 can import and 138 can
+export; 65 of them do both. By document type: 48 text, 50 spreadsheet,
+35 presentation, 62 drawing, 29 web, master document, formula, chart and
+database, and 70 without a document service, mostly images.
+
+Folio replaces four of them for import (the DOCX family) and one for export
+(PDF from Writer), and parts of the plain text export.
+
+Many import filters for old formats are wrappers in `writerperfect` around
+separate C++ libraries, such as `libmwaw`, `libwps`, `libvisio`, `libcdr`,
+`libmspub`, `libwpd`, `libetonyek` and `libpagemaker`. Replacing them means
+porting those libraries, not LibreOffice.
+
+## Origin of the rules
+
+All paths are below the LibreOffice source, all rules are under the MPL 2.0.
+
+| Rule | LibreOffice | Folio |
+|---|---|---|
+| Ascent, descent and line gap | `vcl/source/font/fontmetric.cxx`, `FontMetricData::ImplCalcLineSpacing` | `fonts.rs` |
+| Font substitutes | `officecfg/registry/data/org/openoffice/VCL.xcu`, reduced | `fonts.rs` |
+| Line height, proportional spacing | `sw/source/core/text/itrform2.cxx`, `SwTextFormatter::CalcRealHeight`; `porlay.cxx`, `SwLineLayout::CalcLine` | `lines.rs` |
+| Higher lines for East Asian fonts | `itrform2.cxx`, `SwTextFormatter::CalcAscent` | `fonts.rs` |
+| Lines on the document grid | `itrform2.cxx`, `SwTextFormatter::CalcRealHeight` | `lines.rs` |
+| Line break between a quotation mark and a bracket | `i18npool/source/breakiterator/data/line.txt` | `shape.rs` |
+| Korean words stay whole | `i18npool/source/breakiterator/breakiterator_cjk.cxx`, `BreakIterator_CJK::getLineBreak` | `shape.rs` |
+| Tab stops, tabs past the margin | `sw/source/core/text/txttab.cxx`, `SwTextFormatter::NewTabPortion` | `lines.rs` |
+| Decimal tabs without a tab character in cells | the same file, `SwAutoTabDecimalPortion` | `lines.rs` |
+| Narrower spaces in justified lines | `sw/source/core/text/portxt.cxx`, `SwTextPortion::Format_` | `lines.rs` |
+| Line breaks that clear floating objects | `sw/source/core/text/txtfly.cxx`, `SwTextFly::GetMaxBottom` | `lines.rs` |
+| Automatic text colour | `tools/source/generic/color.cxx`, `Color::IsDark` | `lines.rs` |
+| Superscript size | `include/editeng/escapementitem.hxx`, `DFLT_ESC_PROP` | `shape.rs` |
+| Space between paragraphs | `sw/source/core/layout/flowfrm.cxx`, `SwFlowFrame::CalcUpperSpace`, `lcl_PartiallyCollapseUpper` | `flow.rs` |
+| Space at the top of a page | `sw/source/core/layout/calcmove.cxx`, `SwFrame::IsCollapseUpper` | `pages.rs` |
+| Paragraphs with page breaks | `sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx` | `flow.rs` |
+| Table position, padding, row height | `sw/source/writerfilter/dmapper/DomainMapperTableHandler.cxx`; `sw/source/core/layout/tabfrm.cxx` | `table.rs` |
+| Conditional table styles | `DomainMapperTableHandler.cxx`, `endTableGetCellProperties` | `table.rs` |
+| Table style against default paragraph style | `DomainMapperTableHandler.cxx`, `ApplyParagraphPropertiesFromTableStyle` | `flow.rs` |
+| Border widths | `editeng/source/items/borderline.cxx`, `ConvertBorderWidthFromWord` | `props.rs` |
+| Text frame defaults | `DomainMapper_Impl.cxx`, `MakeFrameProperties` | `body.rs` |
+| Column widths | `sw/source/writerfilter/dmapper/PropertyMap.cxx`, `ApplyColumnProperties` | `body.rs` |
+| Space and line above footnotes | `sw/source/core/layout/ftnfrm.cxx`, `SwFootnoteContFrame` | `pages.rs` |
+| Height of headers and footers | `PropertyMap.cxx`, `PrepareHeaderFooterProperties` | `pages.rs` |
+
+Text wrap, column balancing, page breaking and row splitting are Folio's own
+algorithms. Their results were compared with LibreOffice.
+
+## Where Folio differs on purpose
+
+- Missing fonts: [ADR 3](docs/adr/0003-substitute-fonts-by-metrics.md).
+- The space around a hidden paragraph counts once.
+- In tables on a page with a document grid, line spacing applies. LibreOffice
+  ignores it there.
+- A continuous section with other margins uses them. LibreOffice keeps the
+  margins of the page (`endingSectionProps`).

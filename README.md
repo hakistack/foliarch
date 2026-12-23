@@ -1,0 +1,75 @@
+# Folio
+
+Folio converts Word documents to PDF and plain text. It is written in Rust and
+runs in one process: no LibreOffice, Microsoft Office, Java, browser or Node.js.
+
+It is an early version. It reads DOCX, DOCM, DOTX and DOTM. Spreadsheets,
+presentations, ODF, RTF and the old binary formats are recognised but not
+converted. [COMPATIBILITY.md](COMPATIBILITY.md) lists what works and what does
+not; [ROADMAP.md](ROADMAP.md) says what comes next.
+
+## Command line
+
+```sh
+cargo build --release    # needs Rust 1.92 or later
+
+target/release/folio convert report.docx --to pdf
+target/release/folio convert documents/ -r --to pdf --outdir out/ --json
+target/release/folio inspect report.docx
+target/release/folio extract-text report.docx
+target/release/folio formats
+```
+
+`convert` runs one conversion per processor, keeps going after a bad file and
+exits with 1 if any file failed. It exits with 2, before any work, if the
+command itself is wrong. Existing files stay unless you pass `--overwrite`, and
+an output file appears only once it is complete.
+
+## Library
+
+```rust
+use folio::{ConvertOptions, Engine, Format};
+
+let engine = Engine::builder().build();
+let options = ConvertOptions::new(Format::Pdf);
+let (pdf, report) = engine.convert(&docx, &options)?;
+for problem in &report.diagnostics {
+    eprintln!("{}: {}", problem.code, problem.message);
+}
+```
+
+One `Engine` can serve many threads and shares loaded fonts between them.
+
+## Folio says what it could not do
+
+Every conversion returns diagnostics: content that was dropped, content that
+was drawn differently, and fonts that were replaced. With `--strict`, or
+`ConvertOptions::strict`, a conversion with any of these fails and writes
+nothing.
+
+Fonts decide where lines break. If the fonts of a document are not installed,
+Folio uses the closest it knows, for example Carlito for Calibri. For the same
+output on every machine, pass your own fonts:
+
+```sh
+folio convert report.docx --to pdf --font-dir fonts/ --no-system-fonts
+```
+
+## Untrusted documents
+
+Folio treats input as hostile: it limits sizes, nesting, pages and time, never
+opens links or external files, and contains no `unsafe` code of its own.
+[SECURITY.md](SECURITY.md) describes the limits and what they do not cover.
+
+## More
+
+- [ARCHITECTURE.md](ARCHITECTURE.md): crates and the path of a document
+- [BENCHMARKS.md](BENCHMARKS.md): speed, and distance from LibreOffice's pages
+- [LIBREOFFICE-MAPPING.md](LIBREOFFICE-MAPPING.md): which rules come from where
+- [DEPENDENCY-EVALUATION.md](DEPENDENCY-EVALUATION.md): crates considered
+- [CONTRIBUTING.md](CONTRIBUTING.md): tests and the comparison with LibreOffice
+
+## Licence
+
+[Mozilla Public License 2.0](LICENSE), because the layout rules are ported from
+LibreOffice. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

@@ -1,0 +1,73 @@
+# Architecture
+
+A document passes through four steps. Each has a crate of its own, and none
+knows the ones after it.
+
+```text
+bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──► Layout ──► folio-pdf ──► PDF
+          reads parts      folio-core      breaks lines     pages of     writes with
+          and styles       (the model)     and pages        glyphs       krilla
+```
+
+| Crate | Owns | Must not |
+|---|---|---|
+| `folio-core` | Document model, units, limits, errors, diagnostics | read or write any format |
+| `folio-ooxml` | OPC packages, WordprocessingML, DrawingML, VML | know about pages or fonts |
+| `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
+| `folio-pdf` | PDF output | move anything on the page |
+| `folio` | Detection, conversion table, `Engine`, files | contain conversion logic |
+| `folio-cli` | Arguments, batches, JSON | contain conversion logic |
+
+## The model keeps what the document says
+
+`WordDocument` stores styles, lists and direct formatting separately, as the
+file does. Layout resolves them, because the result depends on the place: a
+table style changes the paragraphs of its cells. Properties are optional
+everywhere, and `overlay` puts one layer over another.
+
+## Lengths are whole twips
+
+A twip is 1/1440 inch. Word stores twips and LibreOffice Writer lays out in
+them. Using the same integers reproduces Writer's rounding, which decides
+whether a line still fits on a page. Glyph advances are `f32` fractions of the
+font size.
+
+The importer keeps every length within 91 inches, so that sums cannot overflow.
+
+## Layout works in strips
+
+`flow.rs` turns a block into strips, which are lines of text or table rows
+across a column. `pages.rs` stacks strips into columns and pages, and
+`columns.rs` balances columns.
+
+A strip says how much space it wants above it, whether a page may end before it
+and which footnotes it needs. When one does not fit, the paginator goes back to
+the last place where a break is allowed. Table rows can also be divided.
+
+Text beside floating objects depends on its position on the page. The paginator
+therefore tells each column where its next strip goes, and lays a block out
+again if it ends up elsewhere.
+
+A document that shows its number of pages is laid out up to three times, until
+the number settles.
+
+## Backends receive finished pages
+
+`Layout` contains pages of positioned glyphs, rectangles, outlines, images and
+links. A backend draws them and decides nothing about layout. An image or SVG
+backend can use the same pages.
+
+## Differences are data
+
+Each step reports what it drops or approximates to `Diagnostics`, with a stable
+code such as `docx.chart`. Strict mode fails if the list is not empty. Code that
+ignores content it understands must report it.
+
+## Adding a format
+
+1. Write a reader that produces a model of `folio-core`.
+2. Add its conversions to the table in `crates/folio/src/format.rs`.
+3. Connect it in `Engine::convert`.
+4. Describe it in `compatibility.json` and run `tools/compatibility.py`.
+
+Decisions with their reasons are in [docs/adr](docs/adr).

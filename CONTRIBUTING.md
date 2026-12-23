@@ -1,0 +1,49 @@
+# Contributing
+
+## Checks
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+tools/compatibility.py --check
+```
+
+The tests build their documents in code and use the fonts of the system. They
+compare positions with each other, not with fixed numbers, so any font works.
+
+## Comparing with LibreOffice
+
+A change to the layout needs a comparison, because one rule often affects many
+documents. LibreOffice's own test files are a good corpus:
+
+```sh
+git clone --depth 1 -b libreoffice-26.8.3.1 https://github.com/LibreOffice/core
+cargo build --release
+tools/compare_reference.py core/sw/qa --work /tmp/compare
+```
+
+It needs `soffice` and `pdftotext`. The first run takes about ten minutes; later
+ones take about two, because they reuse the PDFs of LibreOffice until Folio
+substitutes fonts differently.
+
+Keep `report.json` from before your change and look at the files that got worse.
+LibreOffice is sometimes wrong. Then say so in a comment instead of copying it.
+
+## Rules
+
+- Content that Folio understands but does not draw must be reported as a
+  diagnostic. Never drop it silently.
+- Name the origin of a rule that comes from LibreOffice: file and function.
+- Add a test for behaviour that users can see. State the feature's status and
+  limits in `compatibility.json`.
+- `folio-core`, `folio-layout` and `folio-ooxml` do not depend on each other's
+  internals; see [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Fuzzing
+
+```sh
+cargo +nightly fuzz run document_xml -- -max_total_time=600
+```
+
+Put `word/document.xml` of a few real files in `fuzz/corpus/document_xml` first.
