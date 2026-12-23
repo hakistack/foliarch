@@ -54,6 +54,8 @@ pub(crate) struct TextStyle {
     /// Distance of the baseline above that of the line.
     pub raise: f32,
     pub link: Option<Arc<LinkTarget>>,
+    /// Whether the text has tracked changes.
+    pub changed: bool,
     /// Height above the baseline and total height the text gives its line.
     pub ascent: i32,
     pub height: i32,
@@ -212,6 +214,8 @@ pub(crate) struct Shaper<'s, 'l> {
     pub leading: bool,
     /// Whether the document grid decides line heights.
     pub grid: bool,
+    /// Whether the content added next has tracked changes.
+    pub changed: bool,
     text: String,
     spans: Vec<Span>,
     styles: Vec<TextStyle>,
@@ -268,6 +272,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             diagnostics,
             leading,
             grid,
+            changed: false,
             text: String::new(),
             spans: Vec::new(),
             styles: Vec::new(),
@@ -346,6 +351,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             stretch: f32::from(props.scale.unwrap_or(100)) / 100.0,
             raise: raise * (1.0 - script_scale) + own_raise as f32,
             link: link.cloned(),
+            changed: self.changed,
             ascent: ascent + own_raise.max(0) + around,
             height: height + own_raise.abs() + 2 * around,
         });
@@ -367,14 +373,9 @@ impl<'s, 'l> Shaper<'s, 'l> {
         separator: Option<Inline>,
         props: &RunProps,
     ) -> Result<()> {
-        let props = RunProps {
-            // Word does not underline labels, whatever the paragraph mark says.
-            underline: None,
-            ..props.clone()
-        };
         let content: Vec<_> = std::iter::once(label).chain(separator).collect();
         let values = FieldValues::default();
-        self.push(&content, &props, None, values)?;
+        self.push(&content, props, None, values)?;
         self.label_end = self.text.len();
         Ok(())
     }

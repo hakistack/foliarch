@@ -389,6 +389,17 @@ pub(super) fn fonts(root: Node) -> HashMap<String, FontInfo> {
     children(root).filter_map(font).collect()
 }
 
+/// Whether the document is saved without a view of its tracked changes, by the
+/// rules of LibreOffice's `SettingsTable::ApplyProperties`.
+pub(super) fn hides_changes(root: Node) -> bool {
+    let view = child(root, "revisionView");
+    let shows = |name, default| {
+        let value = view.and_then(|n| attr(n, name));
+        value.map_or(default, |value| is_on(Some(value)))
+    };
+    !(shows("insDel", true) && shows("markup", true) || shows("formatting", false))
+}
+
 pub(super) fn settings(root: Node) -> Settings {
     let mut out = Settings::default();
     if child(root, "autoHyphenation").is_some_and(flag) {

@@ -8,18 +8,19 @@ use std::rc::Rc;
 
 use folio_core::drawing::Placement;
 use folio_core::word::{
-    Alignment, Block, Border, Borders, BreakKind, FieldKind, Inline, LabelSuffix, LineAlign,
+    Alignment, Block, Border, Borders, BreakKind, Color, FieldKind, Inline, LabelSuffix, LineAlign,
     NoteKind, Numbering, Paragraph, ParagraphProps, ParagraphSpace, Rgb, Run, RunProps, StyleKind,
     WordDocument,
 };
 use folio_core::{Diagnostics, Result, Twips};
 
 use crate::borders::{border_items, box_items};
+use crate::changes;
 use crate::display::{Area, Item};
 use crate::drawing::{Float, Object, Site, Top};
 use crate::fonts::FontSet;
 use crate::lines::{Line, LineFormat, break_lines};
-use crate::numbering::Counters;
+use crate::numbering::{Counters, Label};
 use crate::shape::{FieldValues, Shaper, TextFlow};
 use crate::table::Row;
 
@@ -164,6 +165,8 @@ pub(crate) struct Column {
     pub floating: bool,
     /// Whether the borders of the paragraphs are drawn around the frame.
     pub bordered: bool,
+    /// Position of the bar beside lines with tracked changes.
+    pub bar: i32,
     /// Whether page breaks have an effect, as they do only in the body.
     pub allows_breaks: bool,
     /// Whether no block of the section has been laid out yet.
@@ -197,6 +200,7 @@ impl Column {
             grid: None,
             floating: false,
             bordered: false,
+            bar: changes::BAR,
             allows_breaks: false,
             section_start: false,
             has_table_style: false,
@@ -393,9 +397,12 @@ impl Flow<'_, '_> {
         let label = props
             .numbering
             .item()
-            .and_then(|item| self.counters.next(&doc.lists, item))
-            .filter(|(level, label)| !label.is_empty() || level.suffix == LabelSuffix::Tab);
-        let bullet = label.as_ref().and_then(|(level, _)| level.picture);
+            .and_then(|item| {
+                let change = paragraph.start_change;
+                self.counters.next(&doc.lists, item, change)
+            })
+            .filter(|label| !label.text.is_empty() || label.level.suffix == LabelSuffix::Tab);
+        let bullet = label.as_ref().and_then(|label| label.level.picture);
         let bullet = bullet.and_then(|id| doc.bullets.get(&id));
         let runs: Vec<_> = paragraph
             .runs
@@ -410,7 +417,9 @@ impl Flow<'_, '_> {
                         .paragraph_run_props(&doc.styles.default_run, &props)
                 });
                 let base = own_base.as_ref().unwrap_or(&base);
-                (run, doc.styles.resolve_run(base, &run.props))
+                let mut props = doc.styles.resolve_run(base, &run.props);
+                changes::mark(&mut props, &run.changes);
+                (run, props)
             })
             .filter(|(_, props)| props.hidden != Some(true))
             .collect();
@@ -423,11 +432,18 @@ impl Flow<'_, '_> {
             objects.push_back(Rc::new(self.draw(bullet, column)?));
         }
         let mut anchored = std::mem::take(&mut column.frames);
-        for item in runs.iter().flat_map(|(run, _)| &run.content) {
+        let content = runs
+            .iter()
+            .flat_map(|(run, _)| run.content.iter().map(|item| (item, &run.changes)));
+        let mut changed_anchor = false;
+        for (item, changes) in content {
             if let Inline::Drawing(drawing) = item {
-                let object = self.draw(drawing, column)?;
+                let object = self.draw_changed(drawing, changes, column)?;
                 match drawing.placement {
-                    Some(placement) => anchored.push((object, placement)),
+                    Some(placement) => {
+                        changed_anchor |= !changes.is_empty();
+                        anchored.push((object, placement));
+                    }
                     None => objects.push_back(Rc::new(object)),
                 }
             }
@@ -451,12 +467,19 @@ impl Flow<'_, '_> {
         shaper.equations = equations;
         let mark_height = shaper.line_height(&mark)?;
         let mut label_alignment = None;
-        if let Some((level, text)) = &label {
+        if let Some(label) = &label {
+            let Label { level, text, .. } = label;
             let mut props = mark.clone();
             props.overlay(&level.run);
+            // Word does not underline labels, whatever the paragraph mark says.
+            props.underline = None;
+            if label.renumbered {
+                props.color = Some(Color::Rgb(changes::RENUMBERED));
+            }
+            changes::mark(&mut props, &paragraph.mark_change);
             let separator = match level.suffix {
-                LabelSuffix::Tab => Some(Inline::Tab),
-                LabelSuffix::Space => Some(Inline::Text(" ".into())),
+                LabelSuffix::Tab if !label.renumbered => Some(Inline::Tab),
+                LabelSuffix::Tab | LabelSuffix::Space => Some(Inline::Text(" ".into())),
                 LabelSuffix::Nothing => None,
             };
             let text = match bullet {
@@ -469,6 +492,7 @@ impl Flow<'_, '_> {
         for (run, props) in &runs {
             let page_count = Inline::Field(FieldKind::PageCount);
             self.shows_page_count |= run.content.contains(&page_count);
+            shaper.changed = !run.changes.is_empty();
             shaper.push(&run.content, props, run.link.as_ref(), column.fields)?;
         }
         let rtl = props.rtl == Some(true);
@@ -520,7 +544,7 @@ impl Flow<'_, '_> {
             .map(|area| area.shifted(-site.x as f32, -text_top))
             .filter(|area| area.bottom > 0.0)
             .collect();
-        let lines = break_lines(
+        let mut lines = break_lines(
             &shaped,
             &LineFormat {
                 column: column.width as f32,
@@ -546,7 +570,17 @@ impl Flow<'_, '_> {
             },
             &obstacles,
         );
-        for line in &lines {
+        // A changed paragraph mark also counts for the line that follows it.
+        if let Some(line) = lines.last_mut() {
+            line.changed |= paragraph.mark_change.is_some();
+        }
+        if let Some(line) = lines.first_mut() {
+            line.changed |= paragraph.start_change.is_some() || changed_anchor;
+        }
+        for line in &mut lines {
+            if line.changed {
+                line.items.push(changes::bar(column.bar, line.height));
+            }
             column.displaced |= line.displaced;
             column.extent = column.extent.max((line.extent + end as f32).ceil() as i32);
         }
@@ -557,7 +591,7 @@ impl Flow<'_, '_> {
             .map(Mark::Bookmark)
             .collect();
         if let Some(level) = props.outline_level.filter(|level| *level < 9) {
-            let prefix = label.map(|(_, text)| text + " ").unwrap_or_default();
+            let prefix = label.map(|label| label.text + " ").unwrap_or_default();
             let title = prefix + &plain_text(paragraph);
             if !title.trim().is_empty() {
                 marks.push(Mark::Heading(level, title.trim().to_owned()));
@@ -911,7 +945,9 @@ fn has_page_break(paragraph: &Paragraph) -> bool {
 }
 
 fn plain_text(paragraph: &Paragraph) -> String {
-    let content = paragraph.runs.iter().flat_map(|run| &run.content);
+    let removed = |run: &&Run| run.changes.iter().any(|change| change.kind.removes());
+    let runs = paragraph.runs.iter().filter(|run| !removed(run));
+    let content = runs.flat_map(|run| &run.content);
     content
         .map(|item| match item {
             Inline::Text(text) => text.clone(),

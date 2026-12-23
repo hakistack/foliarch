@@ -16,6 +16,7 @@ use folio_core::word::{
 use folio_core::{Result, Twips};
 
 use crate::borders::border_items;
+use crate::changes;
 use crate::display::{Area, Item, Outline};
 use crate::drawing::{flatten, sideways};
 use crate::flow::{
@@ -560,7 +561,10 @@ impl Flow<'_, '_> {
             for (c, cell) in source.cells.iter().enumerate() {
                 let (from, to) = geometry[r][c];
                 let format = &formats[r][c];
-                let background = format.cell.background.flatten();
+                let background = match source.change.or(cell.change) {
+                    Some(change) => Some(changes::background(change)),
+                    None => format.cell.background.flatten(),
+                };
                 let mut margins = props.cell_margins.clone();
                 margins.overlay(&source.overrides.cell_margins);
                 margins.overlay(&format.cell.margins);
@@ -596,6 +600,7 @@ impl Flow<'_, '_> {
                     background,
                     paragraph: format.paragraph.clone(),
                     run: format.run.clone(),
+                    bar: inner.bar - from - left,
                     ..inner.clone()
                 };
                 let direction = format.cell.direction.unwrap_or_default();

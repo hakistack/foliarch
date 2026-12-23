@@ -2,19 +2,70 @@
 
 use std::collections::{HashMap, HashSet};
 
-use folio_core::word::{List, ListLevel, NumberFormat, NumberingRef};
+use folio_core::word::{ChangeKind, List, ListLevel, NumberFormat, NumberingRef};
+
+/// A list label.
+pub(crate) struct Label<'l> {
+    pub level: &'l ListLevel,
+    pub text: String,
+    /// Whether tracked changes gave the item another number, which the text
+    /// shows too.
+    pub renumbered: bool,
+}
+
+/// Numbers with all tracked changes accepted and with all rejected.
+#[derive(Clone, Default)]
+pub(crate) struct Counters {
+    accepted: Numbers,
+    rejected: Numbers,
+}
+
+impl Counters {
+    /// Counts one item and returns its label. `change` is the change that the
+    /// start of the paragraph is part of. As in LibreOffice
+    /// (`SwTextNode::AddToList` and `SwTextFormatter::NewNumberPortion`), a
+    /// label shows both numbers if they differ, such as `1.[2.]`.
+    pub fn next<'l>(
+        &mut self,
+        lists: &'l HashMap<u32, List>,
+        item: NumberingRef,
+        change: Option<ChangeKind>,
+    ) -> Option<Label<'l>> {
+        let is_new = change.is_some_and(ChangeKind::adds);
+        let is_gone = change.is_some_and(ChangeKind::removes);
+        let count = |numbers: &mut Numbers, skip: bool| match skip {
+            true => None,
+            false => numbers.next(lists, item),
+        };
+        let new = count(&mut self.accepted, is_gone);
+        let old = count(&mut self.rejected, is_new);
+        let level = new.as_ref().or(old.as_ref())?.0;
+        let [new, old] = [new, old].map(|label| label.map(|(_, text)| text).unwrap_or_default());
+        let is_number = level.format != NumberFormat::Bullet;
+        let renumbered = is_number && !old.is_empty() && new != old;
+        Some(Label {
+            level,
+            text: match renumbered {
+                true => format!("{new}[{old}]"),
+                false if new.is_empty() => old,
+                false => new,
+            },
+            renumbered,
+        })
+    }
+}
 
 /// Current number of each level, by list definition.
 #[derive(Clone, Default)]
-pub(crate) struct Counters {
+struct Numbers {
     values: HashMap<u32, [Option<u32>; 9]>,
     /// List instances whose restarts have been applied.
     started: HashSet<u32>,
 }
 
-impl Counters {
+impl Numbers {
     /// Counts one item and returns its level definition and label.
-    pub fn next<'l>(
+    fn next<'l>(
         &mut self,
         lists: &'l HashMap<u32, List>,
         item: NumberingRef,
@@ -106,7 +157,7 @@ mod tests {
             .into_iter()
             .map(|(num_id, level)| {
                 let item = NumberingRef { num_id, level };
-                counters.next(&lists, item).unwrap().1
+                counters.next(&lists, item, None).unwrap().text
             })
             .collect();
         assert_eq!(labels, ["I.", "I.c)", "I.d)", "II.", "II.c)", "I.", "II."]);

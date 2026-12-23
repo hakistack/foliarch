@@ -132,6 +132,8 @@ pub(super) struct Context {
     pub gutter_at_top: bool,
     /// Whether Word 2007 or older wrote the document.
     pub before_word_2010: bool,
+    /// Whether tracked changes are applied instead of kept.
+    pub accept_changes: bool,
     /// Whether the text is in English unless it says otherwise.
     pub is_english: bool,
     /// Attributes of `w:framePr` in paragraph styles, and the parent style.

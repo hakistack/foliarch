@@ -189,9 +189,8 @@ impl BodyReader<'_, '_, '_> {
             };
             runs.push(Run {
                 props: run_props(child(n, "rPr")),
-                paragraph_style: None,
-                link: None,
                 content: vec![content],
+                ..Default::default()
             });
         }
         let mark = match runs.first() {
@@ -232,9 +231,8 @@ impl BodyReader<'_, '_, '_> {
             });
             let label = Run {
                 props: mark.clone(),
-                paragraph_style: None,
-                link: None,
                 content: vec![Inline::Text(bullet.to_owned()), Inline::Tab],
+                ..Default::default()
             };
             runs.insert(0, label);
         }
@@ -265,8 +263,8 @@ impl BodyReader<'_, '_, '_> {
                 ..Default::default()
             },
             mark,
-            bookmarks: Vec::new(),
             runs,
+            ..Default::default()
         })
     }
 }

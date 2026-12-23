@@ -40,6 +40,9 @@ pub(crate) struct Convert {
     /// Fail when the output would differ from the source in a known way.
     #[arg(long)]
     strict: bool,
+    /// Apply tracked changes instead of showing them with colours and bars.
+    #[arg(long)]
+    accept_changes: bool,
     /// Print one JSON object per file.
     #[arg(long)]
     json: bool,
@@ -70,7 +73,8 @@ impl Convert {
         };
         let options = ConvertOptions::new(to)
             .strict(self.strict)
-            .overwrite(self.overwrite);
+            .overwrite(self.overwrite)
+            .accept_changes(self.accept_changes);
         let engine = self.engine.build();
         let next = AtomicUsize::new(0);
         let failed = AtomicBool::new(false);

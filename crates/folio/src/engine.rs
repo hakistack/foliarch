@@ -65,6 +65,9 @@ pub struct ConvertOptions {
     pub strict: bool,
     /// Whether [`Engine::convert_file`] may replace an existing file.
     pub overwrite: bool,
+    /// Apply tracked changes instead of showing them. Plain text always has
+    /// them applied.
+    pub accept_changes: bool,
 }
 
 impl ConvertOptions {
@@ -74,6 +77,7 @@ impl ConvertOptions {
             to,
             strict: false,
             overwrite: false,
+            accept_changes: false,
         }
     }
 
@@ -86,6 +90,12 @@ impl ConvertOptions {
     /// Sets [`overwrite`](Self::overwrite).
     pub fn overwrite(mut self, overwrite: bool) -> Self {
         self.overwrite = overwrite;
+        self
+    }
+
+    /// Sets [`accept_changes`](Self::accept_changes).
+    pub fn accept_changes(mut self, accept: bool) -> Self {
+        self.accept_changes = accept;
         self
     }
 }
@@ -160,7 +170,9 @@ impl Engine {
                 to: to.to_string(),
             });
         }
-        let (doc, mut diagnostics) = folio_ooxml::import_docx(input, self.limits())?;
+        let accept_changes = options.accept_changes || to == Format::Txt;
+        let (doc, mut diagnostics) =
+            folio_ooxml::import_docx(input, self.limits(), accept_changes)?;
         let (output, pages) = match to {
             Format::Txt => (word_text(&doc).into_bytes(), None),
             _ => {
@@ -218,7 +230,7 @@ impl Engine {
         Ok(bytes)
     }
 
-    /// Reads a document into its model.
+    /// Reads a document into its model, with its tracked changes.
     pub fn read_word(&self, input: &[u8]) -> Result<(WordDocument, Diagnostics)> {
         let from = Format::detect(input, self.limits())?;
         if !from.is_word_ooxml() {
@@ -227,7 +239,7 @@ impl Engine {
                 to: "a text document".into(),
             });
         }
-        folio_ooxml::import_docx(input, self.limits())
+        folio_ooxml::import_docx(input, self.limits(), false)
     }
 
     /// Writes a document as PDF, whether it was read or built in code.

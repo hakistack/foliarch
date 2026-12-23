@@ -4,14 +4,16 @@ use std::rc::Rc;
 
 use folio_core::Result;
 use folio_core::drawing::{
-    Drawing, DrawingContent, Fill, HorizontalAnchor, Offset, Placement, Shape, VerticalAnchor, Wrap,
+    Drawing, DrawingContent, Fill, HorizontalAnchor, Offset, PathCommand, Placement, Shape, Stroke,
+    VerticalAnchor, Wrap,
 };
 use folio_core::word::{
-    Block, Border, Borders, CellAlign, Color, Frame, PageGeometry, ParagraphProps, RowHeight,
-    RunProps, TextDirection,
+    Block, Border, Borders, CellAlign, Change, Color, Frame, PageGeometry, ParagraphProps,
+    RowHeight, RunProps, TextDirection,
 };
 
 use crate::borders::box_items;
+use crate::changes::author_color;
 use crate::display::{Area, Group, Item, Outline};
 use crate::flow::{Column, Flow, Placed, paragraph_props, visible};
 use crate::line_ends::with_ends;
@@ -242,6 +244,37 @@ impl Site {
 impl Flow<'_, '_> {
     /// Draws an object. One in a line of text gets the space around it as part
     /// of its box.
+    /// Draws an object, crossed out if a tracked change deletes it.
+    pub(crate) fn draw_changed(
+        &mut self,
+        drawing: &Drawing,
+        changes: &[Change],
+        column: &Column,
+    ) -> Result<Object> {
+        let mut object = self.draw(drawing, column)?;
+        if let Some(change) = changes.iter().rfind(|change| change.kind.removes()) {
+            let area = Area {
+                x: 0.0,
+                y: 0.0,
+                width: object.width as f32,
+                height: object.height as f32,
+            };
+            let path = [
+                PathCommand::Move([0.0, 0.0]),
+                PathCommand::Line([1.0, 1.0]),
+                PathCommand::Move([0.0, 1.0]),
+                PathCommand::Line([1.0, 0.0]),
+            ];
+            let outline = Outline {
+                path: path.as_slice().into(),
+                fill: None,
+                stroke: Some(Stroke::solid(author_color(change.author), 10.0)),
+            };
+            object.items.push(Item::Path(area, outline));
+        }
+        Ok(object)
+    }
+
     pub(crate) fn draw(&mut self, drawing: &Drawing, column: &Column) -> Result<Object> {
         let mut object = self.draw_box(drawing, column)?;
         object.around = drawing.overflow.map(|side| side.0);

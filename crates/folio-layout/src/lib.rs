@@ -2,6 +2,7 @@
 
 mod borders;
 mod canvas;
+mod changes;
 mod chart;
 mod columns;
 mod display;

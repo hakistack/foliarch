@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use folio_core::drawing::{Drawing, Offset, Placement, VerticalAnchor, Wrap, WrapSide};
 use folio_core::word::{
-    Alignment, Block, BorderPages, BreakKind, CellAlign, FieldKind, Frame, HeaderFooter, Inline,
-    LineNumberRestart, LineNumbers, LinkTarget, Note, PageBorders, PageGeometry, Paragraph,
-    RowHeight, Run, RunProps, Section, SectionStart, Table, TableCell, TableRow, TextColumn,
-    TextDirection, VerticalMerge, Width,
+    Alignment, Block, BorderPages, BreakKind, CellAlign, ChangeKind, FieldKind, Frame,
+    HeaderFooter, Inline, LineNumberRestart, LineNumbers, LinkTarget, Note, PageBorders,
+    PageGeometry, Paragraph, RowHeight, Run, RunProps, Section, SectionStart, Table, TableCell,
+    TableRow, TextColumn, TextDirection, VerticalMerge, Width,
 };
 use folio_core::{Limits, Result, Twips};
 use roxmltree::{Node, NodeId};
 
+use super::changes::{Changes, agrees, change_kind, drop_own_formatting, reformat, row_change};
 use super::chart::Charts;
 use super::damaged_part;
 use super::drawing::{horizontal_anchor, vertical_anchor};
@@ -77,6 +78,7 @@ pub(super) struct BodyReader<'p, 'a, 'x> {
     pending_bookmarks: Vec<String>,
     /// Whether the last paragraph ended with a style separator.
     join_next: bool,
+    pub changes: Changes,
     /// Runs of paragraphs whose end was deleted; they continue in the next.
     unfinished: Vec<Run>,
     /// Attributes of the frame that the last paragraph belongs to.
@@ -106,6 +108,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             fields: Vec::new(),
             pending_bookmarks: Vec::new(),
             join_next: false,
+            changes: Changes::default(),
             unfinished: Vec::new(),
             open_frame: None,
             table_depth: 0,
@@ -181,6 +184,8 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         let bookmarks = std::mem::take(&mut self.pending_bookmarks);
         let unfinished = std::mem::take(&mut self.unfinished);
         let join_next = std::mem::take(&mut self.join_next);
+        let open_changes = std::mem::take(&mut self.changes.open);
+        let mark_above = self.changes.mark_above.take();
         let open_frame = self.open_frame.take();
         let table_depth = std::mem::take(&mut self.table_depth);
         let blocks = self.blocks(parent);
@@ -188,6 +193,8 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         self.pending_bookmarks = bookmarks;
         self.unfinished = unfinished;
         self.join_next = join_next;
+        self.changes.open = open_changes;
+        self.changes.mark_above = mark_above;
         self.open_frame = open_frame;
         self.table_depth = table_depth;
         blocks
@@ -237,6 +244,10 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             self.join_next = false;
             self.open_frame = None;
             let mut table = self.table(node)?;
+            self.changes.mark_above = None;
+            if table.rows.is_empty() {
+                return Ok(());
+            }
             let position = child(node, "tblPr").and_then(|n| child(n, "tblpPr"));
             let Some(placement) = position.map(table_placement) else {
                 out.push(Block::Table(table));
@@ -270,10 +281,10 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             let runs = std::mem::take(&mut self.unfinished);
             paragraph.runs.splice(0..0, runs);
         }
-        // With changes accepted, a paragraph whose mark was deleted goes on
-        // in the next one.
-        let mark = child(node, "pPr").and_then(|n| child(n, "rPr"));
-        if mark.is_some_and(|n| child(n, "del").or(child(n, "moveFrom")).is_some()) {
+        // Once accepted, a paragraph whose mark was deleted goes on in the
+        // next one.
+        let removed = paragraph.mark_change.filter(|c| c.kind.removes());
+        if self.ctx.accept_changes && removed.is_some() {
             self.unfinished = paragraph.runs;
             self.pending_bookmarks.append(&mut paragraph.bookmarks);
             return Ok(());
@@ -322,6 +333,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             first.runs.append(&mut paragraph.runs);
             first.bookmarks.append(&mut paragraph.bookmarks);
             first.mark = paragraph.mark;
+            first.mark_change = paragraph.mark_change;
         } else {
             out.push(Block::Paragraph(paragraph));
         }
@@ -331,18 +343,31 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
     fn paragraph(&mut self, node: Node) -> Result<Paragraph> {
         let mut out = Paragraph {
             bookmarks: std::mem::take(&mut self.pending_bookmarks),
+            start_change: self.changes.mark_above.take(),
             ..Default::default()
         };
+        let mut reformatted = None;
         if let Some(props) = child(node, "pPr") {
             out.props = self.ctx.paragraph_props(props);
             if let Some(mark) = child(props, "rPr") {
                 out.mark = self.ctx.run_props(mark);
+                out.mark_change = self.mark_change(mark);
+            }
+            if let Some(n) = child(props, "pPrChange") {
+                reformatted = Some(self.change(n, ChangeKind::Formatted));
             }
         }
         // An equation between paragraphs is one of its own.
         match is_equation(&node) {
             true => self.equation(node, None, &mut out.runs)?,
             false => self.inlines(node, None, &mut out)?,
+        }
+        if !self.ctx.accept_changes {
+            drop_own_formatting(&mut out);
+            self.changes.mark_above = out.mark_change.map(|change| change.kind);
+            if let Some(change) = reformatted {
+                reformat(&mut out, change);
+            }
         }
         Ok(out)
     }
@@ -360,17 +385,21 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                     let target = self.hyperlink(n).map(Arc::new);
                     self.inlines(n, target.as_ref().or(link), out)?;
                 }
-                "ins" | "moveTo" => {
-                    self.ctx.approximated(
-                        "docx.tracked-change",
-                        "tracked changes are shown as accepted",
-                    );
+                "ins" | "moveTo" | "del" | "moveFrom" => {
+                    let Some(kind) = change_kind(n) else {
+                        continue;
+                    };
+                    if self.ctx.accept_changes {
+                        if kind.adds() {
+                            self.inlines(n, link, out)?;
+                        }
+                        continue;
+                    }
+                    let change = self.change(n, kind);
+                    self.changes.open.push(change);
                     self.inlines(n, link, out)?;
+                    self.changes.open.pop();
                 }
-                "del" | "moveFrom" => self.ctx.approximated(
-                    "docx.tracked-change",
-                    "tracked changes are shown as accepted",
-                ),
                 "smartTag" | "customXml" | "dir" | "bdo" => self.inlines(n, link, out)?,
                 "sdt" => {
                     if let Some(content) = child(n, "sdtContent") {
@@ -416,7 +445,18 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             Some(n) => self.ctx.run_props(n),
             None => RunProps::default(),
         };
-        self.run_items(node, &props, link, &mut out.runs)
+        let reformatted = child(node, "rPr")
+            .and_then(|n| child(n, "rPrChange"))
+            .filter(|_| !self.ctx.accept_changes);
+        if let Some(n) = reformatted {
+            let change = self.change(n, ChangeKind::Formatted);
+            self.changes.open.push(change);
+        }
+        self.run_items(node, &props, link, &mut out.runs)?;
+        if reformatted.is_some() {
+            self.changes.open.pop();
+        }
+        Ok(())
     }
 
     pub fn run_items(
@@ -431,7 +471,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         for n in parent.children().filter(Node::is_element) {
             let mut items = Vec::new();
             match n.tag_name().name() {
-                "t" => text(n, &mut items),
+                "t" | "delText" => text(n, &mut items),
                 "tab" | "ptab" => items.push(Inline::Tab),
                 "br" => items.push(Inline::Break(match attr(n, "type") {
                     Some("page") => BreakKind::Page,
@@ -472,7 +512,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 "commentReference" => self
                     .ctx
                     .unsupported("docx.comment", "a comment was dropped"),
-                "instrText" => {
+                "instrText" | "delInstrText" => {
                     if let Some(field) = self.fields.last_mut().filter(|f| !f.in_result) {
                         field.instruction.push_str(n.text().unwrap_or_default());
                     }
@@ -513,6 +553,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         let field_link = self.fields.iter().rev().find_map(|f| f.link.as_ref());
         Run {
             props: props.clone(),
+            changes: self.changes.open.clone(),
             paragraph_style: None,
             link: field_link.or(link).cloned(),
             content: vec![item],
@@ -660,8 +701,15 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         let mut rows = Vec::new();
         unwrapped(node, "tr", &mut rows);
         self.table_depth += 1;
-        for row in rows {
-            out.rows.push(self.row(row)?);
+        for node in rows {
+            // Deleted rows are gone once the change is accepted.
+            let removed = row_change(node).is_some_and(ChangeKind::removes);
+            if !(removed && self.ctx.accept_changes) {
+                let row = self.row(node)?;
+                if !row.cells.is_empty() || !self.ctx.accept_changes {
+                    out.rows.push(row);
+                }
+            }
         }
         self.table_depth -= 1;
         Ok(out)
@@ -690,6 +738,10 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         let mut cells = Vec::new();
         unwrapped(node, "tc", &mut cells);
         for node in cells {
+            let removed = child(node, "tcPr").is_some_and(|n| child(n, "cellDel").is_some());
+            if removed && self.ctx.accept_changes {
+                continue;
+            }
             let mut cell = self.cell(node)?;
             let merge = child(node, "tcPr").and_then(|n| child(n, "hMerge"));
             if merge.is_some_and(|n| val(n) != Some("restart"))
@@ -708,6 +760,8 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             }
             out.cells.push(cell);
         }
+        let accepts = self.ctx.accept_changes;
+        out.change = row_change(node).filter(|kind| !accepts && agrees(*kind, &out.cells));
         Ok(out)
     }
 
@@ -728,11 +782,16 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                         }
                     }
                     "tcW" => out.width = width(n),
+                    "cellIns" => out.change = Some(ChangeKind::Inserted),
+                    "cellDel" => out.change = Some(ChangeKind::Deleted),
                     _ => {}
                 }
             }
         }
+        self.changes.mark_above = None;
         out.blocks = self.blocks(node)?;
+        let accepts = self.ctx.accept_changes;
+        out.change = out.change.filter(|kind| !accepts && agrees(*kind, [&out]));
         Ok(out)
     }
 

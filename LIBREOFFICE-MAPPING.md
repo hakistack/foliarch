@@ -78,6 +78,11 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Floating tables across pages | `sw/source/core/layout/flycnt.cxx`, `SwFlyAtContentFrame`; `fly.cxx`, `GetFlyAnchorBottom`; `tabfrm.cxx`, `SwTabFrame::Split` | `pages.rs`, `table.rs` |
 | Borders of text frames | `DomainMapper_Impl.cxx`, `lcl_MoveBorderPropertiesToFrame` | `drawing.rs` |
 | Picture bullets | `NumberingManager.cxx`, `ListsManager::lcl_sprm` | `body.rs` |
+| Look of tracked changes | `sw/source/uibase/config/modcfg.cxx`; `sw/source/uibase/app/swmodul1.cxx`, `lcl_GetAuthorColor`; `sw/source/core/text/redlnitr.cxx`, `SwRedlineItr::Seek` | `changes.rs` in `folio-layout` |
+| Bars beside changed lines | `sw/source/core/text/frmpaint.cxx`, `SwExtraPainter` | `changes.rs`, `flow.rs` |
+| Old and new numbers of list items | `sw/source/core/txtnode/ndtxt.cxx`, `SwTextNode::AddToList`; `sw/source/core/text/txtfld.cxx`, `NewNumberPortion` | `numbering.rs` |
+| Changed rows and cells | `sw/source/core/table/swtable.cxx`, `UpdateTextChangesOnly`; `sw/source/core/layout/paintfrm.cxx` | `changes.rs` in `folio-ooxml`, `table.rs` |
+| When a document hides its changes | `sw/source/writerfilter/dmapper/SettingsTable.cxx`, `ApplyProperties` | `tables.rs` |
 | Column widths | `sw/source/writerfilter/dmapper/PropertyMap.cxx`, `ApplyColumnProperties` | `body.rs` |
 | Space and line above footnotes | `sw/source/core/layout/ftnfrm.cxx`, `SwFootnoteContFrame` | `pages.rs` |
 | Height of headers and footers | `PropertyMap.cxx`, `PrepareHeaderFooterProperties` | `pages.rs` |
@@ -106,6 +111,10 @@ algorithms. Their results were compared with LibreOffice.
   for the whole document.
 - In a right-to-left table, paragraphs without a direction of their own stay
   left-to-right, as in Word. LibreOffice turns them with the table.
+- Every deleted object is crossed out, shapes too. LibreOffice crosses out
+  pictures only.
+- Colours of authors start with the first in each document. LibreOffice goes on
+  counting while it converts several documents in one process.
 - Metafiles: bitmaps have the size in the record; LibreOffice adds a pixel.
   Pattern brushes have pixels of 1/96 inch. The regions of `FillRgn` have no
   outline. Bitmaps for `AlphaBlend` keep their transparency.

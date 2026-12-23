@@ -188,6 +188,8 @@ pub(crate) struct Line {
     pub notes: Vec<usize>,
     /// Whether an object made the line narrower or moved it down.
     pub displaced: bool,
+    /// Whether the line has tracked changes.
+    pub changed: bool,
 }
 
 /// A share of a line height, limited to several times the highest page because
@@ -381,6 +383,9 @@ pub(crate) fn break_lines(
                 extent: from,
                 notes: Vec::new(),
                 displaced: skip > 0.0 || !room.gaps.is_empty(),
+                changed: shaped.atoms[start..end]
+                    .iter()
+                    .any(|atom| shaped.styles[atom.style].changed),
             };
             let (ascent, natural, _) = format.natural_height(shaped, start..end, last);
             let level = Level {

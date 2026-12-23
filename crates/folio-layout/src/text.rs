@@ -10,7 +10,8 @@ use crate::numbering::Counters;
 
 /// The text of the document body, with one line per paragraph. Table cells
 /// follow each other row by row, text boxes follow their paragraph, and notes
-/// come last. Headers, footers and page numbers are absent.
+/// come last. Headers, footers and page numbers are absent. Text that a
+/// tracked change deletes is present, so accept changes before.
 pub fn word_text(doc: &WordDocument) -> String {
     let mut writer = Writer {
         doc,
@@ -59,15 +60,15 @@ impl<'d> Writer<'d> {
             match block {
                 Block::Paragraph(paragraph) => {
                     let props = paragraph_props(self.doc, paragraph, &ParagraphProps::default());
-                    let label = props
-                        .numbering
-                        .item()
-                        .and_then(|item| self.counters.next(&self.doc.lists, item));
-                    if let Some((level, label)) = label.filter(|(_, label)| !label.is_empty()) {
+                    let label = props.numbering.item().and_then(|item| {
+                        let change = paragraph.start_change;
+                        self.counters.next(&self.doc.lists, item, change)
+                    });
+                    if let Some(label) = label.filter(|label| !label.text.is_empty()) {
                         // Bullets of symbol fonts have private codes.
                         let symbol = |c: char| matches!(c, '\u{F020}'..='\u{F0FF}');
-                        self.out.push_str(&label.replace(symbol, "\u{2022}"));
-                        if level.suffix != LabelSuffix::Nothing {
+                        self.out.push_str(&label.text.replace(symbol, "\u{2022}"));
+                        if label.level.suffix != LabelSuffix::Nothing {
                             self.out.push(' ');
                         }
                     }

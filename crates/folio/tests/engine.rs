@@ -46,6 +46,41 @@ fn converts_to_pdf_and_text() {
 }
 
 #[test]
+fn accepted_changes_leave_the_final_text() {
+    let list = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
+    let gone = r#"<w:del w:id="1" w:author="A"/>"#;
+    let row = |props: &str, text: &str| {
+        let text = p("", text);
+        format!("<w:tr><w:trPr>{props}</w:trPr><w:tc>{text}</w:tc></w:tr>")
+    };
+    let body = p(list, "one")
+        + &format!(
+            r#"<w:p><w:pPr>{list}<w:rPr>{gone}</w:rPr></w:pPr><w:del w:id="2" w:author="A"><w:r><w:delText>old</w:delText></w:r></w:del></w:p>"#
+        )
+        + &format!(
+            r#"<w:p><w:pPr>{list}</w:pPr><w:ins w:id="3" w:author="B"><w:r><w:t>new</w:t></w:r></w:ins></w:p>"#
+        )
+        + &format!(
+            "<w:tbl><w:tblPr/>{}{}</w:tbl>",
+            row(gone, "lost"),
+            row("", "kept")
+        );
+    let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+    let docx = || Docx::new(body.clone()).part("numbering", numbering);
+    let input = docx().build();
+    let convert = |input: &[u8], options| engine().convert(input, &options).unwrap().0;
+    let text = convert(&input, to(Format::Txt));
+    assert_eq!(String::from_utf8(text).unwrap(), "1. one\n2. new\nkept\n");
+
+    // Pages show the changes, unless the caller or the document says no.
+    let shown = convert(&input, to(Format::Pdf));
+    let accepted = convert(&input, to(Format::Pdf).accept_changes(true));
+    let hidden = docx().part("settings", r#"<w:revisionView w:markup="0"/>"#);
+    assert!(shown != accepted);
+    assert!(convert(&hidden.build(), to(Format::Pdf)) == accepted);
+}
+
+#[test]
 fn output_does_not_depend_on_the_run_or_the_thread() {
     let input = Docx::new(p("", &words("w", 300))).build();
     let shared = engine();

@@ -315,10 +315,12 @@ impl MathReader<'_, '_, '_, '_> {
     }
 
     fn tracked_change(&mut self) {
-        self.body.ctx.approximated(
-            "docx.tracked-change",
-            "tracked changes are shown as accepted",
-        );
+        if !self.body.ctx.accept_changes {
+            self.body.ctx.approximated(
+                "docx.tracked-change",
+                "tracked changes inside equations are shown as accepted",
+            );
+        }
     }
 
     /// Starts a new line where the author put a manual break.

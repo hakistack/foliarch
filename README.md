@@ -25,6 +25,10 @@ exits with 1 if any file failed. It exits with 2, before any work, if the
 command itself is wrong. Existing files stay unless you pass `--overwrite`, and
 an output file appears only once it is complete.
 
+Tracked changes appear as in LibreOffice: in the colour of their author, with a
+bar beside the line. `--accept-changes` prints the final text instead. Text
+output always has the changes applied.
+
 ## Library
 
 ```rust

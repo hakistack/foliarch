@@ -5,7 +5,7 @@ mod common;
 
 use common::{Docx, SECTION, Word, find_words, p, word, words};
 use folio::Engine;
-use folio::layout::{FontLibrary, layout_word};
+use folio::layout::{FontLibrary, Item, layout_word};
 
 /// Left margin, and right edge and bottom of the text area.
 const LEFT: f32 = 1440.0;
@@ -324,6 +324,73 @@ fn lists_count_levels_and_restart_below_a_higher_one() {
         .map(|w| w.text.as_str())
         .collect();
     assert_eq!(labels, ["1.", "1.1)", "1.2)", "2.", "2.1)"]);
+}
+
+#[test]
+fn tracked_changes_have_colours_bars_and_both_numbers() {
+    let change = |kind: &str, author: &str, text: &str| {
+        let element = if kind == "del" { "delText" } else { "t" };
+        format!(
+            r#"<w:{kind} w:id="1" w:author="{author}"><w:r><w:{element}>{text}</w:{element}></w:r></w:{kind}>"#
+        )
+    };
+    let item = |mark: &str, content: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:rPr>{mark}</w:rPr></w:pPr>{content}</w:p>"#
+        )
+    };
+    let plain = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+    let body = item("", &plain("kept"))
+        + &item(
+            r#"<w:del w:id="2" w:author="A"/>"#,
+            &change("del", "A", "old"),
+        )
+        + &item("", &change("ins", "B", "new"))
+        + &item("", &change("moveTo", "A", "moved"))
+        + &item("", &plain("last"));
+    let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="space"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+
+    let engine = Engine::builder().build();
+    let docx = Docx::new(body).part("numbering", numbering);
+    let (doc, _) = engine.read_word(&docx.build()).unwrap();
+    assert_eq!(doc.change_authors, ["A", "B"]);
+    let library = FontLibrary::new(true, &[""; 0]).unwrap();
+    let (layout, _) = layout_word(&doc, &library, engine.limits()).unwrap();
+
+    // Without the deleted mark, "old" and "new" are one item: number two.
+    let found = find_words(&layout);
+    let labels = found.iter().filter(|w| w.text.contains('.'));
+    let labels: Vec<_> = labels.map(|w| w.text.as_str()).collect();
+    assert_eq!(labels, ["1.", "2.", "[3.]", "3.[4.]", "4.[5.]"]);
+
+    let items = &layout.pages[0].items;
+    let color = |text: &str| {
+        let word = word(&found, text);
+        let mut runs = items.iter().filter_map(|item| match item {
+            Item::Text(run) => Some(run),
+            _ => None,
+        });
+        let run = runs.find(|run| run.y == word.y && close(run.x, word.x));
+        run.unwrap().color
+    };
+    let black = color("kept");
+    let colors = [color("old"), color("new"), color("moved")];
+    assert_eq!(color("last"), black);
+    assert!(!colors.contains(&black));
+    assert!(colors[0] != colors[1] && colors[1] != colors[2] && colors[0] != colors[2]);
+
+    // Bars are in the margin, beside every line but the first and the last.
+    let bars = items.iter().filter_map(|item| match item {
+        Item::Rect(area, _) if area.x < LEFT && area.height > area.width => Some(*area),
+        _ => None,
+    });
+    let bars: Vec<_> = bars.collect();
+    let has_bar = |text: &str| {
+        let y = word(&found, text).y;
+        bars.iter().any(|bar| bar.y < y && y < bar.y + bar.height)
+    };
+    let lines = ["kept", "old", "new", "moved", "last"].map(has_bar);
+    assert_eq!(lines, [false, true, true, true, false]);
 }
 
 #[test]

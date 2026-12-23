@@ -579,11 +579,49 @@ pub enum LinkTarget {
     Bookmark(String),
 }
 
+/// How a tracked change affects the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChangeKind {
+    /// New.
+    Inserted,
+    /// Removed, but still in the document until the change is accepted.
+    Deleted,
+    /// New here because it was moved from another place.
+    MovedHere,
+    /// Removed here because it was moved to another place.
+    MovedAway,
+    /// Formatted differently.
+    Formatted,
+}
+
+impl ChangeKind {
+    /// Whether the content disappears when the change is accepted.
+    pub fn removes(self) -> bool {
+        matches!(self, Self::Deleted | Self::MovedAway)
+    }
+
+    /// Whether the content disappears when the change is rejected.
+    pub fn adds(self) -> bool {
+        matches!(self, Self::Inserted | Self::MovedHere)
+    }
+}
+
+/// A tracked change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Change {
+    /// What changed.
+    pub kind: ChangeKind,
+    /// Who changed it, as an index into [`WordDocument::change_authors`].
+    pub author: usize,
+}
+
 /// Content that shares character formatting.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Run {
     /// Direct formatting.
     pub props: RunProps,
+    /// Tracked changes, oldest first.
+    pub changes: Vec<Change>,
     /// Paragraph style that applies instead of the paragraph's own. Word
     /// joins paragraphs with different styles into one line this way.
     pub paragraph_style: Option<String>,
@@ -600,6 +638,11 @@ pub struct Paragraph {
     pub props: ParagraphProps,
     /// Formatting of the paragraph mark, which sizes empty paragraphs.
     pub mark: RunProps,
+    /// Tracked change of the paragraph mark.
+    pub mark_change: Option<Change>,
+    /// Tracked change of the paragraph mark above, which makes this paragraph
+    /// start inside the change.
+    pub start_change: Option<ChangeKind>,
     /// Bookmarks that start in the paragraph.
     pub bookmarks: Vec<String>,
     /// Content.
@@ -809,6 +852,8 @@ pub struct TableCell {
     pub width: Option<Width>,
     /// Formatting.
     pub props: CellProps,
+    /// Tracked change of the whole cell.
+    pub change: Option<ChangeKind>,
     /// Content.
     pub blocks: Vec<Block>,
 }
@@ -826,6 +871,8 @@ pub struct TableRow {
     pub header: bool,
     /// Borders and cell margins that replace those of the table.
     pub overrides: TableProps,
+    /// Tracked change of the whole row.
+    pub change: Option<ChangeKind>,
     /// Cells.
     pub cells: Vec<TableCell>,
 }
@@ -1346,6 +1393,8 @@ pub struct WordDocument {
     pub bullets: HashMap<u32, Arc<Drawing>>,
     /// Footnotes and endnotes.
     pub notes: Vec<Note>,
+    /// Authors of tracked changes, in the order of their first change.
+    pub change_authors: Vec<String>,
     /// Sections in order.
     pub sections: Vec<Section>,
 }

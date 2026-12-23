@@ -1,6 +1,7 @@
 //! DOCX import.
 
 mod body;
+mod changes;
 mod chart;
 mod color;
 mod diagram;
@@ -26,9 +27,16 @@ use crate::package::{Package, Relationships, main_part, parse_xml, part_of_kind}
 
 /// Reads a DOCX file into the document model.
 ///
+/// With `accept_changes`, tracked changes are applied while reading. The same
+/// happens in a document that hides them; otherwise the model keeps them.
+///
 /// Content that the model or the importer cannot represent is listed in the
 /// returned diagnostics.
-pub fn import_docx(bytes: &[u8], limits: &Limits) -> Result<(WordDocument, Diagnostics)> {
+pub fn import_docx(
+    bytes: &[u8],
+    limits: &Limits,
+    accept_changes: bool,
+) -> Result<(WordDocument, Diagnostics)> {
     let mut package = Package::open(bytes, limits)?;
     let root = package.relationships("")?;
     let main = main_part(&root).ok_or_else(|| Error::invalid("_rels/.rels", "no main document"))?;
@@ -42,7 +50,10 @@ pub fn import_docx(bytes: &[u8], limits: &Limits) -> Result<(WordDocument, Diagn
 
     let mut out = WordDocument::default();
     out.styles.default_run = tables::word_2007_defaults();
-    let mut ctx = Context::default();
+    let mut ctx = Context {
+        accept_changes,
+        ..Default::default()
+    };
     let mut note_rules = NoteRules::default();
     let mut part = |rels: &Relationships, kind, ctx: &mut Context, read: Reader| {
         read_optional(&mut package, limits, rels, kind, ctx, read)
@@ -54,6 +65,7 @@ pub fn import_docx(bytes: &[u8], limits: &Limits) -> Result<(WordDocument, Diagn
         out.settings = tables::settings(n);
         ctx.math = math::MathSettings::read(n);
         ctx.gutter_at_top = xml::child(n, "gutterAtTop").is_some_and(xml::flag);
+        ctx.accept_changes |= tables::hides_changes(n);
         ctx.before_word_2010 = out.settings.compatibility_mode < 14;
         note_rules.read(n, ctx);
     })?;
@@ -105,6 +117,7 @@ pub fn import_docx(bytes: &[u8], limits: &Limits) -> Result<(WordDocument, Diagn
         out.bullets = reader.picture_bullets(&part.unwrap_or_default())?;
     }
     out.notes = reader.notes;
+    out.change_authors = reader.changes.into_authors();
     Ok((out, reader.ctx.diagnostics))
 }
 
