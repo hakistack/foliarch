@@ -5,7 +5,7 @@ use std::sync::Arc;
 use folio_core::calendar::{EPOCH_1904, first_of_month};
 use folio_core::sheet::{
     Cell, CellRange, CellValue, ColumnSpan, ColumnWidth, MAX_COLUMNS, MAX_ROWS, PageMargins,
-    PrintScale, PrintSetup, Row, Sheet,
+    PrintScale, PrintSetup, Row, Sheet, Surroundings,
 };
 use folio_core::word::{LinkTarget, RunProps};
 use folio_core::{DiagnosticKind, Twips};
@@ -31,7 +31,7 @@ pub(super) struct Book<'a> {
     pub date_1904: bool,
     /// Whether Microsoft Excel wrote the file.
     pub is_excel: bool,
-    pub file_name: Option<&'a str>,
+    pub around: &'a Surroundings<'a>,
 }
 
 /// Reads a number, but neither infinity nor NaN.

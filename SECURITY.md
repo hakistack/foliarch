@@ -8,6 +8,8 @@ private to the maintainers, not in a public issue.
 - It opens only the files you name. Links, external images and templates in a
   document are never followed, and macros are never run.
 - Formulas in a CSV file are shown as text and never run.
+- The name of the folder that a workbook is in is only printed on request
+  (`ConvertOptions::folder`, `--show-folder`), even if its header asks for it.
 - Parts are read by name from the archive in memory. Nothing is extracted to
   disk, so a path in an archive cannot leave a directory.
 - XML with a DTD is refused, which rules out entity expansion and external

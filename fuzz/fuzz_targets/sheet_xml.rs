@@ -8,7 +8,7 @@ use std::io::{Cursor, Write};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use folio::{ConvertOptions, Engine, Format, Limits};
+use folio::{ConvertOptions, Engine, Format, Limits, Moment};
 use libfuzzer_sys::fuzz_target;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -53,5 +53,7 @@ fuzz_target!(|data: &[u8]| {
         package.write_all(content).expect("writes to memory");
     }
     let package = package.finish().expect("writes to memory").into_inner();
-    let _ = ENGINE.convert(&package, &ConvertOptions::new(Format::Pdf));
+    let mut options = ConvertOptions::new(Format::Pdf).folder("/");
+    options.now = Moment::parse("2026-12-23T11:04");
+    let _ = ENGINE.convert(&package, &options);
 });

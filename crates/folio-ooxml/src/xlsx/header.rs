@@ -4,6 +4,7 @@
 //! `sc/source/filter/oox/pagesettings.cxx` (MPL-2.0).
 
 use folio_core::Twips;
+use folio_core::calendar::date;
 use folio_core::sheet::MarginText;
 use folio_core::word::{
     Color, FieldKind, Inline, NumberFormat, Paragraph, Rgb, Run, RunProps, Underline,
@@ -183,21 +184,39 @@ pub(super) fn read(text: &str, sheet: &str, book: &Book, ctx: &mut Context) -> M
                 let name = parser.sheet.to_owned();
                 parser.text.push_str(&name);
             }
-            'F' => match book.file_name {
+            'F' => match book.around.file_name {
                 Some(name) => parser.text.push_str(name),
                 None => ctx.unsupported(
                     "xlsx.header-file-name",
                     "the name of the file in a header or footer was left out, because it is not known",
                 ),
             },
-            'Z' => ctx.unsupported(
-                "xlsx.header-file-path",
-                "the folder of the file in a header or footer was left out",
-            ),
-            'D' | 'T' => ctx.unsupported(
-                "xlsx.header-date",
-                "the date or time of printing in a header or footer was left out",
-            ),
+            'Z' => match book.around.folder {
+                Some(folder) => parser.text.push_str(folder),
+                None => ctx.unsupported(
+                    "xlsx.header-file-path",
+                    "the folder of the file in a header or footer was left out, because it is not known",
+                ),
+            },
+            // Both look as in Excel in the United States, like the dates in
+            // cells. LibreOffice adds zeros and seconds.
+            code @ ('D' | 'T') => match book.around.now {
+                Some(now) if code == 'D' => {
+                    let (year, month, day) = date(now.days());
+                    parser.text.push_str(&format!("{month}/{day}/{year}"));
+                }
+                Some(now) => {
+                    let minutes = now.seconds() / 60;
+                    let (hour, minute) = (minutes / 60, minutes % 60);
+                    let half = if hour < 12 { "AM" } else { "PM" };
+                    let hour = (hour + 11) % 12 + 1;
+                    parser.text.push_str(&format!("{hour}:{minute:02} {half}"));
+                }
+                None => ctx.unsupported(
+                    "xlsx.header-date",
+                    "the date or time of printing in a header or footer was left out, because it is not known",
+                ),
+            },
             'G' => ctx.unsupported(
                 "xlsx.header-picture",
                 "a picture in a header or footer was dropped",

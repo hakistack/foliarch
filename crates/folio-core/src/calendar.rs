@@ -35,3 +35,87 @@ pub fn first_of_month(year: i64, month: u32) -> i64 {
     let day = (153 * shifted + 2) / 5;
     era * 146_097 + in_era * 365 + in_era / 4 - in_era / 100 + day - 719_468 + EPOCH
 }
+
+/// A date and a time of day on the clock of the reader, whatever its time zone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moment {
+    days: i64,
+    seconds: u32,
+}
+
+impl Moment {
+    /// Year, month and day with hour, minute and second. `None` if the
+    /// calendar or the clock has no such moment, or if it is not in the years
+    /// 1900 to 9999 that workbooks know.
+    pub fn new(date: (i64, u32, u32), time: (u32, u32, u32)) -> Option<Self> {
+        let ((year, month, day), (hour, minute, second)) = (date, time);
+        if !(1900..=9999).contains(&year) || !(1..=12).contains(&month) || day == 0 {
+            return None;
+        }
+        let days = first_of_month(year, month) + i64::from(day) - 1;
+        let is_real =
+            self::date(days) == (year, month, day) && hour < 24 && minute < 60 && second < 60;
+        is_real.then(|| Self {
+            days,
+            seconds: (hour * 60 + minute) * 60 + second,
+        })
+    }
+
+    /// Reads a moment such as `2026-12-23T11:04` or `2026-12-23T11:04:59`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (date, time) = text.split_once('T')?;
+        let numbers = |text: &str, sign| -> Option<Vec<u32>> {
+            text.split(sign)
+                .map(|part| {
+                    let is_plain = part.bytes().all(|c| c.is_ascii_digit());
+                    part.parse().ok().filter(|_| is_plain)
+                })
+                .collect()
+        };
+        let [year, month, day] = numbers(date, '-')?[..] else {
+            return None;
+        };
+        let time = match numbers(time, ':')?[..] {
+            [hour, minute] => (hour, minute, 0),
+            [hour, minute, second] => (hour, minute, second),
+            _ => return None,
+        };
+        Self::new((year.into(), month, day), time)
+    }
+
+    /// Days since 1899-12-30.
+    pub fn days(self) -> i64 {
+        self.days
+    }
+
+    /// Seconds since midnight.
+    pub fn seconds(self) -> u32 {
+        self.seconds
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moments_are_on_the_calendar() {
+        let read = |text| Moment::parse(text).map(|own| (own.days(), own.seconds()));
+        assert_eq!(read("2024-02-29T00:00"), Some((45_351, 0)));
+        assert_eq!(read("2024-02-29T23:59:58"), Some((45_351, 86_398)));
+        for text in [
+            "2023-02-29T10:00",
+            "2024-00-10T10:00",
+            "2024-04-31T10:00",
+            "2024-04-30T24:00",
+            "2024-04-30T10:60",
+            "2024-04-30",
+            "2024-04-30T10",
+            "2024-04-30T10:00Z",
+            "2024-04-+3T10:00",
+            "",
+        ] {
+            assert_eq!(read(text), None, "{text}");
+        }
+    }
+}

@@ -78,6 +78,16 @@ impl Calculator<'_> {
         match (name, count) {
             ("TRUE", 0) => return Ok(Value::Bool(true)),
             ("FALSE", 0) => return Ok(Value::Bool(false)),
+            ("TODAY" | "NOW", 0) => {
+                let unknown = || Unsupported("the current date, which is not known".into());
+                let now = self.book.now.ok_or_else(unknown)?;
+                let shift = if self.book.date_1904 { EPOCH_1904 } else { 0 };
+                let time = match name {
+                    "NOW" => f64::from(now.seconds()) / 86_400.0,
+                    _ => 0.0,
+                };
+                return Ok(Value::Number((now.days() - shift) as f64 + time));
+            }
             ("IF", 1..=3) => {
                 let truth = match self.value(&arguments[0], place)?.truth() {
                     Ok(truth) => truth,
@@ -313,6 +323,16 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
             false => Err(Value::error("#NUM!")),
         }
     };
+    // Excel has a 29th of February 1900 and calls day 0, which is also what an
+    // empty cell counts as, the 0th of January.
+    let calendar = |i: usize| {
+        day(i).map(|day| match day {
+            0 => (1900, 1, 0),
+            1..60 => date(day + 1),
+            60 => (1900, 2, 29),
+            _ => date(day),
+        })
+    };
     let result = |value: Result<f64, Value>| value.map(|value| number(Ok(value)));
     Some(match (name, values.len()) {
         ("NOT", 1) => values[0].truth().map(|v| Value::Bool(!v)),
@@ -347,6 +367,15 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
                 _ => scaled.floor(),
             };
             Ok(number(Ok(rounded / unit * value.signum())))
+        }),
+        ("FLOOR", 2) => digits(0).and_then(|value| {
+            let step = digits(1)?;
+            match (value, step) {
+                (0.0, _) => Ok(Value::Number(0.0)),
+                (_, 0.0) => Err(Value::error("#DIV/0!")),
+                _ if value > 0.0 && step < 0.0 => Err(Value::error("#NUM!")),
+                _ => Ok(number(Ok(whole(value / step).floor() * step))),
+            }
         }),
         ("LEN", 1) => text(0).map(|text| Value::Number(text.encode_utf16().count() as f64)),
         ("TRIM", 1) => text(0).map(|text| {
@@ -391,9 +420,9 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
                 Ok(Value::Number((from + found) as f64))
             })
         }
-        ("YEAR", 1) => day(0).map(|day| Value::Number(date(day).0 as f64)),
-        ("MONTH", 1) => day(0).map(|day| Value::Number(date(day).1.into())),
-        ("DAY", 1) => day(0).map(|day| Value::Number(date(day).2.into())),
+        ("YEAR", 1) => calendar(0).map(|date| Value::Number(date.0 as f64)),
+        ("MONTH", 1) => calendar(0).map(|date| Value::Number(date.1.into())),
+        ("DAY", 1) => calendar(0).map(|date| Value::Number(date.2.into())),
         ("WEEKDAY", 1..=2) => day(0).and_then(|day| {
             // Day 0 was a Saturday.
             let from_sunday = (day + 6).rem_euclid(7);

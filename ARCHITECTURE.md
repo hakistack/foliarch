@@ -74,6 +74,10 @@ Cells keep their formula and the result that the file stores. Only conditions
 have no stored result, so `folio-calc` evaluates them. What it does not know is
 reported and never guessed.
 
+The engine reads neither the clock nor the path of a workbook's folder. Whoever
+calls it passes them in `ConvertOptions`; they reach the readers as
+`Surroundings`. Without them, headers that show them are reported.
+
 ## Backends receive finished pages
 
 `Layout` contains pages of positioned glyphs, rectangles, outlines, images and

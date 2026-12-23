@@ -14,7 +14,9 @@ mod table;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use folio_core::sheet::{CellRange, CellValue, MAX_COLUMNS, MAX_ROWS, Sheet, Workbook};
+use folio_core::sheet::{
+    CellRange, CellValue, MAX_COLUMNS, MAX_ROWS, Sheet, Surroundings, Workbook,
+};
 use folio_core::{Diagnostics, Error, Limits, Result};
 
 use self::sheet::{Book, range};
@@ -31,10 +33,10 @@ use crate::package::{Package, main_part, parse_xml};
 ///
 /// Formulas keep the results that the document stores; nothing is calculated.
 /// Content that the model or the importer cannot represent is listed in the
-/// returned diagnostics. Headers can show the `file_name`.
+/// returned diagnostics.
 pub fn import_xlsx(
     bytes: &[u8],
-    file_name: Option<&str>,
+    around: &Surroundings,
     limits: &Limits,
 ) -> Result<(Workbook, Diagnostics)> {
     let mut package = Package::open(bytes, limits)?;
@@ -54,6 +56,7 @@ pub fn import_xlsx(
         date_1904: properties
             .and_then(|n| n.attribute("date1904"))
             .is_some_and(|v| is_on(Some(v))),
+        now: around.now,
         ..Default::default()
     };
     let mut ctx = Context::default();
@@ -86,7 +89,7 @@ pub fn import_xlsx(
         strings: &strings,
         date_1904: out.date_1904,
         is_excel,
-        file_name,
+        around,
     };
     let mut reader = BodyReader::new(&mut package, limits, ctx);
     // Names that belong to one sheet refer to it by its position.

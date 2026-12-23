@@ -19,6 +19,7 @@ mod engine;
 mod format;
 
 pub use engine::{ConvertOptions, Engine, EngineBuilder, Inspection, Report};
+pub use folio_core::calendar::Moment;
 pub use folio_core::{
     Diagnostic, DiagnosticKind, Diagnostics, Error, Limits, Result, Twips, sheet, word,
 };

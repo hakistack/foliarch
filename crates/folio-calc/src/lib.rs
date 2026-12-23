@@ -512,6 +512,7 @@ fn binary(operator: Operator, a: &Value, b: &Value) -> Result<Value, Value> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a failed setup fails the test")]
 mod tests {
+    use folio_core::calendar::Moment;
     use folio_core::sheet::Table;
 
     use super::*;
@@ -579,6 +580,7 @@ mod tests {
         Workbook {
             sheets: vec![data, other],
             names: names.into(),
+            now: Moment::parse("2024-02-29T18:00"),
             ..Default::default()
         }
     }
@@ -656,6 +658,16 @@ mod tests {
             ("WEEKDAY(45351,2)", "4"),
             ("EDATE(DATE(2024,1,31),1)", "45351"),
             ("MONTH(45351.9)", "2"),
+            ("NOW()-TODAY()", "0.75"),
+            ("FLOOR(NOW(),1)=DATE(2024,2,29)", "TRUE"),
+            ("FLOOR(-2.5,2)", "-4"),
+            ("FLOOR(2.5,-2)", "#NUM!"),
+            // Excel's calendar starts with a day 0 in January 1900, which is
+            // the date of an empty cell, and has a leap day in that year.
+            ("YEAR(D9)&\"-\"&MONTH(D9)&\"-\"&DAY(D9)", "1900-1-0"),
+            ("MONTH(59)&\"-\"&DAY(59)", "2-28"),
+            ("MONTH(60)&\"-\"&DAY(60)", "2-29"),
+            ("MONTH(61)&\"-\"&DAY(61)", "3-1"),
             // The name of a sheet comes before that of the workbook.
             ("Limit+1", "24"),
             ("'It''s 2'!limit", "0"),
@@ -703,9 +715,26 @@ mod tests {
     }
 
     #[test]
+    fn the_present_is_only_known_from_outside() {
+        let mut book = book();
+        let today = || {
+            let formula = Formula::parse("TODAY()").unwrap();
+            Calculator::new(&book, &book.sheets[0]).evaluate(&formula, HERE)
+        };
+        assert_eq!(today(), Ok(Value::Number(45_351.0)));
+        book.date_1904 = true;
+        let mut calculator = Calculator::new(&book, &book.sheets[0]);
+        let formula = Formula::parse("TODAY()=DATE(2024,2,29)").unwrap();
+        assert_eq!(calculator.evaluate(&formula, HERE), Ok(Value::Bool(true)));
+        book.now = None;
+        let mut calculator = Calculator::new(&book, &book.sheets[0]);
+        assert!(calculator.evaluate(&formula, HERE).is_err());
+    }
+
+    #[test]
     fn what_is_not_known_has_no_result() {
         for formula in [
-            "NOW()",
+            "NOW(1)",
             "Name",
             "Table1[Total]",
             "Deals[Total",

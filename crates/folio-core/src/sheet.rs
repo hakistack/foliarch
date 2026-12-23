@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::Twips;
+use crate::calendar::Moment;
 use crate::drawing::Drawing;
 use crate::word::{Border, FontInfo, LinkTarget, Metadata, Paragraph, Rgb, RunProps};
 
@@ -36,6 +37,19 @@ pub struct Workbook {
     /// Formulas of names in lower case, by the position of the sheet that they
     /// belong to, or `None` for those of the whole workbook.
     pub names: HashMap<(Option<usize>, String), String>,
+    /// What formulas take for the present, if it is known.
+    pub now: Option<Moment>,
+}
+
+/// What a workbook can show although it is not in its file.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Surroundings<'a> {
+    /// Name of the file without its folder.
+    pub file_name: Option<&'a str>,
+    /// Folder of the file, with a separator at the end.
+    pub folder: Option<&'a str>,
+    /// When the workbook is printed.
+    pub now: Option<Moment>,
 }
 
 /// A sheet with cells.

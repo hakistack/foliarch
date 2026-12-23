@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use folio_core::sheet::Workbook;
+use folio_core::calendar::Moment;
+use folio_core::sheet::{Surroundings, Workbook};
 use folio_core::word::{Metadata, WordDocument};
 use folio_core::{Diagnostics, Error, Limits, Result};
 use folio_layout::{FontLibrary, Layout, layout_word, layout_workbook, word_text, workbook_text};
@@ -76,6 +77,14 @@ pub struct ConvertOptions {
     /// Name of the input without its folder, which headers of workbooks and
     /// tables can show. [`Engine::convert_file`] knows it without this option.
     pub file_name: Option<String>,
+    /// Folder of the input with a separator at the end, such as `C:\Reports\`,
+    /// which headers of workbooks can show. The engine never finds it out on
+    /// its own, so that a document cannot reveal where it is converted.
+    pub folder: Option<String>,
+    /// Date and time that headers and conditional formats of workbooks take for
+    /// the present. The engine never reads the clock, so that the same input
+    /// always gives the same output.
+    pub now: Option<Moment>,
 }
 
 impl ConvertOptions {
@@ -88,6 +97,8 @@ impl ConvertOptions {
             overwrite: false,
             accept_changes: false,
             file_name: None,
+            folder: None,
+            now: None,
         }
     }
 
@@ -119,6 +130,26 @@ impl ConvertOptions {
     pub fn file_name(mut self, name: impl Into<String>) -> Self {
         self.file_name = Some(name.into());
         self
+    }
+
+    /// Sets [`folder`](Self::folder).
+    pub fn folder(mut self, folder: impl Into<String>) -> Self {
+        self.folder = Some(folder.into());
+        self
+    }
+
+    /// Sets [`now`](Self::now).
+    pub fn now(mut self, now: Moment) -> Self {
+        self.now = Some(now);
+        self
+    }
+
+    fn surroundings(&self) -> Surroundings<'_> {
+        Surroundings {
+            file_name: self.file_name.as_deref(),
+            folder: self.folder.as_deref(),
+            now: self.now,
+        }
     }
 }
 
@@ -193,8 +224,8 @@ impl Engine {
             });
         }
         let accept_changes = options.accept_changes || to == Format::Txt;
-        let name = options.file_name.as_deref();
-        let (doc, mut diagnostics) = self.import(input, from, accept_changes, name)?;
+        let around = options.surroundings();
+        let (doc, mut diagnostics) = self.import(input, from, accept_changes, &around)?;
         let (output, pages) = match to {
             Format::Txt => (doc.text().into_bytes(), None),
             _ => {
@@ -274,15 +305,15 @@ impl Engine {
         folio_ooxml::import_docx(input, self.limits(), false)
     }
 
-    /// Reads a workbook or a table into the model of workbooks. `expected` is
-    /// the format of an input whose content does not show it.
+    /// Reads a workbook or a table into the model of workbooks. Of the options,
+    /// those about the input count.
     pub fn read_workbook(
         &self,
         input: &[u8],
-        expected: Option<Format>,
+        options: &ConvertOptions,
     ) -> Result<(Workbook, Diagnostics)> {
-        let from = Format::detect_or(input, expected, self.limits())?;
-        match self.import(input, from, false, None)? {
+        let from = Format::detect_or(input, options.from, self.limits())?;
+        match self.import(input, from, false, &options.surroundings())? {
             (Document::Workbook(book), found) => Ok((*book, found)),
             _ => Err(Error::UnsupportedConversion {
                 from: from.to_string(),
@@ -300,11 +331,12 @@ impl Engine {
         Ok((pdf, diagnostics))
     }
 
-    /// Reports format, metadata and page count of a document. `expected` is the
-    /// format of an input whose content does not show it.
-    pub fn inspect(&self, input: &[u8], expected: Option<Format>) -> Result<Inspection> {
-        let format = Format::detect_or(input, expected, self.limits())?;
-        let (doc, mut diagnostics) = self.import(input, format, false, None)?;
+    /// Reports format, metadata and page count of a document, and what a
+    /// conversion to PDF with these options would lose.
+    pub fn inspect(&self, input: &[u8], options: &ConvertOptions) -> Result<Inspection> {
+        let format = Format::detect_or(input, options.from, self.limits())?;
+        let around = options.surroundings();
+        let (doc, mut diagnostics) = self.import(input, format, options.accept_changes, &around)?;
         let layout = self.layout(&doc, &mut diagnostics)?;
         Ok(Inspection {
             format,
@@ -319,18 +351,19 @@ impl Engine {
         input: &[u8],
         from: Format,
         accept_changes: bool,
-        file_name: Option<&str>,
+        around: &Surroundings,
     ) -> Result<(Document, Diagnostics)> {
         let limits = self.limits();
         if from.is_word_ooxml() {
             let (doc, found) = folio_ooxml::import_docx(input, limits, accept_changes)?;
             Ok((Document::Word(Box::new(doc)), found))
         } else if from.is_sheet_ooxml() {
-            let (book, found) = folio_ooxml::import_xlsx(input, file_name, limits)?;
+            let (book, found) = folio_ooxml::import_xlsx(input, around, limits)?;
             Ok((Document::Workbook(Box::new(book)), found))
         } else if from.is_table() {
             let separator = (from == Format::Tsv).then_some('\t');
-            let (book, found) = folio_csv::import_csv(input, separator, file_name, limits)?;
+            let name = around.file_name;
+            let (book, found) = folio_csv::import_csv(input, separator, name, limits)?;
             Ok((Document::Workbook(Box::new(book)), found))
         } else {
             Err(Error::UnsupportedConversion {

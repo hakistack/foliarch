@@ -24,11 +24,12 @@ pages like those of a new sheet in Calc.
 | Work | Files | Notes |
 |---|---|---|
 | Maps in charts | 1 | The file has no outlines of the countries, only a cache for Bing without a public description |
-| Date, time and folder in headers; `TODAY` in conditions | 6 | They need the time from outside, so that the same input gives the same output |
 | Cells without a stored result | 5 | This needs calculation. IronCalc is a candidate |
 
 Known differences without a diagnostic:
 
+- Dates and times in headers look as in the United States, `12/23/2026` and
+  `11:04 AM`, like dates in cells. Excel follows the settings of the system.
 - The styles of pivot tables follow the text and drawings of ECMA-376. Pages
   that Excel printed are needed to check them.
 - The charts of Office 2016 follow pictures and descriptions by Microsoft.

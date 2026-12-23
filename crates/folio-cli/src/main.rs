@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
-use folio::{Diagnostics, Engine, Format, Limits, Result};
+use folio::{ConvertOptions, Diagnostics, Engine, Format, Limits, Moment, Result};
 use serde_json::{Value, json};
 
 /// Convert documents without an office suite.
@@ -109,8 +109,24 @@ fn main() -> ExitCode {
     }
 }
 
+/// What the clock of the system shows, in its time zone.
+fn local_time() -> Option<Moment> {
+    let now = jiff::ZonedDateTime::now();
+    let part = |value: i8| u32::try_from(value).unwrap_or(0);
+    Moment::new(
+        (now.year().into(), part(now.month()), part(now.day())),
+        (part(now.hour()), part(now.minute()), part(now.second())),
+    )
+}
+
 fn inspect(file: &PathBuf, engine: &Engine, as_json: bool) -> Result<()> {
-    let found = engine.inspect(&engine.read(file)?, Format::from_path(file))?;
+    let mut options = ConvertOptions::new(Format::Pdf);
+    options.from = Format::from_path(file);
+    options.file_name = file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    options.now = local_time();
+    let found = engine.inspect(&engine.read(file)?, &options)?;
     let metadata = &found.metadata;
     let fields = [
         ("title", &metadata.title),
@@ -146,7 +162,7 @@ fn inspect(file: &PathBuf, engine: &Engine, as_json: bool) -> Result<()> {
 
 fn extract_text(file: &PathBuf, engine: &Engine) -> Result<()> {
     use std::io::Write;
-    let mut options = folio::ConvertOptions::new(Format::Txt);
+    let mut options = ConvertOptions::new(Format::Txt);
     options.from = Format::from_path(file);
     let (text, _) = engine.convert(&engine.read(file)?, &options)?;
     std::io::stdout().write_all(&text)?;

@@ -9,7 +9,7 @@ use serde_json::Value;
 #[path = "../../folio/tests/common/mod.rs"]
 mod common;
 
-use common::{Docx, p};
+use common::{Docx, p, zip};
 
 fn folio(directory: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_folio"))
@@ -73,4 +73,48 @@ fn text_goes_to_standard_output() {
     let output = folio(directory.path(), &["extract-text", "a.docx"]);
     assert!(output.status.success());
     assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "Grüße");
+}
+
+#[test]
+fn headers_know_the_time_but_the_folder_only_on_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let package = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let relationship = |kind: &str, target: &str| {
+        format!(
+            r#"<Relationships xmlns="{package}"><Relationship Id="r" Type="{office}/{kind}" Target="{target}"/></Relationships>"#
+        )
+    };
+    let book = zip(vec![
+        ("[Content_Types].xml".into(), r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>"#.into()),
+        ("_rels/.rels".into(), relationship("officeDocument", "xl/workbook.xml")),
+        ("xl/_rels/workbook.xml.rels".into(), relationship("worksheet", "s.xml")),
+        ("xl/workbook.xml".into(), format!(r#"<workbook xmlns="{main}" xmlns:r="{office}"><sheets><sheet name="A" sheetId="1" r:id="r"/></sheets></workbook>"#)),
+        ("xl/s.xml".into(), format!(r#"<worksheet xmlns="{main}"><sheetData/><headerFooter><oddHeader>&amp;D &amp;T &amp;Z&amp;F</oddHeader></headerFooter></worksheet>"#)),
+    ]);
+    std::fs::write(root.join("a.xlsx"), book).unwrap();
+    let convert = |more: &[&str]| {
+        let args = ["convert", "a.xlsx", "--to", "pdf", "--overwrite", "--json"];
+        let output = folio(root, &[&args, more].concat());
+        let found = serde_json::from_slice::<Value>(&output.stdout).ok()?;
+        let found = found["diagnostics"].as_array()?.iter();
+        let codes = found.filter_map(|own| own["code"].as_str().map(String::from));
+        // Fonts depend on the system.
+        Some(
+            codes
+                .filter(|code| code.starts_with("xlsx"))
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(convert(&[]).unwrap(), ["xlsx.header-file-path"]);
+    assert!(convert(&["--show-folder"]).unwrap().is_empty());
+    let pdf = |time| {
+        convert(&["--now", time]).unwrap();
+        std::fs::read(root.join("a.pdf")).unwrap()
+    };
+    let first = pdf("2026-12-23T11:04");
+    assert!(first == pdf("2026-12-23T11:04") && first != pdf("2026-12-24T11:04"));
+    assert_eq!(convert(&["--now", "yesterday"]), None);
 }

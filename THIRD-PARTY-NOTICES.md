@@ -80,6 +80,10 @@ texts are in the packages on <https://crates.io>. This list was written with
 | imagesize | 0.14.0 | MIT |
 | indexmap | 2.15.0 | Apache-2.0 OR MIT |
 | itoa | 1.0.19 | MIT OR Apache-2.0 |
+| jiff | 1.1.1 | Unlicense OR MIT |
+| jiff-core | 1.1.1 | Unlicense OR MIT |
+| jiff-tzdb | 1.0.0 | Unlicense OR MIT |
+| jiff-tzdb-platform | 1.0.0 | Unlicense OR MIT |
 | js-sys | 0.3.107 | MIT OR Apache-2.0 |
 | krilla | 0.8.2 | MIT OR Apache-2.0 |
 | kurbo | 0.13.2 | Apache-2.0 OR MIT |

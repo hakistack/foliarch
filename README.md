@@ -33,6 +33,11 @@ output always has the changes applied.
 Workbooks are printed with the page setup of each sheet. Cells show the results
 that the file stores: Folio does not calculate formulas again.
 
+Headers and conditional formats can ask for the date and time. They get the local
+time, or the one in `--now 2026-12-23T11:04`, which gives the same output every
+day. The folder of the file is left out and reported unless you pass
+`--show-folder`, so that a document from a stranger cannot reveal your paths.
+
 CSV and TSV files are recognised by their extension. Folio finds the separator and
 the encoding and shows every value as it is written.
 
@@ -49,7 +54,8 @@ for problem in &report.diagnostics {
 }
 ```
 
-One `Engine` can serve many threads and shares loaded fonts between them.
+One `Engine` can serve many threads and shares loaded fonts between them. It never
+reads the clock: pass `ConvertOptions::now` for workbooks that show the date.
 
 ## Folio says what it could not do
 

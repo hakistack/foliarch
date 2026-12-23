@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use common::{Word, find_words, word, zip};
 use folio::layout::{FontLibrary, Item, Layout, layout_workbook};
-use folio::{ConvertOptions, Engine, Error, Format};
+use folio::{ConvertOptions, Engine, Error, Format, Moment};
 use folio_core::word::Rgb;
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -127,11 +127,17 @@ impl Xlsx {
         zip(files)
     }
 
+    /// Pages as printed on 2026-12-23.
     fn pages(&self) -> Layout<'static> {
+        let now = Moment::parse("2026-12-23T00:05").unwrap();
+        self.pages_with(&ConvertOptions::new(Format::Pdf).now(now))
+    }
+
+    fn pages_with(&self, options: &ConvertOptions) -> Layout<'static> {
         static LIBRARY: LazyLock<FontLibrary> =
             LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
         let engine = Engine::builder().build();
-        let (book, _) = engine.read_workbook(&self.build(), None).unwrap();
+        let (book, _) = engine.read_workbook(&self.build(), options).unwrap();
         let (mut layout, _) = layout_workbook(&book, &LIBRARY, engine.limits()).unwrap();
         for page in &mut layout.pages {
             let mut items = Vec::new();
@@ -386,17 +392,43 @@ fn headers_and_footers_count_the_pages_of_the_workbook() {
     }
     let top = words.iter().filter(|word| word.text == "top");
     assert!(top.clone().count() == 2 && top.clone().all(|word| close(word.end, right)));
+}
 
-    // The name of the file is only known from outside.
-    let after = format!("{SETUP}<headerFooter><oddHeader>&amp;F</oddHeader></headerFooter>");
-    let book = Xlsx::new("", &row("", &text(0, "a")), &after).build();
-    let convert = |options: ConvertOptions| {
-        let engine = Engine::builder().build();
-        engine.convert(&book, &options.strict(true))
+#[test]
+fn headers_show_where_and_when_the_workbook_is_printed() {
+    let header = "<oddHeader>&amp;L&amp;Z&amp;F&amp;R&amp;D|&amp;T</oddHeader>";
+    let after = format!("{SETUP}<headerFooter>{header}</headerFooter>");
+    let book = Xlsx::new("", &row("", &text(0, "a")), &after);
+    let options = ConvertOptions::new(Format::Pdf)
+        .file_name("a.xlsx")
+        .folder("/books/");
+    for (time, shown) in [
+        ("2026-12-23T00:05", ["12/23/2026|12:05", "AM"]),
+        ("2027-01-02T12:00:59", ["1/2/2027|12:00", "PM"]),
+        ("2027-01-02T23:59", ["1/2/2027|11:59", "PM"]),
+    ] {
+        let now = Moment::parse(time).unwrap();
+        let words = find_words(&book.pages_with(&options.clone().now(now)));
+        assert!(close(word(&words, "/books/a.xlsx").x, LEFT));
+        for text in shown {
+            word(&words, text);
+        }
+    }
+
+    // None of it is made up when it is not known.
+    let input = book.build();
+    let codes = |options: &ConvertOptions| {
+        let found = Engine::builder().build().inspect(&input, options).unwrap();
+        let codes = found.diagnostics.iter().map(|found| found.code.to_string());
+        codes.collect::<Vec<_>>()
     };
-    let options = ConvertOptions::new(Format::Pdf);
-    assert!(matches!(convert(options.clone()), Err(Error::Strict(_))));
-    convert(options.file_name("a.xlsx")).unwrap();
+    let all = [
+        "xlsx.header-file-path",
+        "xlsx.header-file-name",
+        "xlsx.header-date",
+    ];
+    assert_eq!(codes(&ConvertOptions::new(Format::Pdf)), all);
+    assert_eq!(codes(&options), all[2..]);
 }
 
 #[test]
@@ -493,6 +525,9 @@ fn conditions_change_the_cells_that_meet_them() {
     // The name of a column of the table, without its header and its total.
     let named = r#"<cfRule type="cellIs" dxfId="2" priority="1" operator="equal"><formula>MAX(own)</formula></cfRule>"#;
     assert_eq!(color(named), [None, None, None, Some(BLUE), None]);
+    // Rules about dates take the day of printing, the 23rd, for today.
+    let today = r#"<cfRule type="timePeriod" dxfId="0" priority="1" timePeriod="today"><formula>FLOOR(A1+20,1)=DAY(TODAY())</formula></cfRule>"#;
+    assert_eq!(color(today), [None, None, Some(RED), None, None]);
     let scale = r#"<cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="num" val="2"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/><color rgb="FF0000FF"/></colorScale></cfRule>"#;
     let shown = color(scale);
     assert_eq!([shown[0], shown[1], shown[4]], [RED, GREEN, BLUE].map(Some));
@@ -975,7 +1010,8 @@ fn formulas_show_their_last_result_and_say_when_there_is_none() {
 fn table_words(content: &str) -> Vec<Word> {
     let engine = Engine::builder().build();
     let input = content.as_bytes();
-    let (book, _) = engine.read_workbook(input, Some(Format::Csv)).unwrap();
+    let options = ConvertOptions::new(Format::Pdf).from(Format::Csv);
+    let (book, _) = engine.read_workbook(input, &options).unwrap();
     let library = FontLibrary::new(true, &[""; 0]).unwrap();
     let (layout, _) = layout_workbook(&book, &library, engine.limits()).unwrap();
     let mut words = find_words(&layout);

@@ -5,10 +5,10 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use clap::Args;
-use folio::{ConvertOptions, Engine, Error, Format, Report, Result};
+use folio::{ConvertOptions, Engine, Error, Format, Moment, Report, Result};
 use serde_json::json;
 
-use crate::{EngineArgs, diagnostics_json, print_diagnostics};
+use crate::{EngineArgs, diagnostics_json, local_time, print_diagnostics};
 
 #[derive(Args)]
 pub(crate) struct Convert {
@@ -43,6 +43,13 @@ pub(crate) struct Convert {
     /// Apply tracked changes instead of showing them with colours and bars.
     #[arg(long)]
     accept_changes: bool,
+    /// Date and time that headers and conditional formats of workbooks take for
+    /// the present, such as 2026-12-23T11:04 [default: the local time].
+    #[arg(long, value_name = "TIME", value_parser = parse_moment)]
+    now: Option<Moment>,
+    /// Print the folder of a workbook where its header asks for it.
+    #[arg(long)]
+    show_folder: bool,
     /// Print one JSON object per file.
     #[arg(long)]
     json: bool,
@@ -55,6 +62,10 @@ pub(crate) struct Convert {
 
 fn parse_format(name: &str) -> Result<Format, String> {
     Format::from_extension(name).ok_or_else(|| format!("unknown format {name:?}"))
+}
+
+fn parse_moment(text: &str) -> Result<Moment, String> {
+    Moment::parse(text).ok_or_else(|| "expected a time such as 2026-12-23T11:04".into())
 }
 
 struct Job {
@@ -71,10 +82,11 @@ impl Convert {
                 return ExitCode::from(2);
             }
         };
-        let options = ConvertOptions::new(to)
+        let mut options = ConvertOptions::new(to)
             .strict(self.strict)
             .overwrite(self.overwrite)
             .accept_changes(self.accept_changes);
+        options.now = self.now.or_else(local_time);
         let engine = self.engine.build();
         let next = AtomicUsize::new(0);
         let failed = AtomicBool::new(false);
@@ -83,7 +95,7 @@ impl Convert {
                 if self.fail_fast && failed.load(Ordering::Relaxed) {
                     break;
                 }
-                let result = convert(&engine, job, &options);
+                let result = self.convert(&engine, job, options.clone());
                 failed.fetch_or(result.is_err(), Ordering::Relaxed);
                 self.print(job, &result);
             }
@@ -159,6 +171,19 @@ impl Convert {
         }
     }
 
+    fn convert(&self, engine: &Engine, job: &Job, mut options: ConvertOptions) -> Result<Report> {
+        if let Some(parent) = job.output.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if self.show_folder {
+            let input = std::path::absolute(&job.input)?;
+            // Joining nothing adds a separator.
+            let folder = input.parent().map(|parent| parent.join(""));
+            options.folder = folder.map(|folder| folder.to_string_lossy().into_owned());
+        }
+        engine.convert_file(&job.input, &job.output, &options)
+    }
+
     fn print(&self, job: &Job, result: &Result<Report>) {
         let (input, output) = (job.input.display(), job.output.display());
         if self.json {
@@ -208,13 +233,6 @@ impl Convert {
             }
         }
     }
-}
-
-fn convert(engine: &Engine, job: &Job, options: &ConvertOptions) -> Result<Report> {
-    if let Some(parent) = job.output.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    engine.convert_file(&job.input, &job.output, options)
 }
 
 /// Finds files whose extension belongs to a convertible format.
