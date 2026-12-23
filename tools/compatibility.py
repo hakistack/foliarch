@@ -19,7 +19,8 @@ def test_names():
     names = set()
     for path in ROOT.glob("crates/*/**/*.rs"):
         crate, *rest = path.relative_to(ROOT / "crates").parts
-        parts = [crate.replace("-", "_"), *(p.removesuffix(".rs") for p in rest[1:])]
+        modules = [p.removesuffix(".rs") for p in rest[1:]]
+        parts = [crate.replace("-", "_"), *(m for m in modules if m != "lib")]
         prefix = parts[-1] if rest[0] == "tests" else "::".join([*parts, "tests"])
         source = path.read_text(encoding="utf-8")
         for name in re.findall(r"#\[test\]\s+fn (\w+)", source):

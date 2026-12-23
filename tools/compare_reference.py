@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Folio with LibreOffice on a directory of DOCX files.
+"""Compare Folio with LibreOffice on a directory of documents.
 
 LibreOffice is only a reference here; Folio never uses it. The steps are:
 
@@ -16,6 +16,7 @@ Needs soffice, pdftotext and Python 3.9.
 
     cargo build --release
     tools/compare_reference.py path/to/corpus --work /tmp/compare
+    tools/compare_reference.py path/to/corpus --work /tmp/sheets --types xlsx xlsm
 """
 
 import argparse
@@ -87,7 +88,7 @@ def convert_reference(args, work, out, index, files):
     source, profile = work / f"in-{index}", work / f"profile-{index}"
     source.mkdir(exist_ok=True)
     for name, path in files:
-        shutil.copy(path, source / f"{name}.docx")
+        shutil.copy(path, source / f"{name}{path.suffix}")
     environment = {**os.environ, "FONTCONFIG_FILE": str(work / "fonts.conf")}
     command = [
         args.soffice,
@@ -100,7 +101,7 @@ def convert_reference(args, work, out, index, files):
     ]
 
     def convert(names, timeout):
-        inputs = [source / f"{name}.docx" for name in names]
+        inputs = [source / f"{name}{suffixes[name]}" for name in names]
         try:
             subprocess.run(
                 command + inputs, capture_output=True, timeout=timeout, env=environment
@@ -108,7 +109,8 @@ def convert_reference(args, work, out, index, files):
         except subprocess.TimeoutExpired:
             subprocess.run(["pkill", "-9", "-f", str(profile)], check=False)
 
-    names = [name for name, _ in files]
+    suffixes = {name: path.suffix for name, path in files}
+    names = list(suffixes)
     convert(names, 300)
     for name in names:
         if not (out / f"{name}.pdf").exists():
@@ -180,6 +182,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("corpus", type=pathlib.Path)
     parser.add_argument("--work", type=pathlib.Path, required=True)
+    parser.add_argument("--types", nargs="+", default=["docx"], help="extensions of the files")
     parser.add_argument("--folio", default=ROOT / "target/release/folio")
     parser.add_argument("--soffice", default="soffice")
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
@@ -189,7 +192,9 @@ def main():
     folio.mkdir(parents=True, exist_ok=True)
     reference.mkdir(exist_ok=True)
     root = args.corpus.resolve()
-    files = {key(path.relative_to(root)): path for path in sorted(root.rglob("*.docx"))}
+    types = {f".{kind.lower()}" for kind in args.types}
+    paths = [path for path in sorted(root.rglob("*")) if path.suffix.lower() in types]
+    files = {key(path.relative_to(root)): path for path in paths if path.is_file()}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         converted = pool.map(
             lambda path: convert_folio(args, root, path, folio), files.values()

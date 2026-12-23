@@ -7,7 +7,7 @@ its children, whichever is larger.
 
     cargo build --release
     tools/benchmark.py a.docx b.docx --office2pdf path/to/office2pdf
-    tools/benchmark.py --batch directory/with/docx
+    tools/benchmark.py --batch directory/with/documents
 """
 
 import argparse
@@ -81,11 +81,11 @@ def single(args, work, profile):
 
 
 def batch(args, work, profile):
-    files = sorted(args.batch.rglob("*.docx"))
+    files = sorted(path for path in args.batch.rglob("*") if path.is_file())
     source = work / "batch"
     source.mkdir()
     for i, path in enumerate(files):
-        shutil.copy(path, source / f"{i:05}.docx")
+        shutil.copy(path, source / f"{i:05}{path.suffix}")
     inputs = sorted(source.iterdir())
     rows = []
     commands = {
