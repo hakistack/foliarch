@@ -331,6 +331,7 @@ impl<'d> Paginator<'d, '_> {
             },
             obstacles: region.obstacles(),
             page: Some((open.geometry, [0, 0])),
+            cell: None,
             turned: open.direction != TextDirection::Horizontal,
         };
     }
@@ -1155,6 +1156,7 @@ fn add_items(items: Vec<Item>, x: i32, y: i32, out: &mut Vec<Item>) {
 
 fn place(strips: Vec<Placed>, x: i32, y: i32, out: &mut Vec<Item>) {
     for strip in strips {
-        add_items(strip.items, x, y + strip.y, out);
+        let y = y + strip.y;
+        add_items(strip.draw().0, x, y, out);
     }
 }

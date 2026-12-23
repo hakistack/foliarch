@@ -48,7 +48,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Lists | Multilevel numbering | validated | Spelled-out numbers and ordinals are always in English; counting in Hindi, Thai and Vietnamese and custom formats are written as decimal; picture bullets have the size LibreOffice gives them, whatever the size of the text |
 | Tables | Grid, merged cells, borders, shading, table styles | supported | Cell spacing is ignored, as in LibreOffice; shading patterns are drawn as one colour |
 | Tables | Rows across pages, repeated headers | validated |  |
-| Tables | Floating tables | validated | One inside another table takes a place in the text of its cell; in sections with several columns a floating table stays on its page, as in Word |
+| Tables | Floating tables | validated | In sections with several columns a floating table stays on its page, as in Word |
 | Pages | Sections, margins, gutter, headers and footers | validated | Text that is spread over the height of the page (`w:vAlign="both"`) stays at the top; vertical lines from left to right start at the right, and text from bottom to top is horizontal |
 | Pages | Text frames (`w:framePr`) | validated | A frame that only a style describes stays in the text, as in LibreOffice; frames in tables are ignored |
 | Pages | Page borders | supported | Shadows and art borders are not drawn |

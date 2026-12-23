@@ -66,6 +66,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Line breaks that clear floating objects | `sw/source/core/text/txtfly.cxx`, `SwTextFly::GetMaxBottom` | `lines.rs` |
 | Text on both sides of an object, least room | the same file, `SwTextFly::GetSurroundForTextWrap`; `itrform2.cxx`, `SwTextFormatter::CalcFlyWidth` | `lines.rs` |
 | Text along the outline of an object | the same file, `SwContourCache::ContourRect` | `lines.rs` |
+| Floating tables in cells and next to each other | `sw/source/writerfilter/dmapper/DomainMapperTableHandler.cxx`, `endTable`; `sw/source/core/objectpositioning/tocntntanchoredobjectposition.cxx`, `CalcOverlap`; `anchoredobjectposition.cxx` | `drawing.rs`, `table.rs` |
 | Space around objects, objects on their side | `sw/source/writerfilter/dmapper/GraphicImport.cxx`, `lcl_doMSOWidthHeightSwap` | `drawing.rs` |
 | Preset shapes | `oox/source/drawingml/customshapes/presetShapeDefinitions.xml`, packed by `tools/presets.py` | `presets.txt` |
 | Arcs of shapes, lighter and darker faces | `svx/source/customshapes/EnhancedCustomShape2d.cxx` | `geometry.rs` |

@@ -1092,3 +1092,45 @@ fn a_document_can_keep_text_beside_the_first_part_of_a_table() {
     let words = floating_rows("<w:compat><w:doNotBreakWrappedTables/></w:compat>");
     assert!(words.iter().all(|word| word.page == 0));
 }
+
+/// A table of one cell with the given content.
+fn around(content: &str) -> String {
+    let cell =
+        format!(r#"<w:tc><w:tcPr><w:tcW w:w="5760" w:type="dxa"/></w:tcPr>{content}</w:tc>"#);
+    let grid = r#"<w:tblGrid><w:gridCol w:w="5760"/></w:tblGrid>"#;
+    format!("<w:tbl><w:tblPr/>{grid}<w:tr>{cell}</w:tr></w:tbl>")
+}
+
+#[test]
+fn a_floating_table_in_a_cell_has_text_beside_it_and_continues_on_the_next_page() {
+    let rows: String = (0..10)
+        .map(|i| {
+            let height = r#"<w:trPr><w:trHeight w:val="600" w:hRule="exact"/></w:trPr>"#;
+            format!("<w:tr>{height}{}</w:tr>", cell("", &format!("r{i}")))
+        })
+        .collect();
+    let position =
+        r#"<w:tblPr><w:tblpPr w:vertAnchor="text" w:tblpX="100" w:tblpY="0"/></w:tblPr>"#;
+    let inner = table(&rows).replace("<w:tblPr/>", position);
+    let body = around(&(inner + &p("", "beside"))) + &p("", "after");
+    let words = lay_out(&Docx::new(body));
+    let (first, beside) = (word(&words, "r0"), word(&words, "beside"));
+    assert!(close(beside.y, first.y) && beside.x > first.x + 2000.0);
+    let pages: Vec<_> = (0..10)
+        .map(|i| word(&words, &format!("r{i}")).page)
+        .collect();
+    assert_eq!(pages, [0, 0, 0, 0, 1, 1, 1, 1, 2, 2]);
+    // The outer table is as high as the inner one.
+    let (last, after) = (word(&words, "r9"), word(&words, "after"));
+    assert!(after.page == 2 && after.y > last.y + 400.0);
+}
+
+#[test]
+fn a_row_of_a_table_in_a_cell_continues_on_the_next_page() {
+    let lines: String = (0..20).map(|i| p("", &format!("l{i}"))).collect();
+    let words = lay_out(&Docx::new(around(&(around(&lines) + &p("", "")))));
+    let page = |i| word(&words, &format!("l{i}")).page;
+    assert_eq!((page(0), page(19)), (0, 1));
+    assert!((1..20).all(|i| page(i) >= page(i - 1)));
+    assert!(words.iter().all(|word| word.y < BOTTOM));
+}

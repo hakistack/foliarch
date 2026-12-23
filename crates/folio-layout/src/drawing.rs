@@ -34,6 +34,8 @@ pub(crate) struct Object {
     pub outline: Option<Rc<[[f32; 2]]>>,
     pub is_table: bool,
     pub items: Vec<Item>,
+    /// Rows of a table inside a cell, which are not among the items.
+    pub rows: Vec<Placed>,
 }
 
 impl Object {
@@ -142,6 +144,7 @@ impl Float {
                 side,
                 least: MIN_BESIDE,
                 contour: Some(contour),
+                table: None,
             });
         }
         Some(Obstacle {
@@ -155,6 +158,12 @@ impl Float {
                 false => MIN_BESIDE,
             },
             contour: None,
+            table: self.object.is_table.then_some([
+                from_x,
+                from_y,
+                from_x + self.object.width as f32,
+                from_y + self.object.height as f32,
+            ]),
         })
     }
 }
@@ -177,6 +186,9 @@ pub(crate) struct Site {
     pub page: Option<(PageGeometry, [i32; 2])>,
     /// Whether the canvas is the page turned for vertical lines.
     pub turned: bool,
+    /// Margins of the cell that the canvas is in: left, top, right. Tables in
+    /// it are placed as if it were the page.
+    pub cell: Option<[i32; 3]>,
 }
 
 /// A page as vertical lines see it, whose first one is at the right.
@@ -284,7 +296,12 @@ impl Site {
                 Offset::End => from + size - own - after,
                 Offset::Fraction(part) => from + (size as f32 * part) as i32,
             };
-        let base = self.horizontal(placement.horizontal.0, column);
+        let mut base = self.horizontal(placement.horizontal.0, column);
+        if let Some([left, _, right]) = self.cell.filter(|_| object.is_table)
+            && placement.horizontal.0 == HorizontalAnchor::Page
+        {
+            base = (-left, left + column + right);
+        }
         let sides = [gaps[0], gaps[2]];
         let left = align(base, object.width, sides, placement.horizontal.1);
         let top = match self.vertical(placement.vertical.0) {
@@ -307,11 +324,37 @@ impl Site {
                 Top::Strip(offset)
             }
         };
-        Float {
+        let mut float = Float {
             object,
             left,
             top,
             placement: *placement,
+        };
+        if float.object.is_table {
+            self.avoid_tables(&mut float, column, y);
+        }
+        float
+    }
+
+    /// Keeps a floating table in its cell and off the others
+    /// (`SwToContentAnchoredObjectPosition::CalcOverlap`).
+    fn avoid_tables(&self, float: &mut Float, column: i32, y: i32) {
+        if let Some([left, top, right]) = self.cell {
+            let most = (column + right - float.object.width).max(-left);
+            float.left = float.left.clamp(-left, most);
+            if let Top::Strip(at) = &mut float.top {
+                *at = (*at).max(-top - y);
+            }
+        }
+        for [left, top, right, bottom] in self.obstacles.iter().filter_map(|area| area.table) {
+            let (x, own) = ((self.x + float.left) as f32, float.y(y) as f32);
+            let (width, height) = (float.object.width as f32, float.object.height as f32);
+            if x < right && x + width > left && own < bottom && own + height > top {
+                let shift = (bottom - own).ceil() as i32;
+                match &mut float.top {
+                    Top::Strip(at) | Top::Canvas(at) => *at += shift,
+                }
+            }
         }
     }
 }
@@ -614,12 +657,18 @@ impl Flow<'_, '_> {
             None => height,
         };
         let mut items = box_items([0, 0, width, height], edges.borders);
-        items.extend(flatten(lines, left, top));
+        let mut rows = Vec::new();
+        if is_table && column.in_table {
+            rows = lines;
+        } else {
+            items.extend(flatten(lines, left, top));
+        }
         let object = Object {
             width,
             height,
             items,
             is_table,
+            rows,
             ..Default::default()
         };
         let placement = frame.placement.moved_left(inner.outdent);
@@ -774,8 +823,9 @@ fn split_box(lines: Vec<Placed>, room: i32) -> (Vec<Placed>, Vec<Placed>) {
 pub(crate) fn flatten(lines: Vec<Placed>, x: i32, y: i32) -> Vec<Item> {
     let mut out = Vec::new();
     for line in lines {
-        out.extend(line.items.into_iter().map(|mut item| {
-            item.translate(x as f32, (y + line.y) as f32);
+        let y = y + line.y;
+        out.extend(line.draw().0.into_iter().map(|mut item| {
+            item.translate(x as f32, y as f32);
             item
         }));
     }

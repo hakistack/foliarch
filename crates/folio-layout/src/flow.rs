@@ -34,7 +34,7 @@ pub(crate) enum Mark {
 }
 
 /// Lines drawn below a strip unless the next strip continues it.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Closing {
     pub height: i32,
     pub items: Vec<Item>,
@@ -57,6 +57,8 @@ pub(crate) struct Strip {
     /// Space above at the top of the second part of a divided table row.
     pub cell_before: i32,
     pub height: i32,
+    /// Part of the height above the line that objects leave free.
+    pub skipped: i32,
     /// Part of the height that disappears at the top of a page.
     pub leading: i32,
     pub content: Content,
@@ -108,6 +110,7 @@ impl Strip {
             top_before: 0,
             cell_before: 0,
             height: 0,
+            skipped: 0,
             leading: 0,
             content: Content::Items(Vec::new()),
             marks: Vec::new(),
@@ -235,7 +238,7 @@ impl Column {
 }
 
 /// A strip at its position in a cell, header or footer.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct Placed {
     pub y: i32,
     pub height: i32,
@@ -244,9 +247,93 @@ pub(crate) struct Placed {
     pub starts: Option<i32>,
     /// Whether an automatic page break may come before the line.
     pub can_break: bool,
+    /// Whether it is a row of a floating table, with other lines beside it.
+    pub beside: bool,
+    /// The row, if it is one of a table. It is not among the items.
+    pub row: Option<Box<NestedRow>>,
     pub items: Vec<Item>,
     pub marks: Vec<Mark>,
     pub notes: Vec<usize>,
+}
+
+/// A row of a table that is part of other content.
+#[derive(Clone, Debug)]
+pub(crate) struct NestedRow {
+    pub row: Row,
+    /// Distance from the left edge.
+    pub left: f32,
+    /// Whether another row of the table is above.
+    pub continues: bool,
+    /// Lines below the row if the table ends there.
+    pub closing: Closing,
+}
+
+impl Placed {
+    pub fn move_right(&mut self, distance: f32) {
+        for item in &mut self.items {
+            item.translate(distance, 0.0);
+        }
+        if let Some(nested) = &mut self.row {
+            nested.left += distance;
+        }
+    }
+
+    /// Everything to draw, relative to the top of the line.
+    pub fn draw(self) -> (Vec<Item>, Vec<Mark>) {
+        let (mut items, mut marks) = (self.items, self.marks);
+        if let Some(nested) = self.row {
+            let (row, mut own, _) = nested.row.render(self.height);
+            items.extend(row.into_iter().map(|mut item| {
+                item.translate(nested.left, 0.0);
+                item
+            }));
+            marks.append(&mut own);
+        }
+        (items, marks)
+    }
+
+    /// Draws the end of the table below a row, where a page divides it.
+    pub fn close(&mut self) {
+        let Some(nested) = &mut self.row else {
+            return;
+        };
+        let closing = std::mem::take(&mut nested.closing);
+        self.items.extend(closing.items.into_iter().map(|mut item| {
+            item.translate(nested.left, self.height as f32);
+            item
+        }));
+    }
+
+    /// Whether another row of the same table is above it.
+    pub fn continues_table(&self) -> bool {
+        self.row.as_ref().is_some_and(|nested| nested.continues)
+    }
+
+    /// Divides a row so that the first part ends above `bottom`. The second
+    /// part keeps its lower end.
+    pub fn split(&self, bottom: i32, anywhere: bool) -> Option<(Self, Self)> {
+        let nested = self.row.as_ref().filter(|nested| !nested.row.cant_split)?;
+        let room = bottom - self.y - nested.closing.height;
+        let ((head, head_height), (tail, tail_height)) = nested.row.split(room, anywhere)?;
+        let part = |row: Row, height, continues| Self {
+            height,
+            notes: row.notes().collect(),
+            row: Some(Box::new(NestedRow {
+                row,
+                continues,
+                ..NestedRow::clone(nested)
+            })),
+            items: Vec::new(),
+            marks: Vec::new(),
+            ..self.clone()
+        };
+        let mut head = part(head, head_height, nested.continues);
+        head.close();
+        let mut tail = part(tail, tail_height, true);
+        tail.y = self.y + self.height - tail_height;
+        tail.starts = Some(0);
+        Some((head, tail))
+    }
 }
 
 /// Lays out blocks, without regard to pages.
@@ -310,6 +397,7 @@ impl Flow<'_, '_> {
         let mut closing: Option<Closing> = None;
         // A cell also contains the objects that its text flows around.
         let mut lowest = 0;
+        let mut beside = Vec::new();
         for (i, block) in blocks.iter().enumerate() {
             // A cell must end with a paragraph; after a table it takes no space.
             let after_table = column.previous.as_ref().is_some_and(|p| p.is_table);
@@ -335,40 +423,69 @@ impl Flow<'_, '_> {
                     true => strip.top_before,
                     false => strip.before,
                 };
-                let height = strip.height;
+                // The space that moves a line below a table does not keep the
+                // table on the page.
+                let skipped = strip.skipped;
+                let height = strip.height - skipped;
+                let mut notes = strip.notes;
                 let is_start = !strip.continues || matches!(strip.content, Content::Row(_));
                 let starts = is_start.then_some(strip.cell_before);
                 let can_break = strip.can_break;
-                closing = Some(strip.closing);
-                let (mut items, marks, mut notes) = match strip.content {
-                    Content::Items(items) => (items, strip.marks, Vec::new()),
-                    Content::Row(row) => row.render(height),
-                };
-                notes.extend(strip.notes);
-                for float in strip.floats {
+                let below = strip.closing;
+                let (mut row, mut items) = (None, Vec::new());
+                match strip.content {
+                    Content::Items(own) => {
+                        items = own;
+                        for item in &mut items {
+                            item.translate(0.0, -skipped as f32);
+                        }
+                    }
+                    Content::Row(own) => {
+                        notes.extend(own.notes());
+                        row = Some(Box::new(NestedRow {
+                            row: *own,
+                            left: 0.0,
+                            continues: strip.continues,
+                            closing: below.clone(),
+                        }));
+                    }
+                }
+                closing = Some(below);
+                for mut float in strip.floats {
                     if let Some(area) = float.obstacle(column.site.x, y) {
                         if column.in_table && matches!(float.top, Top::Strip(_)) {
                             lowest = lowest.max(area.bottom as i32);
                         }
                         column.site.obstacles.push(area);
                     }
+                    // The rows of a table can go to different pages.
+                    let (left, top) = (float.left as f32, float.y(y));
+                    for mut row in float.object.rows.drain(..) {
+                        row.move_right(left);
+                        row.y += top;
+                        row.beside = true;
+                        beside.push(row);
+                    }
                     let behind = float.is_behind();
                     let mut own = float.items(0, y);
                     for item in &mut own {
-                        item.translate(0.0, -y as f32);
+                        item.translate(0.0, (-y - skipped) as f32);
                     }
                     if behind {
                         std::mem::swap(&mut items, &mut own);
                     }
                     items.append(&mut own);
                 }
+                y += skipped;
                 placed.push(Placed {
                     y,
                     height,
                     starts,
                     can_break,
+                    beside: false,
+                    row,
                     items,
-                    marks,
+                    marks: strip.marks,
                     notes,
                 });
                 y += height;
@@ -385,6 +502,7 @@ impl Flow<'_, '_> {
                 false => previous.space_below(),
             };
         }
+        placed.append(&mut beside);
         Ok((placed, y.max(lowest)))
     }
 
@@ -894,6 +1012,7 @@ impl Flow<'_, '_> {
                 top_before: if first { spacing.top_before } else { 0 },
                 cell_before: if first { spacing.cell_before } else { 0 },
                 height,
+                skipped: line.skipped,
                 leading: line.leading,
                 content: Content::Items(items),
                 marks: std::mem::take(&mut marks),
@@ -965,9 +1084,17 @@ struct Parts {
 
 /// Positions the waiting frames of a column for an anchor at `y`.
 fn place_frames(column: &mut Column, y: i32) -> Vec<Float> {
-    let (site, width) = (&column.site, column.width);
     let frames = std::mem::take(&mut column.frames);
-    let place = |(object, placement)| site.place(object, &placement, width, y);
+    if frames.is_empty() {
+        return Vec::new();
+    }
+    let mut site = column.site.clone();
+    let place = |(object, placement)| {
+        let float = site.place(object, &placement, column.width, y);
+        // The next one must not cover it.
+        site.obstacles.extend(float.obstacle(site.x, y));
+        float
+    };
     frames.into_iter().map(place).collect()
 }
 
@@ -1011,6 +1138,8 @@ fn place_closing(closing: Closing, y: i32, out: &mut Vec<Placed>) -> i32 {
             height,
             starts: None,
             can_break: true,
+            beside: false,
+            row: None,
             items: closing.items,
             marks: Vec::new(),
             notes: Vec::new(),

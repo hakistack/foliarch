@@ -16,8 +16,6 @@ them contain other unsupported features as well.
 | Work | Files | Notes |
 |---|---|---|
 | Comments | 34 | LibreOffice leaves them out by default, so this is an option |
-| Floating tables in cells | 31 | They take a place in the text of the cell |
-| Vertical text in sections | 3 | Cells, frames and text boxes have it |
 
 Known differences without a diagnostic:
 

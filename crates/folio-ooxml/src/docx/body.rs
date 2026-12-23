@@ -288,7 +288,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         if node.tag_name().name() == "tbl" {
             self.join_next = false;
             self.open_frame = None;
-            let mut table = self.table(node)?;
+            let table = self.table(node)?;
             self.changes.mark_above = None;
             if table.rows.is_empty() {
                 return Ok(());
@@ -298,20 +298,6 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 out.push(Block::Table(table));
                 return Ok(());
             };
-            if self.table_depth > 0 {
-                self.ctx.approximated(
-                    "docx.nested-floating-table",
-                    "a floating table inside another table takes a place in the text of its cell",
-                );
-                match placement.horizontal.1 {
-                    Offset::Fixed(x) => table.props.indent = Some(x),
-                    Offset::Center => table.props.alignment = Some(Alignment::Center),
-                    Offset::End => table.props.alignment = Some(Alignment::End),
-                    _ => {}
-                }
-                out.push(Block::Table(table));
-                return Ok(());
-            }
             out.push(Block::Frame(Frame {
                 placement,
                 width: None,

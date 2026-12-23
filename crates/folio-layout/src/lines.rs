@@ -51,6 +51,8 @@ pub(crate) struct Obstacle {
     /// Text goes below unless one side has at least this much room.
     pub least: f32,
     pub contour: Option<Contour>,
+    /// The box of a floating table, without the space around it.
+    pub table: Option<[f32; 4]>,
 }
 
 /// An outline that text follows more closely than the box around it.
@@ -195,6 +197,8 @@ pub(crate) struct Line {
     pub notes: Vec<usize>,
     /// Whether it ends with an automatic hyphen.
     pub hyphenated: bool,
+    /// How far objects moved the line down.
+    pub skipped: i32,
     /// Whether an object made the line narrower or moved it down.
     pub displaced: bool,
     /// Whether the line has tracked changes.
@@ -395,6 +399,7 @@ pub(crate) fn break_lines(
                 extent: from,
                 notes: Vec::new(),
                 hyphenated: false,
+                skipped: skip as i32,
                 displaced: skip > 0.0 || !room.gaps.is_empty(),
                 changed: shaped.atoms[start..end]
                     .iter()
