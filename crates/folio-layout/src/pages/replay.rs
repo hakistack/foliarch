@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use folio_core::Diagnostics;
-use folio_core::drawing::VerticalAnchor;
+use folio_core::drawing::{Placement, Wrap};
 use folio_core::word::{Block, Inline, Section};
 
 use super::{DividedTable, OpenPage, Paginator};
@@ -157,19 +157,19 @@ impl Paginator<'_, '_> {
     }
 }
 
-/// How many blocks of a section it takes to reach its last object with a
-/// place of its own on the page.
+/// How many blocks of a section it takes to reach its last object that text
+/// goes around.
 pub(super) fn blocks_with_objects(section: &Section) -> usize {
-    let is_fixed = |anchor| anchor != VerticalAnchor::Paragraph;
+    let goes_around = |placement: &Placement| placement.wrap != Wrap::None;
     let has_object = |block: &Block| match block {
         Block::Paragraph(paragraph) => {
             let mut content = paragraph.runs.iter().flat_map(|run| &run.content);
             content.any(|item| {
                 matches!(item, Inline::Drawing(drawing)
-                    if drawing.placement.as_ref().is_some_and(|p| is_fixed(p.vertical.0)))
+                    if drawing.placement.as_ref().is_some_and(goes_around))
             })
         }
-        Block::Frame(frame) => is_fixed(frame.placement.vertical.0),
+        Block::Frame(frame) => goes_around(&frame.placement),
         Block::Table(_) => false,
     };
     let last = section.blocks.iter().rposition(has_object);

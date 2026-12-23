@@ -67,6 +67,8 @@ pub(crate) struct Float {
     /// Distance from the left edge of the column.
     pub left: i32,
     pub top: Top,
+    /// Whether the end of the page kept it from its place below the anchor.
+    is_raised: bool,
     placement: Placement,
 }
 
@@ -77,6 +79,7 @@ impl Float {
             object,
             left,
             top: Top::Canvas(y),
+            is_raised: false,
             placement: *placement,
         }
     }
@@ -103,6 +106,11 @@ impl Float {
             Top::Strip(offset) => strip + offset,
             Top::Canvas(y) => y,
         }
+    }
+
+    /// Whether its place on the page does not depend on that of its anchor.
+    pub fn is_fixed(&self) -> bool {
+        self.is_raised || matches!(self.top, Top::Canvas(_))
     }
 
     pub fn is_behind(&self) -> bool {
@@ -285,6 +293,7 @@ impl Site {
         Float {
             left: place.y(0) - self.x,
             top: Top::Canvas(page.height.0 - place.left - object.height),
+            is_raised: false,
             placement: Placement {
                 distance: [top, right, bottom, left],
                 ..*placement
@@ -324,6 +333,7 @@ impl Site {
         }
         let sides = [gaps[0], gaps[2]];
         let left = align(base, object.width, sides, placement.horizontal.1);
+        let mut is_raised = false;
         let top = match self.vertical(placement.vertical.0) {
             Some(base) => {
                 let sides = [gaps[1], gaps[3]];
@@ -339,7 +349,9 @@ impl Site {
                 if let Some((page, origin)) = &self.page {
                     let end = y.saturating_add(offset).saturating_add(object.height);
                     let over = end - (page.height.0 - origin[1]);
-                    offset -= over.clamp(0, (y + offset + origin[1]).max(0));
+                    let raised = over.clamp(0, (y + offset + origin[1]).max(0));
+                    offset -= raised;
+                    is_raised = raised > 0;
                 }
                 Top::Strip(offset)
             }
@@ -348,6 +360,7 @@ impl Site {
             object,
             left,
             top,
+            is_raised,
             placement: *placement,
         };
         if float.object.is_table {

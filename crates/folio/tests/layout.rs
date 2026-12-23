@@ -1417,3 +1417,16 @@ fn text_above_the_anchor_leaves_room_for_an_object_at_the_top_of_the_page() {
     assert!(places[0].1 < 1440.0 + 400.0 && places[3].0 == 0);
     assert!(places[4].0 == 1 && places[4].1 > 1440.0 + 1500.0);
 }
+
+#[test]
+fn an_object_without_room_below_its_anchor_does_not_cover_text() {
+    let spacing = r#"<w:spacing w:line="400" w:lineRule="exact" w:before="0" w:after="0"/>"#;
+    let lines: String = (0..5).map(|i| p(spacing, &format!("l{i}"))).collect();
+    let shape = anchored(0, "<wp:wrapTopAndBottom/>");
+    let anchor = p(spacing, "anchor").replace("<w:r>", &format!("{shape}<w:r>"));
+    let words = lay_out(&Docx::new(lines + &anchor));
+    // 880 twips are left on the first page, and the object is 1500 high.
+    let (last, anchor) = (word(&words, "l4"), word(&words, "anchor"));
+    assert!(last.page == 0 && close(last.y - word(&words, "l0").y, 1600.0));
+    assert!(anchor.page == 1 && anchor.y > 1440.0 + 1500.0);
+}

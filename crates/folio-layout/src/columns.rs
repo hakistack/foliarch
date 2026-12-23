@@ -3,7 +3,7 @@
 use folio_core::word::{BreakKind, Rgb};
 
 use crate::display::Item;
-use crate::drawing::{Float, Top};
+use crate::drawing::Float;
 use crate::flow::{Placed, Strip, rect};
 use crate::lines::Obstacle;
 
@@ -216,7 +216,7 @@ impl Region {
 
     /// The first of the objects with a place of its own on the page that covers
     /// text above.
-    pub fn covers(&self, floats: &[Float]) -> Option<Obstacle> {
+    pub fn covers(&self, floats: &[Float], y: i32) -> Option<Obstacle> {
         let covers = |area: &Obstacle| {
             self.areas.iter().zip(&self.slots).any(|(column, slot)| {
                 let is_beside =
@@ -230,10 +230,8 @@ impl Region {
                 !is_beside && slot.strips.iter().any(is_covered)
             })
         };
-        let fixed = floats
-            .iter()
-            .filter(|float| matches!(float.top, Top::Canvas(_)));
-        let mut areas = fixed.filter_map(|float| float.obstacle(self.area().x, 0));
+        let fixed = floats.iter().filter(|float| float.is_fixed());
+        let mut areas = fixed.filter_map(|float| float.obstacle(self.area().x, y));
         areas.find(covers)
     }
 

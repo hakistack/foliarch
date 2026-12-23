@@ -749,7 +749,7 @@ impl<'d> Paginator<'d, '_> {
             if strip.height + extra <= available {
                 if !strip.floats.is_empty() {
                     self.replay.placed = Some(self.pages.len());
-                    let covers = region.covers(&strip.floats);
+                    let covers = region.covers(&strip.floats, y);
                     self.replay.covers = covers.or(self.replay.covers.take());
                 }
                 region.push(strip, footnotes);
