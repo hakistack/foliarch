@@ -1,0 +1,989 @@
+//! Turns blocks into strips: horizontal bands that pagination stacks.
+//!
+//! The space between paragraphs follows `SwFlowFrame::CalcUpperSpace` in
+//! LibreOffice's `sw/source/core/layout/flowfrm.cxx` (MPL-2.0).
+
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use folio_core::drawing::{PathCommand, Placement, Stroke};
+use folio_core::word::{
+    Alignment, Block, Border, BorderStyle, Borders, BreakKind, FieldKind, Inline, LabelSuffix,
+    LineSpacing, NoteKind, Numbering, Paragraph, ParagraphProps, ParagraphSpace, Rgb, Run,
+    RunProps, StyleKind, WordDocument,
+};
+use folio_core::{Diagnostics, Result, Twips};
+
+use crate::display::{Area, Item, Outline};
+use crate::drawing::{Float, Object, Site, Top};
+use crate::fonts::FontSet;
+use crate::lines::{Line, LineFormat, Obstacle, break_lines};
+use crate::numbering::Counters;
+use crate::shape::{FieldValues, Shaper};
+use crate::table::Row;
+
+/// A place that links and the outline can refer to.
+#[derive(Clone, Debug)]
+pub(crate) enum Mark {
+    Bookmark(String),
+    Heading(u8, String),
+}
+
+/// Lines drawn below a strip unless the next strip continues it.
+#[derive(Clone, Default)]
+pub(crate) struct Closing {
+    pub height: i32,
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Content {
+    Items(Vec<Item>),
+    Row(Box<Row>),
+}
+
+/// A text line or table row across the column. Item positions are relative to
+/// the column and the top of the strip.
+#[derive(Clone)]
+pub(crate) struct Strip {
+    /// Space above, unless the strip starts a page.
+    pub before: i32,
+    /// Space above when the document itself starts a page here.
+    pub top_before: i32,
+    pub height: i32,
+    /// Part of the height that disappears at the top of a page.
+    pub leading: i32,
+    pub content: Content,
+    pub marks: Vec<Mark>,
+    /// Footnotes that the strip refers to.
+    pub notes: Vec<usize>,
+    /// Objects anchored to the strip.
+    pub floats: Vec<Float>,
+    /// Whether an automatic page break may come before the strip.
+    pub can_break: bool,
+    /// Break that the document asks for before the strip.
+    pub force_break: Option<BreakKind>,
+    /// Whether the strip belongs to the same table or bordered box as the
+    /// strip above it, which then leaves out its closing lines.
+    pub continues: bool,
+    pub closing: Closing,
+    /// Table header to repeat when the strip starts a page.
+    pub header: Option<Rc<Vec<Strip>>>,
+}
+
+/// What the next block needs to know about the block above it.
+#[derive(Clone, Default)]
+pub(crate) struct Previous {
+    after: i32,
+    /// Space that proportional line spacing adds after the last line.
+    trailing: i32,
+    style: Option<String>,
+    contextual: bool,
+    keep_next: bool,
+    /// Page or column break at the end of the block.
+    pub page_break: Option<BreakKind>,
+    boxed: Option<(Borders, [i32; 2])>,
+    /// Definition of the list the block belongs to.
+    list: Option<u32>,
+    /// The same, if its space below is automatic.
+    auto_after: Option<Option<u32>>,
+    is_table: bool,
+}
+
+impl Strip {
+    /// A strip that takes no space.
+    pub fn empty() -> Self {
+        Self {
+            before: 0,
+            top_before: 0,
+            height: 0,
+            leading: 0,
+            content: Content::Items(Vec::new()),
+            marks: Vec::new(),
+            notes: Vec::new(),
+            floats: Vec::new(),
+            can_break: false,
+            force_break: None,
+            continues: false,
+            closing: Closing::default(),
+            header: None,
+        }
+    }
+
+    /// Adapts the strip to being the first on a page.
+    pub fn trim_top(&mut self) {
+        let leading = std::mem::take(&mut self.leading);
+        if leading > 0
+            && let Content::Items(items) = &mut self.content
+        {
+            self.height -= leading;
+            for item in items {
+                item.translate(0.0, -leading as f32);
+            }
+        }
+    }
+}
+
+impl Previous {
+    pub fn table() -> Self {
+        Self {
+            is_table: true,
+            ..Default::default()
+        }
+    }
+
+    /// Space between this block and a table below it, or the end of a cell.
+    pub fn space_below(&self) -> i32 {
+        self.after + self.trailing
+    }
+
+    pub fn allows_break(&self) -> bool {
+        !self.keep_next
+    }
+}
+
+/// A column that blocks are laid out in.
+#[derive(Clone)]
+pub(crate) struct Column {
+    pub width: i32,
+    /// Formatting a table style gives the content of its cells.
+    pub paragraph: ParagraphProps,
+    pub run: RunProps,
+    pub background: Option<Rgb>,
+    pub in_table: bool,
+    /// Distance between the lines of the document grid, if it has one.
+    pub grid: Option<i32>,
+    /// Whether the column is a frame, whose position replaces table indents.
+    pub floating: bool,
+    /// Whether page breaks have an effect, as they do only in the body.
+    pub allows_breaks: bool,
+    /// Whether no block of the section has been laid out yet.
+    pub section_start: bool,
+    /// Whether the column is in a table that names a style.
+    pub has_table_style: bool,
+    pub fields: FieldValues,
+    pub previous: Option<Previous>,
+    pub site: Site,
+    /// Frames that wait for the paragraph they are anchored to.
+    pub frames: Vec<(Object, Placement)>,
+    /// Break before the next paragraph.
+    pub pending_break: Option<BreakKind>,
+    /// Whether an object displaced lines of the last block, which are wrong
+    /// if the block ends up elsewhere.
+    pub displaced: bool,
+    /// Width that the content needs.
+    pub extent: i32,
+}
+
+impl Column {
+    pub fn new(width: i32, fields: FieldValues) -> Self {
+        Self {
+            width: width.max(1),
+            paragraph: ParagraphProps::default(),
+            run: RunProps::default(),
+            background: None,
+            in_table: false,
+            grid: None,
+            floating: false,
+            allows_breaks: false,
+            section_start: false,
+            has_table_style: false,
+            fields,
+            previous: None,
+            site: Site::default(),
+            frames: Vec::new(),
+            pending_break: None,
+            displaced: false,
+            extent: 0,
+        }
+    }
+}
+
+/// A strip at its position in a cell, header or footer.
+#[derive(Clone)]
+pub(crate) struct Placed {
+    pub y: i32,
+    pub height: i32,
+    pub items: Vec<Item>,
+    pub marks: Vec<Mark>,
+    pub notes: Vec<usize>,
+}
+
+/// Lays out blocks, without regard to pages.
+pub(crate) struct Flow<'d, 'l> {
+    pub doc: &'d WordDocument,
+    pub fonts: FontSet<'l>,
+    pub diagnostics: Diagnostics,
+    pub counters: Counters,
+    /// Whether the document shows its number of pages.
+    pub shows_page_count: bool,
+    /// Endnotes referred to so far, in order.
+    pub endnotes: Vec<usize>,
+}
+
+impl Flow<'_, '_> {
+    pub fn block(
+        &mut self,
+        block: &Block,
+        column: &mut Column,
+        out: &mut Vec<Strip>,
+    ) -> Result<()> {
+        match block {
+            Block::Paragraph(paragraph) if column.allows_breaks && has_page_break(paragraph) => {
+                self.divided_paragraph(paragraph, column, out)
+            }
+            Block::Paragraph(paragraph) => self.paragraph(paragraph, column, out),
+            Block::Table(table) => self.table(table, column, out),
+            Block::Frame(frame) => {
+                if !self.frame(frame, column)? {
+                    for block in &frame.blocks {
+                        self.block(block, column, out)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Gives frames after the last paragraph a place of their own.
+    pub fn finish(&mut self, column: &mut Column, out: &mut Vec<Strip>) {
+        if !column.frames.is_empty() {
+            let mut strip = Strip::empty();
+            let y = column.site.y + column.site.closing;
+            strip.floats = place_frames(column, y);
+            out.push(strip);
+        }
+    }
+
+    /// Height of an empty line in the default paragraph style.
+    pub fn empty_line_height(&mut self) -> Result<i32> {
+        let styles = &self.doc.styles;
+        let props = styles.paragraph_run_props(&styles.default_run, &ParagraphProps::default());
+        let leading = !self.doc.settings.no_leading;
+        let mut shaper = Shaper::new(&mut self.fonts, &mut self.diagnostics, leading, false);
+        Ok(shaper.line_height(&props)?.1)
+    }
+
+    /// Stacks blocks without page breaks and returns their total height.
+    pub fn stack(&mut self, blocks: &[Block], column: &mut Column) -> Result<(Vec<Placed>, i32)> {
+        let mut strips = Vec::new();
+        let mut placed: Vec<Placed> = Vec::new();
+        let mut y = 0;
+        let mut closing: Option<Closing> = None;
+        // A cell also contains the objects that its text flows around.
+        let mut lowest = 0;
+        for (i, block) in blocks.iter().enumerate() {
+            // A cell must end with a paragraph; after a table it takes no space.
+            let after_table = column.previous.as_ref().is_some_and(|p| p.is_table);
+            let is_last = i + 1 == blocks.len();
+            let skip = matches!(block, Block::Paragraph(p) if p.runs.is_empty())
+                && column.in_table
+                && after_table
+                && is_last;
+            if !skip {
+                column.site.y = y;
+                column.site.closing = closing.as_ref().map_or(0, |c| c.height);
+                column.site.top = placed.is_empty().then_some(true);
+                self.block(block, column, &mut strips)?;
+            }
+            if is_last {
+                self.finish(column, &mut strips);
+            }
+            for strip in strips.drain(..) {
+                if let Some(closing) = closing.take().filter(|_| !strip.continues) {
+                    y += place_closing(closing, y, &mut placed);
+                }
+                y += match placed.is_empty() {
+                    true => strip.top_before,
+                    false => strip.before,
+                };
+                let height = strip.height;
+                closing = Some(strip.closing);
+                let (mut items, marks, mut notes) = match strip.content {
+                    Content::Items(items) => (items, strip.marks, Vec::new()),
+                    Content::Row(row) => row.render(height),
+                };
+                notes.extend(strip.notes);
+                for float in strip.floats {
+                    if let Some(area) = float.obstacle(column.site.x, y) {
+                        if column.in_table && matches!(float.top, Top::Strip(_)) {
+                            lowest = lowest.max(area.bottom as i32);
+                        }
+                        column.site.obstacles.push(area);
+                    }
+                    let behind = float.is_behind();
+                    let mut own = float.items(0, y);
+                    for item in &mut own {
+                        item.translate(0.0, -y as f32);
+                    }
+                    if behind {
+                        std::mem::swap(&mut items, &mut own);
+                    }
+                    items.append(&mut own);
+                }
+                placed.push(Placed {
+                    y,
+                    height,
+                    items,
+                    marks,
+                    notes,
+                });
+                y += height;
+            }
+        }
+        if let Some(closing) = closing {
+            y += place_closing(closing, y, &mut placed);
+        }
+        if let Some(previous) = &column.previous {
+            // Automatic space disappears at the end of a cell, but not after
+            // a list item.
+            y += match column.in_table && previous.auto_after == Some(None) {
+                true => previous.trailing,
+                false => previous.space_below(),
+            };
+        }
+        Ok((placed, y.max(lowest)))
+    }
+
+    fn paragraph(
+        &mut self,
+        paragraph: &Paragraph,
+        column: &mut Column,
+        out: &mut Vec<Strip>,
+    ) -> Result<()> {
+        let doc = self.doc;
+        let mut props = paragraph_props(doc, paragraph, &column.paragraph);
+        let mut base = doc.styles.default_run.clone();
+        base.overlay(&column.run);
+        let mut base = doc.styles.paragraph_run_props(&base, &paragraph.props);
+        // The default paragraph style yields to a table style when it asks
+        // for Word's usual sizes or for alignment to the start
+        // (`ApplyParagraphPropertiesFromTableStyle`).
+        if column.has_table_style
+            && !doc.settings.default_style_wins_in_tables
+            && props.style == doc.styles.default_paragraph_style
+        {
+            if matches!(base.size, Some(Twips(220 | 240))) {
+                base.size = column.run.size.or(doc.styles.default_run.size);
+            }
+            if paragraph.props.alignment.is_none() && props.alignment == Some(Alignment::Start) {
+                props.alignment = column.paragraph.alignment.or(props.alignment);
+            }
+        }
+        let mark = doc.styles.resolve_run(&base, &paragraph.mark);
+        let label = props
+            .numbering
+            .item()
+            .and_then(|item| self.counters.next(&doc.lists, item))
+            .filter(|(level, label)| !label.is_empty() || level.suffix == LabelSuffix::Tab);
+        let runs: Vec<_> = paragraph
+            .runs
+            .iter()
+            .map(|run| {
+                let own_base = run.paragraph_style.as_ref().map(|style| {
+                    let props = ParagraphProps {
+                        style: Some(style.clone()),
+                        ..Default::default()
+                    };
+                    doc.styles
+                        .paragraph_run_props(&doc.styles.default_run, &props)
+                });
+                let base = own_base.as_ref().unwrap_or(&base);
+                (run, doc.styles.resolve_run(base, &run.props))
+            })
+            .filter(|(_, props)| props.hidden != Some(true))
+            .collect();
+        if runs.is_empty() && label.is_none() && mark.hidden == Some(true) {
+            return Ok(());
+        }
+
+        let mut objects = VecDeque::new();
+        let mut anchored = std::mem::take(&mut column.frames);
+        for item in runs.iter().flat_map(|(run, _)| &run.content) {
+            if let Inline::Drawing(drawing) = item {
+                let object = self.draw(drawing, column)?;
+                match drawing.placement {
+                    Some(placement) => anchored.push((object, placement)),
+                    None => objects.push_back(Rc::new(object)),
+                }
+            }
+        }
+
+        let leading = !doc.settings.no_leading;
+        let grid = column.grid.filter(|_| props.snap_to_grid != Some(false));
+        let mut shaper = Shaper::new(
+            &mut self.fonts,
+            &mut self.diagnostics,
+            leading,
+            grid.is_some(),
+        );
+        shaper.objects = objects;
+        let mark_height = shaper.line_height(&mark)?;
+        let mut label_alignment = None;
+        if let Some((level, text)) = &label {
+            let mut props = mark.clone();
+            props.overlay(&level.run);
+            let separator = match level.suffix {
+                LabelSuffix::Tab => Some(Inline::Tab),
+                LabelSuffix::Space => Some(Inline::Text(" ".into())),
+                LabelSuffix::Nothing => None,
+            };
+            shaper.push_label(text, separator, &props)?;
+            label_alignment = Some(level.alignment);
+        }
+        for (run, props) in &runs {
+            let page_count = Inline::Field(FieldKind::PageCount);
+            self.shows_page_count |= run.content.contains(&page_count);
+            shaper.push(&run.content, props, run.link.as_ref(), column.fields)?;
+        }
+        let rtl = props.rtl == Some(true);
+        let shaped = shaper.finish(rtl, &props.tabs, props.break_words == Some(true))?;
+
+        let twips = |v: Option<folio_core::Twips>| v.unwrap_or_default().0;
+        let start = twips(props.indent_start);
+        let end = twips(props.indent_end);
+        let first_line = twips(props.first_line);
+        let background = props.background.flatten();
+        let mut edges = [start.min(start + first_line), column.width - end];
+        if rtl {
+            edges = [end, column.width - start.min(start + first_line)];
+        }
+        let frame = Frame {
+            borders: &props.borders,
+            background,
+            left: edges[0],
+            right: edges[1],
+        };
+        let spacing = self.spacing(&props, &frame, edges, column);
+        let site = &column.site;
+        let top = match site.top {
+            Some(true) => site.y + spacing.top_before,
+            Some(false) => site.y,
+            None if spacing.joined => site.y,
+            None => site.y + site.closing + spacing.before,
+        };
+        column.frames = anchored;
+        let floats = place_frames(column, top);
+        let site = &column.site;
+        let own = floats
+            .iter()
+            .filter_map(|float| float.obstacle(site.x, top));
+        // From the canvas to the column and the first line.
+        let text_top = (top + spacing.inset(&frame)) as f32;
+        let obstacles: Vec<_> = site
+            .obstacles
+            .iter()
+            .copied()
+            .chain(own)
+            .map(|area| Obstacle {
+                left: area.left - site.x as f32,
+                right: area.right - site.x as f32,
+                top: area.top - text_top,
+                bottom: area.bottom - text_top,
+            })
+            .filter(|area| area.bottom > 0.0)
+            .collect();
+        let lines = break_lines(
+            &shaped,
+            &LineFormat {
+                column: column.width as f32,
+                start: start as f32,
+                end: end as f32,
+                first_line: first_line as f32,
+                alignment: props.alignment.unwrap_or_default(),
+                label_alignment: label_alignment.unwrap_or_default(),
+                spacing: props.line_spacing.unwrap_or(LineSpacing::Multiple(240)),
+                tabs: &props.tabs,
+                default_tab: doc.settings.default_tab.0.max(1) as f32,
+                compatibility_mode: doc.settings.compatibility_mode,
+                rtl,
+                grid: grid.filter(|_| !column.in_table || doc.settings.grid_in_tables),
+                mark: mark_height,
+                background: background.or(column.background),
+                in_table: column.in_table,
+                decimal_symbol: doc.settings.decimal_symbol,
+                no_justify_before_break: doc.settings.no_justify_before_break,
+            },
+            &obstacles,
+        );
+        for line in &lines {
+            column.displaced |= line.displaced;
+            column.extent = column.extent.max((line.extent + end as f32).ceil() as i32);
+        }
+        let mut marks: Vec<_> = paragraph
+            .bookmarks
+            .iter()
+            .cloned()
+            .map(Mark::Bookmark)
+            .collect();
+        if let Some(level) = props.outline_level.filter(|level| *level < 9) {
+            let prefix = label.map(|(_, text)| text + " ").unwrap_or_default();
+            let title = prefix + &plain_text(paragraph);
+            if !title.trim().is_empty() {
+                marks.push(Mark::Heading(level, title.trim().to_owned()));
+            }
+        }
+        let parts = Parts {
+            lines,
+            marks,
+            floats,
+        };
+        self.paragraph_strips(&props, parts, &frame, spacing, column, out);
+        Ok(())
+    }
+
+    /// Lays out the parts of a paragraph between page breaks as if they were
+    /// paragraphs of their own, as LibreOffice's `DomainMapper` splits them.
+    fn divided_paragraph(
+        &mut self,
+        paragraph: &Paragraph,
+        column: &mut Column,
+        out: &mut Vec<Strip>,
+    ) -> Result<()> {
+        let settings = &self.doc.settings;
+        let mut parts = vec![Paragraph {
+            runs: Vec::new(),
+            ..paragraph.clone()
+        }];
+        let mut part = 0;
+        // The break before each part.
+        let mut breaks = vec![None];
+        for run in &paragraph.runs {
+            let mut kinds = run.content.iter().filter_map(|item| match item {
+                Inline::Break(kind @ (BreakKind::Page | BreakKind::Column)) => Some(*kind),
+                _ => None,
+            });
+            let is_break =
+                |item: &Inline| matches!(item, Inline::Break(BreakKind::Page | BreakKind::Column));
+            for (i, content) in run.content.split(is_break).enumerate() {
+                if i > 0 {
+                    breaks.push(kinds.next());
+                    parts.push(Paragraph {
+                        props: ParagraphProps {
+                            space_before: Some(ParagraphSpace::Fixed(Twips::ZERO)),
+                            first_line: Some(Twips::ZERO),
+                            numbering: Numbering {
+                                num_id: Some(0),
+                                level: None,
+                            },
+                            ..paragraph.props.clone()
+                        },
+                        mark: paragraph.mark.clone(),
+                        ..Default::default()
+                    });
+                    part += 1;
+                }
+                if !content.is_empty() {
+                    parts[part].runs.push(Run {
+                        content: content.to_vec(),
+                        ..run.clone()
+                    });
+                }
+            }
+        }
+
+        // A break before any content moves the whole paragraph.
+        if parts[0].runs.is_empty() && parts[1..].iter().any(|p| !p.runs.is_empty()) {
+            let first = parts.remove(0);
+            breaks.remove(0);
+            if column.section_start {
+                self.paragraph(&first, column, out)?;
+                column.section_start = false;
+            } else {
+                let props = &mut parts[0].props;
+                props.numbering = first.props.numbering;
+                props.first_line = first.props.first_line;
+                if settings.compatibility_mode < 15 {
+                    props.space_before = first.props.space_before;
+                }
+                parts[0].bookmarks = first.bookmarks;
+            }
+        }
+        // A break at the end takes the paragraph mark along only on request.
+        let ends_with_break = parts.len() > 1 && parts[parts.len() - 1].runs.is_empty();
+        let mut last_break = None;
+        if ends_with_break && !settings.split_page_break_and_mark {
+            parts.pop();
+            last_break = breaks.pop().flatten();
+        }
+        for (part, before) in parts.iter().zip(breaks) {
+            column.pending_break = before.or(column.pending_break);
+            self.paragraph(part, column, out)?;
+        }
+        if let Some(previous) = &mut column.previous {
+            previous.page_break = last_break.or(previous.page_break);
+        }
+        Ok(())
+    }
+
+    /// Space around a paragraph, given the block above it.
+    fn spacing(
+        &self,
+        props: &ParagraphProps,
+        frame: &Frame,
+        edges: [i32; 2],
+        column: &Column,
+    ) -> Spacing {
+        let first_paragraph = column.previous.is_none();
+        let none = Previous::default();
+        let previous = column.previous.as_ref().unwrap_or(&none);
+        let list = props.numbering.item().and_then(|item| {
+            let list = self.doc.lists.get(&item.num_id)?;
+            Some(list.abstract_id)
+        });
+        // HTML spacing, as in `DomainMapper_Impl::finishParagraph`.
+        let auto = if self.doc.settings.add_paragraph_spacing {
+            100
+        } else {
+            280
+        };
+        let size = |space| match space {
+            Some(ParagraphSpace::Fixed(space)) => space.0,
+            Some(ParagraphSpace::Auto) => auto,
+            None => 0,
+        };
+        let is_auto = |space| space == Some(ParagraphSpace::Auto);
+        let same_list = list.is_some() && previous.list == list;
+        let at_edge = first_paragraph && !self.doc.settings.add_paragraph_spacing;
+        let own = match is_auto(props.space_before) && (at_edge || same_list) {
+            true => 0,
+            false => size(props.space_before),
+        };
+        let contextual = props.contextual_spacing == Some(true);
+        let same_style = previous.style.is_some() && previous.style == props.style;
+        let own = if previous.page_break.is_some() {
+            0
+        } else {
+            own
+        };
+        let own_collapsed = if contextual && same_style { 0 } else { own };
+        let previous_after = match previous.contextual && same_style {
+            true => 0,
+            false if same_list && previous.auto_after.is_some() => 0,
+            false => previous.after,
+        };
+        let add = self.doc.settings.add_paragraph_spacing;
+        let before = match add {
+            true if contextual && previous.contextual && same_style => 0,
+            true => previous_after + own,
+            false => previous_after.max(own_collapsed),
+        } + previous.trailing;
+        let top_before = match add || first_paragraph {
+            true => own,
+            false => (own_collapsed - previous.after).max(0),
+        };
+        let boxed = frame.has_borders().then(|| (props.borders.clone(), edges));
+        Spacing {
+            before,
+            top_before,
+            joined: boxed.is_some() && boxed == previous.boxed,
+            after: size(props.space_after),
+            boxed,
+            list,
+        }
+    }
+
+    fn paragraph_strips(
+        &mut self,
+        props: &ParagraphProps,
+        parts: Parts,
+        frame: &Frame,
+        spacing: Spacing,
+        column: &mut Column,
+        out: &mut Vec<Strip>,
+    ) {
+        let Parts {
+            lines,
+            mut marks,
+            mut floats,
+        } = parts;
+        let previous = column.previous.take().unwrap_or_default();
+        let between = spacing.before;
+        let joined = spacing.joined;
+        let keep_lines = props.keep_lines == Some(true);
+        let widow_control = props.widow_control != Some(false);
+        let trailing = lines.last().map_or(0, |line| line.trailing);
+        let count = lines.len();
+        let own_break = props.page_break_before == Some(true);
+        let own_break = own_break.then_some(BreakKind::Page);
+        let pending = column.pending_break.take();
+        let mut force_break = previous.page_break.or(own_break).or(pending);
+        for (i, line) in lines.into_iter().enumerate() {
+            let first = i == 0;
+            let inset = if first { spacing.inset(frame) } else { 0 };
+            let height = inset + line.height;
+            let mut items = frame.items(height, first && !joined);
+            if first
+                && joined
+                && let Some(border) = visible(frame.borders.inside_h)
+            {
+                items.extend(frame.horizontal(between, border));
+            }
+            items.extend(line.items.into_iter().map(|mut item| {
+                item.translate(0.0, inset as f32);
+                item
+            }));
+            let mut notes = Vec::new();
+            for note in line.notes {
+                match self.doc.notes.get(note).map(|note| note.kind) {
+                    Some(NoteKind::Footnote) => notes.push(note),
+                    // Text that is laid out twice mentions its notes twice.
+                    Some(NoteKind::Endnote) if !self.endnotes.contains(&note) => {
+                        self.endnotes.push(note);
+                    }
+                    _ => {}
+                }
+            }
+            out.push(Strip {
+                before: if first && !joined { between } else { 0 },
+                top_before: if first { spacing.top_before } else { 0 },
+                height,
+                leading: line.leading,
+                content: Content::Items(items),
+                marks: std::mem::take(&mut marks),
+                notes,
+                floats: std::mem::take(&mut floats),
+                can_break: match first {
+                    true => previous.allows_break(),
+                    false => !keep_lines && !(widow_control && (i == 1 || i + 1 == count)),
+                },
+                force_break: force_break.take(),
+                continues: !first || joined,
+                closing: match i + 1 == count {
+                    true => frame.closing(),
+                    false => Closing::default(),
+                },
+                header: None,
+            });
+        }
+        column.previous = Some(Previous {
+            after: spacing.after,
+            trailing,
+            style: props.style.clone(),
+            contextual: props.contextual_spacing == Some(true),
+            keep_next: props.keep_next == Some(true),
+            page_break: None,
+            boxed: spacing.boxed,
+            auto_after: (props.space_after == Some(ParagraphSpace::Auto)).then_some(spacing.list),
+            list: spacing.list,
+            is_table: false,
+        });
+    }
+}
+
+/// Space around a paragraph.
+struct Spacing {
+    /// Above, below other content and at the top of a page.
+    before: i32,
+    top_before: i32,
+    /// Below.
+    after: i32,
+    /// Whether the paragraph continues the box of the one above.
+    joined: bool,
+    boxed: Option<(Borders, [i32; 2])>,
+    list: Option<u32>,
+}
+
+impl Spacing {
+    /// Height of the borders above the first line, and in a shared box also
+    /// of the space between the paragraphs.
+    fn inset(&self, frame: &Frame) -> i32 {
+        let (space, border) = match self.joined {
+            true => (self.before, frame.borders.inside_h),
+            false => (0, frame.borders.top),
+        };
+        space + visible(border).map_or(0, |b| b.width.0 + b.space.0)
+    }
+}
+
+/// What becomes of a paragraph before it is divided into strips.
+struct Parts {
+    lines: Vec<Line>,
+    marks: Vec<Mark>,
+    floats: Vec<Float>,
+}
+
+/// Positions the waiting frames of a column for an anchor at `y`.
+fn place_frames(column: &mut Column, y: i32) -> Vec<Float> {
+    let (site, width) = (&column.site, column.width);
+    let frames = std::mem::take(&mut column.frames);
+    let place = |(object, placement)| site.place(object, &placement, width, y);
+    frames.into_iter().map(place).collect()
+}
+
+/// Final formatting of a paragraph in a table with the given formatting.
+pub(crate) fn paragraph_props(
+    doc: &WordDocument,
+    paragraph: &Paragraph,
+    table_style: &ParagraphProps,
+) -> ParagraphProps {
+    let styles = &doc.styles;
+    let id = styles.paragraph_style_id(&paragraph.props);
+    let chain = styles.chain(id, StyleKind::Paragraph);
+    let layers = || chain.iter().map(|s| &s.paragraph).chain([&paragraph.props]);
+    let mut out = styles.default_paragraph.clone();
+    out.overlay(table_style);
+    for layer in layers() {
+        // A list level ranks just below the layer that selects the list.
+        if layer.numbering.num_id == Some(0) && out.numbering.item().is_some() {
+            // The indent of the list ends with the list.
+            (out.indent_start, out.first_line) = (None, None);
+        }
+        out.numbering.overlay(&layer.numbering);
+        if layer.numbering != Numbering::default()
+            && let Some(own) = out.numbering.item()
+            && let Some(list) = doc.lists.get(&own.num_id)
+            && let Some(level) = list.levels.get(usize::from(own.level))
+        {
+            out.overlay(&level.paragraph);
+        }
+        out.overlay(layer);
+    }
+    out.style = id.map(Into::into);
+    out
+}
+
+fn place_closing(closing: Closing, y: i32, out: &mut Vec<Placed>) -> i32 {
+    let height = closing.height;
+    if !closing.items.is_empty() {
+        out.push(Placed {
+            y,
+            height,
+            items: closing.items,
+            marks: Vec::new(),
+            notes: Vec::new(),
+        });
+    }
+    height
+}
+
+fn has_page_break(paragraph: &Paragraph) -> bool {
+    let mut content = paragraph.runs.iter().flat_map(|run| &run.content);
+    content.any(|item| matches!(item, Inline::Break(BreakKind::Page | BreakKind::Column)))
+}
+
+fn plain_text(paragraph: &Paragraph) -> String {
+    let content = paragraph.runs.iter().flat_map(|run| &run.content);
+    content
+        .map(|item| match item {
+            Inline::Text(text) => text.as_str(),
+            Inline::Tab | Inline::Break(_) => " ",
+            Inline::Field(_) | Inline::Drawing(_) | Inline::Note(_) => "",
+        })
+        .collect()
+}
+
+/// A border that is drawn.
+pub(crate) fn visible(border: Option<Border>) -> Option<Border> {
+    border.filter(|b| b.width.0 > 0)
+}
+
+/// Borders and background around a paragraph.
+struct Frame<'a> {
+    borders: &'a Borders,
+    background: Option<Rgb>,
+    left: i32,
+    right: i32,
+}
+
+impl Frame<'_> {
+    fn has_borders(&self) -> bool {
+        let b = self.borders;
+        [b.top, b.start, b.bottom, b.end, b.inside_h]
+            .into_iter()
+            .any(|border| visible(border).is_some())
+    }
+
+    /// Outer edges, including the borders, which are outside the text.
+    fn outer(&self) -> (i32, i32) {
+        let extent = |b| visible(b).map_or(0, |b: Border| b.width.0 + b.space.0);
+        (
+            self.left - extent(self.borders.start),
+            self.right + extent(self.borders.end),
+        )
+    }
+
+    fn horizontal(&self, y: i32, border: Border) -> Vec<Item> {
+        let (left, right) = self.outer();
+        border_items(left, y, right - left, border.width.0, border)
+    }
+
+    /// Everything behind and beside a strip of this height.
+    fn items(&self, height: i32, top: bool) -> Vec<Item> {
+        let (left, right) = self.outer();
+        let mut out = Vec::new();
+        if let Some(color) = self.background {
+            out.push(rect(left, 0, right - left, height, color));
+        }
+        if let Some(b) = visible(self.borders.start) {
+            out.extend(border_items(left, 0, b.width.0, height, b));
+        }
+        if let Some(b) = visible(self.borders.end) {
+            out.extend(border_items(right - b.width.0, 0, b.width.0, height, b));
+        }
+        if let Some(b) = visible(self.borders.top).filter(|_| top) {
+            out.extend(self.horizontal(0, b));
+        }
+        out
+    }
+
+    fn closing(&self) -> Closing {
+        let Some(border) = visible(self.borders.bottom) else {
+            return Closing::default();
+        };
+        let height = border.space.0 + border.width.0;
+        let mut items = self.items(height, false);
+        items.extend(self.horizontal(border.space.0, border));
+        Closing { height, items }
+    }
+}
+
+/// Draws a border in the given area.
+pub(crate) fn border_items(x: i32, y: i32, width: i32, height: i32, border: Border) -> Vec<Item> {
+    let is_vertical = width == border.width.0 && height > width;
+    let across = if is_vertical { width } else { height };
+    match border.style {
+        BorderStyle::Double if across >= 3 => {
+            let line = across / 3;
+            [0, across - line]
+                .map(|offset| match is_vertical {
+                    true => rect(x + offset, y, line, height, border.color),
+                    false => rect(x, y + offset, width, line, border.color),
+                })
+                .into()
+        }
+        BorderStyle::Dashed => {
+            let path = match is_vertical {
+                true => [PathCommand::Move([0.5, 0.0]), PathCommand::Line([0.5, 1.0])],
+                false => [PathCommand::Move([0.0, 0.5]), PathCommand::Line([1.0, 0.5])],
+            };
+            let outline = Outline {
+                path: path.as_slice().into(),
+                fill: None,
+                stroke: Some(Stroke {
+                    color: border.color,
+                    width: border.width,
+                    dashed: true,
+                }),
+            };
+            let area = Area {
+                x: x as f32,
+                y: y as f32,
+                width: width as f32,
+                height: height as f32,
+            };
+            vec![Item::Path(area, outline)]
+        }
+        _ => vec![rect(x, y, width, height, border.color)],
+    }
+}
+
+pub(crate) fn rect(x: i32, y: i32, width: i32, height: i32, color: Rgb) -> Item {
+    let area = Area {
+        x: x as f32,
+        y: y as f32,
+        width: width as f32,
+        height: height as f32,
+    };
+    Item::Rect(area, color)
+}

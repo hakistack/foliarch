@@ -1,0 +1,115 @@
+//! Plain text of a document, with its list labels.
+
+use folio_core::drawing::{Drawing, DrawingContent};
+use folio_core::word::{
+    Block, BreakKind, Inline, LabelSuffix, ParagraphProps, Table, VerticalMerge, WordDocument,
+};
+
+use crate::flow::paragraph_props;
+use crate::numbering::Counters;
+
+/// The text of the document body, with one line per paragraph. Table cells
+/// follow each other row by row, text boxes follow their paragraph, and notes
+/// come last. Headers, footers and page numbers are absent.
+pub fn word_text(doc: &WordDocument) -> String {
+    let mut writer = Writer {
+        doc,
+        counters: Counters::default(),
+        out: String::new(),
+        boxes: Vec::new(),
+        notes: Vec::new(),
+    };
+    for section in &doc.sections {
+        writer.blocks(&section.blocks);
+    }
+    for index in std::mem::take(&mut writer.notes) {
+        if let Some(note) = doc.notes.get(index) {
+            writer.blocks(&note.blocks);
+        }
+    }
+    writer.out
+}
+
+struct Writer<'d> {
+    doc: &'d WordDocument,
+    counters: Counters,
+    out: String,
+    /// Text boxes that wait for the end of their paragraph.
+    boxes: Vec<&'d [Block]>,
+    /// Notes in the order of their references.
+    notes: Vec<usize>,
+}
+
+impl<'d> Writer<'d> {
+    fn drawing(&mut self, drawing: &'d Drawing) {
+        match &drawing.content {
+            DrawingContent::Picture(_) => {}
+            DrawingContent::Shape(shape) => {
+                self.boxes
+                    .extend(shape.text.as_ref().map(|t| &t.blocks[..]));
+            }
+            DrawingContent::Group(items) => {
+                items.iter().for_each(|item| self.drawing(&item.drawing));
+            }
+        }
+    }
+
+    fn blocks(&mut self, blocks: &'d [Block]) {
+        for block in blocks {
+            match block {
+                Block::Paragraph(paragraph) => {
+                    let props = paragraph_props(self.doc, paragraph, &ParagraphProps::default());
+                    let label = props
+                        .numbering
+                        .item()
+                        .and_then(|item| self.counters.next(&self.doc.lists, item));
+                    if let Some((level, label)) = label.filter(|(_, label)| !label.is_empty()) {
+                        // Bullets of symbol fonts have private codes.
+                        let symbol = |c: char| matches!(c, '\u{F020}'..='\u{F0FF}');
+                        self.out.push_str(&label.replace(symbol, "\u{2022}"));
+                        if level.suffix != LabelSuffix::Nothing {
+                            self.out.push(' ');
+                        }
+                    }
+                    for run in &paragraph.runs {
+                        let styles = &self.doc.styles;
+                        let base =
+                            styles.paragraph_run_props(&styles.default_run, &paragraph.props);
+                        if styles.resolve_run(&base, &run.props).hidden == Some(true) {
+                            continue;
+                        }
+                        for item in &run.content {
+                            match item {
+                                Inline::Text(text) => self.out.push_str(text),
+                                Inline::Tab => self.out.push('\t'),
+                                Inline::Break(BreakKind::Line | BreakKind::Clear) => {
+                                    self.out.push('\n')
+                                }
+                                Inline::Break(_) | Inline::Field(_) => {}
+                                Inline::Drawing(drawing) => self.drawing(drawing),
+                                Inline::Note(note) => {
+                                    if !self.notes.contains(note) {
+                                        self.notes.push(*note);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.out.push('\n');
+                    for blocks in std::mem::take(&mut self.boxes) {
+                        self.blocks(blocks);
+                    }
+                }
+                Block::Table(table) => self.table(table),
+                Block::Frame(frame) => self.blocks(&frame.blocks),
+            }
+        }
+    }
+
+    fn table(&mut self, table: &'d Table) {
+        let cells = table.rows.iter().flat_map(|row| &row.cells);
+        for cell in cells.filter(|cell| cell.vertical_merge != VerticalMerge::Continue) {
+            self.blocks(&cell.blocks);
+        }
+    }
+}

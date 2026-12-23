@@ -1,0 +1,767 @@
+//! Converts the runs of a paragraph into measured, breakable atoms.
+
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use folio_core::word::{
+    BreakKind, Color, FieldKind, Inline, LinkTarget, NumberFormat, Rgb, RunProps, TabStops,
+    Underline, VerticalAlign,
+};
+use folio_core::{DiagnosticKind, Diagnostics, Result};
+use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
+use unicode_bidi::{BidiInfo, Level};
+use unicode_linebreak::{BreakClass, break_property, linebreaks};
+
+use crate::display::Glyph;
+use crate::drawing::Object;
+use crate::fonts::{FontId, FontSet};
+
+/// Size of superscript and subscript text (`DFLT_ESC_PROP` in Writer).
+const SCRIPT_SCALE: f32 = 0.58;
+/// Size of the capitals that stand for lowercase letters in small capitals.
+const SMALL_CAPS_SCALE: f32 = 0.8;
+/// Marks a line break in paragraph text; bidi keeps it inside the paragraph.
+const LINE_SEPARATOR: char = '\u{2028}';
+const OBJECT: char = '\u{FFFC}';
+const SOFT_HYPHEN: char = '\u{AD}';
+
+/// Formatting shared by a range of atoms.
+#[derive(Clone, Debug)]
+pub(crate) struct TextStyle {
+    pub size: f32,
+    pub color: Color,
+    pub background: Option<Rgb>,
+    pub underline: Underline,
+    pub strike: bool,
+    /// Distance of the baseline above that of the line.
+    pub raise: f32,
+    pub link: Option<Arc<LinkTarget>>,
+    /// Height above the baseline and total height the text gives its line.
+    pub ascent: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum AtomKind {
+    /// A cluster of glyphs that cannot be divided.
+    Glyphs(Range<usize>),
+    /// A blank, which may hang past the end of a line.
+    Space(Range<usize>),
+    /// Invisible unless the line ends here; the glyphs draw the hyphen.
+    SoftHyphen(Range<usize>, f32),
+    Tab,
+    /// Ends the line, and moves the next one below objects if set.
+    Break(bool),
+    Object(Rc<Object>),
+}
+
+/// The smallest piece of a line, in logical order.
+#[derive(Clone, Debug)]
+pub(crate) struct Atom {
+    pub kind: AtomKind,
+    pub text: Range<usize>,
+    pub style: usize,
+    pub font: FontId,
+    pub level: Level,
+    pub width: f32,
+    /// Whether a line may start with this atom.
+    pub break_before: bool,
+}
+
+/// A paragraph ready for line breaking.
+pub(crate) struct ShapedText {
+    pub text: Arc<str>,
+    pub styles: Vec<TextStyle>,
+    pub atoms: Vec<Atom>,
+    pub glyphs: Vec<Glyph>,
+    /// Width of the list label, without the separator after it.
+    pub label_width: f32,
+    /// Glyphs of tab leaders, by style and character.
+    pub leaders: HashMap<(usize, char), Glyph>,
+    /// Notes with the end of the text they belong to.
+    pub notes: Vec<(usize, usize)>,
+}
+
+/// Values of computed fields where a paragraph is placed.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FieldValues {
+    pub page: u32,
+    pub page_format: NumberFormat,
+    pub page_count: u32,
+}
+
+/// Which of a run's three fonts a character uses.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Script {
+    Latin,
+    EastAsian,
+    Complex,
+}
+
+impl Script {
+    fn of(c: char) -> Self {
+        match u32::from(c) {
+            0x1100..=0x11FF
+            | 0x2E80..=0xA4CF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7FF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x3FFFF => Self::EastAsian,
+            0x0590..=0x0FFF | 0x1780..=0x17FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC => Self::Complex,
+            _ => Self::Latin,
+        }
+    }
+
+    /// Whether a character belongs to the script of the text before it.
+    fn is_shared(c: char) -> bool {
+        matches!(u32::from(c), 0x20 | 0xA0 | 0x2000..=0x206F) || joins_previous(c)
+    }
+
+    /// The formatting for text of this script, in the fields for Latin text.
+    fn props(self, props: &RunProps) -> RunProps {
+        let mut out = props.clone();
+        match self {
+            Self::Latin => {}
+            Self::EastAsian => {
+                out.font = props.font_east_asia.clone().or(out.font);
+            }
+            Self::Complex => {
+                out.font = props.font_complex.clone().or(out.font);
+                out.size = props.size_complex.or(out.size);
+                out.bold = props.bold_complex;
+                out.italic = props.italic_complex;
+            }
+        }
+        out
+    }
+}
+
+/// A range of text with one style, before fonts are assigned.
+struct Span {
+    text: Range<usize>,
+    style: usize,
+    special: Option<AtomKind>,
+}
+
+struct SpanStyle {
+    font: FontId,
+    bold: bool,
+    italic: bool,
+    spacing: f32,
+    kerning: bool,
+}
+
+/// Collects the content of one paragraph, then shapes it.
+pub(crate) struct Shaper<'s, 'l> {
+    pub fonts: &'s mut FontSet<'l>,
+    pub diagnostics: &'s mut Diagnostics,
+    /// Whether external leading adds to line heights.
+    pub leading: bool,
+    /// Whether the document grid decides line heights.
+    pub grid: bool,
+    text: String,
+    spans: Vec<Span>,
+    styles: Vec<TextStyle>,
+    span_styles: Vec<SpanStyle>,
+    /// Text before this offset is a list label and is never divided.
+    label_end: usize,
+    /// Objects in the line, in the order of their anchors.
+    pub objects: VecDeque<Rc<Object>>,
+    notes: Vec<(usize, usize)>,
+    script: Script,
+}
+
+/// Whether `at` is between two Korean letters. Unicode allows a break there,
+/// but Word and LibreOffice (`BreakIterator_CJK::getLineBreak`) keep words whole.
+fn is_in_korean_word(text: &str, at: usize) -> bool {
+    let korean = |c: Option<char>| {
+        c.is_some_and(|c| {
+            matches!(
+                u32::from(c),
+                0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF
+            )
+        })
+    };
+    korean(text[..at].chars().next_back()) && korean(text[at..].chars().next())
+}
+
+/// Whether an opening bracket at `at` follows a quotation mark and spaces.
+///
+/// Older versions of Unicode's rule LB15 forbid a break there, because the
+/// mark may open a quotation. Current ones do not, nor does LibreOffice.
+fn is_quote_then_bracket(text: &str, at: usize) -> bool {
+    let class = |c: Option<char>| c.map(|c| break_property(c.into()));
+    let before = text[..at].trim_end_matches(' ');
+    before.len() < at
+        && class(text[at..].chars().next()) == Some(BreakClass::OpenPunctuation)
+        && class(before.chars().next_back()) == Some(BreakClass::Quotation)
+}
+
+/// Styles of a run that differ from its main one, created when needed.
+#[derive(Default)]
+struct Variants(HashMap<(Script, bool), usize>);
+
+impl<'s, 'l> Shaper<'s, 'l> {
+    pub fn new(
+        fonts: &'s mut FontSet<'l>,
+        diagnostics: &'s mut Diagnostics,
+        leading: bool,
+        grid: bool,
+    ) -> Self {
+        Self {
+            fonts,
+            diagnostics,
+            leading,
+            grid,
+            text: String::new(),
+            spans: Vec::new(),
+            styles: Vec::new(),
+            span_styles: Vec::new(),
+            label_end: 0,
+            objects: VecDeque::new(),
+            notes: Vec::new(),
+            script: Script::Latin,
+        }
+    }
+
+    /// Ascent and height of an empty line with this formatting.
+    pub fn line_height(&mut self, props: &RunProps) -> Result<(i32, i32)> {
+        self.font_and_height(props, None).map(|(_, height)| height)
+    }
+
+    /// The font for this formatting, which is able to draw `sample` if the
+    /// requested one is not installed.
+    fn font_and_height(
+        &mut self,
+        props: &RunProps,
+        sample: Option<char>,
+    ) -> Result<(FontId, (i32, i32))> {
+        let family = props.font.as_deref().unwrap_or_default();
+        let (bold, italic) = (props.bold == Some(true), props.italic == Some(true));
+        let language = props.language_east_asia.as_deref();
+        let sample = sample.map(|c| (c, language));
+        let fonts = &mut *self.fonts;
+        let font = fonts.select(family, bold, italic, sample, self.diagnostics)?;
+        let size = props.size.unwrap_or_default().0 as f32;
+        let face = &self.fonts.get(font).face;
+        let height = face.line_height(size, self.leading, self.grid);
+        Ok((font, height))
+    }
+
+    fn add_style(
+        &mut self,
+        props: &RunProps,
+        link: Option<&Arc<LinkTarget>>,
+        scale: f32,
+        sample: Option<char>,
+    ) -> Result<usize> {
+        let (font, (ascent, height)) = self.font_and_height(props, sample)?;
+        let full_size = props.size.unwrap_or_default().0 as f32;
+        // Raised and lowered text keeps the top or bottom of full-size text.
+        let (script_scale, raise) = match props.vertical_align {
+            Some(VerticalAlign::Superscript) => (SCRIPT_SCALE, ascent as f32),
+            Some(VerticalAlign::Subscript) => (SCRIPT_SCALE, (ascent - height) as f32),
+            _ => (1.0, 0.0),
+        };
+        let own_raise = props.raise.unwrap_or_default().0;
+        self.styles.push(TextStyle {
+            size: full_size * script_scale * scale,
+            color: props.color.unwrap_or(Color::Auto),
+            background: props.background.flatten(),
+            underline: props.underline.unwrap_or(Underline::None),
+            strike: props.strike == Some(true),
+            raise: raise * (1.0 - script_scale) + own_raise as f32,
+            link: link.cloned(),
+            ascent: ascent + own_raise.max(0),
+            height: height + own_raise.abs(),
+        });
+        self.span_styles.push(SpanStyle {
+            font,
+            bold: props.bold == Some(true),
+            italic: props.italic == Some(true),
+            spacing: props.spacing.unwrap_or_default().0 as f32,
+            kerning: props.kerning == Some(true),
+        });
+        Ok(self.styles.len() - 1)
+    }
+
+    /// Adds a list label and the separator after it.
+    pub fn push_label(
+        &mut self,
+        label: &str,
+        separator: Option<Inline>,
+        props: &RunProps,
+    ) -> Result<()> {
+        let props = RunProps {
+            // Word does not underline labels, whatever the paragraph mark says.
+            underline: None,
+            ..props.clone()
+        };
+        let label = Inline::Text(label.to_owned());
+        let content: Vec<_> = std::iter::once(label).chain(separator).collect();
+        let values = FieldValues::default();
+        self.push(&content, &props, None, values)?;
+        self.label_end = self.text.len();
+        Ok(())
+    }
+
+    /// Adds the content of a run.
+    pub fn push(
+        &mut self,
+        content: &[Inline],
+        props: &RunProps,
+        link: Option<&Arc<LinkTarget>>,
+        fields: FieldValues,
+    ) -> Result<()> {
+        let style = self.add_style(props, link, 1.0, None)?;
+        let mut variants = Variants::default();
+        for item in content {
+            let special = |kind| Span {
+                text: 0..0,
+                style,
+                special: Some(kind),
+            };
+            let (c, mut span) = match item {
+                Inline::Text(text) => {
+                    self.push_text(text, props, link, style, &mut variants)?;
+                    continue;
+                }
+                Inline::Field(kind) => {
+                    let value = match kind {
+                        FieldKind::Page => fields.page_format.format(fields.page),
+                        FieldKind::PageCount => fields.page_count.to_string(),
+                    };
+                    self.push_text(&value, props, link, style, &mut variants)?;
+                    continue;
+                }
+                Inline::Tab => ('\t', special(AtomKind::Tab)),
+                // Page breaks divide the paragraph before it gets here.
+                Inline::Break(BreakKind::Page | BreakKind::Column) => continue,
+                Inline::Break(kind) => {
+                    let clear = *kind == BreakKind::Clear;
+                    (LINE_SEPARATOR, special(AtomKind::Break(clear)))
+                }
+                Inline::Note(index) => {
+                    self.notes.push((self.text.len(), *index));
+                    continue;
+                }
+                Inline::Drawing(drawing) if drawing.placement.is_some() => continue,
+                Inline::Drawing(_) => match self.objects.pop_front() {
+                    Some(object) => (OBJECT, special(AtomKind::Object(object))),
+                    None => continue,
+                },
+            };
+            let start = self.text.len();
+            self.text.push(c);
+            span.text = start..self.text.len();
+            self.spans.push(span);
+        }
+        Ok(())
+    }
+
+    fn push_text(
+        &mut self,
+        text: &str,
+        props: &RunProps,
+        link: Option<&Arc<LinkTarget>>,
+        style: usize,
+        variants: &mut Variants,
+    ) -> Result<()> {
+        let caps = props.caps == Some(true);
+        let small_caps = props.small_caps == Some(true) && !caps;
+        let symbol = props.font.as_deref().and_then(SymbolFont::of);
+        for c in text.chars() {
+            let c = symbol.as_ref().map_or(c, |font| self.symbol(font, c));
+            // Controls would end the bidi paragraph; they have no glyph.
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                continue;
+            }
+            let start = self.text.len();
+            if !Script::is_shared(c) {
+                self.script = Script::of(c);
+            }
+            let is_small = small_caps && c.is_lowercase();
+            if (caps || small_caps) && c.is_lowercase() {
+                self.text.extend(c.to_uppercase());
+            } else {
+                self.text.push(c);
+            }
+            let span_style = match (self.script, is_small) {
+                (Script::Latin, false) => style,
+                key => match variants.0.get(&key) {
+                    Some(style) => *style,
+                    None => {
+                        let scale = if is_small { SMALL_CAPS_SCALE } else { 1.0 };
+                        let sample = (key.0 != Script::Latin).then_some(c);
+                        let props = key.0.props(props);
+                        let style = self.add_style(&props, link, scale, sample)?;
+                        variants.0.insert(key, style);
+                        style
+                    }
+                },
+            };
+            match self.spans.last_mut() {
+                Some(span) if span.special.is_none() && span.style == span_style => {
+                    span.text.end = self.text.len();
+                }
+                _ => self.spans.push(Span {
+                    text: start..self.text.len(),
+                    style: span_style,
+                    special: None,
+                }),
+            }
+        }
+        Ok(())
+    }
+
+    /// Maps a character of a symbol font to Unicode, because such fonts are
+    /// rarely installed and others have no glyphs at their private codes.
+    fn symbol(&mut self, font: &SymbolFont, c: char) -> char {
+        let code = match u32::from(c) {
+            code @ 0xF020..=0xF0FF => code - 0xF000,
+            code @ 0x20..=0xFF => code,
+            _ => return c,
+        };
+        font.to_unicode(code as u8).unwrap_or_else(|| {
+            self.diagnostics.report(
+                DiagnosticKind::Approximated,
+                "font.symbol",
+                format!("{} character {code:#04x} is drawn as a bullet", font.name()),
+            );
+            '\u{2022}'
+        })
+    }
+
+    /// Shapes everything added so far.
+    pub fn finish(mut self, rtl: bool, tabs: &TabStops, break_words: bool) -> Result<ShapedText> {
+        let base = if rtl { Level::rtl() } else { Level::ltr() };
+        let levels = (rtl || !self.text.is_ascii())
+            .then(|| BidiInfo::new(&self.text, Some(base)))
+            .filter(|info| rtl || info.has_rtl())
+            .map(|info| info.levels);
+        let level_at = |offset: usize| levels.as_ref().map_or(base, |levels| levels[offset]);
+
+        let mut atoms = Vec::new();
+        let mut glyphs = Vec::new();
+        let mut leaders = HashMap::new();
+        let mut buffer = Buffer::new();
+        for span in std::mem::take(&mut self.spans) {
+            if let Some(kind) = span.special {
+                let font = self.span_styles[span.style].font;
+                if matches!(kind, AtomKind::Tab) {
+                    for leader in tabs.active().filter_map(|stop| stop.leader) {
+                        let glyph = self.fonts.get(font).face.glyph(leader);
+                        leaders.extend(glyph.map(|glyph| ((span.style, leader), glyph)));
+                    }
+                }
+                let width = match &kind {
+                    AtomKind::Object(object) => object.width as f32,
+                    _ => 0.0,
+                };
+                atoms.push(Atom {
+                    kind,
+                    level: level_at(span.text.start),
+                    font,
+                    text: span.text,
+                    style: span.style,
+                    width,
+                    break_before: false,
+                });
+                continue;
+            }
+            // Split where the font or direction changes.
+            let mut start = span.text.start;
+            let mut current: Option<(FontId, Level)> = None;
+            let chars: Vec<_> = self.text[span.text.clone()].char_indices().collect();
+            for (offset, c) in chars {
+                let offset = span.text.start + offset;
+                let level = level_at(offset);
+                let font = match current {
+                    Some((font, _)) if joins_previous(c) => font,
+                    _ => self.font_for(span.style, c),
+                };
+                if let Some(previous) = current
+                    && previous != (font, level)
+                {
+                    let segment = (start..offset, span.style, previous);
+                    self.shape(segment, &mut buffer, &mut atoms, &mut glyphs);
+                    start = offset;
+                }
+                current = Some((font, level));
+            }
+            if let Some(current) = current {
+                let segment = (start..span.text.end, span.style, current);
+                self.shape(segment, &mut buffer, &mut atoms, &mut glyphs);
+            }
+        }
+
+        let text: Arc<str> = self.text.into();
+        let mut opportunities = linebreaks(&text).map(|(at, _)| at);
+        let mut next = opportunities.next();
+        for atom in &mut atoms {
+            while next.is_some_and(|at| at < atom.text.start) {
+                next = opportunities.next();
+            }
+            let start = atom.text.start;
+            let allowed = next == Some(start) && (break_words || !is_in_korean_word(&text, start))
+                || is_quote_then_bracket(&text, start);
+            atom.break_before = allowed && start > self.label_end;
+        }
+        let label = atoms.partition_point(|atom| atom.text.end <= self.label_end);
+        let label = match &atoms[..label] {
+            [label @ .., last] if matches!(last.kind, AtomKind::Space(_)) => label,
+            label => label,
+        };
+        let label_width = label.iter().map(|atom| atom.width).sum();
+        Ok(ShapedText {
+            label_width,
+            leaders,
+            text: text.clone(),
+            styles: self.styles,
+            atoms,
+            glyphs,
+            notes: self.notes,
+        })
+    }
+
+    fn font_for(&mut self, style: usize, c: char) -> FontId {
+        let SpanStyle {
+            font, bold, italic, ..
+        } = self.span_styles[style];
+        if c.is_whitespace() || is_invisible(c) || self.fonts.get(font).face.has_glyph(c) {
+            return font;
+        }
+        self.fonts.fallback(c, bold, italic).unwrap_or_else(|| {
+            self.diagnostics.report(
+                DiagnosticKind::Unsupported,
+                "font.missing-glyph",
+                format!("no installed font has a glyph for U+{:04X}", u32::from(c)),
+            );
+            font
+        })
+    }
+
+    fn shape(
+        &self,
+        (range, style, (font, level)): (Range<usize>, usize, (FontId, Level)),
+        buffer: &mut Buffer,
+        atoms: &mut Vec<Atom>,
+        glyphs: &mut Vec<Glyph>,
+    ) {
+        let face = &self.fonts.get(font).face;
+        let shaper = ShaperFont::new(&face.font);
+        let size = self.styles[style].size.max(1.0);
+        let spacing = self.span_styles[style].spacing;
+        let no_kerning = [Feature::new(Tag::new(b"kern"), 0, ..)];
+        let features = match self.span_styles[style].kerning {
+            true => &[][..],
+            false => &no_kerning[..],
+        };
+        let run = |text: &str, buffer: &mut Buffer| {
+            buffer.reset();
+            buffer.push_str(text);
+            buffer.set_direction(match level.is_rtl() {
+                true => Direction::RightToLeft,
+                false => Direction::LeftToRight,
+            });
+            buffer.guess_segment_properties();
+            let options = ShapeOptions::new().features(features);
+            // Only an unset direction or a foreign plan can fail here.
+            let shaped = harfrust::shape(&shaper, buffer, options);
+            debug_assert!(shaped.is_ok());
+        };
+        let em = face.units_per_em;
+
+        let text = &self.text[range.clone()];
+        run(text, buffer);
+        let count = buffer.len();
+        let infos = buffer.glyph_infos();
+        let positions = buffer.glyph_positions();
+        let first_atom = atoms.len();
+        let mut i = 0;
+        while i < count {
+            let cluster = infos[i].cluster as usize;
+            let group = i..(i..count)
+                .find(|j| infos[*j].cluster as usize != cluster)
+                .unwrap_or(count);
+            i = group.end;
+            // Clusters descend in right-to-left text, so the end of this one
+            // is the start of the group shaped before it.
+            let end = match level.is_rtl() {
+                true if group.start == 0 => text.len(),
+                true => infos[group.start - 1].cluster as usize,
+                false if group.end == count => text.len(),
+                false => infos[group.end].cluster as usize,
+            };
+            let source = &text[cluster..end];
+            let span = range.start + cluster..range.start + end;
+            let extra = spacing * source.chars().count() as f32 / size;
+            let first_glyph = glyphs.len();
+            let mut advance = 0.0;
+            for j in group.clone() {
+                let position = positions[j];
+                let mut glyph = Glyph {
+                    id: infos[j].glyph_id,
+                    text: span.clone(),
+                    advance: position.x_advance as f32 / em,
+                    x_offset: position.x_offset as f32 / em,
+                    y_offset: position.y_offset as f32 / em,
+                };
+                if j + 1 == group.end {
+                    glyph.advance += extra;
+                }
+                advance += glyph.advance;
+                glyphs.push(glyph);
+            }
+            let drawn = first_glyph..glyphs.len();
+            atoms.push(Atom {
+                kind: match source {
+                    " " | "\u{3000}" => AtomKind::Space(drawn),
+                    s if s.starts_with(SOFT_HYPHEN) => AtomKind::SoftHyphen(drawn, 0.0),
+                    _ => AtomKind::Glyphs(drawn),
+                },
+                text: span,
+                style,
+                font,
+                level,
+                width: advance * size,
+                break_before: false,
+            });
+        }
+        if level.is_rtl() {
+            atoms[first_atom..].reverse();
+        }
+
+        // Replace the invisible glyphs of soft hyphens with a real hyphen.
+        for atom in &mut atoms[first_atom..] {
+            if let AtomKind::SoftHyphen(drawn, width) = &mut atom.kind {
+                run("-", buffer);
+                let first = glyphs.len();
+                for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+                    let advance = position.x_advance as f32 / em;
+                    *width += advance * size;
+                    glyphs.push(Glyph {
+                        id: info.glyph_id,
+                        text: atom.text.clone(),
+                        advance,
+                        x_offset: 0.0,
+                        y_offset: 0.0,
+                    });
+                }
+                *drawn = first..glyphs.len();
+                atom.width = 0.0;
+            }
+        }
+    }
+}
+
+/// Characters that take the font of the text before them, which keeps words
+/// and marks in one shaping run.
+fn joins_previous(c: char) -> bool {
+    c.is_whitespace() || is_invisible(c) || matches!(u32::from(c), 0x0300..=0x036F)
+}
+
+/// Characters without a visible glyph of their own.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0xAD | 0x034F | 0x061C | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F
+            | 0xFE00..=0xFE0F | 0xFEFF | 0xE0000..=0xE0FFF
+    )
+}
+
+/// Fonts whose characters are pictures at Latin or private-use codes.
+enum SymbolFont {
+    Symbol,
+    Wingdings,
+}
+
+impl SymbolFont {
+    fn of(family: &str) -> Option<Self> {
+        match family.to_ascii_lowercase().as_str() {
+            "symbol" => Some(Self::Symbol),
+            "wingdings" => Some(Self::Wingdings),
+            _ => None,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Symbol => "Symbol",
+            Self::Wingdings => "Wingdings",
+        }
+    }
+
+    fn to_unicode(&self, code: u8) -> Option<char> {
+        if code == b' ' {
+            return Some(' ');
+        }
+        let table: &[(u8, char)] = match self {
+            Self::Symbol => {
+                // Digits and most punctuation match ASCII.
+                if matches!(code, b'0'..=b'9' | b'!' | b'#' | b'%' | b'&' | b'('..=b')' | b'+'..=b',' | b'.'..=b'/' | b':'..=b'?' | b'[' | b']' | b'_' | b'{'..=b'}')
+                {
+                    return Some(char::from(code));
+                }
+                const LETTERS: &str = "ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ";
+                const SMALL: &str = "αβχδεφγηιϕκλμνοπθρστυϖωξψζ";
+                match code {
+                    b'A'..=b'Z' => return LETTERS.chars().nth(usize::from(code - b'A')),
+                    b'a'..=b'z' => return SMALL.chars().nth(usize::from(code - b'a')),
+                    _ => {}
+                }
+                &[
+                    (0x2A, '∗'),
+                    (0x2D, '−'),
+                    (0x7E, '∼'),
+                    (0xA3, '≤'),
+                    (0xA5, '∞'),
+                    (0xAB, '↔'),
+                    (0xAC, '←'),
+                    (0xAD, '↑'),
+                    (0xAE, '→'),
+                    (0xAF, '↓'),
+                    (0xB0, '°'),
+                    (0xB1, '±'),
+                    (0xB3, '≥'),
+                    (0xB4, '×'),
+                    (0xB6, '∂'),
+                    (0xB7, '•'),
+                    (0xB8, '÷'),
+                    (0xB9, '≠'),
+                    (0xBA, '≡'),
+                    (0xBB, '≈'),
+                    (0xBC, '…'),
+                    (0xCE, '∈'),
+                    (0xD6, '√'),
+                    (0xD7, '⋅'),
+                    (0xE5, '∑'),
+                    (0xF2, '∫'),
+                ]
+            }
+            Self::Wingdings => &[
+                (0x6C, '●'),
+                (0x6E, '■'),
+                (0x6F, '□'),
+                (0x71, '❑'),
+                (0x75, '◆'),
+                (0x76, '❖'),
+                (0x9F, '•'),
+                (0xA7, '▪'),
+                (0xA8, '◻'),
+                (0xD8, '➢'),
+                (0xE0, '→'),
+                (0xF0, '⇨'),
+                (0xFB, '✗'),
+                (0xFC, '✓'),
+                (0xFD, '☒'),
+                (0xFE, '☑'),
+            ],
+        };
+        table.iter().find(|(c, _)| *c == code).map(|(_, u)| *u)
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "folio-layout"
+description = "Fonts, text shaping, pagination and page display lists for Folio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+folio-core.workspace = true
+fontdb.workspace = true
+harfrust.workspace = true
+read-fonts.workspace = true
+unicode-bidi.workspace = true
+unicode-linebreak.workspace = true
+
+[lints]
+workspace = true

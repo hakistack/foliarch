@@ -1,0 +1,723 @@
+//! Distributes strips over pages and adds headers, footers and notes.
+//!
+//! The space above notes and the line in it follow `SwFootnoteContFrame` in
+//! LibreOffice's `sw/source/core/layout` (MPL-2.0).
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::Instant;
+
+use folio_core::word::{
+    Block, Border, BorderPages, BreakKind, HeaderFooter, Rgb, Section, SectionStart, WordDocument,
+};
+use folio_core::{Diagnostics, Error, Limits, Result};
+
+use crate::columns::{Area, Region, split_lines};
+use crate::display::{Destination, Heading, Item, Layout, Page};
+use crate::drawing::Site;
+use crate::flow::{Column, Content, Flow, Mark, Placed, Strip, border_items, rect, visible};
+use crate::fonts::{FontLibrary, FontSet};
+use crate::numbering::Counters;
+use crate::shape::FieldValues;
+
+/// Smallest height of a header or footer: 1 mm, as in LibreOffice.
+const MIN_HEADER: i32 = 57;
+/// Length and width of the line above notes.
+const NOTE_LINE: (i32, i32) = (2880, 10);
+
+/// Paginates a word-processing document.
+///
+/// The diagnostics describe content that is drawn differently from the
+/// source, such as text in a substituted font.
+pub fn layout_word<'l>(
+    doc: &WordDocument,
+    library: &'l FontLibrary,
+    limits: &Limits,
+) -> Result<(Layout<'l>, Diagnostics)> {
+    let mut fonts = FontSet::new(library, doc.fonts.clone());
+    let mut diagnostics = None;
+    let mut page_count = 0;
+    let started = Instant::now();
+    // The number of pages is known only after layout, and showing it can
+    // change the layout, so repeat until it settles.
+    for attempt in 0.. {
+        let mut paginator = Paginator {
+            flow: Flow {
+                doc,
+                fonts,
+                diagnostics: Diagnostics::default(),
+                counters: Counters::default(),
+                shows_page_count: false,
+                endnotes: Vec::new(),
+            },
+            limits,
+            page_count,
+            pages: Vec::new(),
+            headings: Vec::new(),
+            bookmarks: HashMap::new(),
+            next_number: 1,
+            open: None,
+            separator: 0,
+            carried: Vec::new(),
+            started,
+        };
+        paginator.document()?;
+        let found = paginator.pages.len() as u32;
+        // Later passes find the same problems again.
+        let diagnostics = diagnostics.get_or_insert(paginator.flow.diagnostics);
+        if attempt == 2 || !paginator.flow.shows_page_count || found == page_count {
+            let layout = Layout {
+                pages: paginator.pages,
+                fonts: paginator.flow.fonts,
+                headings: paginator.headings,
+                bookmarks: paginator.bookmarks,
+            };
+            return Ok((layout, std::mem::take(diagnostics)));
+        }
+        page_count = found;
+        fonts = paginator.flow.fonts;
+    }
+    unreachable!("the loop returns on its third pass")
+}
+
+/// A page that is still being filled.
+struct OpenPage {
+    page: Page,
+    number: u32,
+    region: Region,
+    /// Objects behind and in front of the text of finished regions.
+    behind: Vec<(i64, Vec<Item>)>,
+    front: Vec<(i64, Vec<Item>)>,
+    /// Text of finished regions.
+    body: Vec<Item>,
+}
+
+struct Paginator<'d, 'l> {
+    flow: Flow<'d, 'l>,
+    limits: &'d Limits,
+    page_count: u32,
+    pages: Vec<Page>,
+    headings: Vec<Heading>,
+    bookmarks: HashMap<String, Destination>,
+    next_number: u32,
+    open: Option<OpenPage>,
+    /// Space between text and footnotes.
+    separator: i32,
+    /// Lines of footnotes that go on in the next column.
+    carried: Vec<Placed>,
+    started: Instant,
+}
+
+impl<'d> Paginator<'d, '_> {
+    fn document(&mut self) -> Result<()> {
+        let doc = self.flow.doc;
+        let mut previous = None;
+        self.separator = self.flow.empty_line_height()?;
+        for (index, section) in doc.sections.iter().enumerate() {
+            let areas = areas(section);
+            let same_page = section.start == SectionStart::Continuous
+                && self.open.as_ref().is_some_and(|open| {
+                    open.page.width == section.page.width && open.page.height == section.page.height
+                });
+            if !same_page {
+                self.close_page();
+                self.next_number = section.page_number_start.unwrap_or(self.next_number);
+                let odd = self.next_number % 2 == 1;
+                match section.start {
+                    SectionStart::EvenPage if odd => self.next_number += 1,
+                    SectionStart::OddPage if !odd => self.next_number += 1,
+                    _ => {}
+                }
+                self.open_page(section, true, true)?;
+            } else if let Some(open) = &mut self.open
+                && (areas.len() > 1 || open.region.areas != areas)
+            {
+                let balance = !doc.settings.no_column_balance;
+                let (top, bottom) = open.region.balance(balance, self.separator);
+                self.finish_region();
+                if let Some(open) = &mut self.open {
+                    open.region = Region::new(areas.clone(), section.column_line, top, bottom);
+                    // Space above the first paragraph stays.
+                    open.region.explicit = top == section.page.top.0.abs();
+                    open.region.follows = true;
+                }
+            }
+
+            let mut column = Column::new(areas[0].width, self.fields(section, 0));
+            column.previous = previous.take();
+            column.allows_breaks = true;
+            column.grid = section.grid_pitch.map(|pitch| pitch.0);
+            column.section_start = true;
+            if !same_page && let Some(previous) = &mut column.previous {
+                previous.page_break = None;
+            }
+            for block in &section.blocks {
+                self.block(block, &mut column, section)?;
+                column.section_start = false;
+            }
+            self.set_site(&mut column, section);
+            let mut strips = Vec::new();
+            self.flow.finish(&mut column, &mut strips);
+            let is_last = index + 1 == doc.sections.len();
+            if is_last || doc.settings.endnotes_after_section {
+                self.endnotes(&mut column, section)?;
+            }
+            for strip in strips {
+                self.add(strip, section)?;
+            }
+            previous = column.previous;
+            while is_last && !self.carried.is_empty()
+                || self
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| is_last && o.region.has_overflow())
+            {
+                self.next_column(section, false)?;
+            }
+        }
+        self.close_page();
+        Ok(())
+    }
+
+    /// Lays out a block and adds it to the page.
+    fn block(&mut self, block: &Block, column: &mut Column, section: &'d Section) -> Result<()> {
+        if let Some(max) = self.limits.max_duration
+            && self.started.elapsed() > max
+        {
+            return Err(Error::LimitExceeded {
+                limit: "max_duration (milliseconds)",
+                max: max.as_millis() as u64,
+            });
+        }
+        let mut strips = Vec::new();
+        for attempt in 0.. {
+            self.set_site(column, section);
+            // Objects shape the text only where the text ends up, so a block
+            // that moves is laid out again.
+            let objects = !column.site.obstacles.is_empty() || !column.frames.is_empty();
+            let saved = (attempt == 0 && (objects || block.has_floats()))
+                .then(|| (column.clone(), self.flow.counters.clone()));
+            column.displaced = false;
+            self.flow.block(block, column, &mut strips)?;
+            if let Some((before, counters)) = saved
+                && column.displaced
+                && strips.first().is_some_and(|first| self.moves(first))
+            {
+                *column = before;
+                self.flow.counters = counters;
+                strips.clear();
+                self.next_column(section, false)?;
+                continue;
+            }
+            break;
+        }
+        for strip in strips {
+            self.add(strip, section)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a strip will start a new column.
+    fn moves(&self, strip: &Strip) -> bool {
+        let Some(open) = &self.open else {
+            return false;
+        };
+        let slot = open.region.slot();
+        !slot.is_empty()
+            && strip.force_break.is_none()
+            && strip.height + strip.closing.height
+                > open.region.text_bottom(self.separator) - slot.position(strip, &open.region)
+    }
+
+    /// Tells a column where its next strip goes.
+    fn set_site(&self, column: &mut Column, section: &Section) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let region = &open.region;
+        let slot = region.slot();
+        column.width = region.area().width;
+        column.fields = self.fields(section, open.number);
+        let last = slot.strips.last();
+        column.site = Site {
+            x: region.area().x,
+            y: last.map_or(region.top, |(y, strip)| y + strip.height),
+            closing: last.map_or(0, |(_, strip)| strip.closing.height),
+            top: match last {
+                Some(_) => None,
+                None => Some(region.explicit && region.is_first_slot()),
+            },
+            bottom: Some(region.text_bottom(self.separator)),
+            obstacles: region.obstacles(),
+            page: Some((section.page, [0, 0])),
+        };
+    }
+
+    fn fields(&self, section: &Section, page: u32) -> FieldValues {
+        FieldValues {
+            page,
+            page_format: section.page_number_format,
+            page_count: self.page_count,
+        }
+    }
+
+    /// Adds the endnotes that the text has referred to.
+    fn endnotes(&mut self, column: &mut Column, section: &'d Section) -> Result<()> {
+        let notes = std::mem::take(&mut self.flow.endnotes);
+        if notes.is_empty() {
+            return Ok(());
+        }
+        let mut line = Strip::empty();
+        line.before = column.previous.as_ref().map_or(0, |p| p.space_below());
+        line.height = self.separator;
+        line.content = Content::Items(vec![self.note_line(column.width)]);
+        self.add(line, section)?;
+        column.previous = None;
+        column.grid = None;
+        let doc = self.flow.doc;
+        for note in notes {
+            for block in &doc.notes[note].blocks {
+                self.block(block, column, section)?;
+            }
+        }
+        // A note cannot refer to further notes.
+        self.flow.endnotes.clear();
+        Ok(())
+    }
+
+    fn note_line(&self, width: i32) -> Item {
+        let (length, thickness) = NOTE_LINE;
+        let y = self.separator * 6 / 10;
+        rect(0, y, length.min(width), thickness, Rgb(0, 0, 0))
+    }
+
+    /// Lines of the footnotes that a strip refers to, one below the other.
+    fn footnotes(&mut self, strip: &Strip, section: &Section) -> Result<Vec<Placed>> {
+        let mut notes = strip.notes.clone();
+        if let Content::Row(row) = &strip.content {
+            notes.extend(row.notes());
+        }
+        let Some(open) = self.open.as_ref().filter(|_| !notes.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let fields = self.fields(section, open.number);
+        let width = open.region.area().width;
+        let counters = std::mem::take(&mut self.flow.counters);
+        let mut lines = Vec::new();
+        let mut height = 0;
+        let doc = self.flow.doc;
+        for note in notes {
+            let mut column = Column::new(width, fields);
+            let (mut own, own_height) = self.flow.stack(&doc.notes[note].blocks, &mut column)?;
+            own.iter_mut().for_each(|line| line.y += height);
+            lines.append(&mut own);
+            height += own_height;
+        }
+        self.flow.counters = counters;
+        Ok(lines)
+    }
+
+    /// Adds a strip, moving to a new column or page when it does not fit.
+    fn add(&mut self, strip: Strip, section: &'d Section) -> Result<()> {
+        let separator = self.separator;
+        let mut queue = VecDeque::from([strip]);
+        while let Some(mut strip) = queue.pop_front() {
+            let footnotes = self.footnotes(&strip, section)?;
+            let Some(open) = &mut self.open else {
+                self.open_page(section, false, false)?;
+                queue.push_front(strip);
+                continue;
+            };
+            let region = &mut open.region;
+            if let Some(kind) = strip.force_break.take()
+                && !(region.slot().is_empty() && region.is_unused(kind))
+            {
+                match kind {
+                    BreakKind::Column => self.next_column(section, true)?,
+                    _ => {
+                        if let Some(open) = &mut self.open {
+                            open.region.skip_columns();
+                        }
+                        self.next_column(section, true)?;
+                    }
+                }
+                queue.push_front(strip);
+                continue;
+            }
+            let starts_page =
+                region.slot().is_empty() && !(region.explicit && region.is_first_slot());
+            if starts_page && let Some(header) = &strip.header {
+                let height: i32 = header.iter().map(|strip| strip.height).sum();
+                if height < (region.bottom - region.top) / 2 {
+                    for strip in header.iter() {
+                        region.push(strip.clone(), Vec::new());
+                    }
+                    region.slot_mut().repeated = region.slot().strips.len();
+                }
+            }
+            if region.slot().is_empty() {
+                strip.trim_top();
+            }
+
+            let y = region.slot().position(&strip, region);
+            let available = region.text_bottom(separator) - y - strip.closing.height;
+            let extra = footnotes.last().map_or(0, |last| {
+                let space = if region.slot().notes.is_empty() {
+                    separator
+                } else {
+                    0
+                };
+                last.y + last.height + space
+            });
+            if strip.height + extra <= available {
+                region.push(strip, footnotes);
+                continue;
+            }
+
+            let is_first = region.slot().strips.len() == region.slot().repeated;
+            // A footnote may go on in the next column if it starts in this one.
+            if extra > 0 && strip.height <= available {
+                let space = if region.slot().notes.is_empty() {
+                    separator
+                } else {
+                    0
+                };
+                let (head, tail) = split_lines(footnotes.clone(), available - strip.height - space);
+                if !head.is_empty() || is_first {
+                    region.push(strip, head);
+                    region.slot_mut().overflow = tail;
+                    self.next_column(section, false)?;
+                    continue;
+                }
+            } else if let Content::Row(row) = &strip.content
+                && (is_first || !row.cant_split)
+                && let Some((head, tail)) = row.split(available - extra)
+            {
+                let part = |(row, height): (_, i32)| Strip {
+                    height,
+                    content: Content::Row(Box::new(row)),
+                    ..strip.clone()
+                };
+                let mut rest = part(tail);
+                rest.can_break = true;
+                rest.continues = true;
+                rest.floats.clear();
+                let head = part(head);
+                let footnotes = self.footnotes(&head, section)?;
+                if let Some(open) = &mut self.open {
+                    open.region.push(head, footnotes);
+                }
+                self.next_column(section, false)?;
+                queue.push_front(rest);
+                continue;
+            }
+            if is_first {
+                // Nothing would change in another column.
+                region.push(strip, footnotes);
+                continue;
+            }
+            // Go back to the last place where the column may end.
+            let slot = region.slot_mut();
+            let mut from = slot.strips.len();
+            if !strip.can_break {
+                let allowed = (slot.repeated + 1..from).rev();
+                let found = allowed.into_iter().find(|i| slot.strips[*i].1.can_break);
+                from = found.unwrap_or(from);
+            }
+            let moved = slot.take_from(from);
+            queue.push_front(strip);
+            for strip in moved.into_iter().rev() {
+                queue.push_front(strip);
+            }
+            self.next_column(section, false)?;
+        }
+        Ok(())
+    }
+
+    /// Moves on to the next column, which may be on a new page.
+    fn next_column(&mut self, section: &'d Section, explicit: bool) -> Result<()> {
+        if let Some(open) = &mut self.open {
+            self.carried.append(&mut open.region.slot_mut().overflow);
+            if open.region.advance() {
+                self.place_carried();
+                return Ok(());
+            }
+        }
+        self.close_page();
+        // Word 2013 ignores the space above a paragraph on a new page even
+        // after a page break (`SwFrame::IsCollapseUpper`).
+        let explicit = explicit && self.flow.doc.settings.compatibility_mode < 15;
+        self.open_page(section, false, explicit)
+    }
+
+    /// Puts the rest of a divided footnote at the start of a column.
+    fn place_carried(&mut self) {
+        let carried = std::mem::take(&mut self.carried);
+        let Some(open) = self.open.as_mut().filter(|_| !carried.is_empty()) else {
+            return;
+        };
+        let region = &mut open.region;
+        // Leave room for some text, so that the text always advances.
+        let room = (region.bottom - region.top) * 3 / 4 - self.separator;
+        let (mut head, mut tail) = split_lines(carried, room);
+        if head.is_empty() && !tail.is_empty() {
+            head.push(tail.remove(0));
+        }
+        region.slot_mut().add_notes(None, head);
+        region.slot_mut().overflow = tail;
+    }
+
+    fn open_page(&mut self, section: &'d Section, first: bool, explicit: bool) -> Result<()> {
+        if self.pages.len() >= self.limits.max_pages {
+            return Err(Error::LimitExceeded {
+                limit: "max_pages",
+                max: self.limits.max_pages as u64,
+            });
+        }
+        let number = self.next_number;
+        self.next_number = number.saturating_add(1);
+        let pick = |variants: &'d HeaderFooter| {
+            let even = self.flow.doc.settings.even_and_odd_headers && number.is_multiple_of(2);
+            match (first && section.title_page, even) {
+                (true, _) => variants.first.as_ref(),
+                (_, true) => variants.even.as_ref(),
+                _ => variants.default.as_ref(),
+            }
+        };
+        let (header, footer) = (pick(&section.headers), pick(&section.footers));
+
+        let geometry = &section.page;
+        let height = geometry.height.0;
+        let left = (geometry.left + geometry.gutter).0;
+        let width = geometry.width.0 - left - geometry.right.0;
+        let mut items = Vec::new();
+        let fields = self.fields(section, number);
+        // Lists in headers do not count along with those in the body.
+        let counters = std::mem::take(&mut self.flow.counters);
+        let mut stack = |blocks: Option<&'d Arc<Vec<Block>>>, y: i32| -> Result<_> {
+            let mut column = Column::new(width, fields);
+            column.site.page = Some((*geometry, [left, y]));
+            match blocks {
+                Some(blocks) => self.flow.stack(blocks, &mut column).map(Some),
+                None => Ok(None),
+            }
+        };
+        let header = stack(header, geometry.header.0)?;
+        // A footer grows upwards, so its position follows from its height.
+        let footer_y = |used: i32| height - geometry.footer.0 - used.max(MIN_HEADER);
+        let mut laid_footer = stack(footer, footer_y(0))?;
+        if let Some((_, used)) = laid_footer
+            && footer.is_some_and(|blocks| blocks.iter().any(Block::has_floats))
+        {
+            laid_footer = stack(footer, footer_y(used))?;
+        }
+        self.flow.counters = counters;
+
+        // Headers push the body away unless the margin is negative.
+        let mut top = geometry.top.0.abs();
+        if let Some((strips, used)) = header {
+            let y = geometry.header.0;
+            if geometry.top.0 >= 0 {
+                top = top.max(y + used.max(MIN_HEADER));
+            }
+            place(strips, left, y, &mut items);
+        }
+        let mut bottom = height - geometry.bottom.0.abs();
+        if let Some((strips, used)) = laid_footer {
+            let y = footer_y(used);
+            if geometry.bottom.0 >= 0 {
+                bottom = bottom.min(y);
+            }
+            place(strips, left, y, &mut items);
+        }
+        items.extend(page_borders(section, first));
+        let mut region = Region::new(areas(section), section.column_line, top, bottom);
+        region.explicit = explicit;
+        self.open = Some(OpenPage {
+            page: Page {
+                width: geometry.width,
+                height: geometry.height,
+                items,
+            },
+            number,
+            region,
+            behind: Vec::new(),
+            front: Vec::new(),
+            body: Vec::new(),
+        });
+        self.place_carried();
+        Ok(())
+    }
+
+    /// Turns the strips of the current region into items of the page.
+    fn finish_region(&mut self) {
+        let index = self.pages.len();
+        let separator = self.separator;
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let empty = Region::new(open.region.areas.clone(), false, 0, 0);
+        let region = std::mem::replace(&mut open.region, empty);
+        open.body.extend(region.lines(separator));
+        for (area, slot) in region.areas.iter().zip(region.slots) {
+            let x = area.x;
+            let mut y = region.bottom - slot.notes_height(separator);
+            if !slot.notes.is_empty() {
+                let (length, thickness) = NOTE_LINE;
+                let color = Rgb(0, 0, 0);
+                let line = rect(
+                    x,
+                    y + separator * 6 / 10,
+                    length.min(area.width),
+                    thickness,
+                    color,
+                );
+                open.body.push(line);
+                y += separator;
+            }
+            for note in slot.notes {
+                let height = note.height();
+                place(note.lines, x, y, &mut open.body);
+                y += height;
+            }
+            self.carried.extend(slot.overflow);
+
+            let mut strips = slot.strips.into_iter().enumerate().peekable();
+            while let Some((i, (y, strip))) = strips.next() {
+                let height = strip.height;
+                for float in strip.floats {
+                    let layer = if float.is_behind() {
+                        &mut open.behind
+                    } else {
+                        &mut open.front
+                    };
+                    layer.push((float.order(), float.items(x, y)));
+                }
+                let (items, marks) = match strip.content {
+                    Content::Items(items) => (items, strip.marks),
+                    Content::Row(row) => {
+                        let (items, marks, _) = row.render(height);
+                        (items, marks)
+                    }
+                };
+                add_items(items, x, y, &mut open.body);
+                if !strips.peek().is_some_and(|(_, (_, next))| next.continues) {
+                    add_items(strip.closing.items, x, y + height, &mut open.body);
+                }
+                if i < slot.repeated {
+                    continue;
+                }
+                let target = Destination {
+                    page: index,
+                    y: y as f32,
+                };
+                for mark in marks {
+                    match mark {
+                        Mark::Bookmark(name) => {
+                            self.bookmarks.entry(name).or_insert(target);
+                        }
+                        Mark::Heading(level, text) => self.headings.push(Heading {
+                            level,
+                            text,
+                            target,
+                        }),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stores the open page.
+    fn close_page(&mut self) {
+        self.finish_region();
+        let Some(mut open) = self.open.take() else {
+            return;
+        };
+        let mut page = open.page;
+        // Stable, so that objects of the same order keep the text's order.
+        open.behind.sort_by_key(|(order, _)| *order);
+        open.front.sort_by_key(|(order, _)| *order);
+        page.items
+            .extend(open.behind.into_iter().flat_map(|(_, items)| items));
+        page.items.append(&mut open.body);
+        page.items
+            .extend(open.front.into_iter().flat_map(|(_, items)| items));
+        self.pages.push(page);
+    }
+}
+
+fn page_borders(section: &Section, first: bool) -> Vec<Item> {
+    let borders = &section.borders;
+    let shown = match borders.pages {
+        BorderPages::All => true,
+        BorderPages::First => first,
+        BorderPages::NotFirst => !first,
+    };
+    if !shown {
+        return Vec::new();
+    }
+    let page = &section.page;
+    let edges = &borders.edges;
+    // Outer edge of a border: its gap counts inwards from the page edge, or
+    // outwards from the text.
+    let outer = |border: Option<Border>, margin: i32| match visible(border) {
+        Some(border) if borders.from_page => border.space.0,
+        Some(border) => margin - border.space.0 - border.width.0,
+        None => margin,
+    };
+    let left = outer(edges.start, (page.left + page.gutter).0);
+    let right = page.width.0 - outer(edges.end, page.right.0);
+    let top = outer(edges.top, page.top.0.abs());
+    let bottom = page.height.0 - outer(edges.bottom, page.bottom.0.abs());
+    let (width, height) = (right - left, bottom - top);
+    let mut items = Vec::new();
+    if let Some(b) = visible(edges.top) {
+        items.extend(border_items(left, top, width, b.width.0, b));
+    }
+    if let Some(b) = visible(edges.bottom) {
+        items.extend(border_items(left, bottom - b.width.0, width, b.width.0, b));
+    }
+    if let Some(b) = visible(edges.start) {
+        items.extend(border_items(left, top, b.width.0, height, b));
+    }
+    if let Some(b) = visible(edges.end) {
+        items.extend(border_items(right - b.width.0, top, b.width.0, height, b));
+    }
+    items
+}
+
+/// Position of the text columns on the page.
+fn areas(section: &Section) -> Vec<Area> {
+    let geometry = &section.page;
+    let left = (geometry.left + geometry.gutter).0;
+    if section.columns.is_empty() {
+        let width = geometry.width.0 - left - geometry.right.0;
+        return vec![Area {
+            x: left,
+            width: width.max(1),
+        }];
+    }
+    let mut x = left;
+    let area = |column: &folio_core::word::TextColumn| {
+        let area = Area {
+            x,
+            width: column.width.0.max(1),
+        };
+        x += column.width.0 + column.gap.0;
+        area
+    };
+    section.columns.iter().map(area).collect()
+}
+
+fn add_items(items: Vec<Item>, x: i32, y: i32, out: &mut Vec<Item>) {
+    out.extend(items.into_iter().map(|mut item| {
+        item.translate(x as f32, y as f32);
+        item
+    }));
+}
+
+fn place(strips: Vec<Placed>, x: i32, y: i32, out: &mut Vec<Item>) {
+    for strip in strips {
+        add_items(strip.items, x, y + strip.y, out);
+    }
+}

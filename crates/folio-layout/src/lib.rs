@@ -1,0 +1,18 @@
+//! Turns documents into pages of positioned text, lines and images.
+
+mod columns;
+mod display;
+mod drawing;
+mod flow;
+mod fonts;
+mod lines;
+mod numbering;
+mod pages;
+mod shape;
+mod table;
+mod text;
+
+pub use display::{Area, Destination, Glyph, GlyphRun, Heading, Item, Layout, Outline, Page};
+pub use fonts::{DocumentFont, Face, FontId, FontLibrary, FontSet};
+pub use pages::layout_word;
+pub use text::word_text;

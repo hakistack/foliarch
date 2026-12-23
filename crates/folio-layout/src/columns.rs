@@ -1,0 +1,283 @@
+//! Text columns on a page and the footnotes below them.
+
+use folio_core::word::{BreakKind, Rgb};
+
+use crate::display::Item;
+use crate::flow::{Placed, Strip, rect};
+use crate::lines::Obstacle;
+
+/// Horizontal extent of a column on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Area {
+    pub x: i32,
+    pub width: i32,
+}
+
+/// Footnotes of one strip, or the rest of one from the column before.
+pub(crate) struct Note {
+    strip: Option<usize>,
+    pub lines: Vec<Placed>,
+}
+
+impl Note {
+    pub fn height(&self) -> i32 {
+        self.lines.last().map_or(0, |line| line.y + line.height)
+    }
+}
+
+/// Content of one column.
+#[derive(Default)]
+pub(crate) struct Slot {
+    /// Strips with their vertical positions.
+    pub strips: Vec<(i32, Strip)>,
+    /// How many of the strips are a repeated table header.
+    pub repeated: usize,
+    pub notes: Vec<Note>,
+    /// Lines of footnotes that did not fit.
+    pub overflow: Vec<Placed>,
+}
+
+impl Slot {
+    pub fn is_empty(&self) -> bool {
+        self.strips.is_empty()
+    }
+
+    /// Where `strip` would start below the strips already in the column.
+    pub fn position(&self, strip: &Strip, region: &Region) -> i32 {
+        match self.strips.last() {
+            Some((y, last)) => {
+                let closing = if strip.continues {
+                    0
+                } else {
+                    last.closing.height
+                };
+                y + last.height + closing + strip.before
+            }
+            None if region.follows && region.is_first_slot() => region.top + strip.before,
+            None if region.explicit && region.is_first_slot() => region.top + strip.top_before,
+            None => region.top,
+        }
+    }
+
+    pub fn add_notes(&mut self, strip: Option<usize>, lines: Vec<Placed>) {
+        if !lines.is_empty() {
+            self.notes.push(Note { strip, lines });
+        }
+    }
+
+    /// Height of the notes with the space above them.
+    pub fn notes_height(&self, separator: i32) -> i32 {
+        match self.notes.is_empty() {
+            true => 0,
+            false => separator + self.notes.iter().map(Note::height).sum::<i32>(),
+        }
+    }
+
+    /// Removes the strips from `from` on, with their notes.
+    pub fn take_from(&mut self, from: usize) -> Vec<Strip> {
+        self.notes
+            .retain(|note| note.strip.is_none_or(|strip| strip < from));
+        let moved = self.strips.split_off(from);
+        moved.into_iter().map(|(_, strip)| strip).collect()
+    }
+
+    fn end(&self, top: i32) -> i32 {
+        let end = |(y, strip): &(i32, Strip)| y + strip.height + strip.closing.height;
+        self.strips.last().map_or(top, end)
+    }
+}
+
+/// Columns side by side, which take up a page or a part of it.
+pub(crate) struct Region {
+    pub areas: Vec<Area>,
+    pub slots: Vec<Slot>,
+    current: usize,
+    /// Whether a line separates the columns.
+    line: bool,
+    pub top: i32,
+    pub bottom: i32,
+    /// Whether the document, not overflow, started the page.
+    pub explicit: bool,
+    /// Whether other text is above on the same page.
+    pub follows: bool,
+}
+
+impl Region {
+    pub fn new(areas: Vec<Area>, line: bool, top: i32, bottom: i32) -> Self {
+        Self {
+            slots: areas.iter().map(|_| Slot::default()).collect(),
+            areas,
+            current: 0,
+            line,
+            top,
+            bottom,
+            explicit: false,
+            follows: false,
+        }
+    }
+
+    pub fn slot(&self) -> &Slot {
+        &self.slots[self.current]
+    }
+
+    pub fn slot_mut(&mut self) -> &mut Slot {
+        &mut self.slots[self.current]
+    }
+
+    pub fn area(&self) -> Area {
+        self.areas[self.current]
+    }
+
+    pub fn is_first_slot(&self) -> bool {
+        self.current == 0
+    }
+
+    /// Whether a break of this kind has no effect because nothing precedes it.
+    pub fn is_unused(&self, kind: BreakKind) -> bool {
+        self.is_first_slot() && !self.follows || kind == BreakKind::Column && self.is_first_slot()
+    }
+
+    /// Moves to the next column, if there is one.
+    pub fn advance(&mut self) -> bool {
+        let has_next = self.current + 1 < self.areas.len();
+        self.current += usize::from(has_next);
+        has_next
+    }
+
+    /// Leaves the remaining columns empty.
+    pub fn skip_columns(&mut self) {
+        let overflow = std::mem::take(&mut self.slot_mut().overflow);
+        self.current = self.areas.len() - 1;
+        self.slot_mut().overflow.extend(overflow);
+    }
+
+    pub fn has_overflow(&self) -> bool {
+        !self.slot().overflow.is_empty()
+    }
+
+    /// Lowest position for text in the current column.
+    pub fn text_bottom(&self, separator: i32) -> i32 {
+        self.bottom - self.slot().notes_height(separator)
+    }
+
+    /// Adds a strip to the current column.
+    pub fn push(&mut self, strip: Strip, notes: Vec<Placed>) {
+        let y = self.slot().position(&strip, self);
+        let slot = self.slot_mut();
+        slot.add_notes(Some(slot.strips.len()), notes);
+        slot.strips.push((y, strip));
+    }
+
+    /// Areas that text must avoid.
+    pub fn obstacles(&self) -> Vec<Obstacle> {
+        let slots = self.areas.iter().zip(&self.slots);
+        let strips = slots.flat_map(|(area, slot)| slot.strips.iter().map(|s| (area.x, s)));
+        strips
+            .flat_map(|(x, (y, strip))| strip.floats.iter().filter_map(move |f| f.obstacle(x, *y)))
+            .collect()
+    }
+
+    /// Ends the region before the end of the page and returns the space that
+    /// is left. Balancing gives all columns about the same height.
+    pub fn balance(&mut self, balance: bool, separator: i32) -> (i32, i32) {
+        let has_notes = self.slots.iter().any(|slot| !slot.notes.is_empty());
+        if balance && self.areas.len() > 1 && !has_notes {
+            self.distribute();
+        }
+        let ends = self.slots.iter().map(|slot| slot.end(self.top));
+        let top = ends.max().unwrap_or(self.top);
+        let notes = self.slots.iter().map(|slot| slot.notes_height(separator));
+        (top, self.bottom - notes.max().unwrap_or(0))
+    }
+
+    fn distribute(&mut self) {
+        let strips: Vec<Strip> = self
+            .slots
+            .iter_mut()
+            .flat_map(|slot| std::mem::take(&mut slot.strips))
+            .map(|(_, strip)| strip)
+            .collect();
+        // The smallest height that is enough, to within a twip.
+        let (mut low, mut high) = (0, self.bottom - self.top);
+        while low < high {
+            let middle = (low + high) / 2;
+            match self.fill(&strips, middle) {
+                Some(_) => high = middle,
+                None => low = middle + 1,
+            }
+        }
+        let starts = self
+            .fill(&strips, high)
+            .unwrap_or_else(|| vec![0; self.areas.len()]);
+        self.current = 0;
+        for (i, mut strip) in strips.into_iter().enumerate() {
+            while self.current + 1 < self.areas.len() && i >= starts[self.current + 1] {
+                self.current += 1;
+            }
+            if self.slot().is_empty() {
+                strip.trim_top();
+            }
+            self.push(strip, Vec::new());
+        }
+    }
+
+    /// The first strip of each column when columns are `height` high, or
+    /// `None` if there are too many strips.
+    fn fill(&self, strips: &[Strip], height: i32) -> Option<Vec<usize>> {
+        let mut starts = vec![0];
+        let mut y = 0;
+        let mut i = 0;
+        while i < strips.len() {
+            let strip = &strips[i];
+            let start = starts[starts.len() - 1];
+            if i > start {
+                let closing = strips[i - 1].closing.height;
+                y += strip.before + if strip.continues { 0 } else { closing };
+            } else {
+                y = 0;
+            }
+            if y + strip.height + strip.closing.height > height {
+                let next = (start + 1..=i).rev().find(|i| strips[*i].can_break)?;
+                if starts.len() == self.areas.len() {
+                    return None;
+                }
+                starts.push(next);
+                i = next;
+                continue;
+            }
+            y += strip.height;
+            i += 1;
+        }
+        starts.resize(self.areas.len(), strips.len());
+        Some(starts)
+    }
+
+    /// Lines between the columns.
+    pub fn lines(&self, separator: i32) -> Vec<Item> {
+        if !self.line {
+            return Vec::new();
+        }
+        let ends = self.slots.iter().map(|slot| match slot.notes.is_empty() {
+            true => slot.end(self.top),
+            false => self.bottom.max(separator),
+        });
+        let height = ends.max().unwrap_or(self.top) - self.top;
+        let gaps = self.areas.windows(2);
+        gaps.map(|pair| {
+            let x = (pair[0].x + pair[0].width + pair[1].x) / 2;
+            rect(x, self.top, 5, height, Rgb(0, 0, 0))
+        })
+        .collect()
+    }
+}
+
+/// Divides stacked lines at a height. Positions in both parts start at zero.
+pub(crate) fn split_lines(mut lines: Vec<Placed>, room: i32) -> (Vec<Placed>, Vec<Placed>) {
+    let fits = |line: &&Placed| line.y + line.height <= room;
+    let count = lines.iter().take_while(fits).count();
+    let mut rest = lines.split_off(count);
+    if let Some(shift) = rest.first().map(|line| line.y) {
+        rest.iter_mut().for_each(|line| line.y -= shift);
+    }
+    (lines, rest)
+}
