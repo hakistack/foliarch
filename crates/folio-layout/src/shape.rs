@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use folio_core::word::{
-    Border, BreakKind, Color, FieldKind, Hyphenation, Inline, LinkTarget, NumberFormat, Relief,
-    Rgb, RunProps, TabStops, Underline, VerticalAlign,
+    Border, BreakKind, Color, EdgeTab, FieldKind, Hyphenation, Inline, LinkTarget, NumberFormat,
+    Relief, Rgb, RunProps, TabStops, Underline, VerticalAlign,
 };
 use folio_core::{DiagnosticKind, Diagnostics, Result};
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
@@ -74,7 +74,8 @@ pub(crate) enum AtomKind {
     SoftHyphen(Range<usize>, f32),
     /// The same where the text has no hyphen but its language allows one.
     AutoHyphen(Range<usize>, f32),
-    Tab,
+    /// A tab, to an edge of the column if set.
+    Tab(Option<EdgeTab>),
     /// The start or end of a box around text.
     Edge {
         opens: bool,
@@ -426,7 +427,8 @@ impl<'s, 'l> Shaper<'s, 'l> {
                     self.push_text(&value, props, link, style, &mut variants)?;
                     continue;
                 }
-                Inline::Tab => ('\t', special(AtomKind::Tab)),
+                Inline::Tab => ('\t', special(AtomKind::Tab(None))),
+                Inline::EdgeTab(tab) => ('\t', special(AtomKind::Tab(Some(*tab)))),
                 // Page breaks divide the paragraph before it gets here.
                 Inline::Break(BreakKind::Page | BreakKind::Column) => continue,
                 Inline::Break(kind) => {
@@ -583,8 +585,10 @@ impl<'s, 'l> Shaper<'s, 'l> {
         for span in std::mem::take(&mut self.spans) {
             if let Some(kind) = span.special {
                 let font = self.span_styles[span.style].font;
-                if matches!(kind, AtomKind::Tab) {
-                    for leader in tabs.active().filter_map(|stop| stop.leader) {
+                if let AtomKind::Tab(edge) = &kind {
+                    let own = edge.and_then(|tab| tab.leader);
+                    let stops = tabs.active().filter_map(|stop| stop.leader);
+                    for leader in stops.chain(own) {
                         let glyph = self.fonts.get(font).face.glyph(leader);
                         let stretch = self.styles[span.style].stretch;
                         leaders.extend(glyph.map(|mut glyph| {

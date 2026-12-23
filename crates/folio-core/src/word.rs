@@ -545,6 +545,18 @@ properties! {
     }
 }
 
+/// A tab whose position depends on the column instead of on tab stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EdgeTab {
+    /// The start of the column, its middle or its end, where the text that
+    /// follows starts, is centred or ends.
+    pub align: Alignment,
+    /// Whether the edges are those of the paragraph.
+    pub indented: bool,
+    /// Character that fills the space.
+    pub leader: Option<char>,
+}
+
 /// Where a break moves the following text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BreakKind {
@@ -585,6 +597,8 @@ pub enum Inline {
     Text(String),
     /// Tab character.
     Tab,
+    /// Tab to an edge or the middle of the column.
+    EdgeTab(EdgeTab),
     /// Forced break.
     Break(BreakKind),
     /// Computed value; layout replaces it.

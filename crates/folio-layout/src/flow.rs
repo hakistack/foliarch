@@ -1004,7 +1004,7 @@ fn plain_text(paragraph: &Paragraph) -> String {
     content
         .map(|item| match item {
             Inline::Text(text) => text.clone(),
-            Inline::Tab | Inline::Break(_) => " ".into(),
+            Inline::Tab | Inline::EdgeTab(_) | Inline::Break(_) => " ".into(),
             Inline::Equation(equation) => equation.to_string().replace('\n', " "),
             Inline::Ruby(ruby) => ruby.base_text(),
             Inline::Field(_) | Inline::Drawing(_) | Inline::Note(_) => String::new(),

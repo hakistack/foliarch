@@ -64,8 +64,9 @@ impl<'d> Writer<'d> {
         match &drawing.content {
             DrawingContent::Picture(_) | DrawingContent::Canvas(_) | DrawingContent::Chart(_) => {}
             DrawingContent::Shape(shape) => {
-                self.boxes
-                    .extend(shape.text.as_ref().map(|t| &t.blocks[..]));
+                // Linked boxes repeat the text of the first one.
+                let text = shape.text.as_ref().filter(|text| text.before.is_empty());
+                self.boxes.extend(text.map(|text| &text.blocks[..]));
             }
             DrawingContent::Group(items) => {
                 items.iter().for_each(|item| self.drawing(&item.drawing));
@@ -99,7 +100,7 @@ impl<'d> Writer<'d> {
                         for item in &run.content {
                             match item {
                                 Inline::Text(text) => self.text(text, &props),
-                                Inline::Tab => self.out.push('\t'),
+                                Inline::Tab | Inline::EdgeTab(_) => self.out.push('\t'),
                                 Inline::Break(BreakKind::Line | BreakKind::Clear) => {
                                     self.out.push('\n')
                                 }

@@ -414,8 +414,13 @@ impl Stroke {
 /// Text inside a shape.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBox {
-    /// Content.
-    pub blocks: Vec<Block>,
+    /// Content. Boxes that share a text all have the whole of it.
+    pub blocks: Arc<[Block]>,
+    /// The boxes that show the start of the text, with the length of their
+    /// lines and the room for them.
+    pub before: Vec<[Twips; 2]>,
+    /// Whether the text goes on in another box.
+    pub continues: bool,
     /// Part of the shape that holds the text, in fractions of its width and
     /// height: left, top, right, bottom.
     pub area: [f32; 4],

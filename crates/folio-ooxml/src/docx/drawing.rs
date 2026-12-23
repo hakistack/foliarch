@@ -18,6 +18,7 @@ use super::color;
 use super::effects::vml_shadow;
 use super::geometry::{self, Geometry, flip, vector};
 use super::image::{StoredImage, cropped, vml_effects};
+use super::linked::{INSETS, SharedText};
 use super::paint::{LineStyle, shade, style_reference, vml_line};
 use super::vml_path;
 use super::xml::{find, is_on, limited, qualified_attr};
@@ -319,17 +320,16 @@ impl BodyReader<'_, '_, '_> {
         // Text of Word, or that of other programs in a locked canvas.
         let content = child(node, "txbx").and_then(|n| child(n, "txbxContent"));
         let plain = child(node, "txBody").or_else(|| child(child(node, "txSp")?, "txBody"));
-        if content.is_some() || plain.is_some() {
-            let blocks = match (content, plain) {
-                (Some(content), _) => self.separate_blocks(content)?,
-                (None, Some(plain)) => self.plain_text(plain),
-                (None, None) => Vec::new(),
-            };
+        let shared = match plain.filter(|_| content.is_none()) {
+            Some(plain) => Some(SharedText {
+                blocks: self.plain_text(plain).into(),
+                before: Vec::new(),
+                continues: false,
+            }),
+            None => self.box_text(node, content)?,
+        };
+        if let Some(shared) = shared {
             let body = child(plain.unwrap_or(node), "bodyPr");
-            let inset = |name, default| {
-                let value = body.and_then(|n| emu(n, name));
-                value.unwrap_or(Twips(default))
-            };
             let vertical = body.and_then(|n| n.attribute("vert")).unwrap_or("horz");
             if !matches!(vertical, "horz" | "vert" | "vert270") {
                 self.upright_text();
@@ -339,14 +339,12 @@ impl BodyReader<'_, '_, '_> {
                 self.straightened_text();
             }
             let font = style.and_then(|n| child(n, "fontRef"));
-            let mut insets = [
-                inset("lIns", 144),
-                inset("tIns", 72),
-                inset("rIns", 144),
-                inset("bIns", 72),
-            ];
+            let mut insets = INSETS;
+            for (inset, name) in insets.iter_mut().zip(["lIns", "tIns", "rIns", "bIns"]) {
+                *inset = body.and_then(|n| emu(n, name)).unwrap_or(*inset);
+            }
             if body.and_then(|n| n.attribute("wrap")) == Some("none") {
-                unwrap(&mut insets, &blocks);
+                unwrap(&mut insets, &shared.blocks);
             }
             out.text = Some(TextBox {
                 area,
@@ -363,13 +361,10 @@ impl BodyReader<'_, '_, '_> {
                 },
                 fit_height: body.is_some_and(|n| child(n, "spAutoFit").is_some()),
                 color: font.and_then(|n| color::read(n, &self.ctx.theme)),
-                blocks,
+                blocks: shared.blocks,
+                before: shared.before,
+                continues: shared.continues,
             });
-        } else if child(node, "linkedTxbx").is_some() {
-            self.ctx.approximated(
-                "docx.linked-text-box",
-                "text that continues in a linked text box stays in the first one",
-            );
         }
         Ok(DrawingContent::Shape(out))
     }
@@ -784,9 +779,9 @@ impl BodyReader<'_, '_, '_> {
 
         let mut text = None;
         if let Some(n) = child(node, "textbox")
-            && let Some(content) = child(n, "txbxContent")
+            && let Some(shared) = self.box_text(node, child(n, "txbxContent"))?
         {
-            let mut insets = [Twips(144), Twips(72), Twips(144), Twips(72)];
+            let mut insets = INSETS;
             let values = n.attribute("inset").unwrap_or_default();
             for (inset, value) in insets.iter_mut().zip(values.split(',')) {
                 *inset = vml_length(value).unwrap_or(*inset);
@@ -815,7 +810,9 @@ impl BodyReader<'_, '_, '_> {
                     .get("mso-fit-shape-to-text")
                     .is_some_and(|v| *v == "t"),
                 color: None,
-                blocks: self.separate_blocks(content)?,
+                blocks: shared.blocks,
+                before: shared.before,
+                continues: shared.continues,
             });
         }
         Ok(DrawingContent::Shape(Shape {
@@ -1124,7 +1121,7 @@ pub(super) fn vertical_anchor(name: &str) -> VerticalAnchor {
 }
 
 /// Splits a style attribute into properties.
-fn css(style: &str) -> HashMap<&str, &str> {
+pub(super) fn css(style: &str) -> HashMap<&str, &str> {
     style
         .split(';')
         .filter_map(|property| property.split_once(':'))

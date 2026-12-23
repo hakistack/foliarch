@@ -57,6 +57,63 @@ fn characters_of_symbol_fonts_are_extracted_as_unicode() {
 }
 
 #[test]
+fn embedded_documents_join_the_text_with_their_own_lists_and_notes() {
+    let numbering = |text: &str, format: &str| {
+        format!(
+            r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="{format}"/><w:lvlText w:val="{text}"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#
+        )
+    };
+    let note = |text: &str| format!(r#"<w:footnote w:id="1">{}</w:footnote>"#, p("", text));
+    let reference = r#"<w:p><w:r><w:t>note</w:t><w:footnoteReference w:id="1"/></w:r></w:p>"#;
+    let item = |text: &str| p(r#"<w:numPr><w:numId w:val="1"/></w:numPr>"#, text);
+
+    let inner = Docx::new(item("inner") + reference + &item("inner"))
+        .part("numbering", numbering("%1)", "lowerLetter"))
+        .part("footnotes", note("inner note"));
+    let chunk = |name: &str| format!(r#"<w:altChunk r:id="{name}"/>"#);
+    let names = ["inner.docx", "page.html", "plain.txt"];
+    let body = item("outer") + reference + &names.map(chunk).concat() + &item("outer");
+    let input = Docx::new(body)
+        .part("numbering", numbering("%1.", "decimal"))
+        .part("footnotes", note("outer note"))
+        .target("aFChunk", "word/inner.docx", inner.build())
+        .target("aFChunk", "word/page.html", "<p>web &amp; page</p>")
+        .target("aFChunk", "word/plain.txt", "plain\ntext");
+    let (text, _) = engine().convert(&input.build(), &to(Format::Txt)).unwrap();
+    let lines = [
+        "1. outer",
+        "note1",
+        "a) inner",
+        "note1",
+        "b) inner",
+        "web & page",
+        "plain",
+        "text",
+        "2. outer",
+        "outer note",
+        "inner note",
+    ];
+    assert_eq!(String::from_utf8(text).unwrap().trim(), lines.join("\n"));
+}
+
+#[test]
+fn a_document_inside_itself_ends() {
+    // Each level holds the next one twice.
+    let mut document = Docx::new(p("", "deepest")).build();
+    for _ in 0..12 {
+        let chunk = r#"<w:altChunk r:id="chunk.docx"/>"#;
+        document = Docx::new(chunk.repeat(2))
+            .target("aFChunk", "word/chunk.docx", document)
+            .build();
+    }
+    let (_, report) = engine().convert(&document, &to(Format::Txt)).unwrap();
+    let mut diagnostics = report.diagnostics.iter();
+    assert!(
+        diagnostics.any(|d| d.code == "docx.alt-chunk" && d.kind == DiagnosticKind::Unsupported)
+    );
+}
+
+#[test]
 fn accepted_changes_leave_the_final_text() {
     let list = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
     let gone = r#"<w:del w:id="1" w:author="A"/>"#;

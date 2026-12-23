@@ -12,7 +12,8 @@ use std::rc::Rc;
 use folio_core::Twips;
 use folio_core::drawing::WrapSide;
 use folio_core::word::{
-    Alignment, Border, Color, Hyphenation, LineAlign, LineSpacing, Relief, Rgb, TabAlign, TabStops,
+    Alignment, Border, Color, EdgeTab, Hyphenation, LineAlign, LineSpacing, Relief, Rgb, TabAlign,
+    TabStops,
 };
 
 use crate::borders::{box_items, underline_items};
@@ -593,9 +594,9 @@ impl LineFormat<'_> {
             }
             match atom.kind {
                 AtomKind::Break(_) => return i + 1,
-                AtomKind::Tab => {
+                AtomKind::Tab(edge) => {
                     let at_end = i + 1 == shaped.atoms.len();
-                    if !self.tab(&mut cursor, i, i == start || at_end) {
+                    if !self.tab(&mut cursor, i, edge, i == start || at_end) {
                         return i;
                     }
                 }
@@ -633,7 +634,7 @@ impl LineFormat<'_> {
         let mut stops = self.tabs.active().filter(|_| self.in_table);
         let starts_with_tab = matches!(
             shaped.atoms.get(start).map(|atom| &atom.kind),
-            Some(AtomKind::Tab)
+            Some(AtomKind::Tab(_))
         );
         let pending = match (stops.next(), stops.next()) {
             (Some(stop), None) if stop.align == TabAlign::Decimal && !starts_with_tab => {
@@ -660,9 +661,12 @@ impl LineFormat<'_> {
 
     /// Moves the cursor over a tab. Returns false when the tab belongs on the
     /// next line; `must_fit` keeps it on this one.
-    fn tab(&self, cursor: &mut Cursor, atom: usize, must_fit: bool) -> bool {
+    fn tab(&self, cursor: &mut Cursor, atom: usize, edge: Option<EdgeTab>, must_fit: bool) -> bool {
         cursor.settle();
         let x = cursor.x;
+        if let Some(edge) = edge {
+            return self.edge_tab(cursor, atom, edge, must_fit);
+        }
         let old_word = self.compatibility_mode < 15;
         let custom = self
             .tabs
@@ -721,6 +725,43 @@ impl LineFormat<'_> {
         true
     }
 
+    /// The same for a tab to an edge or the middle of the column.
+    fn edge_tab(&self, cursor: &mut Cursor, atom: usize, tab: EdgeTab, must_fit: bool) -> bool {
+        let x = cursor.x;
+        let (start, end) = match tab.indented {
+            true => (self.start, self.column - self.end),
+            false => (0.0, self.column),
+        };
+        let (stop, align) = match tab.align {
+            Alignment::Center => ((start + end) / 2.0, TabAlign::Center),
+            Alignment::End => (end, TabAlign::End),
+            _ => (start, TabAlign::Start),
+        };
+        if x > stop && !must_fit {
+            return false;
+        }
+        cursor.limit = cursor.limit.max(end);
+        if align == TabAlign::Start {
+            cursor.tabs.push(SetTab {
+                atom,
+                width: (stop - x).max(0.0),
+                leader: tab.leader,
+            });
+            cursor.x = x.max(stop);
+        } else {
+            cursor.pending = Some(PendingTab {
+                atom,
+                from: x,
+                stop,
+                align,
+                leader: tab.leader,
+                width: 0.0,
+                before_decimal: None,
+            });
+        }
+        true
+    }
+
     fn measure(&self, shaped: &ShapedText, atoms: Range<usize>, from: f32) -> Measured {
         let is_blank = |atom: &Atom| matches!(atom.kind, AtomKind::Space(_) | AtomKind::Break(_));
         let line = &shaped.atoms[atoms.clone()];
@@ -733,8 +774,8 @@ impl LineFormat<'_> {
         for i in atoms.start..visible_end {
             let atom = &shaped.atoms[i];
             match atom.kind {
-                AtomKind::Tab => {
-                    self.tab(&mut cursor, i, true);
+                AtomKind::Tab(edge) => {
+                    self.tab(&mut cursor, i, edge, true);
                     (spaces, space_width) = (0, 0.0);
                 }
                 _ => cursor.advance(atom, &shaped.text),
@@ -793,7 +834,7 @@ impl LineFormat<'_> {
                         text_height = text_height.max(piece.ascent + piece.descent);
                     }
                 }
-                AtomKind::Space(_) | AtomKind::Tab | AtomKind::Break(_) => {
+                AtomKind::Space(_) | AtomKind::Tab(_) | AtomKind::Break(_) => {
                     blank = blank.max((style.ascent, style.height));
                 }
                 _ => {
@@ -1015,7 +1056,7 @@ fn visual_order(shaped: &ShapedText, atoms: Range<usize>, rtl: bool) -> Vec<usiz
     let mut order: Vec<usize> = atoms.collect();
     let level = |i: usize| match shaped.atoms[i].kind {
         // Rule L1: separators take the paragraph direction.
-        AtomKind::Tab => u8::from(rtl),
+        AtomKind::Tab(_) => u8::from(rtl),
         _ => shaped.atoms[i].level.number(),
     };
     let highest = order.iter().map(|i| level(*i)).max().unwrap_or(0);
@@ -1144,7 +1185,7 @@ impl Painter<'_> {
                 self.x += width;
             }
             AtomKind::SoftHyphen(..) | AtomKind::AutoHyphen(..) | AtomKind::Break(_) => {}
-            AtomKind::Tab => {
+            AtomKind::Tab(_) => {
                 if let Some(tab) = tab {
                     self.tab(atom, tab);
                     self.x += tab.width;

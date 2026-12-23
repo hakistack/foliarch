@@ -3,9 +3,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use folio_core::drawing::{Drawing, Offset, Placement, VerticalAnchor, Wrap, WrapSide};
+use folio_core::drawing::{
+    Drawing, DrawingContent, Offset, Placement, VerticalAnchor, Wrap, WrapSide,
+};
 use folio_core::word::{
-    Alignment, Block, BorderPages, BreakKind, CellAlign, ChangeKind, FieldKind, Frame,
+    Alignment, Block, BorderPages, BreakKind, CellAlign, ChangeKind, EdgeTab, FieldKind, Frame,
     HeaderFooter, Inline, LineNumberRestart, LineNumbers, LinkTarget, Note, NumberFormat,
     PageBorders, PageGeometry, Paragraph, RowHeight, Run, RunProps, Section, SectionStart, Table,
     TableCell, TableRow, TextColumn, TextDirection, VerticalMerge, Width,
@@ -17,10 +19,12 @@ use super::changes::{Changes, agrees, change_kind, drop_own_formatting, reformat
 use super::chart::Charts;
 use super::damaged_part;
 use super::drawing::{horizontal_anchor, vertical_anchor};
+use super::embedded::Definitions;
 use super::image::StoredImage;
+use super::linked::{PartAddress, Places};
 use super::math::is_equation;
 use super::notes::{NotePart, NoteRules};
-use super::props::{Context, FrameAttributes, merge_frames, width};
+use super::props::{Context, FrameAttributes, merge_frames, tab_leader, width};
 use super::tables::{frame_attributes, number_format};
 use super::xml::{
     attr, child, children, find, flag, integer, is_on, is_word, length, measure, qualified_attr,
@@ -41,6 +45,8 @@ struct Field {
     hidden: bool,
     /// Set for fields whose instruction contains what they show.
     is_equation: bool,
+    /// Set for tables of contents, indexes and bibliographies.
+    is_index: bool,
     emitted: bool,
     link: Option<Arc<LinkTarget>>,
     /// State of a check box, which has no cached result.
@@ -92,8 +98,15 @@ pub(super) struct BodyReader<'p, 'a, 'x> {
     open_frame: Option<FrameAttributes>,
     /// Nesting depth of tables.
     table_depth: usize,
-    /// VML shape types by the address and length of their part and their name.
-    pub shape_types: HashMap<(usize, usize), HashMap<String, NodeId>>,
+    /// What embedded documents define, and how many more are read.
+    pub definitions: Definitions,
+    pub embedded_left: usize,
+    /// Linked text boxes by their part.
+    pub linked_boxes: HashMap<PartAddress, Places>,
+    /// The text of each chain by its part and first box.
+    pub linked_text: HashMap<(PartAddress, NodeId), Arc<[Block]>>,
+    /// VML shape types by their part and name.
+    pub shape_types: HashMap<PartAddress, HashMap<String, NodeId>>,
 }
 
 impl<'p, 'a> BodyReader<'p, 'a, '_> {
@@ -121,6 +134,10 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             unfinished: Vec::new(),
             open_frame: None,
             table_depth: 0,
+            definitions: Definitions::default(),
+            embedded_left: 0,
+            linked_boxes: HashMap::new(),
+            linked_text: HashMap::new(),
             shape_types: HashMap::new(),
         }
     }
@@ -131,6 +148,11 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         let mut blocks = Vec::new();
         let mut nodes = Vec::new();
         self.collect_blocks(body, &mut nodes);
+        // Damaged files have content after the properties of the last section.
+        let is_section = |node: &Node| node.tag_name().name() == "sectPr";
+        if let Some(at) = nodes.iter().rposition(is_section) {
+            nodes[at..].rotate_left(1);
+        }
         // The properties of a section follow its content, but the numbering
         // of its notes must be known before.
         let section_node = |node: Node<'_, '_>| match node.tag_name().name() {
@@ -248,18 +270,20 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                     }
                 }
                 "bookmarkStart" => self.pending_bookmarks.extend(bookmark(n)),
-                "altChunk" => self
-                    .ctx
-                    .unsupported("docx.alt-chunk", "an embedded document was dropped"),
+                "altChunk" if is_word(&n) => out.push(n),
                 _ => {}
             }
         }
     }
 
     fn push_block(&mut self, node: Node, out: &mut Vec<Block>) -> Result<()> {
-        if node.tag_name().name() == "br" {
-            self.pending_break = true;
-            return Ok(());
+        match node.tag_name().name() {
+            "br" => {
+                self.pending_break = true;
+                return Ok(());
+            }
+            "altChunk" => return self.embedded_document(node, out),
+            _ => {}
         }
         if node.tag_name().name() == "tbl" {
             self.join_next = false;
@@ -474,10 +498,14 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         link: Option<&Arc<LinkTarget>>,
         out: &mut Paragraph,
     ) -> Result<()> {
-        let props = match child(node, "rPr") {
+        let mut props = match child(node, "rPr") {
             Some(n) => self.ctx.run_props(n),
             None => RunProps::default(),
         };
+        // Word and LibreOffice show the links of an index as plain text.
+        if self.fields.iter().any(|f| f.is_index && f.in_result) {
+            props.style = None;
+        }
         let reformatted = child(node, "rPr")
             .and_then(|n| child(n, "rPrChange"))
             .filter(|_| !self.ctx.accept_changes);
@@ -505,7 +533,16 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             let mut items = Vec::new();
             match n.tag_name().name() {
                 "t" | "delText" => text(n, &mut items),
-                "tab" | "ptab" => items.push(Inline::Tab),
+                "tab" => items.push(Inline::Tab),
+                "ptab" => items.push(Inline::EdgeTab(EdgeTab {
+                    align: match attr(n, "alignment") {
+                        Some("center") => Alignment::Center,
+                        Some("right") => Alignment::End,
+                        _ => Alignment::Start,
+                    },
+                    indented: attr(n, "relativeTo") == Some("indent"),
+                    leader: attr(n, "leader").and_then(tab_leader),
+                })),
                 "br" => items.push(Inline::Break(break_kind(n))),
                 "cr" => items.push(Inline::Break(BreakKind::Line)),
                 "noBreakHyphen" => items.push(Inline::Text("\u{2011}".into())),
@@ -628,6 +665,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         match tokens.first().map(|t| t.to_ascii_uppercase()).as_deref() {
             Some("ASK" | "SET" | "TC" | "XE" | "RD" | "TA" | "PRIVATE") => field.hidden = true,
             Some("EQ") => field.is_equation = true,
+            Some("TOC" | "INDEX" | "BIBLIOGRAPHY") => field.is_index = true,
             Some("PAGE") => {
                 let format = field_format(&tokens, &mut self.ctx);
                 field.computed = Some(FieldKind::Page(format));
@@ -701,7 +739,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             self.run_items(n, &RunProps::default(), None, &mut runs)?;
             let content = runs.into_iter().flat_map(|run| run.content);
             let drawing = content.filter_map(|item| match item {
-                Inline::Drawing(drawing) => Some(drawing),
+                Inline::Drawing(drawing) if !is_empty(&drawing) => Some(drawing),
                 _ => None,
             });
             for drawing in drawing.take(1) {
@@ -971,6 +1009,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         let outer = std::mem::replace(&mut self.relationships, relationships);
         let blocks = self.separate_blocks(doc.root_element());
         self.relationships = outer;
+        self.close_linked_boxes(&doc);
 
         let blocks = Some(Arc::new(blocks?));
         match variant {
@@ -1267,4 +1306,12 @@ fn instruction_tokens(instruction: &str) -> Vec<String> {
         tokens.push(token);
     }
     tokens
+}
+
+/// Whether an object is a frame whose image is missing.
+fn is_empty(drawing: &Drawing) -> bool {
+    let DrawingContent::Shape(shape) = &drawing.content else {
+        return false;
+    };
+    shape.text.is_none() && shape.outlines.iter().all(|o| o.fill.is_none())
 }

@@ -675,6 +675,11 @@ impl<'l> FontSet<'l> {
         if sans.or(info.class) == Some(FontClass::Sans) {
             east_asian.reverse();
         }
+        // LibreOffice takes Comic Sans MS for handwriting.
+        let named_sans = |name: &String| {
+            name.starts_with("arial") || name.contains("sans") && !name.starts_with("comicsans")
+        };
+        let named = names.iter().any(named_sans).then_some(FontClass::Sans);
         let find = |name: &str| library.find(name, bold, italic);
         let own = names.iter().filter_map(|name| find(name));
         let by_name = names
@@ -682,7 +687,7 @@ impl<'l> FontSet<'l> {
             .chain(&bases)
             .flat_map(|name| std::iter::once(name.as_str()).chain(similar(name)))
             .chain(east_asian.into_iter().flatten().copied())
-            .chain(class_fonts(info.class.or(sans)).iter().copied())
+            .chain(class_fonts(info.class.or(sans).or(named)).iter().copied())
             .chain(FALLBACKS.iter().copied())
             .filter_map(find);
         let all: Vec<_> = by_name.chain(library.ordered.iter().copied()).collect();

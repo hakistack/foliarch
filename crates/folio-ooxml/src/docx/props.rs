@@ -630,14 +630,19 @@ fn tab_stop(tab: Node, position: Twips) -> TabStop {
             Some("decimal") => TabAlign::Decimal,
             _ => TabAlign::Start,
         },
-        leader: match attr(tab, "leader") {
-            Some("dot") => Some('.'),
-            Some("hyphen") => Some('-'),
-            Some("underscore" | "heavy") => Some('_'),
-            Some("middleDot") => Some('\u{B7}'),
-            _ => None,
-        },
+        leader: attr(tab, "leader").and_then(tab_leader),
     }
+}
+
+/// The character that fills the space of a tab.
+pub(super) fn tab_leader(name: &str) -> Option<char> {
+    Some(match name {
+        "dot" => '.',
+        "hyphen" => '-',
+        "underscore" | "heavy" => '_',
+        "middleDot" => '\u{B7}',
+        _ => return None,
+    })
 }
 
 pub(super) fn width(n: Node) -> Option<Width> {

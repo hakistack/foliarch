@@ -25,7 +25,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 23 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 24 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 4 |
 | partial | Works with the listed limitations | 8 |
 | experimental | Implemented, but not compared with a reference | 1 |
@@ -58,7 +58,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Drawings | Raster images, inline and floating | supported | PNG, JPEG, GIF, WebP, BMP and TIFF, of which the first page counts. SVG images use the picture that Word stores beside them. Soft edges, reflections and artistic effects are missing |
 | Drawings | EMF, EMF+ and WMF images, also as previews of OLE objects | validated | Drawn as vectors. Text as glyph numbers, text in paths, OpenGL, masked bitmaps, flood fills and some raster operations are missing or approximated; the diagnostic image.metafile says which |
 | Drawings | Text wrap | validated | An outline without a polygon in the file counts as a box |
-| Drawings | Shapes and text boxes (DrawingML and VML) | validated | Reflections, inner shadows and soft edges are left out. Text does not continue in linked text boxes |
+| Drawings | Shapes and text boxes (DrawingML and VML) | validated | Reflections, inner shadows and soft edges are left out. Linked text boxes of different width break their lines for the first one |
 | Drawings | SmartArt | partial | Needs the finished drawing that Word stores in the file; 15 of the 17 files with diagrams in the reference corpus have it |
 | Drawings | WordArt | partial | Text is stretched over its box, but not bent; one colour stands for gradients, patterns and pictures |
 | Drawings | Vertical text in text boxes | partial | East Asian characters are turned with the line instead of standing upright |
@@ -66,6 +66,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Drawings | Equations | validated | Without an installed math font, signs are enlarged characters of a text font. Argument sizes (`m:argSz`), arrays spread over the width, and document settings for margins, small fractions and breaks after operators are ignored. Equation 3 and MathType objects show their preview image |
 | Content | Fields | partial | PAGE and NUMPAGES are computed; `EQ` shows ruby, raised, lowered and combined text, but no fractions, roots or integrals; others show the value stored in the file |
 | Content | Tracked changes | validated | Changes of table, section and list properties have no mark; changes inside equations are shown as accepted |
+| Content | Embedded documents (`w:altChunk`) | validated | DOCX, HTML and plain text. Web pages lose their formatting; the page size, headers and footers of an embedded document are ignored |
 | Content | Comments | missing |  |
 | PDF | Subset fonts, text extraction, links, outline, metadata | experimental |  |
 | PDF | PDF/A, tagged PDF, encryption, forms | missing |  |

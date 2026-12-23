@@ -2,18 +2,20 @@
 
 use std::rc::Rc;
 
-use folio_core::Result;
 use folio_core::drawing::{
     Drawing, DrawingContent, Fill, HorizontalAnchor, Offset, PathCommand, Placement, Shape, Stroke,
-    VerticalAnchor, Wrap,
+    TextBox, VerticalAnchor, Wrap,
 };
 use folio_core::word::{
     Block, Border, Borders, CellAlign, Change, Color, Frame, PageGeometry, ParagraphProps,
     RowHeight, RunProps, TextDirection,
 };
 
+use folio_core::{DiagnosticKind, Result};
+
 use crate::borders::box_items;
 use crate::changes::author_color;
+use crate::columns::split_lines;
 use crate::display::{Area, Group, Item, Outline};
 use crate::flow::{Column, Flow, Placed, paragraph_props, visible};
 use crate::halo::halo;
@@ -404,9 +406,19 @@ impl Flow<'_, '_> {
             };
             let fill = shape.outlines.iter().find_map(|o| o.fill.as_ref());
             inner.background = fill.and_then(Fill::color);
-            let (lines, needed) = self.stack(&source.blocks, &mut inner)?;
-            // The space below the last paragraph does not count.
-            let below = inner.previous.as_ref().map_or(0, |p| p.space_below());
+            let linked = source.continues || !source.before.is_empty();
+            let (lines, needed, below) = match linked {
+                true => {
+                    let (lines, needed) = self.linked_text(source, depth, &inner)?;
+                    (lines, needed, 0)
+                }
+                false => {
+                    let (lines, needed) = self.stack(&source.blocks, &mut inner)?;
+                    // The space below the last paragraph does not count.
+                    let below = inner.previous.as_ref().map_or(0, |p| p.space_below());
+                    (lines, needed, below)
+                }
+            };
             let mut free = (depth - (needed - below)).max(0);
             if source.fit_height && !vertical && needed > height {
                 object.height += needed - height;
@@ -444,6 +456,49 @@ impl Flow<'_, '_> {
         }
         object.items.append(&mut text);
         Ok(())
+    }
+
+    /// The part of a text that a box shows, and its height. The boxes before it
+    /// show the start.
+    fn linked_text(
+        &mut self,
+        source: &TextBox,
+        depth: i32,
+        column: &Column,
+    ) -> Result<(Vec<Placed>, i32)> {
+        let length = source
+            .before
+            .first()
+            .map_or(column.width, |first| first[0].0);
+        let mut inner = Column {
+            width: length.max(1),
+            ..column.clone()
+        };
+        let counters = self.counters.clone();
+        let (mut lines, _) = self.stack(&source.blocks, &mut inner)?;
+        if !source.before.is_empty() {
+            self.counters = counters;
+        }
+        for room in &source.before {
+            lines = split_box(lines, room[1].0).1;
+        }
+        let mut is_shared = !source.before.is_empty() && !lines.is_empty();
+        if source.continues {
+            let (own, rest) = split_box(lines, depth);
+            lines = own;
+            is_shared |= !rest.is_empty();
+        }
+        let lengths = source.before.iter().map(|room| room[0].0);
+        let mut lengths = lengths.chain([column.width]);
+        if is_shared && lengths.any(|other| (other - length).abs() > 20) {
+            self.diagnostics.report(
+                DiagnosticKind::Approximated,
+                "layout.linked-text-box",
+                "the lines of linked text boxes are all as long as in the first one",
+            );
+        }
+        let needed = lines.last().map_or(0, |line| line.y + line.height);
+        Ok((lines, needed))
     }
 
     /// Lays out a frame. It waits in the column for the paragraph it is
@@ -608,6 +663,18 @@ pub(crate) fn sideways(
         opacity: 1.0,
         items,
     }
+}
+
+/// Divides stacked lines at a height, where the text allows it.
+fn split_box(lines: Vec<Placed>, room: i32) -> (Vec<Placed>, Vec<Placed>) {
+    let fits = |line: &&Placed| line.y + line.height <= room;
+    let count = lines.iter().take_while(fits).count();
+    let mut allowed = (1..=count).rev();
+    let at = allowed.find(|i| lines.get(*i).is_none_or(|line| line.can_break));
+    // Every box shows something, so that the text always advances.
+    let last = lines.get(at.unwrap_or(1).saturating_sub(1));
+    let end = last.map_or(0, |line| line.y + line.height);
+    split_lines(lines, end)
 }
 
 /// Items of stacked lines, moved by the given distance.

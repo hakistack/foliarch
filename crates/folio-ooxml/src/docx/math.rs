@@ -359,7 +359,7 @@ impl MathReader<'_, '_, '_, '_> {
                         self.symbols(text, math_props, &run.props, out);
                         continue;
                     }
-                    Inline::Tab => MathKind::Text(" ".into()),
+                    Inline::Tab | Inline::EdgeTab(_) => MathKind::Text(" ".into()),
                     Inline::Break(BreakKind::Line | BreakKind::Clear) if top => {
                         self.end_line(out, None);
                         continue;

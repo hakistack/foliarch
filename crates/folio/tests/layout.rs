@@ -126,6 +126,56 @@ fn a_decimal_tab_stop_aligns_numbers_in_cells_without_tab_characters() {
 }
 
 #[test]
+fn tabs_reach_edges_of_the_column_without_tab_stops() {
+    let tab = |align: &str, relative: &str, text: &str| {
+        format!(
+            r#"<w:r><w:ptab w:relativeTo="{relative}" w:alignment="{align}" w:leader="none"/><w:t>{text}</w:t></w:r>"#
+        )
+    };
+    let line = |relative: &str, prefix: &str| {
+        let tabs = tab("center", relative, &format!("{prefix}middle"))
+            + &tab("right", relative, &format!("{prefix}end"));
+        // The tab stop has no effect on these tabs.
+        let props = r#"<w:tabs><w:tab w:val="left" w:pos="2000"/></w:tabs><w:ind w:right="1000"/>"#;
+        format!("<w:p><w:pPr>{props}</w:pPr><w:r><w:t>{prefix}start</w:t></w:r>{tabs}</w:p>")
+    };
+    let words = lay_out(&Docx::new(line("margin", "m") + &line("indent", "i")));
+    for (prefix, right) in [("m", RIGHT), ("i", RIGHT - 1000.0)] {
+        let [start, middle, end] =
+            ["start", "middle", "end"].map(|name| word(&words, &format!("{prefix}{name}")));
+        assert!(close(start.x, LEFT));
+        assert!(close(middle.x + middle.end, LEFT + right), "{middle:?}");
+        assert!(close(end.end, right), "{end:?}");
+        assert!(start.y == middle.y && middle.y == end.y);
+    }
+}
+
+#[test]
+fn links_look_like_text_in_a_table_of_contents() {
+    let styles = r#"<w:style w:type="character" w:styleId="Hyperlink"><w:rPr><w:color w:val="0000FF"/></w:rPr></w:style>"#;
+    let field = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let link = |text: &str| {
+        format!(
+            r#"<w:p><w:hyperlink w:anchor="x"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>{text}</w:t></w:r></w:hyperlink></w:p>"#
+        )
+    };
+    let start = format!(
+        r#"<w:p>{}<w:r><w:instrText> TOC \h </w:instrText></w:r>{}</w:p>"#,
+        field("begin"),
+        field("separate")
+    );
+    let end = format!("<w:p>{}</w:p>", field("end"));
+    let body = start + &link("inside") + &end + &link("outside");
+    let layout = pages(&Docx::new(body).part("styles", styles));
+    let runs = layout.pages[0].items.iter().filter_map(|item| match item {
+        Item::Text(run) => Some((run.text.as_ref(), run.color)),
+        _ => None,
+    });
+    let expected = [("inside", Rgb(0, 0, 0)), ("outside", Rgb(0, 0, 255))];
+    assert_eq!(runs.collect::<Vec<_>>(), expected);
+}
+
+#[test]
 fn a_document_grid_spaces_lines_unless_a_paragraph_opts_out() {
     let single = r#"<w:spacing w:before="0" w:after="0"/>"#;
     let off = format!(r#"<w:snapToGrid w:val="0"/>{single}"#);
@@ -260,6 +310,33 @@ fn text_flows_around_a_floating_shape() {
     assert!(beside.iter().all(|w| w.x >= LEFT + 1999.0));
     assert!(below.iter().any(|w| close(w.x, LEFT)));
     assert!(below.iter().all(|w| w.y > top + 1200.0));
+}
+
+#[test]
+fn text_goes_on_in_linked_text_boxes() {
+    let shape = |x: i32, content: &str| {
+        let body = format!("</wps:spPr>{content}<wps:bodyPr/>");
+        anchored(x, "<wp:wrapNone/>").replace("</wps:spPr><wps:bodyPr/>", &body)
+    };
+    let names: Vec<_> = (0..12).map(|i| format!("t{i}")).collect();
+    let paragraphs: String = names.iter().map(|name| p("", name)).collect();
+    // The second box comes first in the file.
+    let body = format!(
+        "<w:p>{}{}</w:p>",
+        shape(3000, r#"<wps:linkedTxbx id="5" seq="1"/>"#),
+        shape(
+            0,
+            &format!(r#"<wps:txbx id="5"><w:txbxContent>{paragraphs}</w:txbxContent></wps:txbx>"#)
+        ),
+    );
+    let words = lay_out(&Docx::new(body));
+    let (first, second): (Vec<_>, Vec<_>) = words.iter().partition(|w| w.x < LEFT + 2000.0);
+    let text = |words: &[&Word]| words.iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+    assert!(!first.is_empty() && !second.is_empty());
+    assert_eq!([text(&first), text(&second)].concat(), names);
+    assert!(close(first[0].y, second[0].y));
+    // The first box is 1500 twips high.
+    assert!(first.iter().all(|w| w.y < first[0].y + 1500.0));
 }
 
 #[test]
@@ -618,12 +695,12 @@ fn divided_words_stay_away_from_page_ends_unless_allowed() {
     };
     // The page and text of each line.
     let lines = |compat: &str| {
-        let sect = r#"<w:sectPr><w:pgSz w:w="6000" w:h="5000"/><w:pgMar w:top="700" w:bottom="700" w:left="900" w:right="900"/></w:sectPr>"#;
         let settings = format!(
             r#"<w:autoHyphenation/><w:hyphenationZone w:val="100"/><w:compat>{compat}</w:compat>"#
         );
-        let body = format!(r#"{}{sect}"#, p("", &text));
-        let words = lay_out(&Docx::new(body).part("settings", &settings));
+        let mut docx = Docx::new(p("", &text)).part("settings", &settings);
+        docx.section = r#"<w:pgSz w:w="6000" w:h="5000"/><w:pgMar w:top="700" w:bottom="700" w:left="900" w:right="900"/>"#.into();
+        let words = lay_out(&docx);
         let lines = words.chunk_by(|a, b| (a.page, a.y) == (b.page, b.y));
         let line = |line: &[Word]| {
             let words = line.iter().map(|w| w.text.as_str());

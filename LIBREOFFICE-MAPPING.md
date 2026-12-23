@@ -55,6 +55,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Line break between a quotation mark and a bracket | `i18npool/source/breakiterator/data/line.txt` | `shape.rs` |
 | Korean words stay whole | `i18npool/source/breakiterator/breakiterator_cjk.cxx`, `BreakIterator_CJK::getLineBreak` | `shape.rs` |
 | Tab stops, tabs past the margin | `sw/source/core/text/txttab.cxx`, `SwTextFormatter::NewTabPortion` | `lines.rs` |
+| Links in a table of contents | `sw/source/writerfilter/dmapper/DomainMapper.cxx`, `LN_EG_RPrBase_rStyle` with `IsInTOC` | `body.rs` |
 | Decimal tabs without a tab character in cells | the same file, `SwAutoTabDecimalPortion` | `lines.rs` |
 | Narrower spaces in justified lines | `sw/source/core/text/portxt.cxx`, `SwTextPortion::Format_` | `lines.rs` |
 | Line breaks that clear floating objects | `sw/source/core/text/txtfly.cxx`, `SwTextFly::GetMaxBottom` | `lines.rs` |
@@ -112,6 +113,10 @@ algorithms. Their results were compared with LibreOffice.
   draws two lines or a straight one, which are narrower.
 - In tables on a page with a document grid, line spacing applies. LibreOffice
   ignores it there.
+- Tabs to the edges and the middle of the column (`w:ptab`) go there, as in
+  Word. LibreOffice treats them as ordinary tabs, or as line breaks.
+- Embedded documents (`w:altChunk`) get the page of the text around them, and
+  lists, notes and styles of their own.
 - A continuous section with other margins uses them. LibreOffice keeps the
   margins of the page (`endingSectionProps`).
 - Diagonal cell borders and the vertical alignment of sections are applied.

@@ -20,6 +20,16 @@ pub(super) struct Changes {
 }
 
 impl Changes {
+    /// The number of an author.
+    pub fn author(&mut self, name: &str) -> usize {
+        if let Some(author) = self.authors.get(name) {
+            return *author;
+        }
+        let next = self.authors.len();
+        self.authors.insert(name.to_owned(), next);
+        next
+    }
+
     /// The authors by number.
     pub fn into_authors(self) -> Vec<String> {
         let mut authors: Vec<_> = self.authors.into_iter().collect();
@@ -43,15 +53,7 @@ pub(super) fn change_kind(node: Node) -> Option<ChangeKind> {
 impl BodyReader<'_, '_, '_> {
     pub fn change(&mut self, node: Node, kind: ChangeKind) -> Change {
         let name = attr(node, "author").unwrap_or_default();
-        let authors = &mut self.changes.authors;
-        let author = match authors.get(name) {
-            Some(author) => *author,
-            None => {
-                let next = authors.len();
-                authors.insert(name.to_owned(), next);
-                next
-            }
-        };
+        let author = self.changes.author(name);
         Change { kind, author }
     }
 

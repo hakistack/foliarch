@@ -24,6 +24,9 @@ pub struct Docx {
     pub parts: Vec<(&'static str, String)>,
     /// Other files: name and content.
     pub files: Vec<(&'static str, Vec<u8>)>,
+    /// Files that the document refers to: type of the relationship and name,
+    /// which is also its identifier.
+    pub targets: Vec<(&'static str, &'static str)>,
     /// Main content type without its prefix.
     pub kind: &'static str,
 }
@@ -35,6 +38,7 @@ impl Docx {
             section: SECTION.into(),
             parts: Vec::new(),
             files: Vec::new(),
+            targets: Vec::new(),
             kind: ".document.main+xml",
         }
     }
@@ -49,9 +53,27 @@ impl Docx {
         self
     }
 
+    /// Adds a file of `word/` that the document refers to by its name.
+    pub fn target(
+        mut self,
+        kind: &'static str,
+        name: &'static str,
+        content: impl Into<Vec<u8>>,
+    ) -> Self {
+        self.targets.push((kind, name.trim_start_matches("word/")));
+        self.file(name, content)
+    }
+
     pub fn build(&self) -> Vec<u8> {
         let mut types = String::new();
-        let mut relationships = String::new();
+        let targets = self.targets.iter();
+        let mut relationships: String = targets
+            .map(|(kind, name)| {
+                format!(
+                    r#"<Relationship Id="{name}" Type="{RELATIONSHIPS}/{kind}" Target="{name}"/>"#
+                )
+            })
+            .collect();
         let mut files = Vec::new();
         for (name, content) in &self.parts {
             types += &format!(

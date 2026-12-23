@@ -7,8 +7,10 @@ mod color;
 mod diagram;
 mod drawing;
 mod effects;
+mod embedded;
 mod geometry;
 mod image;
+mod linked;
 mod math;
 mod notes;
 mod paint;
@@ -39,6 +41,17 @@ pub fn import_docx(
     bytes: &[u8],
     limits: &Limits,
     accept_changes: bool,
+) -> Result<(WordDocument, Diagnostics)> {
+    let mut embedded_left = embedded::MAX_EMBEDDED;
+    read_document(bytes, limits, accept_changes, &mut embedded_left)
+}
+
+/// Reads a document, and up to `embedded_left` documents inside it.
+fn read_document(
+    bytes: &[u8],
+    limits: &Limits,
+    accept_changes: bool,
+    embedded_left: &mut usize,
 ) -> Result<(WordDocument, Diagnostics)> {
     let mut package = Package::open(bytes, limits)?;
     let root = package.relationships("")?;
@@ -130,6 +143,7 @@ pub fn import_docx(
     let mut reader = BodyReader::new(&mut package, limits, ctx);
     reader.relationships = relationships.clone();
     reader.note_rules = note_rules;
+    reader.embedded_left = *embedded_left;
     reader.note_parts = note_docs.each_ref().map(|doc| {
         let (doc, relationships) = doc.as_ref()?;
         Some(NotePart {
@@ -145,7 +159,9 @@ pub fn import_docx(
         let part = part_of_kind(&relationships, "numbering");
         out.bullets = reader.picture_bullets(&part.unwrap_or_default())?;
     }
+    *embedded_left = reader.embedded_left;
     out.notes = reader.notes;
+    reader.definitions.add_to(&mut out);
     out.change_authors = reader.changes.into_authors();
     Ok((out, reader.ctx.diagnostics))
 }
