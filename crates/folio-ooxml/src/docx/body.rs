@@ -3,11 +3,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use folio_core::drawing::{Offset, Placement, VerticalAnchor, Wrap, WrapSide};
+use folio_core::drawing::{Drawing, Offset, Placement, VerticalAnchor, Wrap, WrapSide};
 use folio_core::word::{
-    Block, BorderPages, BreakKind, FieldKind, Frame, HeaderFooter, Inline, LinkTarget, Note,
-    PageBorders, PageGeometry, Paragraph, RowHeight, Run, RunProps, Section, SectionStart, Table,
-    TableCell, TableRow, TextColumn, VerticalMerge,
+    Block, BorderPages, BreakKind, CellAlign, FieldKind, Frame, HeaderFooter, Inline,
+    LineNumberRestart, LineNumbers, LinkTarget, Note, PageBorders, PageGeometry, Paragraph,
+    RowHeight, Run, RunProps, Section, SectionStart, Table, TableCell, TableRow, TextColumn,
+    TextDirection, VerticalMerge, Width,
 };
 use folio_core::{Limits, Result, Twips};
 use roxmltree::{Node, NodeId};
@@ -18,10 +19,11 @@ use super::drawing::{horizontal_anchor, vertical_anchor};
 use super::image::StoredImage;
 use super::math::is_equation;
 use super::notes::{NotePart, NoteRules};
-use super::props::{Context, width};
-use super::tables::number_format;
+use super::props::{Context, FrameAttributes, merge_frames, width};
+use super::tables::{frame_attributes, number_format};
 use super::xml::{
-    attr, child, children, find, flag, integer, is_on, is_word, length, qualified_attr, val,
+    attr, child, children, find, flag, integer, is_on, is_word, length, measure, qualified_attr,
+    val,
 };
 use crate::package::{Package, Relationships, parse_xml};
 
@@ -78,7 +80,7 @@ pub(super) struct BodyReader<'p, 'a, 'x> {
     /// Runs of paragraphs whose end was deleted; they continue in the next.
     unfinished: Vec<Run>,
     /// Attributes of the frame that the last paragraph belongs to.
-    open_frame: Option<Vec<(String, String)>>,
+    open_frame: Option<FrameAttributes>,
     /// Nesting depth of tables.
     table_depth: usize,
     /// VML shape types by the address and length of their part and their name.
@@ -241,6 +243,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                     placement: table_placement(position),
                     width: None,
                     height: None,
+                    direction: TextDirection::Horizontal,
                     blocks: vec![Block::Table(table)],
                 }),
                 None => Block::Table(table),
@@ -261,17 +264,30 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             return Ok(());
         }
         // LibreOffice ignores text frames in tables.
-        let position = child(node, "pPr").and_then(|n| child(n, "framePr"));
-        if let Some(position) = position.filter(|_| self.table_depth == 0) {
+        let properties = child(node, "pPr").filter(|_| self.table_depth == 0);
+        let position = properties.and_then(|n| child(n, "framePr"));
+        // A frame of the style alone has no effect, but completes the
+        // paragraph's own (`MakeFrameProperties`).
+        let mut attributes = self.ctx.frame_style(paragraph.props.style.as_deref());
+        if position.is_none() && self.table_depth == 0 && !attributes.is_empty() {
+            self.ctx.approximated(
+                "docx.frame-style",
+                "a frame that only a style describes is part of the text",
+            );
+        }
+        if let Some(position) = position {
             self.join_next = false;
-            let own = |a: roxmltree::Attribute| (a.name().to_owned(), a.value().to_owned());
-            let key = Some(position.attributes().map(own).collect());
+            attributes = merge_frames(attributes, frame_attributes(position));
+            let direction = properties.and_then(|n| child(n, "textDirection"));
+            let direction = direction.map(|n| self.ctx.text_direction(n));
+            let key = Some(attributes.clone());
             if self.open_frame == key
                 && let Some(Block::Frame(frame)) = out.last_mut()
             {
                 frame.blocks.push(Block::Paragraph(paragraph));
             } else {
-                out.push(Block::Frame(text_frame(position, paragraph)));
+                let direction = direction.unwrap_or_default();
+                out.push(Block::Frame(text_frame(&attributes, direction, paragraph)));
             }
             self.open_frame = key;
             return Ok(());
@@ -575,6 +591,46 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         }
     }
 
+    /// Reads the pictures that a part with lists defines for labels.
+    pub fn picture_bullets(&mut self, part: &str) -> Result<HashMap<u32, Arc<Drawing>>> {
+        let mut out = HashMap::new();
+        let Some(xml) = self.package.read_xml(part)? else {
+            return Ok(out);
+        };
+        let doc = parse_xml(part, &xml, self.limits)?;
+        let relationships = self.package.relationships(part)?;
+        let outer = std::mem::replace(&mut self.relationships, relationships);
+        for n in children(doc.root_element()) {
+            let id = attr(n, "numPicBulletId").and_then(|id| id.parse().ok());
+            let Some(id) = id.filter(|_| n.tag_name().name() == "numPicBullet") else {
+                continue;
+            };
+            let mut runs = Vec::new();
+            self.run_items(n, &RunProps::default(), None, &mut runs)?;
+            let content = runs.into_iter().flat_map(|run| run.content);
+            let drawing = content.filter_map(|item| match item {
+                Inline::Drawing(drawing) => Some(drawing),
+                _ => None,
+            });
+            for drawing in drawing.take(1) {
+                // Only the proportions of the picture count. LibreOffice
+                // converts 4.9 mm to twips twice (`ListsManager`).
+                let height = Twips(158);
+                let ratio = drawing.width.0 as f32 / drawing.height.0.max(1) as f32;
+                let width = Twips((height.0 as f32 * ratio.clamp(0.1, 10.0)) as i32);
+                let bullet = Drawing {
+                    width,
+                    height,
+                    placement: None,
+                    ..Drawing::clone(&drawing)
+                };
+                out.insert(id, Arc::new(bullet));
+            }
+        }
+        self.relationships = outer;
+        Ok(out)
+    }
+
     fn table(&mut self, node: Node) -> Result<Table> {
         let mut out = Table::default();
         if let Some(props) = child(node, "tblPr") {
@@ -613,16 +669,29 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 _ => {}
             }
         }
-        if child(node, "tblPrEx").is_some() {
-            self.ctx.approximated(
-                "docx.row-exception",
-                "table formatting overridden for one row is ignored",
-            );
+        if let Some(props) = child(node, "tblPrEx") {
+            out.overrides = self.ctx.table_props(props);
         }
         let mut cells = Vec::new();
         unwrapped(node, "tc", &mut cells);
-        for cell in cells {
-            out.cells.push(self.cell(cell)?);
+        for node in cells {
+            let mut cell = self.cell(node)?;
+            let merge = child(node, "tcPr").and_then(|n| child(n, "hMerge"));
+            if merge.is_some_and(|n| val(n) != Some("restart"))
+                && let Some(first) = out.cells.last_mut()
+            {
+                // The older way to write a cell that spans columns.
+                first.grid_span += cell.grid_span;
+                first.width = match (first.width, cell.width) {
+                    (Some(Width::Fixed(a)), Some(Width::Fixed(b))) => Some(Width::Fixed(a + b)),
+                    _ => None,
+                };
+                let is_empty = |b: &Block| matches!(b, Block::Paragraph(p) if p.runs.is_empty());
+                cell.blocks.retain(|block| !is_empty(block));
+                first.blocks.append(&mut cell.blocks);
+                continue;
+            }
+            out.cells.push(cell);
         }
         Ok(out)
     }
@@ -719,9 +788,40 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                         },
                     }
                 }
-                "lnNumType" | "vAlign" | "textDirection"
-                    if !matches!(val(n), Some("top" | "lrTb")) =>
-                {
+                "lnNumType" => {
+                    let number = |name| {
+                        let value = attr(n, name).and_then(integer)?;
+                        u32::try_from(value).ok()
+                    };
+                    let every = number("countBy").filter(|every| *every > 0);
+                    out.line_numbers = every.map(|every| LineNumbers {
+                        every,
+                        // Files count from zero.
+                        start: number("start").unwrap_or(0).saturating_add(1),
+                        // LibreOffice's distance for "automatic".
+                        distance: length(n, "distance").unwrap_or(Twips(283)),
+                        restart: match attr(n, "restart") {
+                            Some("continuous") => LineNumberRestart::Never,
+                            Some("newSection") => LineNumberRestart::Section,
+                            _ => LineNumberRestart::Page,
+                        },
+                    });
+                }
+                "vAlign" => {
+                    out.align = match val(n) {
+                        Some("center") => CellAlign::Center,
+                        Some("bottom") => CellAlign::Bottom,
+                        Some("both") => {
+                            self.ctx.approximated(
+                                "docx.property",
+                                "text that is spread over the height of the page is at its top",
+                            );
+                            CellAlign::Top
+                        }
+                        _ => CellAlign::Top,
+                    }
+                }
+                "textDirection" if !matches!(val(n), Some("lrTb" | "tb")) => {
                     self.ctx.approximated(
                         "docx.property",
                         format!("section formatting w:{} is ignored", n.tag_name().name()),
@@ -891,20 +991,22 @@ fn table_placement(n: Node) -> Placement {
 
 /// A text frame; the defaults follow `MakeFrameProperties` in LibreOffice's
 /// `DomainMapper_Impl.cxx` (MPL-2.0).
-fn text_frame(n: Node, paragraph: Paragraph) -> Frame {
-    let align = |name| match attr(n, name)? {
+fn text_frame(n: &FrameAttributes, direction: TextDirection, paragraph: Paragraph) -> Frame {
+    let attr = |name: &str| n.get(name).map(String::as_str);
+    let length = |name| attr(name).and_then(measure);
+    let align = |name| match attr(name)? {
         "center" => Some(Offset::Center),
         "right" | "bottom" | "outside" => Some(Offset::End),
         "left" | "top" | "inside" => Some(Offset::Start),
         _ => None,
     };
-    let x = align("xAlign").unwrap_or(Offset::Fixed(length(n, "x").unwrap_or_default()));
-    let own_y = length(n, "y");
+    let x = align("xAlign").unwrap_or(Offset::Fixed(length("x").unwrap_or_default()));
+    let own_y = length("y");
     let y = match own_y {
         Some(y) => Offset::Fixed(y),
         None => align("yAlign").unwrap_or(Offset::Fixed(Twips::ZERO)),
     };
-    let vertical = match attr(n, "vAnchor") {
+    let vertical = match attr("vAnchor") {
         Some("text") => (
             VerticalAnchor::Paragraph,
             Offset::Fixed(own_y.unwrap_or_default()),
@@ -914,18 +1016,18 @@ fn text_frame(n: Node, paragraph: Paragraph) -> Frame {
         None => (VerticalAnchor::Margin, y),
     };
     let (dx, dy) = (
-        length(n, "hSpace").unwrap_or_default(),
-        length(n, "vSpace").unwrap_or_default(),
+        length("hSpace").unwrap_or_default(),
+        length("vSpace").unwrap_or_default(),
     );
     let edge = |distance, at_edge: bool| if at_edge { Twips::ZERO } else { distance };
-    let height = length(n, "h").filter(|h| h.0 > 0);
+    let height = length("h").filter(|h| h.0 > 0);
     Frame {
         placement: Placement {
-            horizontal: (horizontal_anchor(attr(n, "hAnchor").unwrap_or("text")), x),
+            horizontal: (horizontal_anchor(attr("hAnchor").unwrap_or("text")), x),
             vertical,
             relative_width: None,
             relative_height: None,
-            wrap: match (attr(n, "wrap"), attr(n, "dropCap")) {
+            wrap: match (attr("wrap"), attr("dropCap")) {
                 (Some("auto" | "through"), _) => Wrap::Square(WrapSide::Largest),
                 (Some("around" | "tight"), _) | (_, Some("drop")) => Wrap::Square(WrapSide::Both),
                 _ => Wrap::TopAndBottom,
@@ -939,11 +1041,12 @@ fn text_frame(n: Node, paragraph: Paragraph) -> Frame {
             behind_text: false,
             order: 0,
         },
-        width: length(n, "w").filter(|w| w.0 > 0),
-        height: height.map(|h| match attr(n, "hRule") {
+        width: length("w").filter(|w| w.0 > 0),
+        height: height.map(|h| match attr("hRule") {
             Some("exact") => RowHeight::Exact(h),
             _ => RowHeight::AtLeast(h),
         }),
+        direction,
         blocks: vec![Block::Paragraph(paragraph)],
     }
 }

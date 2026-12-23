@@ -6,12 +6,14 @@ use folio_core::drawing::{
     Drawing, DrawingContent, Fill, HorizontalAnchor, Offset, Placement, Shape, VerticalAnchor, Wrap,
 };
 use folio_core::word::{
-    Block, CellAlign, Color, Frame, PageGeometry, RowHeight, RunProps, TextDirection,
+    Block, Border, Borders, CellAlign, Color, Frame, PageGeometry, ParagraphProps, RowHeight,
+    RunProps, TextDirection,
 };
 use folio_core::{DiagnosticKind, Result};
 
+use crate::borders::box_items;
 use crate::display::{Area, Group, Item, Outline};
-use crate::flow::{Column, Flow, Placed};
+use crate::flow::{Column, Flow, Placed, paragraph_props, visible};
 use crate::line_ends::with_ends;
 use crate::lines::{Contour, MIN_BESIDE, MIN_BESIDE_TABLE, Obstacle};
 
@@ -382,9 +384,17 @@ impl Flow<'_, '_> {
     /// and must go into the text flow, where it can be divided.
     pub(crate) fn frame(&mut self, frame: &Frame, column: &mut Column) -> Result<bool> {
         let counters = self.counters.clone();
-        let width = frame.width.map_or(column.width, |w| w.0);
+        let edges = self.frame_edges(frame);
+        if frame.direction != TextDirection::Horizontal {
+            let object = self.turned_frame(frame, &edges, column)?;
+            column.frames.push((object, frame.placement));
+            return Ok(true);
+        }
+        let [left, top, right, bottom] = edges.insets;
+        let width = edges.outer_width(frame).unwrap_or(column.width) - left - right;
         let mut inner = Column::new(width, column.fields);
         inner.floating = true;
+        inner.bordered = edges.are_drawn();
         let (mut lines, mut height) = self.stack(&frame.blocks, &mut inner)?;
         let is_table = matches!(frame.blocks[..], [Block::Table(_)]);
         if frame.width.is_none() && !is_table && inner.extent < width {
@@ -392,6 +402,7 @@ impl Flow<'_, '_> {
             self.counters = counters.clone();
             let extent = inner.extent;
             inner = Column::new(extent + 1, column.fields);
+            inner.bordered = edges.are_drawn();
             (lines, height) = self.stack(&frame.blocks, &mut inner)?;
         }
         if is_table
@@ -406,22 +417,111 @@ impl Flow<'_, '_> {
             );
             return Ok(false);
         }
+        // Space below the last paragraph has no effect.
+        if !is_table && let Some(last) = &inner.previous {
+            height -= last.space_below();
+        }
+        height += top + bottom;
+        let width = edges.outer_width(frame);
+        let width = width.unwrap_or(inner.extent + left + right);
+        let height = match frame.height {
+            Some(RowHeight::Exact(exact)) => exact.0,
+            Some(RowHeight::AtLeast(least)) => height.max(least.0),
+            None => height,
+        };
+        let mut items = box_items([0, 0, width, height], edges.borders);
+        items.extend(flatten(lines, left, top));
         let object = Object {
-            width: match frame.width {
-                Some(width) => width.0,
-                None => inner.extent,
-            },
-            height: match frame.height {
-                Some(RowHeight::Exact(exact)) => exact.0,
-                Some(RowHeight::AtLeast(least)) => height.max(least.0),
-                None => height,
-            },
-            items: flatten(lines, 0, 0),
+            width,
+            height,
+            items,
             is_table,
             ..Default::default()
         };
         column.frames.push((object, frame.placement));
         Ok(true)
+    }
+}
+
+impl Flow<'_, '_> {
+    /// Borders that all paragraphs of a frame share, which are drawn around it
+    /// (`lcl_MoveBorderPropertiesToFrame`).
+    fn frame_edges(&self, frame: &Frame) -> FrameEdges {
+        let mut borders = frame.blocks.iter().map(|block| match block {
+            Block::Paragraph(paragraph) => {
+                let defaults = ParagraphProps::default();
+                paragraph_props(self.doc, paragraph, &defaults).borders
+            }
+            _ => Borders::default(),
+        });
+        let first = borders.next().unwrap_or_default();
+        if borders.any(|other| other != first) {
+            return FrameEdges::default();
+        }
+        let borders = [first.start, first.top, first.end, first.bottom].map(visible);
+        let [left, top, right, bottom] = borders.map(|b| b.map_or(0, |b| b.width.0));
+        let [before, above, after, below] = borders.map(|b| b.map_or(0, |b| b.space.0));
+        FrameEdges {
+            borders,
+            insets: [left + before, top + above, right + after, bottom + below],
+            spaces: before + after,
+        }
+    }
+
+    /// Lays out a frame with vertical lines, which are as long as it is high.
+    fn turned_frame(
+        &mut self,
+        frame: &Frame,
+        edges: &FrameEdges,
+        column: &Column,
+    ) -> Result<Object> {
+        let [left, top, right, bottom] = edges.insets;
+        let length = match (frame.height, column.site.page) {
+            (Some(RowHeight::Exact(height) | RowHeight::AtLeast(height)), _) => height.0,
+            (None, Some((page, _))) => page.height.0 - page.top.0.abs() - page.bottom.0.abs(),
+            (None, None) => column.width,
+        };
+        let mut inner = Column::new(length - top - bottom, column.fields);
+        inner.bordered = edges.are_drawn();
+        let (lines, needed) = self.stack(&frame.blocks, &mut inner)?;
+        let length = match frame.height {
+            Some(_) => inner.width,
+            None => inner.extent.clamp(1, inner.width),
+        };
+        let width = edges.outer_width(frame);
+        let width = width.unwrap_or(needed + left + right);
+        let height = length + top + bottom;
+        let area = [left, top, width - left - right, length].map(|v| v as f32);
+        let mut items = box_items([0, 0, width, height], edges.borders);
+        let text = sideways(flatten(lines, 0, 0), frame.direction, area);
+        items.push(Item::Group(text));
+        Ok(Object {
+            width,
+            height,
+            items,
+            ..Default::default()
+        })
+    }
+}
+
+/// Borders around a frame, and the space they take inside it: left, top,
+/// right and bottom.
+#[derive(Default)]
+struct FrameEdges {
+    borders: [Option<Border>; 4],
+    insets: [i32; 4],
+    /// Gaps between the borders and the text, which are not part of the width
+    /// that the document gives.
+    spaces: i32,
+}
+
+impl FrameEdges {
+    fn are_drawn(&self) -> bool {
+        self.borders.iter().any(Option::is_some)
+    }
+
+    fn outer_width(&self, frame: &Frame) -> Option<i32> {
+        frame.width.map(|width| width.0 + self.spaces)
     }
 }
 
@@ -455,7 +555,7 @@ pub(crate) fn sideways(
 }
 
 /// Items of stacked lines, moved by the given distance.
-fn flatten(lines: Vec<Placed>, x: i32, y: i32) -> Vec<Item> {
+pub(crate) fn flatten(lines: Vec<Placed>, x: i32, y: i32) -> Vec<Item> {
     let mut out = Vec::new();
     for line in lines {
         out.extend(line.items.into_iter().map(|mut item| {

@@ -83,6 +83,7 @@ mod tests {
             alignment: Alignment::Start,
             decimal: false,
             restart: None,
+            picture: None,
             paragraph: ParagraphProps::default(),
             run: RunProps::default(),
         }

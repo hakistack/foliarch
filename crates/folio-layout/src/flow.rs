@@ -9,8 +9,8 @@ use std::rc::Rc;
 use folio_core::drawing::Placement;
 use folio_core::word::{
     Alignment, Block, Border, Borders, BreakKind, FieldKind, Inline, LabelSuffix, LineAlign,
-    LineSpacing, NoteKind, Numbering, Paragraph, ParagraphProps, ParagraphSpace, Rgb, Run,
-    RunProps, StyleKind, WordDocument,
+    NoteKind, Numbering, Paragraph, ParagraphProps, ParagraphSpace, Rgb, Run, RunProps, StyleKind,
+    WordDocument,
 };
 use folio_core::{Diagnostics, Result, Twips};
 
@@ -58,6 +58,8 @@ pub(crate) struct Strip {
     pub marks: Vec<Mark>,
     /// Footnotes that the strip refers to.
     pub notes: Vec<usize>,
+    /// Distance from the top to the baseline, for a line that gets a number.
+    pub baseline: Option<i32>,
     /// Objects anchored to the strip.
     pub floats: Vec<Float>,
     /// Whether an automatic page break may come before the strip.
@@ -102,6 +104,7 @@ impl Strip {
             content: Content::Items(Vec::new()),
             marks: Vec::new(),
             notes: Vec::new(),
+            baseline: None,
             floats: Vec::new(),
             can_break: false,
             force_break: None,
@@ -156,6 +159,8 @@ pub(crate) struct Column {
     pub grid: Option<i32>,
     /// Whether the column is a frame, whose position replaces table indents.
     pub floating: bool,
+    /// Whether the borders of the paragraphs are drawn around the frame.
+    pub bordered: bool,
     /// Whether page breaks have an effect, as they do only in the body.
     pub allows_breaks: bool,
     /// Whether no block of the section has been laid out yet.
@@ -186,6 +191,7 @@ impl Column {
             in_table: false,
             grid: None,
             floating: false,
+            bordered: false,
             allows_breaks: false,
             section_start: false,
             has_table_style: false,
@@ -354,6 +360,9 @@ impl Flow<'_, '_> {
     ) -> Result<()> {
         let doc = self.doc;
         let mut props = paragraph_props(doc, paragraph, &column.paragraph);
+        if column.bordered {
+            props.borders = Borders::default();
+        }
         let mut base = doc.styles.default_run.clone();
         base.overlay(&column.run);
         let mut base = doc.styles.paragraph_run_props(&base, &paragraph.props);
@@ -377,6 +386,8 @@ impl Flow<'_, '_> {
             .item()
             .and_then(|item| self.counters.next(&doc.lists, item))
             .filter(|(level, label)| !label.is_empty() || level.suffix == LabelSuffix::Tab);
+        let bullet = label.as_ref().and_then(|(level, _)| level.picture);
+        let bullet = bullet.and_then(|id| doc.bullets.get(&id));
         let runs: Vec<_> = paragraph
             .runs
             .iter()
@@ -399,6 +410,9 @@ impl Flow<'_, '_> {
         }
 
         let mut objects = VecDeque::new();
+        if let Some(bullet) = bullet {
+            objects.push_back(Rc::new(self.draw(bullet, column)?));
+        }
         let mut anchored = std::mem::take(&mut column.frames);
         for item in runs.iter().flat_map(|(run, _)| &run.content) {
             if let Inline::Drawing(drawing) = item {
@@ -435,6 +449,10 @@ impl Flow<'_, '_> {
                 LabelSuffix::Tab => Some(Inline::Tab),
                 LabelSuffix::Space => Some(Inline::Text(" ".into())),
                 LabelSuffix::Nothing => None,
+            };
+            let text = match bullet {
+                Some(bullet) => Inline::Drawing(bullet.clone()),
+                None => Inline::Text(text.clone()),
             };
             shaper.push_label(text, separator, &props)?;
             label_alignment = Some(level.alignment);
@@ -503,7 +521,7 @@ impl Flow<'_, '_> {
                 alignment: props.alignment.unwrap_or_default(),
                 label_alignment: label_alignment.unwrap_or_default(),
                 align: props.line_align.unwrap_or(LineAlign::Baseline),
-                spacing: props.line_spacing.unwrap_or(LineSpacing::Multiple(240)),
+                spacing: props.line_height.spacing(),
                 tabs: &props.tabs,
                 default_tab: doc.settings.default_tab.0.max(1) as f32,
                 compatibility_mode: doc.settings.compatibility_mode,
@@ -715,6 +733,7 @@ impl Flow<'_, '_> {
         let joined = spacing.joined;
         let keep_lines = props.keep_lines == Some(true);
         let widow_control = props.widow_control != Some(false);
+        let numbered = column.allows_breaks && props.no_line_numbers != Some(true);
         let trailing = lines.last().map_or(0, |line| line.trailing);
         let count = lines.len();
         let own_break = props.page_break_before == Some(true);
@@ -756,6 +775,7 @@ impl Flow<'_, '_> {
                 content: Content::Items(items),
                 marks: std::mem::take(&mut marks),
                 notes,
+                baseline: numbered.then_some(inset + line.baseline),
                 floats: std::mem::take(&mut floats),
                 can_break: match first {
                     true => previous.allows_break(),

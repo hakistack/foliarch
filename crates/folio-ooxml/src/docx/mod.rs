@@ -15,7 +15,7 @@ mod tables;
 mod vml_path;
 mod xml;
 
-use folio_core::word::{Metadata, WordDocument};
+use folio_core::word::{List, Metadata, WordDocument};
 use folio_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use roxmltree::Node;
 
@@ -53,15 +53,8 @@ pub fn import_docx(bytes: &[u8], limits: &Limits) -> Result<(WordDocument, Diagn
     part(&relationships, "settings", &mut ctx, &mut |n, ctx| {
         out.settings = tables::settings(n);
         ctx.math = math::MathSettings::read(n);
-        let is_set = |name| xml::child(n, name).is_some_and(xml::flag);
-        ctx.gutter_at_top = is_set("gutterAtTop");
+        ctx.gutter_at_top = xml::child(n, "gutterAtTop").is_some_and(xml::flag);
         ctx.before_word_2010 = out.settings.compatibility_mode < 14;
-        if is_set("mirrorMargins") {
-            ctx.approximated(
-                "docx.mirror-margins",
-                "margins are not mirrored on facing pages",
-            );
-        }
         note_rules.read(n, ctx);
     })?;
     part(&relationships, "fontTable", &mut ctx, &mut |n, _| {
@@ -107,8 +100,16 @@ pub fn import_docx(bytes: &[u8], limits: &Limits) -> Result<(WordDocument, Diagn
         })
     });
     out.sections = reader.sections(body)?;
+    if out.lists.values().any(has_picture) {
+        let part = part_of_kind(&relationships, "numbering");
+        out.bullets = reader.picture_bullets(&part.unwrap_or_default())?;
+    }
     out.notes = reader.notes;
     Ok((out, reader.ctx.diagnostics))
+}
+
+fn has_picture(list: &List) -> bool {
+    list.levels.iter().any(|level| level.picture.is_some())
 }
 
 type Reader<'r> = &'r mut dyn FnMut(Node, &mut Context);

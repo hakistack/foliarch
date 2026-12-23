@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use folio_core::word::{
-    Block, Border, BorderPages, BreakKind, HeaderFooter, Rgb, Section, SectionStart, WordDocument,
+    Block, Border, BorderPages, BreakKind, CellAlign, HeaderFooter, LineNumberRestart, LineNumbers,
+    PageGeometry, Rgb, RunProps, Section, SectionStart, WordDocument,
 };
-use folio_core::{Diagnostics, Error, Limits, Result};
+use folio_core::{Diagnostics, Error, Limits, Result, Twips};
 
 use crate::borders::box_items;
 use crate::columns::{Area, Region, split_lines};
@@ -60,6 +61,7 @@ pub fn layout_word<'l>(
             open: None,
             separator: 0,
             carried: Vec::new(),
+            next_line: 1,
             started,
         };
         paginator.document()?;
@@ -91,6 +93,10 @@ struct OpenPage {
     front: Vec<(i64, Vec<Item>)>,
     /// Text of finished regions.
     body: Vec<Item>,
+    /// Size and margins, which depend on the side of the sheet.
+    geometry: PageGeometry,
+    align: CellAlign,
+    line_numbers: Option<LineNumbers>,
 }
 
 struct Paginator<'d, 'l> {
@@ -106,6 +112,8 @@ struct Paginator<'d, 'l> {
     separator: i32,
     /// Lines of footnotes that go on in the next column.
     carried: Vec<Placed>,
+    /// Number of the next line.
+    next_line: u32,
     started: Instant,
 }
 
@@ -115,13 +123,12 @@ impl<'d> Paginator<'d, '_> {
         let mut previous = None;
         self.separator = self.flow.empty_line_height()?;
         for (index, section) in doc.sections.iter().enumerate() {
-            let areas = areas(section);
             let same_page = section.start == SectionStart::Continuous
                 && self.open.as_ref().is_some_and(|open| {
                     open.page.width == section.page.width && open.page.height == section.page.height
                 });
             if !same_page {
-                self.close_page();
+                self.close_page()?;
                 self.next_number = section.page_number_start.unwrap_or(self.next_number);
                 let odd = self.next_number % 2 == 1;
                 match section.start {
@@ -130,21 +137,33 @@ impl<'d> Paginator<'d, '_> {
                     _ => {}
                 }
                 self.open_page(section, true, true)?;
-            } else if let Some(open) = &mut self.open
-                && (areas.len() > 1 || open.region.areas != areas)
-            {
-                let balance = !doc.settings.no_column_balance;
-                let (top, bottom) = open.region.balance(balance, self.separator);
-                self.finish_region();
-                if let Some(open) = &mut self.open {
-                    open.region = Region::new(areas.clone(), section.column_line, top, bottom);
-                    // Space above the first paragraph stays.
-                    open.region.explicit = top == section.page.top.0.abs();
-                    open.region.follows = true;
+            } else if let Some(open) = &mut self.open {
+                let geometry = page_geometry(doc, section, open.number);
+                let areas = areas(section, &geometry);
+                if areas.len() > 1
+                    || open.region.areas != areas
+                    || open.line_numbers != section.line_numbers
+                {
+                    let balance = !doc.settings.no_column_balance;
+                    let (top, bottom) = open.region.balance(balance, self.separator);
+                    self.finish_region()?;
+                    if let Some(open) = &mut self.open {
+                        open.region = Region::new(areas, section.column_line, top, bottom);
+                        // Space above the first paragraph stays.
+                        open.region.explicit = top == section.page.top.0.abs();
+                        open.region.follows = true;
+                        open.line_numbers = section.line_numbers;
+                    }
                 }
             }
+            if let Some(numbers) = &section.line_numbers
+                && numbers.restart == LineNumberRestart::Section
+            {
+                self.next_line = numbers.start;
+            }
 
-            let mut column = Column::new(areas[0].width, self.fields(section, 0));
+            // `set_site` gives the column its width.
+            let mut column = Column::new(1, self.fields(section, 0));
             column.previous = previous.take();
             column.allows_breaks = true;
             column.grid = section.grid_pitch.map(|pitch| pitch.0);
@@ -176,8 +195,7 @@ impl<'d> Paginator<'d, '_> {
                 self.next_column(section, false)?;
             }
         }
-        self.close_page();
-        Ok(())
+        self.close_page()
     }
 
     /// Lays out a block and adds it to the page.
@@ -250,7 +268,7 @@ impl<'d> Paginator<'d, '_> {
             },
             bottom: Some(region.text_bottom(self.separator)),
             obstacles: region.obstacles(),
-            page: Some((section.page, [0, 0])),
+            page: Some((open.geometry, [0, 0])),
         };
     }
 
@@ -444,7 +462,7 @@ impl<'d> Paginator<'d, '_> {
                 return Ok(());
             }
         }
-        self.close_page();
+        self.close_page()?;
         // Word 2013 ignores the space above a paragraph on a new page even
         // after a page break (`SwFrame::IsCollapseUpper`).
         let explicit = explicit && self.flow.doc.settings.compatibility_mode < 15;
@@ -487,7 +505,12 @@ impl<'d> Paginator<'d, '_> {
         };
         let (header, footer) = (pick(&section.headers), pick(&section.footers));
 
-        let geometry = &section.page;
+        let geometry = &page_geometry(self.flow.doc, section, number);
+        if let Some(numbers) = &section.line_numbers
+            && (numbers.restart == LineNumberRestart::Page || self.pages.is_empty())
+        {
+            self.next_line = numbers.start;
+        }
         let height = geometry.height.0;
         let left = (geometry.left + geometry.gutter).0;
         let width = geometry.width.0 - left - geometry.right.0;
@@ -531,8 +554,9 @@ impl<'d> Paginator<'d, '_> {
             }
             place(strips, left, y, &mut items);
         }
-        items.extend(page_borders(section, first));
-        let mut region = Region::new(areas(section), section.column_line, top, bottom);
+        items.extend(page_borders(section, geometry, first));
+        let areas = areas(section, geometry);
+        let mut region = Region::new(areas, section.column_line, top, bottom);
         region.explicit = explicit;
         self.open = Some(OpenPage {
             page: Page {
@@ -542,6 +566,9 @@ impl<'d> Paginator<'d, '_> {
             },
             number,
             region,
+            geometry: *geometry,
+            align: section.align,
+            line_numbers: section.line_numbers,
             behind: Vec::new(),
             front: Vec::new(),
             body: Vec::new(),
@@ -551,12 +578,14 @@ impl<'d> Paginator<'d, '_> {
     }
 
     /// Turns the strips of the current region into items of the page.
-    fn finish_region(&mut self) {
+    fn finish_region(&mut self) -> Result<()> {
         let index = self.pages.len();
         let separator = self.separator;
         let Some(open) = &mut self.open else {
-            return;
+            return Ok(());
         };
+        // Numbers of lines, with their right end and baseline.
+        let mut numbers = Vec::new();
         let empty = Region::new(open.region.areas.clone(), false, 0, 0);
         let region = std::mem::replace(&mut open.region, empty);
         open.body.extend(region.lines(separator));
@@ -608,6 +637,12 @@ impl<'d> Paginator<'d, '_> {
                 if i < slot.repeated {
                     continue;
                 }
+                if let (Some(rule), Some(baseline)) = (&open.line_numbers, strip.baseline) {
+                    if self.next_line.is_multiple_of(rule.every) {
+                        numbers.push((self.next_line, x - rule.distance.0, y + baseline));
+                    }
+                    self.next_line = self.next_line.saturating_add(1);
+                }
                 let target = Destination {
                     page: index,
                     y: y as f32,
@@ -626,13 +661,42 @@ impl<'d> Paginator<'d, '_> {
                 }
             }
         }
+        if numbers.is_empty() {
+            return Ok(());
+        }
+        let styles = &self.flow.doc.styles;
+        let style = styles.by_id.iter();
+        let style = style.filter(|(_, style)| style.name.eq_ignore_ascii_case("line number"));
+        let props = RunProps {
+            style: style.map(|(id, _)| id.clone()).min(),
+            ..Default::default()
+        };
+        let props = styles.resolve_run(&styles.default_run, &props);
+        for (number, end, baseline) in numbers {
+            let line = self.flow.text_line(&number.to_string(), &props)?;
+            if let Some(open) = &mut self.open {
+                let x = end - line.width as i32;
+                add_items(line.items, x, baseline, &mut open.body);
+            }
+        }
+        Ok(())
     }
 
     /// Stores the open page.
-    fn close_page(&mut self) {
-        self.finish_region();
+    fn close_page(&mut self) -> Result<()> {
+        if let Some(open) = &mut self.open
+            && !open.region.follows
+        {
+            let part = match open.align {
+                CellAlign::Top => 0.0,
+                CellAlign::Center => 0.5,
+                CellAlign::Bottom => 1.0,
+            };
+            open.region.align(part, self.separator);
+        }
+        self.finish_region()?;
         let Some(mut open) = self.open.take() else {
-            return;
+            return Ok(());
         };
         let mut page = open.page;
         // Stable, so that objects of the same order keep the text's order.
@@ -644,10 +708,26 @@ impl<'d> Paginator<'d, '_> {
         page.items
             .extend(open.front.into_iter().flat_map(|(_, items)| items));
         self.pages.push(page);
+        Ok(())
     }
 }
 
-fn page_borders(section: &Section, first: bool) -> Vec<Item> {
+/// Size and margins of a page, with its margins exchanged on the back of a
+/// sheet if the document asks for it.
+fn page_geometry(doc: &WordDocument, section: &Section, number: u32) -> PageGeometry {
+    let page = section.page;
+    if !doc.settings.mirror_margins || !number.is_multiple_of(2) {
+        return page;
+    }
+    PageGeometry {
+        left: page.right,
+        right: page.left + page.gutter,
+        gutter: Twips::ZERO,
+        ..page
+    }
+}
+
+fn page_borders(section: &Section, page: &PageGeometry, first: bool) -> Vec<Item> {
     let borders = &section.borders;
     let shown = match borders.pages {
         BorderPages::All => true,
@@ -657,7 +737,6 @@ fn page_borders(section: &Section, first: bool) -> Vec<Item> {
     if !shown {
         return Vec::new();
     }
-    let page = &section.page;
     let edges = &borders.edges;
     // Outer edge of a border: its gap counts inwards from the page edge, or
     // outwards from the text.
@@ -675,8 +754,7 @@ fn page_borders(section: &Section, first: bool) -> Vec<Item> {
 }
 
 /// Position of the text columns on the page.
-fn areas(section: &Section) -> Vec<Area> {
-    let geometry = &section.page;
+fn areas(section: &Section, geometry: &PageGeometry) -> Vec<Area> {
     let left = (geometry.left + geometry.gutter).0;
     if section.columns.is_empty() {
         let width = geometry.width.0 - left - geometry.right.0;

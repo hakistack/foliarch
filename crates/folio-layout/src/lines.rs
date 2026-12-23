@@ -175,6 +175,8 @@ impl<'a> LineFormat<'a> {
 /// A finished line. Item positions are relative to the column and line top.
 pub(crate) struct Line {
     pub height: i32,
+    /// Distance from the top to the baseline.
+    pub baseline: i32,
     /// Space that proportional line spacing adds below a paragraph's last line.
     pub trailing: i32,
     /// Space above the text that disappears at the top of a page.
@@ -372,6 +374,7 @@ pub(crate) fn break_lines(
             }
             let mut line = Line {
                 height: line_height + skip as i32,
+                baseline: baseline + skip as i32,
                 trailing,
                 leading: if first { 0 } else { trailing },
                 items: Vec::new(),

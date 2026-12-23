@@ -406,3 +406,84 @@ fn borders_take_the_room_of_all_their_lines() {
     assert!(close(added("double") - none, 2.0 * 180.0));
     assert!(close(added("triple") - none, 2.0 * 300.0));
 }
+
+#[test]
+fn a_line_height_without_a_rule_keeps_the_rule_of_its_style() {
+    let styles = r#"<w:style w:type="paragraph" w:styleId="exact"><w:pPr><w:spacing w:line="500" w:lineRule="exact"/></w:pPr></w:style>"#;
+    let props = |line| format!(r#"<w:pStyle w:val="exact"/><w:spacing w:line="{line}"/>"#);
+    let lines = p(&props(700), "one") + &p(&props(700), "two") + &p(&props(900), "three");
+    let words = lay_out(&Docx::new(lines).part("styles", styles));
+    let y = |text| word(&words, text).y;
+    assert!(close(y("two") - y("one"), 700.0));
+    // As a multiple, 900 would be 3.75 lines of about 276.
+    assert!((y("three") - y("two") - 900.0).abs() < 150.0);
+}
+
+#[test]
+fn cells_of_a_right_to_left_table_start_at_the_right() {
+    let row = format!("<w:tr>{}{}</w:tr>", cell("", "first"), cell("", "second"));
+    let x = |props: &str| {
+        let table = table(&row).replace("<w:tblPr/>", &format!("<w:tblPr>{props}</w:tblPr>"));
+        let words = lay_out(&Docx::new(table));
+        ["first", "second"].map(|text| word(&words, text).x)
+    };
+    let [first, second] = x("");
+    assert!(close(second - first, 2400.0));
+    let [first, second] = x("<w:bidiVisual/>");
+    assert!(close(first - second, 2400.0));
+}
+
+#[test]
+fn borders_of_a_frame_surround_its_whole_height() {
+    // The frame is 2000 high, so the text beside it is narrow that far down.
+    let border = |edge| format!(r#"<w:{edge} w:val="single" w:sz="8" w:space="10"/>"#);
+    let borders: String = ["top", "left", "bottom", "right"].map(border).concat();
+    let frame = r#"<w:framePr w:w="1000" w:h="2000" w:hRule="exact" w:wrap="around" w:hAnchor="margin" w:vAnchor="margin" w:x="0" w:y="0"/>"#;
+    let body = p(&format!("{frame}<w:pBdr>{borders}</w:pBdr>"), "framed");
+    let words = lay_out(&Docx::new(body + &p("", &words("w", 150))));
+    // Line of 1 pt and gap of 10 pt.
+    assert!(close(word(&words, "framed").x, LEFT + 20.0 + 200.0));
+    let first = word(&words, "w0");
+    // The width of the frame leaves out the gaps at both sides.
+    assert!(close(first.x, LEFT + 1000.0 + 2.0 * 200.0));
+    let beside = words.iter().filter(|word| close(word.x, first.x));
+    let lowest = beside.map(|word| word.y).fold(0.0, f32::max);
+    assert!((3200.0..3800.0).contains(&lowest), "{lowest}");
+}
+
+#[test]
+fn sections_count_lines_and_place_text_vertically() {
+    let body =
+        p("", "one") + &p("<w:suppressLineNumbers/>", "skipped") + &p("", "two") + &p("", "three");
+    let lay_out = |props: &str| {
+        let mut docx = Docx::new(body.clone());
+        docx.section += props;
+        lay_out(&docx)
+    };
+    let plain = lay_out("");
+    let counted = lay_out(r#"<w:lnNumType w:countBy="2" w:distance="300"/>"#);
+    assert_eq!(counted.len(), plain.len() + 1);
+    let number = word(&counted, "2");
+    assert!(close(number.y, word(&counted, "two").y));
+    assert!(close(number.end, LEFT - 300.0));
+
+    let y = |words: &[Word], text| word(words, text).y;
+    let bottom = lay_out(r#"<w:vAlign w:val="bottom"/>"#);
+    let center = lay_out(r#"<w:vAlign w:val="center"/>"#);
+    let moved = y(&bottom, "one") - y(&plain, "one");
+    let last = y(&bottom, "three");
+    assert!(last < BOTTOM && last > BOTTOM - 150.0, "{last}");
+    assert!(close(y(&center, "one") - y(&plain, "one"), moved / 2.0));
+}
+
+#[test]
+fn mirrored_margins_change_sides_on_even_pages() {
+    let body = p("", "odd") + &p("<w:pageBreakBefore/>", "even");
+    let mut docx = Docx::new(body).part("settings", "<w:mirrorMargins/>");
+    docx.section = SECTION
+        .replace(r#"w:left="1440""#, r#"w:left="2000""#)
+        .replace(r#"w:gutter="0""#, r#"w:gutter="100""#);
+    let words = lay_out(&docx);
+    assert!(close(word(&words, "odd").x, 2100.0));
+    assert!(close(word(&words, "even").x, 1440.0));
+}

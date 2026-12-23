@@ -252,6 +252,56 @@ pub enum LineSpacing {
     Exact(Twips),
 }
 
+/// What the height of a line means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineRule {
+    /// 240ths of the natural height.
+    Multiple,
+    /// Least height.
+    AtLeast,
+    /// Fixed height.
+    Exact,
+}
+
+properties! {
+    /// Line height as documents write it. A style can set the rule for the
+    /// height that a paragraph sets.
+    LineHeight {
+        /// Height; its unit depends on the rule.
+        height: Option<Twips>,
+        /// Rule.
+        rule: Option<LineRule>,
+    }
+}
+
+impl From<LineSpacing> for LineHeight {
+    fn from(spacing: LineSpacing) -> Self {
+        let (height, rule) = match spacing {
+            LineSpacing::Multiple(multiple) => (Twips(multiple), LineRule::Multiple),
+            LineSpacing::AtLeast(least) => (least, LineRule::AtLeast),
+            LineSpacing::Exact(exact) => (exact, LineRule::Exact),
+        };
+        Self {
+            height: Some(height),
+            rule: Some(rule),
+        }
+    }
+}
+
+impl LineHeight {
+    /// Final line spacing. A negative height is exact whatever the rule says.
+    pub fn spacing(&self) -> LineSpacing {
+        let height = self.height.unwrap_or(Twips(240));
+        let size = Twips(height.0.saturating_abs());
+        match self.rule {
+            Some(LineRule::Exact) => LineSpacing::Exact(size),
+            _ if height < Twips::ZERO => LineSpacing::Exact(size),
+            Some(LineRule::AtLeast) => LineSpacing::AtLeast(size),
+            Some(LineRule::Multiple) | None => LineSpacing::Multiple(height.0),
+        }
+    }
+}
+
 /// How text lines up with a tab stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TabAlign {
@@ -442,7 +492,7 @@ properties! {
         /// Space below.
         space_after: Option<ParagraphSpace>,
         /// Line spacing.
-        line_spacing: Option<LineSpacing>,
+        line_height: LineHeight,
         /// How text and pictures of different height line up.
         line_align: Option<LineAlign>,
         /// Drop the space between paragraphs of the same style.
@@ -473,6 +523,8 @@ properties! {
         background: Option<Option<Rgb>>,
         /// Right-to-left paragraph.
         rtl: Option<bool>,
+        /// Leave the lines out of the numbering of lines.
+        no_line_numbers: Option<bool>,
     }
 }
 
@@ -600,6 +652,8 @@ properties! {
         row_band: Option<usize>,
         /// Columns in each group of [`TableRegion::OddColumns`].
         column_band: Option<usize>,
+        /// Whether the first column is at the right.
+        rtl: Option<bool>,
     }
 }
 
@@ -660,6 +714,12 @@ properties! {
         background: Option<Option<Rgb>>,
         /// Vertical alignment.
         align: Option<CellAlign>,
+        /// Direction of the text.
+        direction: Option<TextDirection>,
+        /// Line from the top left to the bottom right corner.
+        falling: Option<Border>,
+        /// Line from the bottom left to the top right corner.
+        rising: Option<Border>,
     }
 }
 
@@ -764,6 +824,8 @@ pub struct TableRow {
     pub cant_split: bool,
     /// Repeat at the top of each page.
     pub header: bool,
+    /// Borders and cell margins that replace those of the table.
+    pub overrides: TableProps,
     /// Cells.
     pub cells: Vec<TableCell>,
 }
@@ -817,6 +879,8 @@ pub struct Frame {
     pub width: Option<Twips>,
     /// Height; by default that of the content.
     pub height: Option<RowHeight>,
+    /// Direction of the text.
+    pub direction: TextDirection,
     /// Content.
     pub blocks: Vec<Block>,
 }
@@ -918,6 +982,31 @@ pub struct TextColumn {
     pub gap: Twips,
 }
 
+/// Numbers beside the lines of the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineNumbers {
+    /// Show every number that is a multiple of this.
+    pub every: u32,
+    /// Number of the first line.
+    pub start: u32,
+    /// Distance from the text.
+    pub distance: Twips,
+    /// Where the numbers start again.
+    pub restart: LineNumberRestart,
+}
+
+/// Where [`LineNumbers`] start again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LineNumberRestart {
+    /// On every page.
+    #[default]
+    Page,
+    /// At the start of the section.
+    Section,
+    /// Nowhere; the previous section continues.
+    Never,
+}
+
 /// Content that shares page formatting.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Section {
@@ -939,6 +1028,10 @@ pub struct Section {
     pub page_number_format: NumberFormat,
     /// Whether the first page has its own header and footer.
     pub title_page: bool,
+    /// Numbers beside the lines.
+    pub line_numbers: Option<LineNumbers>,
+    /// Vertical position of the text on pages that it does not fill.
+    pub align: CellAlign,
     /// Headers, with inheritance from the previous section applied.
     pub headers: HeaderFooter,
     /// Footers, with inheritance from the previous section applied.
@@ -1091,6 +1184,8 @@ pub struct ListLevel {
     pub paragraph: ParagraphProps,
     /// Label formatting.
     pub run: RunProps,
+    /// Entry of [`WordDocument::bullets`] that replaces the label.
+    pub picture: Option<u32>,
 }
 
 /// A list instance with level overrides already applied.
@@ -1138,6 +1233,8 @@ pub struct Settings {
     pub decimal_symbol: char,
     /// Divide words at the end of lines.
     pub hyphenation: Option<Hyphenation>,
+    /// Exchange the left and right margins on even pages.
+    pub mirror_margins: bool,
 }
 
 /// How words are divided at the end of lines.
@@ -1167,6 +1264,7 @@ impl Default for Settings {
             no_justify_before_break: false,
             decimal_symbol: '.',
             hyphenation: None,
+            mirror_margins: false,
         }
     }
 }
@@ -1237,6 +1335,8 @@ pub struct WordDocument {
     pub fonts: HashMap<String, FontInfo>,
     /// List instances by identifier.
     pub lists: HashMap<u32, List>,
+    /// Pictures that stand for list labels.
+    pub bullets: HashMap<u32, Arc<Drawing>>,
     /// Footnotes and endnotes.
     pub notes: Vec<Note>,
     /// Sections in order.

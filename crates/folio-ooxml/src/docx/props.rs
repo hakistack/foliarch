@@ -1,15 +1,17 @@
 //! Readers for formatting elements (`rPr`, `pPr`, `tblPr`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use folio_core::word::{
     Alignment, Border, BorderGap, BorderStyle, Borders, CellAlign, CellMargins, CellProps, Color,
-    LineAlign, LineSpacing, Numbering, ParagraphProps, ParagraphSpace, Relief, Rgb, RunProps,
-    TabAlign, TabStop, TableLook, TableProps, Underline, UnderlinePattern, VerticalAlign, Width,
+    LineAlign, LineHeight, LineRule, Numbering, ParagraphProps, ParagraphSpace, Relief, Rgb,
+    RunProps, TabAlign, TabStop, TableLook, TableProps, TextDirection, Underline, UnderlinePattern,
+    VerticalAlign, Width,
 };
 use folio_core::{DiagnosticKind, Diagnostics, Twips};
 use roxmltree::Node;
 
+use super::color::mix;
 use super::math::MathSettings;
 use super::xml::{attr, children, find, flag, integer, is_on, length, limited, val};
 
@@ -132,9 +134,40 @@ pub(super) struct Context {
     pub before_word_2010: bool,
     /// Whether the text is in English unless it says otherwise.
     pub is_english: bool,
+    /// Attributes of `w:framePr` in paragraph styles, and the parent style.
+    pub frame_styles: HashMap<String, (Option<String>, FrameAttributes)>,
+}
+
+/// Attributes of `w:framePr` by name.
+pub(super) type FrameAttributes = BTreeMap<String, String>;
+
+/// Completes attributes of a frame with inherited ones. A position replaces an
+/// inherited alignment.
+pub(super) fn merge_frames(mut base: FrameAttributes, own: FrameAttributes) -> FrameAttributes {
+    for (position, alignment) in [("x", "xAlign"), ("y", "yAlign")] {
+        if own.contains_key(position) {
+            base.remove(alignment);
+        }
+    }
+    base.extend(own);
+    base
 }
 
 impl Context {
+    /// Attributes of `w:framePr` in a style and its ancestors.
+    pub fn frame_style(&self, id: Option<&str>) -> FrameAttributes {
+        let mut out = FrameAttributes::new();
+        let mut next = id;
+        for _ in 0..self.frame_styles.len() {
+            let Some((parent, own)) = next.and_then(|id| self.frame_styles.get(id)) else {
+                break;
+            };
+            out = merge_frames(own.clone(), out);
+            next = parent.as_deref();
+        }
+        out
+    }
+
     pub fn unsupported(&mut self, code: &'static str, message: impl Into<String>) {
         self.diagnostics
             .report(DiagnosticKind::Unsupported, code, message);
@@ -261,7 +294,7 @@ impl Context {
                     };
                     out.space_before = space("beforeAutospacing", "before");
                     out.space_after = space("afterAutospacing", "after");
-                    out.line_spacing = line_spacing(n);
+                    out.line_height = line_height(n);
                 }
                 "contextualSpacing" => out.contextual_spacing = Some(flag(n)),
                 "keepNext" => out.keep_next = Some(flag(n)),
@@ -313,9 +346,8 @@ impl Context {
                         _ => LineAlign::Baseline,
                     });
                 }
-                "textDirection" | "mirrorIndents" if !matches!(val(n), Some("lrTb" | "0")) => {
-                    self.ignored(n);
-                }
+                "suppressLineNumbers" => out.no_line_numbers = Some(flag(n)),
+                "mirrorIndents" if flag(n) => self.ignored(n),
                 // No visible effect, or handled by the caller.
                 _ => {}
             }
@@ -334,6 +366,8 @@ impl Context {
                 "right" | "end" => out.end = border,
                 "insideH" | "between" => out.inside_h = border,
                 "insideV" => out.inside_v = border,
+                // `cell_props` reads the diagonals.
+                "tl2br" | "tr2bl" => {}
                 _ if border.is_some_and(|b| b.width > Twips::ZERO) => self.ignored(n),
                 _ => {}
             }
@@ -413,7 +447,13 @@ impl Context {
         let mut out = CellProps::default();
         for n in children(node) {
             match n.tag_name().name() {
-                "tcBorders" => out.borders = self.borders(n),
+                "tcBorders" => {
+                    out.borders = self.borders(n);
+                    let mut diagonal =
+                        |name| super::xml::child(n, name).and_then(|n| self.border(n));
+                    out.falling = diagonal("tl2br");
+                    out.rising = diagonal("tr2bl");
+                }
                 "tcMar" => out.margins = cell_margins(n),
                 "shd" => out.background = Some(shading(n)),
                 "vAlign" => {
@@ -423,13 +463,28 @@ impl Context {
                         _ => CellAlign::Top,
                     })
                 }
-                "textDirection" | "hMerge" | "tcFitText" if val(n) != Some("lrTb") => {
-                    self.ignored(n);
-                }
+                "textDirection" => out.direction = Some(self.text_direction(n)),
+                "tcFitText" => self.ignored(n),
                 _ => {}
             }
         }
         out
+    }
+
+    /// Reads `w:textDirection`.
+    pub fn text_direction(&mut self, n: Node) -> TextDirection {
+        match val(n) {
+            Some("btLr" | "lr") => TextDirection::Up,
+            Some("tbRl" | "tbRlV" | "rl" | "rlV") => TextDirection::Down,
+            Some("tbLrV" | "lrV") => {
+                self.approximated(
+                    "docx.vertical-text",
+                    "vertical lines that follow each other from left to right are turned",
+                );
+                TextDirection::Down
+            }
+            _ => TextDirection::Horizontal,
+        }
     }
 
     pub fn table_props(&mut self, node: Node) -> TableProps {
@@ -445,8 +500,9 @@ impl Context {
                 "tblLook" => out.look = Some(table_look(n)),
                 "tblStyleRowBandSize" => out.row_band = band_size(n),
                 "tblStyleColBandSize" => out.column_band = band_size(n),
-                "bidiVisual" if flag(n) => self.ignored(n),
-                "tblCellSpacing" | "shd" => self.ignored(n),
+                "bidiVisual" => out.rtl = Some(flag(n)),
+                "tblCellSpacing" => self.ignored(n),
+                // Word does not paint the shading of a whole table (`w:shd`).
                 _ => {}
             }
         }
@@ -514,16 +570,15 @@ pub(super) fn alignment(value: &str) -> Alignment {
     }
 }
 
-fn line_spacing(n: Node) -> Option<LineSpacing> {
-    let line = length(n, "line")?;
-    let size = Twips(line.0.saturating_abs());
-    Some(match attr(n, "lineRule") {
-        Some("exact") => LineSpacing::Exact(size),
-        Some("atLeast") if line >= Twips::ZERO => LineSpacing::AtLeast(size),
-        // A negative height means "exact" whatever the rule says.
-        _ if line < Twips::ZERO => LineSpacing::Exact(size),
-        _ => LineSpacing::Multiple(line.0),
-    })
+fn line_height(n: Node) -> LineHeight {
+    LineHeight {
+        height: length(n, "line"),
+        rule: attr(n, "lineRule").map(|rule| match rule {
+            "exact" => LineRule::Exact,
+            "atLeast" => LineRule::AtLeast,
+            _ => LineRule::Multiple,
+        }),
+    }
 }
 
 fn tab_stop(tab: Node, position: Twips) -> TabStop {
@@ -574,14 +629,24 @@ fn cell_margins(node: Node) -> CellMargins {
     out
 }
 
-/// Background of a `w:shd` element.
+/// Background of a `w:shd` element. A pattern becomes the mean of its colours,
+/// as in LibreOffice's `CellColorHandler::getProperties` (MPL-2.0).
 fn shading(n: Node) -> Option<Rgb> {
-    let color = match val(n) {
-        Some("solid") => return attr(n, "color").and_then(hex).or(Some(Rgb(0, 0, 0))),
-        Some("nil") => None,
-        _ => attr(n, "fill"),
+    let fill = attr(n, "fill").and_then(hex);
+    let pattern = val(n).unwrap_or("clear");
+    // Part of the area that the pattern covers.
+    let share = match (pattern, pattern.strip_prefix("pct")) {
+        ("clear" | "nil", _) => return fill.filter(|_| pattern == "clear"),
+        ("solid", _) => 1.0,
+        // Halves of a percent are missing from the names.
+        (_, Some("12" | "37" | "62" | "87")) => {
+            pattern[3..].parse().map_or(0.0, |v: f32| v + 0.5) / 100.0
+        }
+        (_, Some(percent)) => percent.parse().unwrap_or(0.0) / 100.0,
+        _ => 1.0 / 3.0,
     };
-    color.and_then(hex)
+    let color = attr(n, "color").and_then(hex).unwrap_or(Rgb(0, 0, 0));
+    Some(mix(color, fill.unwrap_or(Rgb(255, 255, 255)), share))
 }
 
 pub(super) fn hex(value: &str) -> Option<Rgb> {

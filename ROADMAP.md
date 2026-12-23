@@ -18,7 +18,7 @@ them contain other unsupported features as well.
 | Tracked changes | 105 | LibreOffice prints them with colours and change bars; Folio shows them as accepted. Decide whether to offer both |
 | Floating tables across pages | 56 | They go into the text flow now |
 | Comments | 34 | LibreOffice leaves them out by default, so this is an option |
-| Vertical text | 16 | In cells and sections; text boxes have it |
+| Vertical text in sections | 3 | Cells, frames and text boxes have it |
 
 Known differences without a diagnostic:
 
@@ -26,8 +26,6 @@ Known differences without a diagnostic:
   the word to the next page unless `allowHyphenationAtTrackBottom` is set.
 - Folio divides a few words that LibreOffice leaves whole, such as `Ih-res`,
   because the patterns of both differ.
-- `w:line` without `w:lineRule` should keep the rule of the style
-  (`tdf125469_singleSpacing`).
 - A floating table followed directly by another table overlaps it (`tdf134227`).
 - LibreOffice counts the space around a hidden paragraph twice; Folio counts it
   once, so text below is higher.

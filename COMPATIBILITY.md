@@ -25,8 +25,8 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 18 |
-| supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 6 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 20 |
+| supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 5 |
 | partial | Works with the listed limitations | 10 |
 | experimental | Implemented, but not compared with a reference | 1 |
 | missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 3 |
@@ -35,21 +35,22 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 
 | Area | Feature | Status | Limitations |
 |---|---|---|---|
-| Text | Paragraph alignment, indents, spacing | validated | `w:line` without `w:lineRule` does not inherit the rule of the style |
+| Text | Paragraph alignment, indents, spacing | validated |  |
 | Text | Justification, with narrower spaces for Word 2013 and later | validated |  |
 | Text | Tab stops and leaders | validated |  |
 | Text | Style inheritance, themes, toggles | validated |  |
-| Text | Right-to-left and complex scripts | validated | Tables with `w:bidiVisual` are not mirrored |
+| Text | Right-to-left and complex scripts | validated |  |
 | Text | East Asian text | partial | The document grid sets line heights but not character widths; ruby text and vertical text are ignored; `w:wordWrap` divides Korean words only |
 | Text | Character formatting | validated | Emphasis marks and text fitted to a width are ignored; animations have no effect on paper |
 | Text | Borders of paragraphs and text | validated | `dashDotStroked` and art borders are drawn in a simpler style |
 | Text | Hyphenation | partial | The last line of a page can end with a divided word, which Word avoids by default |
 | Text | Font substitution | partial | Unknown families get a font of the declared class. Fonts embedded in the document are not used |
-| Lists | Multilevel numbering | validated | Spelled-out numbers and ordinals are always in English; counting in Hindi, Thai and Vietnamese and custom formats are written as decimal; picture bullets become text |
-| Tables | Grid, merged cells, borders, shading, table styles | supported | Cell spacing, diagonal borders, vertical text and per-row overrides are ignored |
+| Lists | Multilevel numbering | validated | Spelled-out numbers and ordinals are always in English; counting in Hindi, Thai and Vietnamese and custom formats are written as decimal; picture bullets have the size LibreOffice gives them, whatever the size of the text |
+| Tables | Grid, merged cells, borders, shading, table styles | supported | Cell spacing is ignored, as in LibreOffice; shading patterns are drawn as one colour; East Asian characters in vertical cells are turned with the line |
 | Tables | Rows across pages, repeated headers | validated |  |
 | Tables | Floating tables | partial | One that does not fit on its page goes into the text flow |
-| Pages | Sections, margins, gutter, headers and footers | supported | Mirrored margins, line numbers and vertical alignment are ignored |
+| Pages | Sections, margins, gutter, headers and footers | validated | Text that is spread over the height of the page (`w:vAlign="both"`) stays at the top; vertical text in sections is ignored |
+| Pages | Text frames (`w:framePr`) | validated | A frame that only a style describes stays in the text, as in LibreOffice; frames in tables are ignored |
 | Pages | Page borders | supported | Shadows and art borders are not drawn |
 | Pages | Columns | validated |  |
 | Pages | Footnotes and endnotes | validated | Numbering that restarts on every page counts through |

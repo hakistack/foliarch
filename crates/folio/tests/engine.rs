@@ -23,9 +23,9 @@ fn to(format: Format) -> ConvertOptions {
 
 /// Uses a feature that the engine reports as approximated.
 fn imperfect() -> Vec<u8> {
-    let mut docx = Docx::new(p("", "text"));
-    docx.section += r#"<w:lnNumType w:countBy="1"/>"#;
-    docx.build()
+    let missing = r#"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="width:20pt;height:20pt">
+        <v:imagedata r:id="absent"/></v:shape></w:pict></w:r></w:p>"#;
+    Docx::new(p("", "text") + missing).build()
 }
 
 #[test]

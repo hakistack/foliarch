@@ -3,7 +3,7 @@
 
 use folio_core::drawing::{Drawing, DrawingContent, GroupItem, Shape, TextBox};
 use folio_core::word::{
-    Alignment, Block, BreakKind, Color, Inline, LineSpacing, Paragraph, ParagraphProps,
+    Alignment, Block, BreakKind, Color, Inline, LineHeight, LineSpacing, Paragraph, ParagraphProps,
     ParagraphSpace, Run, RunProps, TabAlign, TabStop, TabStops, Underline, UnderlinePattern,
     VerticalAlign,
 };
@@ -252,7 +252,7 @@ impl BodyReader<'_, '_, '_> {
                 first_line: Some(first),
                 space_before: space("spcBef"),
                 space_after: space("spcAft"),
-                line_spacing: Some(match spacing("lnSpc") {
+                line_height: LineHeight::from(match spacing("lnSpc") {
                     Some((None, exact)) => LineSpacing::Exact(exact.max(Twips(1))),
                     percent => {
                         let part = percent.and_then(|(part, _)| part).unwrap_or(1.0);

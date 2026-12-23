@@ -75,6 +75,8 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Border widths, shades and dashes | `editeng/source/items/borderline.cxx`, `ConvertBorderWidthFromWord`; `svtools/source/control/ctrlbox.cxx` | `props.rs`, `borders.rs` |
 | Text on the top, middle or bottom of lines | `sw/source/core/text/itrtxt.cxx`, `SwTextIter::AdjustBaseLine` | `lines.rs` |
 | Text frame defaults | `DomainMapper_Impl.cxx`, `MakeFrameProperties` | `body.rs` |
+| Borders of text frames | `DomainMapper_Impl.cxx`, `lcl_MoveBorderPropertiesToFrame` | `drawing.rs` |
+| Picture bullets | `NumberingManager.cxx`, `ListsManager::lcl_sprm` | `body.rs` |
 | Column widths | `sw/source/writerfilter/dmapper/PropertyMap.cxx`, `ApplyColumnProperties` | `body.rs` |
 | Space and line above footnotes | `sw/source/core/layout/ftnfrm.cxx`, `SwFootnoteContFrame` | `pages.rs` |
 | Height of headers and footers | `PropertyMap.cxx`, `PrepareHeaderFooterProperties` | `pages.rs` |
@@ -97,6 +99,12 @@ algorithms. Their results were compared with LibreOffice.
   ignores it there.
 - A continuous section with other margins uses them. LibreOffice keeps the
   margins of the page (`endingSectionProps`).
+- Diagonal cell borders and the vertical alignment of sections are applied.
+  LibreOffice ignores both.
+- Line numbers follow the settings of each section. LibreOffice has one setting
+  for the whole document.
+- In a right-to-left table, paragraphs without a direction of their own stay
+  left-to-right, as in Word. LibreOffice turns them with the table.
 - Metafiles: bitmaps have the size in the record; LibreOffice adds a pixel.
   Pattern brushes have pixels of 1/96 inch. The regions of `FillRgn` have no
   outline. Bitmaps for `AlphaBlend` keep their transparency.

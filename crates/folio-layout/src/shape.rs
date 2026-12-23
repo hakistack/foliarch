@@ -363,7 +363,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
     /// Adds a list label and the separator after it.
     pub fn push_label(
         &mut self,
-        label: &str,
+        label: Inline,
         separator: Option<Inline>,
         props: &RunProps,
     ) -> Result<()> {
@@ -372,7 +372,6 @@ impl<'s, 'l> Shaper<'s, 'l> {
             underline: None,
             ..props.clone()
         };
-        let label = Inline::Text(label.to_owned());
         let content: Vec<_> = std::iter::once(label).chain(separator).collect();
         let values = FieldValues::default();
         self.push(&content, &props, None, values)?;

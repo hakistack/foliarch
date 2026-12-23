@@ -81,6 +81,7 @@ impl Slot {
         moved.into_iter().map(|(_, strip)| strip).collect()
     }
 
+    /// Position below the last strip.
     fn end(&self, top: i32) -> i32 {
         let end = |(y, strip): &(i32, Strip)| y + strip.height + strip.closing.height;
         self.strips.last().map_or(top, end)
@@ -166,6 +167,18 @@ impl Region {
         let slot = self.slot_mut();
         slot.add_notes(Some(slot.strips.len()), notes);
         slot.strips.push((y, strip));
+    }
+
+    /// Moves the text down by this part of the space below it.
+    pub fn align(&mut self, part: f32, separator: i32) {
+        let free = self
+            .slots
+            .iter()
+            .map(|slot| self.bottom - slot.notes_height(separator) - slot.end(self.top));
+        let shift = (free.min().unwrap_or(0).max(0) as f32 * part) as i32;
+        for (y, _) in self.slots.iter_mut().flat_map(|slot| &mut slot.strips) {
+            *y += shift;
+        }
     }
 
     /// Areas that text must avoid.

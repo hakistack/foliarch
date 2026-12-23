@@ -11,7 +11,7 @@ use folio_core::word::{
 };
 use roxmltree::Node;
 
-use super::props::{Context, alignment};
+use super::props::{Context, FrameAttributes, alignment};
 use super::xml::{attr, child, children, flag, integer, is_on, length, val};
 
 fn number(value: Option<&str>) -> Option<u32> {
@@ -74,12 +74,24 @@ pub(super) fn styles(root: Node, ctx: &mut Context) -> Styles {
                         StyleKind::Table | StyleKind::Character => {}
                     }
                 }
+                if kind == StyleKind::Paragraph {
+                    let frame = child(n, "pPr").and_then(|n| child(n, "framePr"));
+                    let frame = frame.map(frame_attributes).unwrap_or_default();
+                    let parent = child(n, "basedOn").and_then(val).map(Into::into);
+                    ctx.frame_styles.insert(id.into(), (parent, frame));
+                }
                 out.by_id.insert(id.into(), style(n, kind, ctx));
             }
             _ => {}
         }
     }
     out
+}
+
+/// Attributes of `w:framePr`.
+pub(super) fn frame_attributes(n: Node) -> FrameAttributes {
+    let own = |a: roxmltree::Attribute| (a.name().to_owned(), a.value().to_owned());
+    n.attributes().map(own).collect()
 }
 
 fn style(n: Node, kind: StyleKind, ctx: &mut Context) -> Style {
@@ -95,9 +107,6 @@ fn style(n: Node, kind: StyleKind, ctx: &mut Context) -> Style {
     }
     if let Some(props) = child(n, "tblPr") {
         table = ctx.table_props(props);
-    }
-    if let Some(frame) = child(n, "pPr").and_then(|n| child(n, "framePr")) {
-        ctx.ignored(frame);
     }
     let mut regions = Vec::new();
     if kind == StyleKind::Table {
@@ -258,6 +267,7 @@ fn list_level(node: Node, ctx: &mut Context) -> ListLevel {
             ..Default::default()
         },
         run: RunProps::default(),
+        picture: None,
     };
     for n in children(node) {
         match n.tag_name().name() {
@@ -277,9 +287,7 @@ fn list_level(node: Node, ctx: &mut Context) -> ListLevel {
                 out.paragraph.overlay(&props);
             }
             "rPr" => out.run = ctx.run_props(n),
-            "lvlPicBulletId" => {
-                ctx.approximated("docx.picture-bullet", "a picture bullet is drawn as text");
-            }
+            "lvlPicBulletId" => out.picture = number(val(n)),
             "isLgl" => out.decimal = flag(n),
             "lvlRestart" => out.restart = number(val(n)).map(|v| v.min(9) as u8),
             _ => {}
@@ -408,6 +416,7 @@ pub(super) fn settings(root: Node) -> Settings {
                 out.endnotes_after_section = position == Some("sectEnd");
             }
             "evenAndOddHeaders" => out.even_and_odd_headers = flag(n),
+            "mirrorMargins" => out.mirror_margins = flag(n),
             "compat" => {
                 for n in children(n) {
                     match n.tag_name().name() {

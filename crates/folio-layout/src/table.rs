@@ -7,21 +7,26 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use folio_core::drawing::{PathCommand, Stroke};
 use folio_core::word::{
     Alignment, Block, Border, Borders, BreakKind, CellAlign, CellProps, ParagraphProps, Rgb,
     RowHeight, RunProps, StyleKind, Table, TableFormat, TableProps, TableRegion, TableRow,
-    VerticalMerge, Width,
+    TextDirection, VerticalMerge, Width,
 };
 use folio_core::{Result, Twips};
 
 use crate::borders::border_items;
-use crate::display::Item;
+use crate::display::{Area, Item, Outline};
+use crate::drawing::{flatten, sideways};
 use crate::flow::{
     Closing, Column, Content, Flow, Mark, Placed, Previous, Strip, paragraph_props, rect, visible,
 };
 
 /// Start and end padding of cells in tables that set none.
 const DEFAULT_PADDING: i32 = 108;
+
+/// Longest line of turned text that gives its row a height.
+const MAX_TURNED_LINE: i32 = 5760;
 
 /// A horizontal border segment.
 #[derive(Clone, Copy)]
@@ -54,6 +59,19 @@ struct RowCell {
     end: Option<Border>,
     /// Content, positioned from the top of the row.
     lines: Vec<Placed>,
+    /// Diagonal lines.
+    diagonals: Vec<Item>,
+}
+
+/// A cell with turned text, which waits for the height of its row.
+struct Turned {
+    row: usize,
+    cell: usize,
+    /// Left edge and width of its content.
+    from: i32,
+    width: i32,
+    direction: TextDirection,
+    column: Column,
 }
 
 /// A laid-out table row, which can be divided between pages.
@@ -82,6 +100,7 @@ impl Row {
             if count == 0 && !head.lines.is_empty() {
                 return None;
             }
+            tail.diagonals.clear();
             head.lines.truncate(count);
             tail.lines.drain(..count);
             if let Some(shift) = tail.lines.first().map(|line| line.y - self.top) {
@@ -125,6 +144,7 @@ impl Row {
             verticals.push((last.to, last.end));
         }
         for cell in self.cells {
+            items.extend(cell.diagonals);
             for line in cell.lines {
                 items.extend(line.items.into_iter().map(|mut item| {
                     item.translate(0.0, line.y as f32);
@@ -314,8 +334,8 @@ impl Flow<'_, '_> {
         let first_edges = edges[0].first().copied().unwrap_or_default();
         let half_border = first_edges.start.map_or(0, |b| b.width.0 / 2);
         let geometry = self.geometry(table, &props, column, half_border);
-        let rights = geometry.iter().filter_map(|row| row.last());
-        column.extent = rights.map(|cell| cell.1).fold(column.extent, i32::max);
+        let rights = geometry.iter().flatten().map(|cell| cell.1);
+        column.extent = rights.fold(column.extent, i32::max);
         let rows = self.rows(table, &props, &geometry, &edges, &formats, &inner)?;
 
         let mut header_rows = table.rows.iter().take_while(|row| row.header).count();
@@ -346,6 +366,7 @@ impl Flow<'_, '_> {
                 content: Content::Row(Box::new(row)),
                 marks: Vec::new(),
                 notes: Vec::new(),
+                baseline: None,
                 floats: Vec::new(),
                 can_break: !keep_with_next && (r == 0 || r > header_rows),
                 force_break: match r {
@@ -451,7 +472,8 @@ impl Flow<'_, '_> {
             _ => indent + half,
         };
         let edge = |at: i64| (left + at * width / natural).clamp(-100_000, 100_000) as i32;
-        rows.iter()
+        let mut geometry: Geometry = rows
+            .iter()
             .map(|row| {
                 let mut at = row[0];
                 let cells = row[1..].iter().map(|width| {
@@ -461,7 +483,18 @@ impl Flow<'_, '_> {
                 });
                 cells.collect()
             })
-            .collect()
+            .collect();
+        if props.rtl == Some(true) {
+            // Mirror the table, a floating one at its place.
+            let sum = match column.floating {
+                true => edge(0) + edge(widest),
+                false => column.width,
+            };
+            for (from, to) in geometry.iter_mut().flatten() {
+                (*from, *to) = (sum - *to, sum - *from);
+            }
+        }
+        geometry
     }
 
     fn rows(
@@ -476,6 +509,10 @@ impl Flow<'_, '_> {
         let mut rows: Vec<Row> = Vec::with_capacity(table.rows.len());
         // Content of every cell with its height, before it is positioned.
         let mut contents = Vec::with_capacity(table.rows.len());
+        let mut turned = Vec::new();
+        let rtl = props.rtl == Some(true);
+        // From start and end to left and right.
+        let sides = |start: i32, end: i32| if rtl { (end, start) } else { (start, end) };
         for (r, source) in table.rows.iter().enumerate() {
             let rules = top_rules(table, geometry, edges, r);
             let (mut top, mut bottom) = (0, 0);
@@ -486,6 +523,7 @@ impl Flow<'_, '_> {
                 let format = &formats[r][c];
                 let background = format.cell.background.flatten();
                 let mut margins = props.cell_margins.clone();
+                margins.overlay(&source.overrides.cell_margins);
                 margins.overlay(&format.cell.margins);
                 let size = |m: Option<Twips>, default| m.map_or(default, |m| m.0);
                 top = top.max(size(margins.top, 0));
@@ -497,6 +535,7 @@ impl Flow<'_, '_> {
                     start: visible(edges[r][c].start),
                     end: visible(edges[r][c].end),
                     lines: Vec::new(),
+                    diagonals: Vec::new(),
                 });
                 if cell.vertical_merge == VerticalMerge::Continue {
                     content.push((Vec::new(), 0));
@@ -504,10 +543,14 @@ impl Flow<'_, '_> {
                 }
                 // The text never overlaps the half of a border inside the cell.
                 let half = |border: Option<Border>| visible(border).map_or(0, |b| b.width.0 / 2);
-                let start = size(margins.start, DEFAULT_PADDING);
-                let end = size(margins.end, DEFAULT_PADDING);
-                let left = start.max(half(edges[r][c].start));
-                let both = (left + half(edges[r][c].end)).max(start + end);
+                let (left, right) = sides(
+                    size(margins.start, DEFAULT_PADDING),
+                    size(margins.end, DEFAULT_PADDING),
+                );
+                let borders = sides(half(edges[r][c].start), half(edges[r][c].end));
+                let both = left + right;
+                let left = left.max(borders.0);
+                let both = (left + borders.1).max(both);
                 let mut column = Column {
                     width: (to - from - both).max(20),
                     background,
@@ -515,6 +558,19 @@ impl Flow<'_, '_> {
                     run: format.run.clone(),
                     ..inner.clone()
                 };
+                let direction = format.cell.direction.unwrap_or_default();
+                if direction != TextDirection::Horizontal {
+                    turned.push(Turned {
+                        row: r,
+                        cell: c,
+                        from: from + left,
+                        width: column.width,
+                        direction,
+                        column,
+                    });
+                    content.push((Vec::new(), 0));
+                    continue;
+                }
                 let (mut lines, height) = self.stack(&cell.blocks, &mut column)?;
                 for item in lines.iter_mut().flat_map(|line| &mut line.items) {
                     item.translate((from + left) as f32, 0.0);
@@ -571,6 +627,98 @@ impl Flow<'_, '_> {
             }
         }
 
+        for cell in turned {
+            let Turned {
+                row: r, cell: c, ..
+            } = cell;
+            let blocks = &table.rows[r].cells[c].blocks;
+            let last = last_row(r, c);
+            let margins = rows[r].top + rows[last].bottom;
+            let mut length = heights[r..=last].iter().sum::<i32>() - margins;
+            if length <= 0 && !is_exact(last) {
+                // Nothing else gives the row a height, so the text gets one line.
+                let counters = self.counters.clone();
+                let mut column = Column {
+                    width: MAX_TURNED_LINE,
+                    ..cell.column.clone()
+                };
+                self.stack(blocks, &mut column)?;
+                self.counters = counters;
+                heights[last] += column.extent + 1 - length;
+                length = column.extent + 1;
+            }
+            let length = length.max(20);
+            let mut column = Column {
+                width: length,
+                ..cell.column
+            };
+            let (mut lines, needed) = self.stack(blocks, &mut column)?;
+            // Lines beside the cell do not show.
+            let fitting = lines.partition_point(|line| line.y + line.height <= cell.width);
+            lines.truncate(fitting.max(1));
+            let free = (cell.width - needed).max(0);
+            let offset = match formats[r][c].cell.align.unwrap_or_default() {
+                CellAlign::Top => 0,
+                CellAlign::Center => free / 2,
+                CellAlign::Bottom => free,
+            };
+            let notes = lines.iter().flat_map(|line| line.notes.clone()).collect();
+            let marks = lines.iter().flat_map(|line| line.marks.clone()).collect();
+            // The last row covers the others, so it gets the text.
+            let y = rows[r].top - heights[r..last].iter().sum::<i32>();
+            let area = [cell.from, 0, cell.width, length].map(|v| v as f32);
+            let items = sideways(flatten(lines, 0, offset), cell.direction, area);
+            rows[last].cant_split = true;
+            let from = geometry[r][c].0;
+            let Some(target) = rows[last].cells.iter_mut().find(|cell| cell.from == from) else {
+                continue;
+            };
+            target.lines.push(Placed {
+                y,
+                height: length,
+                items: vec![Item::Group(items)],
+                marks,
+                notes,
+            });
+        }
+        for (r, formats) in formats.iter().enumerate() {
+            for (c, format) in formats.iter().enumerate() {
+                let CellProps {
+                    falling, rising, ..
+                } = format.cell;
+                if table.rows[r].cells[c].vertical_merge == VerticalMerge::Continue {
+                    continue;
+                }
+                let last = last_row(r, c);
+                let above: i32 = heights[r..last].iter().sum();
+                let (from, to) = geometry[r][c];
+                let lines = [(falling, [0.0, 1.0]), (rising, [1.0, 0.0])];
+                let lines = lines.into_iter().filter_map(|(border, [start, end])| {
+                    let border = visible(border)?;
+                    let area = Area {
+                        x: from as f32,
+                        y: -above as f32,
+                        width: (to - from) as f32,
+                        height: (above + heights[last]) as f32,
+                    };
+                    let path = [
+                        PathCommand::Move([0.0, start]),
+                        PathCommand::Line([1.0, end]),
+                    ];
+                    let outline = Outline {
+                        path: path.as_slice().into(),
+                        fill: None,
+                        stroke: Some(Stroke::solid(border.color, border.width.0 as f32)),
+                    };
+                    Some(Item::Path(area, outline))
+                });
+                let target = rows[last].cells.iter_mut().find(|cell| cell.from == from);
+                if let Some(target) = target {
+                    target.diagonals.extend(lines);
+                }
+            }
+        }
+
         for (r, content) in contents.into_iter().enumerate() {
             for (c, (lines, height)) in content.into_iter().enumerate() {
                 let last = last_row(r, c);
@@ -601,14 +749,27 @@ impl Flow<'_, '_> {
                 }
             }
         }
+        if rtl {
+            // Cells are drawn from left to right.
+            for row in &mut rows {
+                row.cells.reverse();
+                for cell in &mut row.cells {
+                    std::mem::swap(&mut cell.start, &mut cell.end);
+                }
+            }
+        }
         Ok(rows.into_iter().zip(heights).collect())
     }
 }
 
 fn table_edges(table: &Table, props: &TableProps, formats: &[Vec<CellFormat>]) -> Vec<Vec<Edges>> {
-    let defaults = &props.borders;
     let last_row = table.rows.len() - 1;
     let row_edges = |(r, row): (usize, &TableRow)| {
+        let mut defaults = props.borders.clone();
+        // Exceptions describe the edges of their row, not those of the table.
+        defaults.overlay(&row.overrides.borders);
+        let upper = row.overrides.borders.top.or(defaults.inside_h);
+        let lower = row.overrides.borders.bottom.or(defaults.inside_h);
         let last_cell = row.cells.len().saturating_sub(1);
         let cell_edges = |(c, format): (usize, &CellFormat)| {
             let pick = |own: Option<Border>, outer: bool, edge, inside| {
@@ -616,14 +777,9 @@ fn table_edges(table: &Table, props: &TableProps, formats: &[Vec<CellFormat>]) -
             };
             let own = &format.cell.borders;
             Edges {
-                top: pick(own.top, r == 0, defaults.top, defaults.inside_h),
+                top: pick(own.top, r == 0, defaults.top, upper),
                 start: pick(own.start, c == 0, defaults.start, defaults.inside_v),
-                bottom: pick(
-                    own.bottom,
-                    r == last_row,
-                    defaults.bottom,
-                    defaults.inside_h,
-                ),
+                bottom: pick(own.bottom, r == last_row, defaults.bottom, lower),
                 end: pick(own.end, c == last_cell, defaults.end, defaults.inside_v),
             }
         };
