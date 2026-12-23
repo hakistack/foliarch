@@ -17,7 +17,7 @@ use folio_core::{Diagnostics, Result, Twips};
 use crate::display::{Area, Item, Outline};
 use crate::drawing::{Float, Object, Site, Top};
 use crate::fonts::FontSet;
-use crate::lines::{Line, LineFormat, Obstacle, break_lines};
+use crate::lines::{Line, LineFormat, break_lines};
 use crate::numbering::Counters;
 use crate::shape::{FieldValues, Shaper, TextFlow};
 use crate::table::Row;
@@ -480,14 +480,9 @@ impl Flow<'_, '_> {
         let obstacles: Vec<_> = site
             .obstacles
             .iter()
-            .copied()
+            .cloned()
             .chain(own)
-            .map(|area| Obstacle {
-                left: area.left - site.x as f32,
-                right: area.right - site.x as f32,
-                top: area.top - text_top,
-                bottom: area.bottom - text_top,
-            })
+            .map(|area| area.shifted(-site.x as f32, -text_top))
             .filter(|area| area.bottom > 0.0)
             .collect();
         let lines = break_lines(
@@ -511,6 +506,7 @@ impl Flow<'_, '_> {
                 decimal_symbol: doc.settings.decimal_symbol,
                 no_justify_before_break: doc.settings.no_justify_before_break,
                 hyphenation,
+                partial: false,
             },
             &obstacles,
         );

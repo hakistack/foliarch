@@ -53,6 +53,14 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Decimal tabs without a tab character in cells | the same file, `SwAutoTabDecimalPortion` | `lines.rs` |
 | Narrower spaces in justified lines | `sw/source/core/text/portxt.cxx`, `SwTextPortion::Format_` | `lines.rs` |
 | Line breaks that clear floating objects | `sw/source/core/text/txtfly.cxx`, `SwTextFly::GetMaxBottom` | `lines.rs` |
+| Text on both sides of an object, least room | the same file, `SwTextFly::GetSurroundForTextWrap`; `itrform2.cxx`, `SwTextFormatter::CalcFlyWidth` | `lines.rs` |
+| Text along the outline of an object | the same file, `SwContourCache::ContourRect` | `lines.rs` |
+| Space around objects, objects on their side | `sw/source/writerfilter/dmapper/GraphicImport.cxx`, `lcl_doMSOWidthHeightSwap` | `drawing.rs` |
+| Preset shapes | `oox/source/drawingml/customshapes/presetShapeDefinitions.xml`, packed by `tools/presets.py` | `presets.txt` |
+| Arcs of shapes, lighter and darker faces | `svx/source/customshapes/EnhancedCustomShape2d.cxx` | `geometry.rs` |
+| Gradients of VML | `oox/source/vml/vmlformatting.cxx`, `FillModel::pushToPropMap` | `paint.rs` |
+| Arrowheads | `oox/source/drawingml/lineproperties.cxx`, `lclPushMarkerProperties` | `line_ends.rs` |
+| Changes of theme colours | `oox/source/drawingml/color.cxx`, `Color::getColor` | `color.rs` |
 | Automatic text colour | `tools/source/generic/color.cxx`, `Color::IsDark` | `lines.rs` |
 | Superscript size | `include/editeng/escapementitem.hxx`, `DFLT_ESC_PROP` | `shape.rs` |
 | Space between paragraphs | `sw/source/core/layout/flowfrm.cxx`, `SwFlowFrame::CalcUpperSpace`, `lcl_PartiallyCollapseUpper` | `flow.rs` |

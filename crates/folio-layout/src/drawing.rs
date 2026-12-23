@@ -1,20 +1,31 @@
 //! Lays out pictures, shapes, text boxes and frames.
 
+use std::rc::Rc;
+
 use folio_core::drawing::{
     Drawing, DrawingContent, Fill, HorizontalAnchor, Offset, Placement, Shape, VerticalAnchor, Wrap,
 };
-use folio_core::word::{Block, CellAlign, Color, Frame, PageGeometry, RowHeight, RunProps};
+use folio_core::word::{
+    Block, CellAlign, Color, Frame, PageGeometry, RowHeight, RunProps, TextDirection,
+};
 use folio_core::{DiagnosticKind, Result};
 
 use crate::display::{Area, Group, Item, Outline};
 use crate::flow::{Column, Flow, Placed};
-use crate::lines::Obstacle;
+use crate::line_ends::with_ends;
+use crate::lines::{Contour, MIN_BESIDE, MIN_BESIDE_TABLE, Obstacle};
 
 /// Something drawn as a unit. Item positions count from its top left corner.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Object {
     pub width: i32,
     pub height: i32,
+    /// Space outside of the box that text must avoid too: left, top, right,
+    /// bottom.
+    pub around: [i32; 4],
+    /// Outline that text follows instead of the box.
+    pub outline: Option<Rc<[[f32; 2]]>>,
+    pub is_table: bool,
     pub items: Vec<Item>,
 }
 
@@ -65,23 +76,56 @@ impl Float {
 
     /// The area that text must avoid.
     pub fn obstacle(&self, x: i32, y: i32) -> Option<Obstacle> {
-        let [left, top, right, bottom] = self.placement.distance.map(|d| d.0);
-        let y = self.y(y);
-        let area = Obstacle {
-            left: (x + self.left - left) as f32,
-            top: (y - top) as f32,
-            right: (x + self.left + self.object.width + right) as f32,
-            bottom: (y + self.object.height + bottom) as f32,
-        };
-        match self.placement.wrap {
-            Wrap::None => None,
-            Wrap::Square => Some(area),
-            Wrap::TopAndBottom => Some(Obstacle {
-                left: f32::MIN,
-                right: f32::MAX,
-                ..area
-            }),
+        let mut distance = self.placement.distance.map(|d| d.0);
+        for (distance, around) in distance.iter_mut().zip(self.object.around) {
+            *distance += around;
         }
+        let [left, top, right, bottom] = distance;
+        let y = self.y(y);
+        let side = match self.placement.wrap {
+            Wrap::None => return None,
+            Wrap::Square(side) => Some(side),
+            Wrap::TopAndBottom => None,
+        };
+        let (from_x, from_y) = ((x + self.left) as f32, y as f32);
+        if side.is_some()
+            && let Some(outline) = &self.object.outline
+        {
+            // The space for effects belongs to the box, not to the outline.
+            let [left, top, right, bottom] = self.placement.distance.map(|d| d.0 as f32);
+            let contour = Contour {
+                points: outline.clone(),
+                origin: [from_x, from_y],
+                margins: [left, right],
+            };
+            let side_of = |axis: usize| {
+                let values = outline.iter().map(|p| p[axis]);
+                let low = values.clone().fold(f32::MAX, f32::min);
+                (low, values.fold(f32::MIN, f32::max))
+            };
+            let ((low_x, high_x), (low_y, high_y)) = (side_of(0), side_of(1));
+            return Some(Obstacle {
+                left: from_x + low_x - left,
+                top: from_y + low_y - top,
+                right: from_x + high_x + right,
+                bottom: from_y + high_y + bottom,
+                side,
+                least: MIN_BESIDE,
+                contour: Some(contour),
+            });
+        }
+        Some(Obstacle {
+            left: from_x - left as f32,
+            top: from_y - top as f32,
+            right: from_x + (self.object.width + right) as f32,
+            bottom: from_y + (self.object.height + bottom) as f32,
+            side,
+            least: match self.object.is_table {
+                true => MIN_BESIDE_TABLE,
+                false => MIN_BESIDE,
+            },
+            contour: None,
+        })
     }
 }
 
@@ -174,8 +218,43 @@ impl Site {
 }
 
 impl Flow<'_, '_> {
-    /// Draws an object, whether it floats or not.
+    /// Draws an object. One in a line of text gets the space around it as part
+    /// of its box.
     pub(crate) fn draw(&mut self, drawing: &Drawing, column: &Column) -> Result<Object> {
+        let mut object = self.draw_box(drawing, column)?;
+        object.around = drawing.overflow.map(|side| side.0);
+        // Word reserves the space of an object that lies on its side.
+        if (45.0..135.0).contains(&drawing.rotation.rem_euclid(180.0)) {
+            let more = (object.height - object.width) / 2;
+            for (side, more) in object.around.iter_mut().zip([more, -more, more, -more]) {
+                *side += more;
+            }
+        }
+        object.outline = drawing.wrap_outline.as_ref().map(|outline| {
+            let (width, height) = (object.width as f32, object.height as f32);
+            let (sin, cos) = drawing.rotation.to_radians().sin_cos();
+            let points = outline.iter().map(|[x, y]| {
+                let (x, y) = ((x - 0.5) * width, (y - 0.5) * height);
+                [
+                    width / 2.0 + cos * x - sin * y,
+                    height / 2.0 + sin * x + cos * y,
+                ]
+            });
+            points.collect()
+        });
+        if drawing.placement.is_none() {
+            let [left, top, right, bottom] = std::mem::take(&mut object.around);
+            for item in &mut object.items {
+                item.translate(left as f32, top as f32);
+            }
+            object.width = (object.width + left + right).max(0);
+            object.height = (object.height + top + bottom).max(0);
+        }
+        Ok(object)
+    }
+
+    /// Draws an object into its own box.
+    fn draw_box(&mut self, drawing: &Drawing, column: &Column) -> Result<Object> {
         let (site, placement) = (&column.site, drawing.placement.as_ref());
         let part = |size: i32, part: f32| (size as f32 * part) as i32;
         let width = placement
@@ -191,7 +270,7 @@ impl Flow<'_, '_> {
         let mut object = Object {
             width: width.unwrap_or(drawing.width.0).max(0),
             height: height.unwrap_or(drawing.height.0).max(0),
-            items: Vec::new(),
+            ..Default::default()
         };
         match &drawing.content {
             DrawingContent::Picture(picture) => {
@@ -201,7 +280,7 @@ impl Flow<'_, '_> {
             DrawingContent::Shape(shape) => self.shape(shape, &mut object, column)?,
             DrawingContent::Group(items) => {
                 for item in items {
-                    let mut inner = self.draw(&item.drawing, column)?;
+                    let mut inner = self.draw_box(&item.drawing, column)?;
                     for drawn in &mut inner.items {
                         drawn.translate(item.x.0 as f32, item.y.0 as f32);
                     }
@@ -224,39 +303,69 @@ impl Flow<'_, '_> {
 
     fn shape(&mut self, shape: &Shape, object: &mut Object, column: &Column) -> Result<()> {
         // A horizontal rule is as wide as the column.
-        if object.width == 0 && shape.stroke.is_none() {
+        if object.width == 0 && shape.outlines.iter().all(|o| o.stroke.is_none()) {
             object.width = column.width;
         }
         let mut text = Vec::new();
         if let Some(source) = &shape.text {
-            let [left, top, right, bottom] = source.insets.map(|inset| inset.0);
-            let mut inner = Column::new(object.width - left - right, column.fields);
+            let vertical = source.direction != TextDirection::Horizontal;
+            let part = |size: i32, part: f32| (size as f32 * part) as i32;
+            let insets = source.insets.map(|inset| inset.0);
+            let [left, top] = [
+                part(object.width, source.area[0]) + insets[0],
+                part(object.height, source.area[1]) + insets[1],
+            ];
+            let width = part(object.width, source.area[2]) - left - insets[2];
+            let height = part(object.height, source.area[3]) - top - insets[3];
+            // The length of the lines, and the space across them.
+            let (length, depth) = match vertical {
+                true => (height, width),
+                false => (width, height),
+            };
+            let mut inner = Column::new(length, column.fields);
             inner.run = RunProps {
                 color: source.color.map(Color::Rgb),
                 ..Default::default()
             };
-            inner.background = shape.fill.as_ref().and_then(Fill::color);
-            let (lines, height) = self.stack(&source.blocks, &mut inner)?;
-            if source.fit_height {
-                object.height = object.height.max(height + top + bottom);
-            }
+            let fill = shape.outlines.iter().find_map(|o| o.fill.as_ref());
+            inner.background = fill.and_then(Fill::color);
+            let (lines, needed) = self.stack(&source.blocks, &mut inner)?;
             // The space below the last paragraph does not count.
             let below = inner.previous.as_ref().map_or(0, |p| p.space_below());
-            let free = (object.height - top - bottom - (height - below)).max(0);
+            let mut free = (depth - (needed - below)).max(0);
+            if source.fit_height && !vertical && needed > height {
+                object.height += needed - height;
+                free = below;
+            }
             let offset = match source.align {
                 CellAlign::Top => 0,
                 CellAlign::Center => free / 2,
                 CellAlign::Bottom => free,
             };
-            text = flatten(lines, left, top + offset);
-        }
-        if !shape.path.is_empty() && (shape.fill.is_some() || shape.stroke.is_some()) {
-            let outline = Outline {
-                path: shape.path.as_slice().into(),
-                fill: shape.fill.clone(),
-                stroke: shape.stroke,
+            text = match vertical {
+                true => {
+                    let items = flatten(lines, 0, offset);
+                    let area = [left, top, width, height].map(|v| v as f32);
+                    vec![Item::Group(sideways(items, source.direction, area))]
+                }
+                false => flatten(lines, left, top + offset),
             };
-            object.items.push(Item::Path(object.area(), outline));
+        }
+        let area = object.area();
+        for outline in &shape.outlines {
+            if outline.path.is_empty() {
+                continue;
+            }
+            if outline.ends.iter().any(Option::is_some) {
+                object.items.extend(with_ends(outline, area));
+                continue;
+            }
+            let drawn = Outline {
+                path: outline.path.as_slice().into(),
+                fill: outline.fill.clone(),
+                stroke: outline.stroke,
+            };
+            object.items.push(Item::Path(area, drawn));
         }
         object.items.append(&mut text);
         Ok(())
@@ -302,6 +411,8 @@ impl Flow<'_, '_> {
                 None => height,
             },
             items: flatten(lines, 0, 0),
+            is_table,
+            ..Default::default()
         };
         column.frames.push((object, frame.placement));
         Ok(true)
@@ -316,6 +427,24 @@ impl Object {
             width: self.width as f32,
             height: self.height as f32,
         }
+    }
+}
+
+/// Turns lines of text by 90 degrees into an area: left, top, width, height.
+pub(crate) fn sideways(
+    items: Vec<Item>,
+    direction: TextDirection,
+    [left, top, width, height]: [f32; 4],
+) -> Group {
+    let transform = match direction {
+        TextDirection::Horizontal => [1.0, 0.0, 0.0, 1.0, left, top],
+        TextDirection::Down => [0.0, 1.0, -1.0, 0.0, left + width, top],
+        TextDirection::Up => [0.0, -1.0, 1.0, 0.0, left, top + height],
+    };
+    Group {
+        transform,
+        clip: None,
+        items,
     }
 }
 

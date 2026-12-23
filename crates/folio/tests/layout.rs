@@ -197,9 +197,17 @@ fn columns_fill_from_left_to_right() {
     assert_eq!(left[0].y, right[0].y);
 }
 
-/// A shape of 2000 by 1500 twips at the left margin.
-fn anchored_shape() -> &'static str {
-    r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" behindDoc="0" relativeHeight="1"><wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="1270000" cy="952500"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="s"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
+/// A rectangle of 2000 by 1500 twips at the left margin.
+fn anchored_shape() -> String {
+    anchored(0, r#"<wp:wrapSquare wrapText="bothSides"/>"#)
+}
+
+/// The same `x` twips from the left margin, with other rules for the text.
+fn anchored(x: i32, wrap: &str) -> String {
+    let x = x * 635;
+    format!(
+        r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" behindDoc="0" relativeHeight="1"><wp:positionH relativeFrom="margin"><wp:posOffset>{x}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="1270000" cy="952500"/>{wrap}<wp:docPr id="1" name="s"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
+    )
 }
 
 #[test]
@@ -218,6 +226,59 @@ fn text_flows_around_a_floating_shape() {
     assert!(beside.iter().all(|w| w.x >= LEFT + 1999.0));
     assert!(below.iter().any(|w| close(w.x, LEFT)));
     assert!(below.iter().all(|w| w.y > top + 1200.0));
+}
+
+#[test]
+fn a_line_continues_on_the_other_side_of_an_object() {
+    let text = words("s", 200);
+    let lines = |side: &str| {
+        let wrap = format!(r#"<wp:wrapSquare wrapText="{side}"/>"#);
+        let shape = anchored(1800, &wrap);
+        let body = format!("<w:p>{shape}<w:r><w:t>{text}</w:t></w:r></w:p>");
+        let words = lay_out(&Docx::new(body));
+        // Words before and after the object in the first line.
+        let line = words.iter().filter(|w| w.page == 0 && w.y == words[0].y);
+        let (left, right): (Vec<_>, Vec<_>) = line.cloned().partition(|w| w.x < LEFT + 1800.0);
+        assert!(left.iter().all(|w| w.end <= LEFT + 1801.0));
+        assert!(right.iter().all(|w| w.x >= LEFT + 3799.0));
+        (left, right)
+    };
+    let (left, right) = lines("bothSides");
+    let texts: Vec<_> = left.iter().chain(&right).map(|w| w.text.clone()).collect();
+    assert!(!left.is_empty() && !right.is_empty());
+    assert_eq!(texts.join(" "), words("s", texts.len()));
+    let (left, right) = lines("left");
+    assert!(!left.is_empty() && right.is_empty());
+    // The object is wider than 1.5 cm, so the smaller side stays empty.
+    let (left, right) = lines("largest");
+    assert!(left.is_empty() && !right.is_empty());
+}
+
+#[test]
+fn text_follows_the_outline_of_an_object() {
+    // A triangle with a right angle at the top left.
+    let points = [(0, 0), (21600, 0), (0, 21600), (0, 0)];
+    let points = points.map(|(x, y)| format!(r#"<wp:lineTo x="{x}" y="{y}"/>"#));
+    let wrap = format!(
+        r#"<wp:wrapTight wrapText="bothSides"><wp:wrapPolygon>{}</wp:wrapPolygon></wp:wrapTight>"#,
+        points.concat()
+    );
+    let shape = anchored(0, &wrap);
+    let body = format!(
+        "<w:p>{shape}<w:r><w:t>{}</w:t></w:r></w:p>",
+        words("t", 200)
+    );
+    let words = lay_out(&Docx::new(body));
+    let mut starts: Vec<_> = words
+        .chunk_by(|a, b| (a.page, a.y) == (b.page, b.y))
+        .map(|line| line[0].x - LEFT)
+        .collect();
+    starts.truncate(5);
+    assert!(close(starts[0], 2000.0));
+    for pair in starts.windows(2) {
+        // Each line starts where the slope of 4 to 3 meets its top.
+        assert!(pair[1] < pair[0] - 250.0, "{starts:?}");
+    }
 }
 
 #[test]

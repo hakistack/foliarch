@@ -10,7 +10,7 @@ use crate::lines::{LineFormat, break_lines};
 use crate::shape::{FieldValues, Shaper, TextFlow};
 
 /// An area in which the fractions of a path are coordinates.
-const UNIT: Area = Area {
+pub(crate) const UNIT: Area = Area {
     x: 0.0,
     y: 0.0,
     width: 1.0,

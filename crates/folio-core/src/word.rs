@@ -487,6 +487,19 @@ pub enum VerticalMerge {
     Continue,
 }
 
+/// Direction of the lines of text in a cell or text box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextDirection {
+    /// From left to right.
+    #[default]
+    Horizontal,
+    /// Turned clockwise: from top to bottom, with the first line at the right.
+    Down,
+    /// Turned counterclockwise: from bottom to top, with the first line at the
+    /// left.
+    Up,
+}
+
 /// Vertical position of content in a cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CellAlign {

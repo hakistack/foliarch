@@ -10,7 +10,7 @@ use folio_core::word::{
 use folio_core::{DiagnosticKind, Diagnostics, Twips};
 use roxmltree::Node;
 
-use super::xml::{attr, children, find, flag, integer, is_on, length, val};
+use super::xml::{attr, children, find, flag, integer, is_on, length, limited, val};
 
 /// Font families and colours of a document theme.
 #[derive(Debug, Default)]
@@ -18,6 +18,10 @@ pub(super) struct Theme {
     major: ThemeFonts,
     minor: ThemeFonts,
     colors: HashMap<String, Rgb>,
+    /// Widths of the line styles that shapes refer to.
+    pub lines: Vec<Twips>,
+    /// Whether the fill styles that shapes refer to are plain colours.
+    pub plain_fills: Vec<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -43,7 +47,19 @@ impl Theme {
                 complex: face("cs"),
             }
         };
+        let styles = |list| {
+            let list = find(root, list).into_iter();
+            list.flat_map(|n| n.children()).filter(Node::is_element)
+        };
+        let width = |line: Node| {
+            let width = line.attribute("w").and_then(|w| w.parse().ok());
+            limited(Twips::from_emu(width.unwrap_or(9525)))
+        };
         Self {
+            lines: styles("lnStyleLst").map(width).collect(),
+            plain_fills: styles("fillStyleLst")
+                .map(|fill| fill.tag_name().name() == "solidFill")
+                .collect(),
             major: fonts("majorFont"),
             minor: fonts("minorFont"),
             colors: find(root, "clrScheme")
@@ -73,6 +89,21 @@ impl Theme {
         })
     }
 
+    /// A font by its name in drawings, such as `mn-lt`.
+    pub fn drawing_font(&self, name: &str) -> Option<String> {
+        let (set, script) = name.split_once('-')?;
+        let fonts = if set == "mj" {
+            &self.major
+        } else {
+            &self.minor
+        };
+        match script {
+            "ea" => fonts.east_asia.clone(),
+            "cs" => fonts.complex.clone(),
+            _ => fonts.latin.clone(),
+        }
+    }
+
     fn font(&self, reference: &str) -> Option<String> {
         let fonts = match reference.starts_with("major") {
             true => &self.major,
@@ -95,6 +126,8 @@ pub(super) struct Context {
     pub diagnostics: Diagnostics,
     /// Whether the binding margin is at the top of pages.
     pub gutter_at_top: bool,
+    /// Whether Word 2007 or older wrote the document.
+    pub before_word_2010: bool,
 }
 
 impl Context {

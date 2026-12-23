@@ -6,6 +6,7 @@ mod display;
 mod drawing;
 mod flow;
 mod fonts;
+mod line_ends;
 mod lines;
 mod numbering;
 mod pages;

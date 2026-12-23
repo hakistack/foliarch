@@ -7,8 +7,10 @@
 //! `SwTextPortion::Format_` in `portxt.cxx`.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use folio_core::Twips;
+use folio_core::drawing::WrapSide;
 use folio_core::word::{
     Alignment, Color, Hyphenation, LineSpacing, Rgb, TabAlign, TabStops, Underline,
 };
@@ -20,18 +22,88 @@ use crate::shape::{Atom, AtomKind, SOFT_HYPHEN, ShapedText};
 /// documents of Word 2013 and later may use to fit another word.
 const MIN_SPACE: f32 = 0.75;
 
-/// Narrowest space beside an object that is used for text (`TEXT_MIN` in
-/// `sw/source/core/inc/txtfly.hxx`).
-const MIN_BESIDE: f32 = 1134.0;
+/// Narrowest space beside an object that text on its larger side only uses
+/// (`TEXT_MIN` in `sw/source/core/text/txtfly.cxx`).
+const MIN_LARGEST: f32 = 1134.0;
+
+/// Widest object that such text still flows around on both sides
+/// (`FRAME_MAX` in the same file).
+const MAX_BETWEEN: f32 = 850.0;
+
+/// Narrowest space for text on both sides of an object (`MINLAY`).
+pub(crate) const MIN_BESIDE: f32 = 23.0;
+
+/// The same for tables (`TEXT_MIN_SMALL` in `sw/source/core/inc/txtfly.hxx`).
+pub(crate) const MIN_BESIDE_TABLE: f32 = 300.0;
 
 /// An area that text flows around, relative to the left edge of the column
 /// and the top of the first line.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Obstacle {
     pub left: f32,
     pub top: f32,
     pub right: f32,
     pub bottom: f32,
+    /// Where text goes; `None` for only above and below.
+    pub side: Option<WrapSide>,
+    /// Text goes below unless one side has at least this much room.
+    pub least: f32,
+    pub contour: Option<Contour>,
+}
+
+/// An outline that text follows more closely than the box around it.
+#[derive(Clone, Debug)]
+pub(crate) struct Contour {
+    pub points: Rc<[[f32; 2]]>,
+    /// Where the points count from.
+    pub origin: [f32; 2],
+    /// Space at the left and at the right.
+    pub margins: [f32; 2],
+}
+
+impl Obstacle {
+    pub fn shifted(mut self, dx: f32, dy: f32) -> Self {
+        self.left += dx;
+        self.right += dx;
+        self.top += dy;
+        self.bottom += dy;
+        if let Some(contour) = &mut self.contour {
+            contour.origin[0] += dx;
+            contour.origin[1] += dy;
+        }
+        self
+    }
+
+    /// Left and right end of the part between two heights.
+    fn extent(&self, top: f32, bottom: f32) -> Option<(f32, f32)> {
+        if self.top >= bottom || self.bottom <= top {
+            return None;
+        }
+        let Some(contour) = &self.contour else {
+            return Some((self.left, self.right));
+        };
+        let [x, y] = contour.origin;
+        let (top, bottom) = (top - y, bottom - y);
+        let next = contour.points.iter().cycle().skip(1);
+        let mut out = (f32::MAX, f32::MIN);
+        for (a, b) in contour.points.iter().zip(next) {
+            if a[1].max(b[1]) < top || a[1].min(b[1]) > bottom {
+                continue;
+            }
+            for (end, other) in [(a, b), (b, a)] {
+                // The end itself, or where the edge enters the strip.
+                let at = end[1].clamp(top, bottom);
+                let part = match other[1] == end[1] {
+                    true => 0.0,
+                    false => (at - end[1]) / (other[1] - end[1]),
+                };
+                let x = end[0] + part * (other[0] - end[0]);
+                out = (out.0.min(x), out.1.max(x));
+            }
+        }
+        let [left, right] = contour.margins;
+        (out.0 <= out.1).then_some((x + out.0 - left, x + out.1 + right))
+    }
 }
 
 /// Paragraph formatting that affects lines. Positions count from the start
@@ -64,6 +136,9 @@ pub(crate) struct LineFormat<'a> {
     pub no_justify_before_break: bool,
     /// How words without hyphens of their own are divided.
     pub hyphenation: Option<Hyphenation>,
+    /// Whether text that does not fit can go elsewhere, so that no word has to
+    /// be divided anywhere.
+    pub partial: bool,
 }
 
 impl<'a> LineFormat<'a> {
@@ -88,6 +163,7 @@ impl<'a> LineFormat<'a> {
             decimal_symbol: '.',
             no_justify_before_break: false,
             hyphenation: None,
+            partial: false,
         }
     }
 }
@@ -192,6 +268,16 @@ impl Cursor {
     }
 }
 
+/// Room for a line beside or below obstacles.
+struct Room {
+    /// How far the line moves down.
+    skip: f32,
+    /// How far it has to move for more room.
+    next: f32,
+    /// Start and end of the free parts; empty if the whole width is free.
+    gaps: Vec<(f32, f32)>,
+}
+
 struct Measured {
     atoms: Range<usize>,
     tabs: Vec<SetTab>,
@@ -230,27 +316,69 @@ pub(crate) fn break_lines(
         // is known only once the line is filled.
         let mut height = lines.last().map_or(format.mark.1, |line| line.height) as f32;
         let mut attempt = 0;
+        let mut skip = 0.0;
         let (mut line, end) = loop {
-            let (skip, narrow) = format.beside(obstacles, from, top, height);
-            let mut own = narrow.unwrap_or(*format);
-            own.hyphenation = format
-                .hyphenation
-                .filter(|rule| rule.max_lines == 0 || hyphens < rule.max_lines);
-            let from = match narrow {
-                Some(own) => from.max(own.start),
-                None => from,
+            let room = format.beside(obstacles, from, top, height, skip);
+            skip = room.skip;
+            let own = LineFormat {
+                hyphenation: format
+                    .hyphenation
+                    .filter(|rule| rule.max_lines == 0 || hyphens < rule.max_lines),
+                ..*format
             };
-            let measured = own.next_line(shaped, start, from);
-            let end = measured.atoms.end;
-            let last = end == shaped.atoms.len();
-            let mut line = own.build(shaped, &measured, from, first, last);
-            attempt += 1;
-            if line.height as f32 > height && attempt < 3 && !obstacles.is_empty() {
-                height = line.height as f32;
+            // Parts of the line between objects, each with its text.
+            let mut parts = Vec::new();
+            let mut end = start;
+            if room.gaps.is_empty() {
+                let measured = own.next_line(shaped, start, from);
+                end = measured.atoms.end;
+                parts.push((own, measured, from));
+            }
+            for (low, high) in &room.gaps {
+                let part = LineFormat {
+                    start: own.start.max(*low),
+                    end: own.end.max(own.column - high),
+                    partial: true,
+                    ..own
+                };
+                let from = if *low <= from { from } else { part.start };
+                let measured = part.next_line(shaped, end, from);
+                if measured.atoms.is_empty() && start < shaped.atoms.len() {
+                    continue;
+                }
+                end = measured.atoms.end;
+                parts.push((part, measured, from));
+                let done = shaped.atoms[..end].last();
+                if end == shaped.atoms.len()
+                    || done.is_some_and(|atom| matches!(atom.kind, AtomKind::Break(_)))
+                {
+                    break;
+                }
+            }
+            if parts.is_empty() {
+                skip = room.next;
                 continue;
             }
-            line.displaced = skip > 0.0 || narrow.is_some();
-            line.height += skip as i32;
+            let last = end == shaped.atoms.len();
+            let (line_height, baseline, trailing) = format.height(shaped, start..end, first, last);
+            attempt += 1;
+            if line_height as f32 > height && attempt < 3 && !obstacles.is_empty() {
+                height = line_height as f32;
+                continue;
+            }
+            let mut line = Line {
+                height: line_height + skip as i32,
+                trailing,
+                leading: if first { 0 } else { trailing },
+                items: Vec::new(),
+                extent: from,
+                notes: Vec::new(),
+                displaced: skip > 0.0 || !room.gaps.is_empty(),
+            };
+            for (part, measured, from) in &parts {
+                let last = measured.atoms.end == shaped.atoms.len();
+                part.build(shaped, measured, *from, baseline, last, &mut line);
+            }
             for item in &mut line.items {
                 item.translate(0.0, skip);
             }
@@ -286,57 +414,88 @@ pub(crate) fn break_lines(
 }
 
 impl LineFormat<'_> {
-    /// Finds room for a line next to or below obstacles. Returns how far the
-    /// line moves down and, unless it has the full width, its own format.
+    /// Finds room for a line next to or below obstacles, at least `skip`
+    /// further down.
     fn beside(
         &self,
         obstacles: &[Obstacle],
         from: f32,
         top: f32,
         height: f32,
-    ) -> (f32, Option<Self>) {
+        mut skip: f32,
+    ) -> Room {
         let (low, high) = (from.min(self.start), self.column - self.end);
-        let needed = MIN_BESIDE.min(high - low);
-        let mut skip = 0.0;
-        // Every step passes the bottom of at least one obstacle.
-        for _ in 0..=obstacles.len() {
+        // A column can be narrower than what an object must leave free.
+        let narrow = |least: f32| least.min(high - low);
+        loop {
             let y = top + skip;
-            let mut blocked: Vec<_> = obstacles
-                .iter()
-                .filter(|o| o.top < y + height && o.bottom > y)
-                .map(|o| match self.rtl {
-                    true => (self.column - o.right, self.column - o.left, o.bottom),
-                    false => (o.left, o.right, o.bottom),
-                })
-                .filter(|(left, right, _)| *left < high && *right > low)
-                .collect();
+            let mut blocked = Vec::new();
+            let mut least = MIN_BESIDE;
+            let mut next = f32::INFINITY;
+            for obstacle in obstacles {
+                let Some((left, right)) = obstacle.extent(y, y + height) else {
+                    continue;
+                };
+                let (mut left, mut right) = match self.rtl {
+                    true => (self.column - right, self.column - left),
+                    false => (left, right),
+                };
+                if left >= high || right <= low {
+                    continue;
+                }
+                let (before, after) = (left - low, high - right);
+                let (keep_before, keep_after) = match obstacle.side {
+                    None => (false, false),
+                    Some(WrapSide::Both) => (true, true),
+                    Some(WrapSide::Left) => (!self.rtl, self.rtl),
+                    Some(WrapSide::Right) => (self.rtl, !self.rtl),
+                    Some(WrapSide::Largest) => {
+                        let both = right - left <= MAX_BETWEEN;
+                        let least = narrow(MIN_LARGEST);
+                        (
+                            before >= least && (both || before >= after),
+                            after >= least && (both || before < after),
+                        )
+                    }
+                };
+                if !keep_before {
+                    left = f32::MIN;
+                }
+                if !keep_after {
+                    right = f32::MAX;
+                }
+                blocked.push((left, right));
+                least = least.max(obstacle.least);
+                next = next.min(match obstacle.contour {
+                    Some(_) => obstacle.bottom.min(y + height.max(60.0)),
+                    None => obstacle.bottom,
+                });
+            }
+            let mut room = Room {
+                skip,
+                next: (next - top).ceil().max(skip + 1.0),
+                gaps: Vec::new(),
+            };
             if blocked.is_empty() {
-                return (skip, None);
+                return room;
             }
             blocked.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut best = (low, low);
             let mut at = low;
-            for (left, right, _) in &blocked {
-                if left - at > best.1 - best.0 {
-                    best = (at, *left);
+            for (left, right) in blocked {
+                if left - at >= narrow(MIN_BESIDE) {
+                    room.gaps.push((at, left));
                 }
-                at = at.max(*right);
+                at = at.max(right);
             }
-            if high - at > best.1 - best.0 {
-                best = (at, high);
+            if high - at >= narrow(MIN_BESIDE) {
+                room.gaps.push((at, high));
             }
-            if best.1 - best.0 >= needed {
-                let own = Self {
-                    start: self.start.max(best.0),
-                    end: self.end.max(self.column - best.1),
-                    ..*self
-                };
-                return (skip, Some(own));
+            let enough = |(left, right): &(f32, f32)| right - left >= narrow(least);
+            if room.gaps.iter().any(enough) {
+                return room;
             }
-            let next = blocked.iter().map(|b| b.2).fold(f32::INFINITY, f32::min);
-            skip = (next - top).ceil().max(skip + 1.0);
+            skip = room.next;
         }
-        (skip, None)
     }
 
     /// Finds the atoms of the line that begins with `start`.
@@ -426,7 +585,10 @@ impl LineFormat<'_> {
                             return hyphen_at;
                         }
                         // A word wider than the line is divided anywhere.
-                        return candidate.unwrap_or(i.max(start + 1));
+                        return candidate.unwrap_or(match self.partial {
+                            true => start,
+                            false => i.max(start + 1),
+                        });
                     }
                 }
             }
@@ -576,7 +738,7 @@ impl LineFormat<'_> {
     fn height(
         &self,
         shaped: &ShapedText,
-        measured: &Measured,
+        atoms: Range<usize>,
         first: bool,
         last: bool,
     ) -> (i32, i32, i32) {
@@ -584,7 +746,7 @@ impl LineFormat<'_> {
         let mut descent = 0;
         let mut text_height = 0;
         let mut blank = (0, 0);
-        for atom in &shaped.atoms[measured.atoms.clone()] {
+        for atom in &shaped.atoms[atoms] {
             let style = &shaped.styles[atom.style];
             match &atom.kind {
                 AtomKind::Object(object) => ascent = ascent.max(object.height),
@@ -679,22 +841,13 @@ impl LineFormat<'_> {
         shaped: &ShapedText,
         measured: &Measured,
         from: f32,
-        first: bool,
+        baseline: i32,
         last: bool,
-    ) -> Line {
-        let (height, baseline, trailing) = self.height(shaped, measured, first, last);
-        let mut line = Line {
-            height,
-            trailing,
-            leading: if first { 0 } else { trailing },
-            items: Vec::new(),
-            extent: from,
-            notes: Vec::new(),
-            displaced: false,
-        };
+        line: &mut Line,
+    ) {
         let visible = measured.atoms.start..measured.visible_end;
         if visible.is_empty() {
-            return line;
+            return;
         }
 
         let free = measured.limit - from - measured.width;
@@ -728,7 +881,7 @@ impl LineFormat<'_> {
             false => from + offset,
         };
 
-        line.extent = from + drawn_width;
+        line.extent = line.extent.max(from + drawn_width);
 
         let last_tab = measured.tabs.last().map_or(0, |tab| tab.atom);
         let indent = measured.tabs.first().filter(|tab| tab.atom == LINE_START);
@@ -739,7 +892,7 @@ impl LineFormat<'_> {
         let mut painter = Painter {
             shaped,
             format: self,
-            line: &mut line,
+            line,
             baseline: baseline as f32,
             x: left,
             run: None,
@@ -755,7 +908,6 @@ impl LineFormat<'_> {
             painter.atom(atom, tab.copied(), extra, ends_line);
         }
         painter.flush();
-        line
     }
 }
 

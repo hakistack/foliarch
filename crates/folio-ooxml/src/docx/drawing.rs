@@ -4,28 +4,31 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use folio_core::drawing::{
-    Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, Picture, Placement, Shape,
-    Stroke, TextBox, VerticalAnchor, Wrap,
+    Canvas, CanvasItem, Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Label,
+    LabelAlign, Offset, Paint, PathCommand, Picture, Placement, Shape, ShapeOutline, TextBox,
+    VerticalAnchor, Wrap, WrapSide,
 };
-use folio_core::word::{CellAlign, Inline, Rgb};
+use folio_core::word::{Alignment, Block, CellAlign, Color, Inline, Rgb, RunProps, TextDirection};
 use folio_core::{Result, Twips};
 use roxmltree::Node;
 
 use super::body::BodyReader;
 use super::color;
-use super::geometry::{self, flip};
-use super::xml::{find, integer, is_on, limited, qualified_attr};
+use super::geometry::{self, Geometry, flip, vector};
+use super::paint::{LineStyle, shade, style_reference, vml_line};
+use super::vml_path;
+use super::xml::{find, is_on, limited, qualified_attr};
 
 /// Deepest nesting of groups that is read.
 const MAX_GROUPS: usize = 16;
 
 /// First child with this local name in any namespace.
-fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+pub(super) fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     node.children().find(|n| n.tag_name().name() == name)
 }
 
 /// A number in English Metric Units.
-fn emu(node: Node, name: &str) -> Option<Twips> {
+pub(super) fn emu(node: Node, name: &str) -> Option<Twips> {
     let value: i64 = node.attribute(name)?.trim().parse().ok()?;
     Some(limited(Twips::from_emu(value)))
 }
@@ -69,15 +72,32 @@ impl BodyReader<'_, '_, '_> {
             return Ok(None);
         };
         let content = self.graphic(object, width, height, 0)?;
-        let placement = (frame.tag_name().name() == "anchor").then(|| self.anchor(frame));
+        let mut drawing = Drawing::new(content, width, height);
+        turn(&mut drawing, object);
+        let placed = frame.tag_name().name() == "anchor";
+        let outside = |name| child(frame, "effectExtent").and_then(|n| emu(n, name));
+        // As in LibreOffice, text next to a diagram or canvas ignores it.
+        let ignored = placed && matches!(object.tag_name().name(), "relIds" | "wpc");
+        if !ignored {
+            drawing.overflow = ["l", "t", "r", "b"].map(|name| outside(name).unwrap_or_default());
+        }
+        if self.ctx.before_word_2010
+            && object.tag_name().name() == "pic"
+            && (45.0..135.0).contains(&drawing.rotation.rem_euclid(180.0))
+        {
+            // Older versions count the space around the box before its turn.
+            let more = Twips((width - height).0 / 2);
+            for (side, more) in drawing.overflow.iter_mut().zip([more, -more, more, -more]) {
+                *side += more;
+            }
+        }
+        let placement = placed.then(|| self.anchor(frame));
         let description = properties.and_then(|n| n.attribute("descr"));
         Ok(Some(Inline::Drawing(Arc::new(Drawing {
-            content,
-            width,
-            height,
-            rotation: 0.0,
             description: description.filter(|d| !d.is_empty()).map(Into::into),
             placement,
+            wrap_outline: placed.then(|| wrap_outline(frame)).flatten(),
+            ..drawing
         }))))
     }
 
@@ -96,18 +116,21 @@ impl BodyReader<'_, '_, '_> {
         depth: usize,
     ) -> Result<DrawingContent> {
         match node.tag_name().name() {
-            "pic" => self.picture(node),
-            "wsp" => self.shape(node, width, height),
+            "pic" => self.picture(node, width, height),
+            "wsp" | "sp" | "cxnSp" => self.shape(node, width, height),
             "wgp" | "grpSp" | "wpc" | "lockedCanvas" if depth < MAX_GROUPS => {
                 self.group(node, width, height, depth)
             }
             "chart" => Ok(self.blank("docx.chart", "a chart was dropped")),
-            "relIds" => Ok(self.blank("docx.diagram", "a SmartArt diagram was dropped")),
+            "relIds" => Ok(match self.diagram(node, width, height)? {
+                Some(content) => content,
+                None => self.blank("docx.diagram", "a SmartArt diagram was dropped"),
+            }),
             _ => Ok(self.blank("docx.shape", "a drawing object was dropped")),
         }
     }
 
-    fn picture(&mut self, node: Node) -> Result<DrawingContent> {
+    fn picture(&mut self, node: Node, width: Twips, height: Twips) -> Result<DrawingContent> {
         let Some(blip) = find(node, "blip") else {
             return Ok(self.missing_image());
         };
@@ -118,16 +141,6 @@ impl BodyReader<'_, '_, '_> {
         let Some(data) = data else {
             return Ok(self.missing_image());
         };
-        let transform = find(node, "xfrm");
-        if transform.is_some_and(|n| {
-            let mut attributes = n.attributes();
-            attributes.any(|a| !matches!(a.value(), "0" | "false"))
-        }) {
-            self.ctx.approximated(
-                "docx.image-transform",
-                "rotation or mirroring of an image is ignored",
-            );
-        }
         let effect = blip
             .children()
             .find(|n: &Node| n.is_element() && n.tag_name().name() != "extLst");
@@ -142,10 +155,35 @@ impl BodyReader<'_, '_, '_> {
             let value = value.and_then(geometry::fraction).unwrap_or(0.0);
             value.clamp(0.0, 1.0)
         };
-        Ok(DrawingContent::Picture(Picture {
+        let picture = Picture {
             data,
             crop: ["l", "t", "r", "b"].map(edge),
             mirror: [false; 2],
+        };
+        let properties = child(node, "spPr");
+        let line = self.line(properties.and_then(|n| child(n, "ln")), None)?;
+        let preset = properties.and_then(|n| child(n, "prstGeom")?.attribute("prst"));
+        let cut = !matches!(preset, None | Some("rect"))
+            || properties.is_some_and(|n| child(n, "custGeom").is_some());
+        // Without a line of its own, `line` returns a default one.
+        let has_line = properties.is_some_and(|n| child(n, "ln").is_some());
+        if !cut && (!has_line || line.0.is_none()) {
+            return Ok(DrawingContent::Picture(picture));
+        }
+        let geometry = properties.and_then(|n| geometry::read(n, [width.0, height.0]));
+        let fill = Fill {
+            paint: Paint::Picture(picture, None),
+            opacity: 1.0,
+            even_odd: false,
+        };
+        let line = if has_line { line } else { (None, [None; 2]) };
+        Ok(DrawingContent::Shape(Shape {
+            outlines: outlines(
+                geometry.unwrap_or_else(geometry::rectangle),
+                Some(&fill),
+                line,
+            ),
+            text: None,
         }))
     }
 
@@ -157,7 +195,7 @@ impl BodyReader<'_, '_, '_> {
     }
 
     /// The image a relationship refers to.
-    fn related_image(&mut self, id: &str) -> Result<Option<Arc<[u8]>>> {
+    pub fn related_image(&mut self, id: &str) -> Result<Option<Arc<[u8]>>> {
         let relationship = self.relationships.get(id).filter(|r| !r.external);
         let Some(part) = relationship.map(|r| r.target.clone()) else {
             return Ok(None);
@@ -172,118 +210,94 @@ impl BodyReader<'_, '_, '_> {
         Ok(data)
     }
 
-    fn shape(&mut self, node: Node, width: Twips, height: Twips) -> Result<DrawingContent> {
-        let mut out = Shape::default();
+    pub fn shape(&mut self, node: Node, width: Twips, height: Twips) -> Result<DrawingContent> {
         let properties = child(node, "spPr");
         let style = child(node, "style");
-        let reference = |name| {
-            let n = style.and_then(|n| child(n, name))?;
-            let index = n.attribute("idx").and_then(integer).unwrap_or(0);
-            (index > 0).then_some((n, index))
+        let own_fill = match properties {
+            Some(n) => self.fill(n)?,
+            None => None,
         };
-
-        let theme = &self.ctx.theme;
-        let default_fill = reference("fillRef").and_then(|(n, _)| color::read(n, theme));
-        let fill = properties.and_then(|n| {
-            n.children().find(|n| {
-                matches!(
-                    n.tag_name().name(),
-                    "noFill" | "solidFill" | "gradFill" | "pattFill" | "blipFill" | "grpFill"
-                )
-            })
-        });
-        out.fill = match fill {
-            None => default_fill,
-            Some(fill) if fill.tag_name().name() == "noFill" => None,
-            Some(fill) if fill.tag_name().name() == "solidFill" => color::read(fill, theme),
-            Some(fill) => {
-                // The first colour stands for a gradient or pattern.
-                let first = fill.descendants().find_map(|n| color::read(n, theme));
+        let fill = own_fill.unwrap_or_else(|| {
+            let (n, index) = style_reference(style, "fillRef")?;
+            let theme = &self.ctx.theme;
+            let color = color::read(n, theme)?;
+            if theme.plain_fills.get(index as usize - 1) == Some(&false) {
                 self.ctx.approximated(
                     "docx.shape-fill",
-                    "a gradient, pattern or picture fill is drawn in one colour",
+                    "a gradient of the theme is drawn in one colour",
                 );
-                first
             }
-        }
-        .map(Fill::from);
-
-        let theme = &self.ctx.theme;
-        let line = properties.and_then(|n| child(n, "ln"));
-        let default_line = reference("lnRef");
-        let line_color = match line {
-            Some(line) if child(line, "noFill").is_some() => None,
-            Some(line) => child(line, "solidFill")
-                .and_then(|n| color::read(n, theme))
-                .or_else(|| default_line.and_then(|(n, _)| color::read(n, theme))),
-            None => default_line.and_then(|(n, _)| color::read(n, theme)),
-        };
-        let arrow = |name| {
-            let kind = line.and_then(|n| child(n, name)?.attribute("type"));
-            kind.is_some_and(|kind| kind != "none")
-        };
-        if arrow("headEnd") || arrow("tailEnd") {
-            self.ctx
-                .approximated("docx.arrow", "a line is drawn without its arrowheads");
-        }
-        out.stroke = line_color.map(|color| {
-            // Widths of the three line styles in Office themes.
-            let default = match default_line {
-                Some((_, index)) => Twips(10 * index.clamp(1, 3)),
-                None => Twips(15),
-            };
-            let dash = line.and_then(|n| child(n, "prstDash")?.attribute("val"));
-            let width = line.and_then(|n| emu(n, "w")).unwrap_or(default);
-            Stroke {
-                dash: match dash {
-                    None | Some("solid") => &[],
-                    Some(_) => Stroke::DASHED,
-                },
-                ..Stroke::solid(color, width.0 as f32)
-            }
+            Some(color.into())
         });
-
-        let ratio = height.0.max(1) as f32 / width.0.max(1) as f32;
-        let path = properties.and_then(|n| geometry::path(n, ratio));
-        out.path = path.unwrap_or_else(|| {
-            let name = properties
-                .and_then(|n| child(n, "prstGeom")?.attribute("prst"))
-                .unwrap_or("custom");
+        let line = properties.and_then(|n| child(n, "ln"));
+        let line = self.line(line, style_reference(style, "lnRef"))?;
+        let geometry = match properties {
+            Some(n) => geometry::read(n, [width.0, height.0]),
+            None => Some(geometry::rectangle()),
+        };
+        let geometry = geometry.unwrap_or_else(|| {
             self.ctx.approximated(
                 "docx.shape-geometry",
-                format!("a shape of type {name} is drawn as a rectangle"),
+                "a shape of an unknown type is drawn as a rectangle",
             );
             geometry::rectangle()
         });
-        if let Some(transform) = properties.and_then(|n| child(n, "xfrm")) {
-            let is_set = |name| transform.attribute(name).is_some_and(|v| is_on(Some(v)));
-            flip(&mut out.path, is_set("flipH"), is_set("flipV"));
-            if transform.attribute("rot").is_some_and(|v| v != "0") {
-                self.ctx.approximated(
-                    "docx.shape-rotation",
-                    "the rotation of a shape or text box is ignored",
-                );
-            }
+        let effects = properties.and_then(|n| child(n, "effectLst"));
+        if effects.is_some_and(|n| n.has_children()) {
+            self.ctx.approximated(
+                "docx.shape-effect",
+                "a shadow, glow or similar effect of a shape is left out",
+            );
         }
+        let area = geometry.text;
+        let mut out = Shape {
+            outlines: outlines(geometry, fill.as_ref(), line),
+            text: None,
+        };
 
-        if let Some(content) = child(node, "txbx").and_then(|n| child(n, "txbxContent")) {
-            let body = child(node, "bodyPr");
+        // Text of Word, or that of other programs in a locked canvas.
+        let content = child(node, "txbx").and_then(|n| child(n, "txbxContent"));
+        let plain = child(node, "txBody").or_else(|| child(child(node, "txSp")?, "txBody"));
+        if content.is_some() || plain.is_some() {
+            let blocks = match (content, plain) {
+                (Some(content), _) => self.separate_blocks(content)?,
+                (None, Some(plain)) => self.plain_text(plain),
+                (None, None) => Vec::new(),
+            };
+            let body = child(plain.unwrap_or(node), "bodyPr");
             let inset = |name, default| {
                 let value = body.and_then(|n| emu(n, name));
                 value.unwrap_or(Twips(default))
             };
-            let vertical = body.and_then(|n| n.attribute("vert"));
-            if vertical.is_some_and(|v| v != "horz") {
-                self.vertical_text();
+            let vertical = body.and_then(|n| n.attribute("vert")).unwrap_or("horz");
+            if !matches!(vertical, "horz" | "vert" | "vert270") {
+                self.upright_text();
+            }
+            let warp = body.and_then(|n| child(n, "prstTxWarp")?.attribute("prst"));
+            if warp.is_some_and(|warp| warp != "textNoShape") {
+                self.ctx.approximated(
+                    "docx.word-art",
+                    "text that follows a shape is drawn on straight lines",
+                );
             }
             let font = style.and_then(|n| child(n, "fontRef"));
+            let mut insets = [
+                inset("lIns", 144),
+                inset("tIns", 72),
+                inset("rIns", 144),
+                inset("bIns", 72),
+            ];
+            if body.and_then(|n| n.attribute("wrap")) == Some("none") {
+                unwrap(&mut insets, &blocks);
+            }
             out.text = Some(TextBox {
-                insets: [
-                    inset("lIns", 144),
-                    inset("tIns", 72),
-                    inset("rIns", 144),
-                    inset("bIns", 72),
-                ],
+                area,
+                direction: match vertical {
+                    "horz" => TextDirection::Horizontal,
+                    "vert270" => TextDirection::Up,
+                    _ => TextDirection::Down,
+                },
+                insets,
                 align: match body.and_then(|n| n.attribute("anchor")) {
                     Some("ctr") => CellAlign::Center,
                     Some("b") => CellAlign::Bottom,
@@ -291,7 +305,7 @@ impl BodyReader<'_, '_, '_> {
                 },
                 fit_height: body.is_some_and(|n| child(n, "spAutoFit").is_some()),
                 color: font.and_then(|n| color::read(n, &self.ctx.theme)),
-                blocks: self.separate_blocks(content)?,
+                blocks,
             });
         } else if child(node, "linkedTxbx").is_some() {
             self.ctx.approximated(
@@ -302,11 +316,37 @@ impl BodyReader<'_, '_, '_> {
         Ok(DrawingContent::Shape(out))
     }
 
-    fn vertical_text(&mut self) {
+    fn upright_text(&mut self) {
         self.ctx.approximated(
             "docx.vertical-text",
-            "vertical text in a text box is drawn horizontally",
+            "characters that stand upright in vertical text are turned",
         );
+    }
+
+    /// Reads the background of a drawing canvas or diagram.
+    pub fn canvas_background(
+        &mut self,
+        node: Node,
+        width: Twips,
+        height: Twips,
+    ) -> Result<GroupItem> {
+        let fill = match child(node, "bg") {
+            Some(background) => self.fill(background)?.flatten(),
+            None => None,
+        };
+        let line = match child(node, "whole").and_then(|n| child(n, "ln")) {
+            Some(line) => self.line(Some(line), None)?,
+            None => (None, [None; 2]),
+        };
+        let background = DrawingContent::Shape(Shape {
+            outlines: outlines(geometry::rectangle(), fill.as_ref(), line),
+            text: None,
+        });
+        Ok(GroupItem {
+            x: Twips::ZERO,
+            y: Twips::ZERO,
+            drawing: Drawing::new(background, width, height),
+        })
     }
 
     fn group(
@@ -334,8 +374,16 @@ impl BodyReader<'_, '_, '_> {
             },
         };
         let mut items = Vec::new();
+        if node.tag_name().name() == "wpc" {
+            items.push(self.canvas_background(node, width, height)?);
+        }
         for n in node.children().filter(Node::is_element) {
-            if !matches!(n.tag_name().name(), "pic" | "wsp" | "wgp" | "grpSp") {
+            let name = n.tag_name().name();
+            if !matches!(name, "pic" | "wsp" | "sp" | "cxnSp" | "wgp" | "grpSp") {
+                if matches!(name, "graphicFrame" | "contentPart") {
+                    self.ctx
+                        .unsupported("docx.shape", "an object inside a group was dropped");
+                }
                 continue;
             }
             let transform = ["spPr", "grpSpPr"]
@@ -352,18 +400,9 @@ impl BodyReader<'_, '_, '_> {
                 number("ext", "cy"),
             );
             let content = self.graphic(n, width, height, depth + 1)?;
-            items.push(GroupItem {
-                x,
-                y,
-                drawing: Drawing {
-                    content,
-                    width,
-                    height,
-                    rotation: 0.0,
-                    description: None,
-                    placement: None,
-                },
-            });
+            let mut drawing = Drawing::new(content, width, height);
+            turn(&mut drawing, n);
+            items.push(GroupItem { x, y, drawing });
         }
         Ok(DrawingContent::Group(items))
     }
@@ -402,19 +441,19 @@ impl BodyReader<'_, '_, '_> {
 
         let wrap = node.children().find_map(|n| {
             Some(match n.tag_name().name() {
-                "wrapNone" => (Wrap::None, n),
-                "wrapSquare" | "wrapTight" | "wrapThrough" => (Wrap::Square, n),
-                "wrapTopAndBottom" => (Wrap::TopAndBottom, n),
+                "wrapNone" => Wrap::None,
+                "wrapSquare" | "wrapTight" | "wrapThrough" => {
+                    Wrap::Square(match n.attribute("wrapText") {
+                        Some("left") => WrapSide::Left,
+                        Some("right") => WrapSide::Right,
+                        Some("largest") => WrapSide::Largest,
+                        _ => WrapSide::Both,
+                    })
+                }
+                "wrapTopAndBottom" => Wrap::TopAndBottom,
                 _ => return None,
             })
         });
-        let (wrap, element) = wrap.unwrap_or((Wrap::None, node));
-        if matches!(element.tag_name().name(), "wrapTight" | "wrapThrough") {
-            self.ctx.approximated(
-                "docx.tight-wrap",
-                "text flows around the bounding box of an object, not its outline",
-            );
-        }
         let distance = ["distL", "distT", "distR", "distB"];
         Placement {
             horizontal: (
@@ -429,7 +468,7 @@ impl BodyReader<'_, '_, '_> {
                 .map(|(from, size)| (horizontal_anchor(from), size)),
             relative_height: relative_size("sizeRelV", "pctHeight")
                 .map(|(from, size)| (vertical_anchor(from), size)),
-            wrap,
+            wrap: wrap.unwrap_or_default(),
             distance: distance.map(|name| emu(node, name).unwrap_or_default()),
             behind_text: node.attribute("behindDoc").is_some_and(|v| is_on(Some(v))),
             order: node
@@ -443,39 +482,115 @@ impl BodyReader<'_, '_, '_> {
     pub fn vml(&mut self, node: Node) -> Result<Vec<Inline>> {
         let mut out = Vec::new();
         for n in node.children().filter(Node::is_element) {
-            if !matches!(
-                n.tag_name().name(),
-                "shape" | "rect" | "roundrect" | "oval" | "line" | "group"
-            ) {
+            let name = n.tag_name().name();
+            if !is_vml_object(name) {
                 continue;
             }
             let style = css(n.attribute("style").unwrap_or_default());
             let length = |name: &str| style.get(name).and_then(|v| vml_length(v));
-            let width = length("width").unwrap_or_default();
-            let height = length("height").unwrap_or_default();
+            let mut width = length("width").unwrap_or_default();
+            let mut height = length("height").unwrap_or_default();
+            let mut placement = style
+                .get("position")
+                .is_some_and(|v| *v == "absolute")
+                .then(|| vml_placement(n, &style));
+            if let Some(points) = vml_points(n, &|v| f64::from(vml_length(v).unwrap_or_default().0))
+            {
+                let [x, y, w, h] = bounds(&points).map(|v| Twips(v as i32));
+                (width, height) = (w, h);
+                if let Some(placement) = &mut placement {
+                    let offsets = [&mut placement.horizontal.1, &mut placement.vertical.1];
+                    for (offset, by) in offsets.into_iter().zip([x, y]) {
+                        if let Offset::Fixed(distance) = offset {
+                            *distance += by;
+                        }
+                    }
+                }
+            }
             let hidden = style.get("visibility").is_some_and(|v| *v == "hidden");
             let is_rule = n.attributes().any(|a| a.name() == "hr");
             if hidden || (width <= Twips::ZERO && height <= Twips::ZERO && !is_rule) {
                 continue;
             }
-            let (content, width, height) = match is_rule {
-                true => (rule(n), Twips::ZERO, height.max(Twips(30))),
-                false => (self.vml_object(n, width, height, 0)?, width, height),
+            let mut drawing = match is_rule {
+                true => Drawing::new(rule(n), Twips::ZERO, height.max(Twips(30))),
+                false => self.vml_drawing(n, width, height, 0)?,
             };
-            let placement = style
-                .get("position")
-                .is_some_and(|v| *v == "absolute")
-                .then(|| vml_placement(n, &style));
-            out.push(Inline::Drawing(Arc::new(Drawing {
-                content,
-                width,
-                height,
-                rotation: 0.0,
-                description: n.attribute("alt").filter(|v| !v.is_empty()).map(Into::into),
-                placement,
-            })));
+            drawing.description = n.attribute("alt").filter(|v| !v.is_empty()).map(Into::into);
+            drawing.placement = placement;
+            let wrap = child(n, "wrap").and_then(|n| n.attribute("type"));
+            if matches!(wrap, Some("tight" | "through"))
+                && let Some(points) = n.attribute("wrapcoords")
+            {
+                let numbers = points.split([',', ' ']).filter_map(|v| v.parse().ok());
+                let numbers: Vec<f64> = numbers.filter(|v: &f64| v.is_finite()).collect();
+                drawing.wrap_outline = outline_of(numbers.as_chunks::<2>().0);
+            }
+            out.push(Inline::Drawing(Arc::new(drawing)));
         }
         Ok(out)
+    }
+
+    /// Reads an object with its flips and rotation.
+    fn vml_drawing(
+        &mut self,
+        node: Node,
+        width: Twips,
+        height: Twips,
+        depth: usize,
+    ) -> Result<Drawing> {
+        let content = self.vml_object(node, width, height, depth)?;
+        let mut drawing = Drawing::new(content, width, height);
+        let style = css(node.attribute("style").unwrap_or_default());
+        let flip = style.get("flip").copied().unwrap_or_default();
+        mirror(&mut drawing, ["x", "y"].map(|axis| flip.contains(axis)));
+        let rotation = style.get("rotation").copied().unwrap_or_default();
+        let rotation = match rotation.strip_suffix("fd") {
+            Some(parts) => parts.parse().map(|parts: f32| parts / 65536.0),
+            None => rotation.parse(),
+        };
+        let rotation = rotation.ok().filter(|v| v.is_finite()).unwrap_or(0.0) % 360.0;
+        // Text in a turned VML shape stays upright.
+        let text = match &mut drawing.content {
+            DrawingContent::Shape(shape) if rotation != 0.0 => shape.text.take(),
+            _ => None,
+        };
+        drawing.rotation = rotation;
+        if text.is_none() {
+            return Ok(drawing);
+        }
+        let label = DrawingContent::Shape(Shape {
+            outlines: Vec::new(),
+            text,
+        });
+        let items = [drawing, Drawing::new(label, width, height)].map(|drawing| GroupItem {
+            x: Twips::ZERO,
+            y: Twips::ZERO,
+            drawing,
+        });
+        Ok(Drawing::new(
+            DrawingContent::Group(items.into()),
+            width,
+            height,
+        ))
+    }
+
+    /// The `v:shapetype` that a shape refers to.
+    fn shape_type<'a, 'i>(&mut self, node: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+        let name = node.attribute("type")?.strip_prefix('#')?;
+        let document = node.document();
+        let part = document.input_text();
+        let part = (part.as_ptr().addr(), part.len());
+        let types = self.shape_types.entry(part).or_insert_with(|| {
+            let types = document.descendants();
+            let types = types.filter(|n| n.tag_name().name() == "shapetype");
+            types
+                .filter_map(|n| Some((n.attribute("id")?.to_owned(), n.id())))
+                .collect()
+        });
+        let node = document.get_node(*types.get(name)?)?;
+        // A part that is gone can have been at the same address.
+        (node.attribute("id") == Some(name)).then_some(node)
     }
 
     fn vml_object(
@@ -508,48 +623,83 @@ impl BodyReader<'_, '_, '_> {
                 mirror: [false; 2],
             }));
         }
-        if child(node, "textpath").is_some() {
-            return Ok(self.blank("docx.word-art", "WordArt text was dropped"));
+        let kind = self.shape_type(node);
+        let nodes: Vec<_> = [Some(node), kind].into_iter().flatten().collect();
+        if let Some(text) = child(node, "textpath")
+            && let Some(string) = text.attribute("string").filter(|s| !s.trim().is_empty())
+        {
+            let fill = self.vml_fill(&nodes)?;
+            return Ok(word_art(string, text, fill.as_ref(), [width, height]));
         }
 
-        let is_off = |name| {
-            node.attribute(name)
-                .is_some_and(|v| matches!(v, "f" | "false"))
-        };
-        let is_line = name == "line";
-        let color = |name, default| match node.attribute(name) {
-            Some(value) => color::vml(value).unwrap_or(default),
-            None => default,
-        };
-        let fill = (!is_line && !is_off("filled")).then(|| color("fillcolor", Rgb(255, 255, 255)));
-        let width_of_line = node.attribute("strokeweight").and_then(vml_length);
-        let stroke = (!is_off("stroked")).then(|| Stroke {
-            dash: match child(node, "stroke").and_then(|n| n.attribute("dashstyle")) {
-                None | Some("solid") => &[],
-                Some(_) => Stroke::DASHED,
-            },
-            ..Stroke::solid(
-                color("strokecolor", Rgb(0, 0, 0)),
-                width_of_line.unwrap_or(Twips(15)).0 as f32,
-            )
+        let line = vml_line(&nodes);
+        let points = vml_points(node, &|v| match vml_length(v) {
+            Some(length) if depth == 0 => f64::from(length.0),
+            _ => v
+                .parse()
+                .ok()
+                .filter(|v: &f64| v.is_finite())
+                .unwrap_or(0.0),
         });
-        let ratio = height.0.max(1) as f32 / width.0.max(1) as f32;
-        let kind = node.attribute("type").unwrap_or_default();
+        if let Some(points) = points {
+            let fill = match name {
+                "line" => None,
+                _ => self.vml_fill(&nodes)?,
+            };
+            let geometry = polyline(&points);
+            return Ok(DrawingContent::Shape(Shape {
+                outlines: outlines(geometry, fill.as_ref(), line),
+                text: None,
+            }));
+        }
+        let fill = self.vml_fill(&nodes)?;
+        let size = [width.0, height.0];
+        let number = node.attribute("type").unwrap_or_default();
         // Built-in shape types have the number of the binary Word format.
-        let kind = kind.rsplit("_t").next().unwrap_or_default();
-        let path = match (name, kind) {
-            ("rect", _) | ("shape", "202" | "75" | "1" | "") => geometry::rectangle(),
-            ("roundrect", _) | ("shape", "2") => geometry::round_rectangle(ratio, 1.0 / 6.0),
-            ("oval", _) | ("shape", "3") => geometry::ellipse(),
-            ("line", _) | ("shape", "20" | "32") => geometry::line(),
-            _ => {
-                self.ctx.approximated(
-                    "docx.shape-geometry",
-                    "a VML shape with its own outline is drawn as a rectangle",
-                );
-                geometry::rectangle()
+        let number = number.rsplit("_t").next().unwrap_or_default();
+        let geometry = match name {
+            "rect" => Some(geometry::rectangle()),
+            "roundrect" => {
+                let radius = node
+                    .attribute("arcsize")
+                    .and_then(vml_fraction)
+                    .unwrap_or(0.2);
+                let radius = format!("val {}", (radius.clamp(0.0, 1.0) * 50_000.0) as i32);
+                geometry::preset("roundRect", size, vec![("adj", &radius)])
             }
+            "oval" => geometry::preset("ellipse", size, Vec::new()),
+            _ => vml_path::read(node, kind).or_else(|| {
+                let name = match number {
+                    "1" | "75" | "202" | "" => return Some(geometry::rectangle()),
+                    "2" => "roundRect",
+                    "3" => "ellipse",
+                    "4" => "diamond",
+                    "5" => "triangle",
+                    "6" => "rtTriangle",
+                    "7" => "parallelogram",
+                    "9" => "hexagon",
+                    "11" => "plus",
+                    "12" => "star5",
+                    "13" => "rightArrow",
+                    "15" => "homePlate",
+                    "20" | "32" => "line",
+                    "55" => "chevron",
+                    "66" => "leftArrow",
+                    "67" => "downArrow",
+                    "68" => "upArrow",
+                    _ => return None,
+                };
+                geometry::preset(name, size, Vec::new())
+            }),
         };
+        let geometry = geometry.unwrap_or_else(|| {
+            self.ctx.approximated(
+                "docx.shape-geometry",
+                "a VML shape of an unknown type is drawn as a rectangle",
+            );
+            geometry::rectangle()
+        });
+        let area = geometry.text;
 
         let mut text = None;
         if let Some(n) = child(node, "textbox")
@@ -561,14 +711,19 @@ impl BodyReader<'_, '_, '_> {
                 *inset = vml_length(value).unwrap_or(*inset);
             }
             let style = css(n.attribute("style").unwrap_or_default());
-            if style
-                .get("layout-flow")
-                .is_some_and(|v| v.starts_with("vertical"))
-            {
-                self.vertical_text();
+            let flow = style.get("layout-flow").copied().unwrap_or_default();
+            if flow == "vertical-ideographic" {
+                self.upright_text();
             }
+            let upwards = style.get("mso-layout-flow-alt") == Some(&"bottom-to-top");
             let outer = css(node.attribute("style").unwrap_or_default());
             text = Some(TextBox {
+                area,
+                direction: match flow.starts_with("vertical") {
+                    true if upwards => TextDirection::Up,
+                    true => TextDirection::Down,
+                    false => TextDirection::Horizontal,
+                },
                 insets,
                 align: match outer.get("v-text-anchor") {
                     Some(v) if v.starts_with("middle") => CellAlign::Center,
@@ -583,9 +738,7 @@ impl BodyReader<'_, '_, '_> {
             });
         }
         Ok(DrawingContent::Shape(Shape {
-            path,
-            fill: fill.map(Fill::from),
-            stroke,
+            outlines: outlines(geometry, fill.as_ref(), line),
             text,
         }))
     }
@@ -615,10 +768,7 @@ impl BodyReader<'_, '_, '_> {
         };
         let mut items = Vec::new();
         for n in node.children().filter(Node::is_element) {
-            if !matches!(
-                n.tag_name().name(),
-                "shape" | "rect" | "roundrect" | "oval" | "group"
-            ) {
+            if !is_vml_object(n.tag_name().name()) {
                 continue;
             }
             let style = css(n.attribute("style").unwrap_or_default());
@@ -627,36 +777,230 @@ impl BodyReader<'_, '_, '_> {
                 let value = style.get(name).and_then(|v| v.parse().ok());
                 value.unwrap_or(0.0)
             };
-            let [x, y, width, height] = space.place(
-                number("left"),
-                number("top"),
-                number("width"),
-                number("height"),
-            );
-            items.push(GroupItem {
-                x,
-                y,
-                drawing: Drawing {
-                    content: self.vml_object(n, width, height, depth + 1)?,
-                    width,
-                    height,
-                    rotation: 0.0,
-                    description: None,
-                    placement: None,
-                },
-            });
+            let points = vml_points(n, &|v| v.parse().unwrap_or(0.0));
+            let [x, y, width, height] = match points {
+                Some(points) => bounds(&points),
+                None => ["left", "top", "width", "height"].map(number),
+            };
+            let [x, y, width, height] = space.place(x, y, width, height);
+            let drawing = self.vml_drawing(n, width, height, depth + 1)?;
+            items.push(GroupItem { x, y, drawing });
         }
         Ok(DrawingContent::Group(items))
     }
 }
 
+/// Gives text that does not wrap more room on the sides that it can grow to.
+fn unwrap(insets: &mut [Twips; 4], blocks: &[Block]) {
+    const ROOM: Twips = Twips(0x4000);
+    let alignment = blocks.iter().find_map(|block| match block {
+        Block::Paragraph(paragraph) => paragraph.props.alignment,
+        _ => None,
+    });
+    let sides = match alignment {
+        Some(Alignment::Center) => &[0, 2][..],
+        Some(Alignment::End) => &[0],
+        _ => &[2],
+    };
+    for side in sides {
+        insets[*side] -= ROOM;
+    }
+}
+
+/// Applies the flips and the rotation of an object, in this order.
+pub(super) fn turn(drawing: &mut Drawing, object: Node) {
+    let transform = ["spPr", "grpSpPr"]
+        .iter()
+        .find_map(|name| child(child(object, name)?, "xfrm"));
+    let attribute = |name| transform.and_then(|n| n.attribute(name));
+    let is_set = |name| attribute(name).is_some_and(|v| is_on(Some(v)));
+    mirror(drawing, [is_set("flipH"), is_set("flipV")]);
+    let angle: Option<i32> = attribute("rot").and_then(|v| v.parse().ok());
+    drawing.rotation = (angle.unwrap_or(0) % 21_600_000) as f32 / 60_000.0;
+}
+
+/// Mirrors an object from left to right and from top to bottom. Text stays
+/// readable.
+fn mirror(drawing: &mut Drawing, axes: [bool; 2]) {
+    if axes == [false; 2] {
+        return;
+    }
+    if axes[0] != axes[1] {
+        drawing.rotation = -drawing.rotation;
+    }
+    let (width, height) = (drawing.width, drawing.height);
+    match &mut drawing.content {
+        DrawingContent::Picture(picture) => {
+            for (mirror, axis) in picture.mirror.iter_mut().zip(axes) {
+                *mirror ^= axis;
+            }
+        }
+        DrawingContent::Shape(shape) => {
+            for outline in &mut shape.outlines {
+                flip(&mut outline.path, axes);
+                if let Some(fill) = &mut outline.fill
+                    && let Paint::Picture(picture, _) = &mut fill.paint
+                {
+                    for (mirror, axis) in picture.mirror.iter_mut().zip(axes) {
+                        *mirror ^= axis;
+                    }
+                }
+            }
+        }
+        DrawingContent::Group(items) => {
+            for item in items {
+                if axes[0] {
+                    item.x = width - item.x - item.drawing.width;
+                }
+                if axes[1] {
+                    item.y = height - item.y - item.drawing.height;
+                }
+                mirror(&mut item.drawing, axes);
+            }
+        }
+        DrawingContent::Canvas(_) => {}
+    }
+}
+
+/// Paints the paths of a geometry.
+fn outlines(
+    geometry: Geometry,
+    fill: Option<&Fill>,
+    (stroke, ends): LineStyle,
+) -> Vec<ShapeOutline> {
+    let paths = geometry.paths.into_iter().map(|path| ShapeOutline {
+        fill: fill
+            .zip(path.fill)
+            .map(|(fill, change)| shade(fill, change)),
+        stroke: stroke.filter(|_| path.stroked),
+        // Closed paths have no ends.
+        ends: match path.steps.last() {
+            Some(PathCommand::Close) => [None; 2],
+            _ => ends,
+        },
+        path: path.steps,
+    });
+    let visible = |path: &ShapeOutline| path.fill.is_some() || path.stroke.is_some();
+    paths.filter(visible).collect()
+}
+
+/// Text that is stretched over an area.
+fn word_art(text: &str, node: Node, fill: Option<&Fill>, size: [Twips; 2]) -> DrawingContent {
+    // Height of common fonts and of their part above the baseline, in
+    // multiples of the font size.
+    const HEIGHT: f32 = 1.11;
+    const ASCENT: f32 = 0.9;
+    let style = css(node.attribute("style").unwrap_or_default());
+    let is = |name: &str, value: &str| style.get(name).is_some_and(|v| *v == value);
+    let font = style
+        .get("font-family")
+        .map(|v| v.trim_matches(['"', '\'']).to_owned());
+    // Labels are opaque, so a transparent colour is mixed with the paper.
+    let color = fill.map(|fill| {
+        let color = fill.paint_color().unwrap_or(Rgb(0, 0, 0));
+        color::blend(color, 255.0, fill.opacity)
+    });
+    let props = RunProps {
+        font: font.clone(),
+        font_east_asia: font.clone(),
+        font_complex: font,
+        bold: Some(is("font-weight", "bold")),
+        italic: Some(is("font-style", "italic")),
+        color: Some(Color::Rgb(color.unwrap_or(Rgb(0, 0, 0)))),
+        ..Default::default()
+    };
+    let [width, height] = size.map(|side| side.0 as f32);
+    let lines: Vec<_> = text.trim_end().lines().collect();
+    let line_height = height / lines.len().max(1) as f32;
+    let labels = lines.iter().enumerate().map(|(i, line)| {
+        CanvasItem::Label(Label {
+            text: line.trim().to_owned(),
+            position: [0.0, line_height * (i as f32 + ASCENT / HEIGHT)],
+            align: LabelAlign::Start,
+            size: line_height / HEIGHT,
+            props: props.clone(),
+            width: Some(width),
+        })
+    });
+    DrawingContent::Canvas(Arc::new(Canvas {
+        size: [width, height],
+        items: labels.collect(),
+    }))
+}
+
+fn is_vml_object(name: &str) -> bool {
+    matches!(
+        name,
+        "shape" | "rect" | "roundrect" | "oval" | "line" | "polyline" | "group"
+    )
+}
+
+/// The points of `v:line` and `v:polyline`, which have no box.
+fn vml_points(node: Node, read: &dyn Fn(&str) -> f64) -> Option<Vec<[f64; 2]>> {
+    let list = match node.tag_name().name() {
+        "line" => {
+            let point = |name| vector(node.attribute(name).unwrap_or_default(), read);
+            return Some(vec![point("from"), point("to")]);
+        }
+        "polyline" => node.attribute("points")?,
+        _ => return None,
+    };
+    let numbers = list.split([',', ' ']).filter(|v| !v.is_empty());
+    let numbers: Vec<_> = numbers.map(read).collect();
+    Some(numbers.as_chunks::<2>().0.to_vec())
+}
+
+/// Left and top edge, width and height of the box around points.
+fn bounds(points: &[[f64; 2]]) -> [f64; 4] {
+    let side = |axis: usize| {
+        let values = points.iter().map(|p| p[axis]);
+        let low = values.clone().fold(f64::MAX, f64::min);
+        (low, values.fold(f64::MIN, f64::max) - low)
+    };
+    let ((x, width), (y, height)) = (side(0), side(1));
+    [x, y, width.max(0.0), height.max(0.0)]
+}
+
+fn polyline(points: &[[f64; 2]]) -> Geometry {
+    let [x, y, width, height] = bounds(points);
+    let size = [width.max(1.0), height.max(1.0)];
+    let mut geometry = geometry::rectangle();
+    let steps = points.iter().enumerate().map(|(i, p)| {
+        let p = geometry::scaled([p[0] - x, p[1] - y], size);
+        match i {
+            0 => PathCommand::Move(p),
+            _ => PathCommand::Line(p),
+        }
+    });
+    geometry.paths[0].steps = steps.collect();
+    geometry
+}
+
 /// A horizontal rule; layout stretches objects without width to the column.
 fn rule(node: Node) -> DrawingContent {
     let color = node.attribute("fillcolor").and_then(color::vml);
+    let fill = color.unwrap_or(Rgb(160, 160, 160)).into();
     DrawingContent::Shape(Shape {
-        path: geometry::rectangle(),
-        fill: Some(color.unwrap_or(Rgb(160, 160, 160)).into()),
-        ..Default::default()
+        outlines: outlines(geometry::rectangle(), Some(&fill), (None, [None; 2])),
+        text: None,
+    })
+}
+
+/// Reads the `wp:wrapPolygon` of a floating object.
+fn wrap_outline(anchor: Node) -> Option<Arc<[[f32; 2]]>> {
+    let points = find(anchor, "wrapPolygon")?.children().filter_map(|n| {
+        let number = |name| n.attribute(name)?.trim().parse::<f64>().ok();
+        Some([number("x")?, number("y")?])
+    });
+    outline_of(&points.collect::<Vec<_>>())
+}
+
+/// Scales points whose unit is 1/21600 of an object's size.
+fn outline_of(points: &[[f64; 2]]) -> Option<Arc<[[f32; 2]]>> {
+    const MAX_POINTS: usize = 1000;
+    (3..=MAX_POINTS).contains(&points.len()).then(|| {
+        let points = points.iter().map(|p| geometry::scaled(*p, [21600.0; 2]));
+        points.collect()
     })
 }
 
@@ -697,7 +1041,7 @@ fn css(style: &str) -> HashMap<&str, &str> {
 }
 
 /// A VML length; numbers without a unit are pixels of 1/96 inch.
-fn vml_length(value: &str) -> Option<Twips> {
+pub(super) fn vml_length(value: &str) -> Option<Twips> {
     let value = value.trim();
     if let Ok(pixels) = value.parse::<f32>() {
         return pixels
@@ -711,12 +1055,17 @@ fn vml_length(value: &str) -> Option<Twips> {
     super::xml::measure(value)
 }
 
-/// A fraction, or a number of 65536ths with the suffix `f`.
-fn vml_fraction(value: &str) -> Option<f32> {
-    match value.strip_suffix('f') {
-        Some(fixed) => Some(fixed.parse::<f32>().ok()? / 65536.0),
-        None => value.parse().ok(),
-    }
+/// A fraction, a percentage, or a number of 65536ths with the suffix `f`.
+pub(super) fn vml_fraction(value: &str) -> Option<f32> {
+    let (number, whole) = match value.strip_suffix('f') {
+        Some(fixed) => (fixed, 65536.0),
+        None => match value.strip_suffix('%') {
+            Some(percent) => (percent, 100.0),
+            None => (value, 1.0),
+        },
+    };
+    let number: f32 = number.trim().parse().ok()?;
+    number.is_finite().then_some(number / whole)
 }
 
 fn vml_placement(node: Node, style: &HashMap<&str, &str>) -> Placement {
@@ -737,7 +1086,9 @@ fn vml_placement(node: Node, style: &HashMap<&str, &str>) -> Placement {
     };
     let order = relative("z-index").parse().unwrap_or(0);
     let distance = |name: &str, default| length(name).unwrap_or(Twips(default));
-    let wrap = child(node, "wrap").and_then(|n| n.attribute("type"));
+    let wrap = child(node, "wrap");
+    let side = wrap.and_then(|n| n.attribute("side"));
+    let wrap = wrap.and_then(|n| n.attribute("type"));
     Placement {
         horizontal: (
             horizontal_anchor(anchor("mso-position-horizontal-relative")),
@@ -750,7 +1101,12 @@ fn vml_placement(node: Node, style: &HashMap<&str, &str>) -> Placement {
         relative_width: None,
         relative_height: None,
         wrap: match wrap {
-            Some("square" | "tight" | "through") => Wrap::Square,
+            Some("square" | "tight" | "through") => Wrap::Square(match side {
+                Some("left") => WrapSide::Left,
+                Some("right") => WrapSide::Right,
+                Some("largest") => WrapSide::Largest,
+                _ => WrapSide::Both,
+            }),
             Some("topAndBottom") => Wrap::TopAndBottom,
             _ => Wrap::None,
         },

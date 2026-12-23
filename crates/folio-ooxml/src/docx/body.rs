@@ -3,14 +3,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use folio_core::drawing::{Offset, Placement, VerticalAnchor, Wrap};
+use folio_core::drawing::{Offset, Placement, VerticalAnchor, Wrap, WrapSide};
 use folio_core::word::{
     Block, BorderPages, BreakKind, FieldKind, Frame, HeaderFooter, Inline, LinkTarget, Note,
     PageBorders, PageGeometry, Paragraph, RowHeight, Run, RunProps, Section, SectionStart, Table,
     TableCell, TableRow, TextColumn, VerticalMerge,
 };
 use folio_core::{Limits, Result, Twips};
-use roxmltree::Node;
+use roxmltree::{Node, NodeId};
 
 use super::damaged_part;
 use super::drawing::{horizontal_anchor, vertical_anchor};
@@ -72,6 +72,8 @@ pub(super) struct BodyReader<'p, 'a, 'x> {
     open_frame: Option<Vec<(String, String)>>,
     /// Nesting depth of tables.
     table_depth: usize,
+    /// VML shape types by the address and length of their part and their name.
+    pub shape_types: HashMap<(usize, usize), HashMap<String, NodeId>>,
 }
 
 impl<'p, 'a> BodyReader<'p, 'a, '_> {
@@ -94,6 +96,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             unfinished: Vec::new(),
             open_frame: None,
             table_depth: 0,
+            shape_types: HashMap::new(),
         }
     }
 
@@ -856,7 +859,7 @@ fn table_placement(n: Node) -> Placement {
         ),
         relative_width: None,
         relative_height: None,
-        wrap: Wrap::Square,
+        wrap: Wrap::Square(WrapSide::Both),
         distance: [
             size("leftFromText"),
             size("topFromText"),
@@ -905,9 +908,8 @@ fn text_frame(n: Node, paragraph: Paragraph) -> Frame {
             relative_width: None,
             relative_height: None,
             wrap: match (attr(n, "wrap"), attr(n, "dropCap")) {
-                (Some("around" | "auto" | "tight" | "through"), _) | (_, Some("drop")) => {
-                    Wrap::Square
-                }
+                (Some("auto" | "through"), _) => Wrap::Square(WrapSide::Largest),
+                (Some("around" | "tight"), _) | (_, Some("drop")) => Wrap::Square(WrapSide::Both),
                 _ => Wrap::TopAndBottom,
             },
             distance: [

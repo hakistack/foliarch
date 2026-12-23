@@ -2,11 +2,14 @@
 
 mod body;
 mod color;
+mod diagram;
 mod drawing;
 mod geometry;
 mod notes;
+mod paint;
 mod props;
 mod tables;
+mod vml_path;
 mod xml;
 
 use folio_core::word::{Metadata, WordDocument};
@@ -48,6 +51,7 @@ pub fn import_docx(bytes: &[u8], limits: &Limits) -> Result<(WordDocument, Diagn
         out.settings = tables::settings(n);
         let is_set = |name| xml::child(n, name).is_some_and(xml::flag);
         ctx.gutter_at_top = is_set("gutterAtTop");
+        ctx.before_word_2010 = out.settings.compatibility_mode < 14;
         if is_set("mirrorMargins") {
             ctx.approximated(
                 "docx.mirror-margins",
