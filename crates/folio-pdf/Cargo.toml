@@ -1,0 +1,15 @@
+[package]
+name = "folio-pdf"
+description = "PDF export for Folio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+folio-core.workspace = true
+folio-layout.workspace = true
+krilla.workspace = true
+
+[lints]
+workspace = true
