@@ -11,27 +11,29 @@ the peak of the process.
 
 | Document | Pages | | Folio | LibreOffice | office2pdf |
 |---|---|---|---|---|---|
-| `tdf121661` | 1 | Time | 0.07 s | 0.37 s | 0.21 s |
-| | | Memory | 35 MB | 195 MB | 38 MB |
-| `fdo78420` | 23 | Time | 0.11 s | 2.37 s | 0.48 s |
-| | | Memory | 36 MB | 234 MB | 73 MB |
-| `FDO77715` | 46 | Time | 0.17 s | 1.11 s | 0.66 s |
-| | | Memory | 36 MB | 228 MB | 110 MB |
-| `testchartoleobjectembeddings` | 90 | Time | 0.25 s | 4.29 s | 1.82 s |
-| | | Memory | 48 MB | 395 MB | 374 MB |
+| `tdf121661` | 1 | Time | 0.08 s | 0.76 s | 0.22 s |
+| | | Memory | 36 MB | 218 MB | 37 MB |
+| `fdo78420` | 23 | Time | 0.12 s | 2.57 s | 0.51 s |
+| | | Memory | 38 MB | 236 MB | 73 MB |
+| `FDO77715` | 46 | Time | 0.19 s | 1.34 s | 0.69 s |
+| | | Memory | 38 MB | 230 MB | 110 MB |
+| `tdf93284` | 76 | Time | 0.12 s | 0.66 s | 0.16 s |
+| | | Memory | 38 MB | 203 MB | 35 MB |
+| `testchartoleobjectembeddings` | 90 | Time | 0.39 s | 4.65 s | 1.85 s |
+| | | Memory | 52 MB | 399 MB | 374 MB |
 
-The converters do not do the same work. Folio leaves out the charts, diagrams
-and one image of the last document, which the others draw at least in part.
-office2pdf makes 45 pages of the third document and 83 of the last.
+The converters do not do the same work. LibreOffice makes 91 pages of the last
+document. office2pdf makes 45 pages of the third one and 83 of the last, and
+the PDF it writes for the fourth has only 2 KB.
 
 Many small files at once, 200 documents of the corpus chosen at random:
 
 | Converter | Time | Files per second | Memory |
 |---|---|---|---|
-| Folio, 1 thread | 0.90 s | 223 | 63 MB |
-| Folio, 2 threads | 0.50 s | 399 | 87 MB |
-| Folio, 4 threads | 0.32 s | 617 | 140 MB |
-| LibreOffice, 1 process | 14.93 s | 13 | 381 MB |
+| Folio, 1 thread | 1.43 s | 140 | 182 MB |
+| Folio, 2 threads | 0.79 s | 252 | 205 MB |
+| Folio, 4 threads | 0.43 s | 462 | 253 MB |
+| LibreOffice, 1 process | 17.80 s | 11 | 405 MB |
 
 Most of these documents have one page, so this measures the fixed cost of a
 file. It says little about long documents.
@@ -48,11 +50,11 @@ where LibreOffice puts it.
 
 | Compared with LibreOffice | Same fonts | LibreOffice's own fonts |
 |---|---|---|
-| Files with the same number of pages | 2151 of 2218 (97.0%) | 2147 of 2218 (96.8%) |
-| Files with at least 95% of the words in place | 975 of 1884 (52%) | 927 of 1884 (49%) |
-| Share of words in place, mean of all files | 66.2% | 63.7% |
-| Share of all words in place | 47.4% | 42.0% |
-| Share of all words found on any page | 93.1% | 93.4% |
+| Files with the same number of pages | 2179 of 2218 (98.2%) | 2175 of 2218 (98.1%) |
+| Files with at least 95% of the words in place | 1240 of 1884 (66%) | 1171 of 1884 (62%) |
+| Share of words in place, mean of all files | 79.7% | 76.4% |
+| Share of all words in place | 56.8% | 49.1% |
+| Share of all words found on any page | 97.9% | 98.2% |
 
 The first column gives LibreOffice the substitutes that Folio chose for missing
 fonts, so it measures layout. The second leaves LibreOffice its own choice, as
@@ -62,9 +64,9 @@ text at all.
 One early difference moves everything below it, so long documents lower the
 share of all words more than short ones do.
 
-Folio reports nothing but replaced fonts for 1133 of the files. In that group,
-1108 (97.8%) have the same number of pages, and 677 of the 969 with text (70%)
-have at least 95% of the words in place.
+In 1918 files Folio reports no problem and the PDFs use the same fonts. In that
+group, 1890 (98.5%) have the same number of pages, and 1149 of the 1644 with
+text (70%) have at least 95% of the words in place.
 
 ## Documents that were not used to tune Folio
 
@@ -74,10 +76,10 @@ encrypted files, one with a DTD and one that is nested too deeply.
 
 | Same fonts | |
 |---|---|
-| Files with the same number of pages | 166 of 167 |
-| Files with at least 95% of the words in place | 108 of 152 (71%) |
-| Share of words in place, mean of all files | 86.1% |
-| Share of all words in place | 52.4% |
+| Files with the same number of pages | 167 of 167 |
+| Files with at least 95% of the words in place | 110 of 152 (72%) |
+| Share of words in place, mean of all files | 87.7% |
+| Share of all words in place | 72.0% |
 
 These files led to four fixes: the line height of East Asian fonts, a line
 break between a quotation mark and a bracket, the class of East Asian fonts,
@@ -90,8 +92,8 @@ mean share was 82.4%.
 - LibreOffice is not Word. Where LibreOffice departs from Word on purpose or by
   mistake, Folio may be closer to Word and still count as different.
 - Nothing was compared with Word itself, because it does not run here.
-- LibreOffice had no hyphenation patterns installed. The 249 files that ask for
-  automatic hyphenation were compared without it on both sides.
+- Both divide words by patterns of their own. In the 249 files that ask for
+  automatic hyphenation, a different division moves the words after it.
 - pdftotext reports East Asian words 2 to 3 points higher in Folio's PDF than in
   LibreOffice's although they are drawn at the same height. Such words count as
   displaced.

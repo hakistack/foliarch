@@ -15,7 +15,14 @@ them contain other unsupported features as well.
 
 | Work | Files | Notes |
 |---|---|---|
-| Comments | 34 | LibreOffice leaves them out by default, so this is an option |
+| Comments | 37 | LibreOffice leaves them out by default, so this is an option |
+| Shadows, glows, outlines and gradients of ordinary letters | 36 | LibreOffice leaves them out too |
+| Spacing between table cells | 20 | LibreOffice ignores it |
+| Reflections, inner shadows and soft edges | 6 | |
+| Lines of linked text boxes with different widths | 4 | |
+| 23 details in one or two files each | 28 | Among them surface charts, `w:eastAsianLayout`, `w:mirrorIndents` and formatting in embedded web pages |
+
+Folio reports each of these when it meets one.
 
 Known differences without a diagnostic:
 
@@ -23,8 +30,11 @@ Known differences without a diagnostic:
   because the patterns of both differ.
 - LibreOffice counts the space around a hidden paragraph twice; Folio counts it
   once, so text below is higher.
-- A few floating objects end up on another page or in another order
-  (`tdf105035_framePrB`, `fdo78420`, `n830205`).
+- 39 files of the corpus have another number of pages. LibreOffice moves some
+  objects to the next page with their anchor that Folio keeps (`tdf115719`),
+  and splits some tables at another row (`tdf119054`).
+- An object placed above its own paragraph can cover the text there
+  (`floattable-negative-vert-offset`).
 
 ## Later
 
