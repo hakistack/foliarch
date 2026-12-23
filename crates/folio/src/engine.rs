@@ -69,6 +69,9 @@ pub struct ConvertOptions {
     /// Apply tracked changes instead of showing them. Plain text always has
     /// them applied.
     pub accept_changes: bool,
+    /// Name of the input without its folder, which headers of workbooks can
+    /// show. [`Engine::convert_file`] knows it without this option.
+    pub file_name: Option<String>,
 }
 
 impl ConvertOptions {
@@ -79,6 +82,7 @@ impl ConvertOptions {
             strict: false,
             overwrite: false,
             accept_changes: false,
+            file_name: None,
         }
     }
 
@@ -97,6 +101,12 @@ impl ConvertOptions {
     /// Sets [`accept_changes`](Self::accept_changes).
     pub fn accept_changes(mut self, accept: bool) -> Self {
         self.accept_changes = accept;
+        self
+    }
+
+    /// Sets [`file_name`](Self::file_name).
+    pub fn file_name(mut self, name: impl Into<String>) -> Self {
+        self.file_name = Some(name.into());
         self
     }
 }
@@ -172,7 +182,8 @@ impl Engine {
             });
         }
         let accept_changes = options.accept_changes || to == Format::Txt;
-        let (doc, mut diagnostics) = self.import(input, from, accept_changes)?;
+        let name = options.file_name.as_deref();
+        let (doc, mut diagnostics) = self.import(input, from, accept_changes, name)?;
         let (output, pages) = match to {
             Format::Txt => (doc.text().into_bytes(), None),
             _ => {
@@ -213,8 +224,13 @@ impl Engine {
         if !options.overwrite && output.exists() {
             return Err(already_exists(output));
         }
-        let input = self.read(input)?;
-        let (bytes, report) = self.convert(&input, options)?;
+        let input = input.as_ref();
+        let mut options = options.clone();
+        if options.file_name.is_none() {
+            let name = input.file_name();
+            options.file_name = name.map(|name| name.to_string_lossy().into_owned());
+        }
+        let (bytes, report) = self.convert(&self.read(input)?, &options)?;
         write_atomically(output, &bytes, options.overwrite)?;
         Ok(report)
     }
@@ -255,7 +271,7 @@ impl Engine {
                 to: "a workbook".into(),
             });
         }
-        folio_ooxml::import_xlsx(input, self.limits())
+        folio_ooxml::import_xlsx(input, None, self.limits())
     }
 
     /// Writes a document as PDF, whether it was read or built in code.
@@ -270,7 +286,7 @@ impl Engine {
     /// Reports format, metadata and page count of a document.
     pub fn inspect(&self, input: &[u8]) -> Result<Inspection> {
         let format = Format::detect(input, self.limits())?;
-        let (doc, mut diagnostics) = self.import(input, format, false)?;
+        let (doc, mut diagnostics) = self.import(input, format, false, None)?;
         let layout = self.layout(&doc, &mut diagnostics)?;
         Ok(Inspection {
             format,
@@ -285,13 +301,14 @@ impl Engine {
         input: &[u8],
         from: Format,
         accept_changes: bool,
+        file_name: Option<&str>,
     ) -> Result<(Document, Diagnostics)> {
         let limits = self.limits();
         if from.is_word_ooxml() {
             let (doc, found) = folio_ooxml::import_docx(input, limits, accept_changes)?;
             Ok((Document::Word(Box::new(doc)), found))
         } else if from.is_sheet_ooxml() {
-            let (book, found) = folio_ooxml::import_xlsx(input, limits)?;
+            let (book, found) = folio_ooxml::import_xlsx(input, file_name, limits)?;
             Ok((Document::Workbook(Box::new(book)), found))
         } else {
             Err(Error::UnsupportedConversion {

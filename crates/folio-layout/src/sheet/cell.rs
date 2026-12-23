@@ -4,6 +4,7 @@
 //! follow `ScOutputData::LayoutStringsImpl`, `GetOutputArea` and
 //! `DrawRotated` in LibreOffice's `sc/source/ui/view/output2.cxx` (MPL-2.0).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use folio_core::drawing::PathCommand;
@@ -81,6 +82,9 @@ struct Shape {
 /// Lays out text for the cells of a workbook.
 pub(super) struct Composer<'d, 'l> {
     pub flow: Flow<'d, 'l>,
+    /// Widths of texts that cells share, by the address of the text and the
+    /// format of the cell.
+    pub widths: HashMap<(*const u8, usize), f32>,
 }
 
 impl Composer<'_, '_> {
@@ -261,22 +265,34 @@ impl Composer<'_, '_> {
             _ => 1.0,
         };
         let room = grid.columns.size(column) as f32;
-        let (runs, _) = runs(grid.book, cell, format);
-        // Hardly any letter is wider than its height.
-        let size = |props: &RunProps| props.size.unwrap_or_default().0 as f32;
-        let most: f32 = runs
-            .iter()
-            .map(|(text, props)| text.chars().count() as f32 * size(props) * 1.2)
-            .sum();
-        if most + 2.0 * MARGIN as f32 <= room {
-            return Ok(0.0);
-        }
-        let shape = Shape {
-            width: None,
-            align: Alignment::Start,
-            rtl: false,
+        let key = match &cell.value {
+            CellValue::Text(text) => Some((text.as_ptr(), cell.format)),
+            _ => None,
         };
-        let width = self.text(&runs, shape)?.width;
+        let width = match key.and_then(|key| self.widths.get(&key)) {
+            Some(width) => *width,
+            None => {
+                let (runs, _) = runs(grid.book, cell, format);
+                // Hardly any letter is wider than its height.
+                let size = |props: &RunProps| props.size.unwrap_or_default().0 as f32;
+                let most: f32 = runs
+                    .iter()
+                    .map(|(text, props)| text.chars().count() as f32 * size(props) * 1.2)
+                    .sum();
+                if most + 2.0 * MARGIN as f32 <= room {
+                    return Ok(0.0);
+                }
+                let shape = Shape {
+                    width: None,
+                    align: Alignment::Start,
+                    rtl: false,
+                };
+                self.text(&runs, shape)?.width
+            }
+        };
+        if let Some(key) = key {
+            self.widths.insert(key, width);
+        }
         let indent = self.indent(format, grid.book)?;
         Ok((width + indent + 2.0 * MARGIN as f32 - room).max(0.0) * share)
     }

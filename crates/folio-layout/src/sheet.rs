@@ -83,12 +83,24 @@ pub fn layout_workbook<'l>(
             notes_before: HashMap::new(),
             endnotes: Vec::new(),
             halo_pixels: PIXEL_BUDGET,
+            text_spills: true,
         },
+        widths: Default::default(),
     };
     let mut sheets = Vec::new();
     let mut page_count = 0;
     for sheet in book.sheets.iter().filter(|sheet| !sheet.hidden) {
         let grid = Grid::new(&mut composer, book, sheet)?;
+        if sheet.is_chart {
+            let part = Part::empty(&mut composer, &sheet.print)?;
+            let [left, top, right, bottom] = part.frame.body.map(i64::from);
+            let body = [0, 0, (right - left).max(0), (bottom - top).max(0)];
+            let boxes = vec![body; sheet.objects.len()];
+            page_count += 1;
+            check(page_count)?;
+            sheets.push((grid, boxes, vec![part]));
+            continue;
+        }
         let boxes = sheet.objects.iter().map(|object| place(&grid, object));
         let boxes: Vec<_> = boxes.collect();
         let bounds = sheet.objects.iter().zip(&boxes).map(|(object, own)| {
@@ -98,6 +110,7 @@ pub fn layout_workbook<'l>(
         let paging = Paging {
             grid: &grid,
             boxes: &bounds.collect::<Vec<_>>(),
+            ends: Default::default(),
         };
         let parts = paging.parts(&mut composer)?;
         page_count += parts.len();
@@ -151,7 +164,15 @@ pub fn layout_workbook<'l>(
                 page_count: page_count as u32,
             };
             painter.margins(&part.frame, fields, position == 0)?;
-            painter.cells(part)?;
+            if grid.sheet.is_chart {
+                let [left, top, ..] = part.frame.body.map(|v| v as f32);
+                for mut item in objects.iter().flatten().cloned() {
+                    item.translate(left, top);
+                    painter.items.push(item);
+                }
+            } else {
+                painter.cells(part)?;
+            }
             let scale = part.frame.zoom as f32 / 100.0;
             let mut items = painter.items;
             if part.frame.zoom != 100 {

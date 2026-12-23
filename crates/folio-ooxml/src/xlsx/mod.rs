@@ -30,8 +30,12 @@ use crate::package::{Package, main_part, parse_xml};
 ///
 /// Formulas keep the results that the document stores; nothing is calculated.
 /// Content that the model or the importer cannot represent is listed in the
-/// returned diagnostics.
-pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnostics)> {
+/// returned diagnostics. Headers can show the `file_name`.
+pub fn import_xlsx(
+    bytes: &[u8],
+    file_name: Option<&str>,
+    limits: &Limits,
+) -> Result<(Workbook, Diagnostics)> {
     let mut package = Package::open(bytes, limits)?;
     let root = package.relationships("")?;
     let main = main_part(&root).ok_or_else(|| Error::invalid("_rels/.rels", "no workbook"))?;
@@ -71,8 +75,8 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
     })?;
     part(&relationships, "styles", &mut |n, _| styles.read(n))?;
     styles.complete();
-    part(&relationships, "sharedStrings", &mut |n, _| {
-        let texts = items(Some(n), "si").map(|n| sheet::text(n, &styles.colors));
+    part(&relationships, "sharedStrings", &mut |n, ctx| {
+        let texts = items(Some(n), "si").map(|n| sheet::text(n, &styles.colors, ctx));
         strings = texts.collect();
     })?;
 
@@ -81,6 +85,7 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
         strings: &strings,
         date_1904: out.date_1904,
         is_excel,
+        file_name,
     };
     let mut reader = BodyReader::new(&mut package, limits, ctx);
     // Names that belong to one sheet refer to it by its position.
@@ -94,9 +99,10 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
         let mut sheet = Sheet {
             name: n.attribute("name").unwrap_or_default().to_owned(),
             hidden: matches!(n.attribute("state"), Some("hidden" | "veryHidden")),
+            is_chart: target.kind == "chartsheet",
             ..Default::default()
         };
-        if target.kind != "worksheet" {
+        if target.kind != "worksheet" && !sheet.is_chart {
             if !sheet.hidden {
                 reader.ctx.unsupported(
                     "xlsx.sheet-kind",
@@ -131,7 +137,7 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
     let source = Source {
         sheets: sheets.clone(),
         numbers: numbers.collect(),
-        names,
+        names: names.clone(),
     };
     let mut sparklines = Vec::new();
     for rest in &rests {
@@ -165,6 +171,7 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
     out.default_font = styles.default_font;
     out.formats = styles.formats;
     out.fonts = styles.fonts;
+    out.names = names;
     Ok((out, diagnostics))
 }
 

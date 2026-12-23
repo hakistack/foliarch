@@ -14,13 +14,14 @@ mod parser;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use folio_core::sheet::{
-    Cell, CellRange, CellValue, Comparison, MAX_COLUMNS, MAX_ROWS, Sheet, Workbook,
+    Cell, CellRange, CellValue, Comparison, MAX_COLUMNS, MAX_ROWS, Sheet, TablePart, Workbook,
 };
 
 use functions::Total;
-use parser::{Expr, Operator, Reference};
+use parser::{Expr, Name, Operator, Reference, TableReference};
 
 /// Why a formula has no result, for people.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,12 +181,23 @@ pub struct Place {
 /// limits the time that a hostile workbook takes.
 const MAX_READS: u64 = 100_000_000;
 
+/// Values inside of each other, including those behind names, that are
+/// evaluated.
+const MAX_DEPTH: usize = 200;
+
+/// What the use of a name counts for in cells.
+const NAME_READS: u64 = 100;
+
 /// Evaluates formulas of a sheet.
 pub struct Calculator<'b> {
     book: &'b Workbook,
     sheet: &'b Sheet,
     /// Areas that many cells ask for.
     totals: HashMap<(usize, CellRange), Total>,
+    /// Formulas of names that have been read.
+    names: HashMap<(Option<usize>, String), Result<Rc<Expr>, Unsupported>>,
+    /// Number of values inside of each other that are being evaluated.
+    depth: usize,
     reads: u64,
 }
 
@@ -199,6 +211,8 @@ impl<'b> Calculator<'b> {
             book,
             sheet,
             totals: HashMap::new(),
+            names: HashMap::new(),
+            depth: 0,
             reads: 0,
         }
     }
@@ -220,17 +234,143 @@ impl<'b> Calculator<'b> {
         }
     }
 
+    /// The position of a sheet with a name.
+    fn find(&self, name: &str) -> Option<usize> {
+        let name = name.to_lowercase();
+        let mut sheets = self.book.sheets.iter();
+        sheets.position(|sheet| sheet.name.to_lowercase() == name)
+    }
+
+    /// The area behind an expression, or the error that prevents one. `None`
+    /// if the expression has a value of its own.
+    fn target(
+        &mut self,
+        expr: &Expr,
+        place: Place,
+    ) -> Result<Option<Result<Area, Value>>, Unsupported> {
+        Ok(match expr {
+            Expr::Reference(reference) => Some(self.area(reference, place)),
+            Expr::Table(reference) => Some(self.table(reference, place)?),
+            Expr::Name(name) => {
+                self.named(name, place, |own, expr, place| own.target(expr, place))?
+            }
+            _ => None,
+        })
+    }
+
+    /// Does something with the formula of a name.
+    fn named<T>(
+        &mut self,
+        name: &Name,
+        place: Place,
+        action: impl FnOnce(&mut Self, &Expr, Place) -> Result<T, Unsupported>,
+    ) -> Result<T, Unsupported> {
+        let unknown = || Unsupported(format!("\"{}\"", name.name));
+        let sheet = match &name.sheet {
+            Some(sheet) => Some(self.find(sheet).ok_or_else(unknown)?),
+            None => {
+                let mut sheets = self.book.sheets.iter();
+                sheets.position(|sheet| std::ptr::eq(sheet, self.sheet))
+            }
+        };
+        let lower = name.name.to_lowercase();
+        // Names of the sheet come before those of the workbook.
+        let mut keys = [(sheet, lower.clone()), (None, lower)].into_iter();
+        let names = &self.book.names;
+        let (key, text) = keys
+            .find_map(|key| names.get(&key).map(|text| (key, text)))
+            .ok_or_else(unknown)?;
+        let read = self.names.entry(key);
+        let expr = read.or_insert_with(|| parser::parse(text).map(Rc::new));
+        let expr = expr.clone()?;
+        self.read(NAME_READS)?;
+        // Relative references in names start at the first cell.
+        let place = Place {
+            origin: [0, 0],
+            at: place.at,
+        };
+        self.nested(|own| action(own, &expr, place))
+    }
+
+    fn nested<T>(
+        &mut self,
+        action: impl FnOnce(&mut Self) -> Result<T, Unsupported>,
+    ) -> Result<T, Unsupported> {
+        if self.depth >= MAX_DEPTH {
+            return Err(Unsupported("deeply nested parts".into()));
+        }
+        self.depth += 1;
+        let out = action(self);
+        self.depth -= 1;
+        out
+    }
+
+    /// The area that a reference to a table means.
+    fn table(
+        &self,
+        reference: &TableReference,
+        place: Place,
+    ) -> Result<Result<Area, Value>, Unsupported> {
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        let sheets = self.book.sheets.iter().enumerate();
+        let mut tables = sheets.flat_map(|(i, sheet)| sheet.tables.iter().map(move |t| (i, t)));
+        let found = tables.find(|(_, table)| same(&table.name, &reference.table));
+        let unknown = || Unsupported(format!("the table \"{}\"", reference.table));
+        let (sheet, table) = found.ok_or_else(unknown)?;
+        let missing = Ok(Err(Value::error("#REF!")));
+        let mut out = table.range;
+        if let Some(columns) = &reference.columns {
+            let index = |name: &String| {
+                let mut own = table.columns.iter();
+                own.position(|column| same(column, name)).map(|i| i as u32)
+            };
+            let (Some(first), Some(last)) = (index(&columns[0]), index(&columns[1])) else {
+                return missing;
+            };
+            out.left = table.range.left + first.min(last);
+            out.right = table.range.left + first.max(last);
+        }
+        let has = |part| table.shown.contains(&part);
+        let CellRange { top, bottom, .. } = table.range;
+        let data = (
+            top + u32::from(has(TablePart::HeaderRow)),
+            bottom.saturating_sub(u32::from(has(TablePart::TotalRow))),
+        );
+        let mut rows: Option<(u32, u32)> = None;
+        let usual = [String::from("#Data")];
+        let parts = match reference.parts.is_empty() {
+            true => &usual[..],
+            false => &reference.parts[..],
+        };
+        for part in parts {
+            let (first, last) = match part.to_lowercase().as_str() {
+                "#all" => (top, bottom),
+                "#data" => data,
+                "#headers" if has(TablePart::HeaderRow) => (top, top),
+                "#totals" if has(TablePart::TotalRow) => (bottom, bottom),
+                "#headers" | "#totals" => return missing,
+                "#this row" => match (data.0..=data.1).contains(&place.at[0]) {
+                    true => (place.at[0], place.at[0]),
+                    false => return Ok(Err(Value::error("#VALUE!"))),
+                },
+                _ => return Err(Unsupported(format!("\"{part}\""))),
+            };
+            rows = Some(rows.map_or((first, last), |(a, b)| (a.min(first), b.max(last))));
+        }
+        let (first, last) = rows.unwrap_or(data);
+        if first > last || last > bottom {
+            return missing;
+        }
+        (out.top, out.bottom) = (first, last);
+        Ok(Ok((sheet, out)))
+    }
+
     /// The area that a reference means, unless it is off the sheet or on a
     /// sheet that does not exist.
     fn area(&self, reference: &Reference, place: Place) -> Result<Area, Value> {
         let sheet = match &reference.sheet {
             None => usize::MAX,
-            Some(name) => {
-                let name = name.to_lowercase();
-                let mut sheets = self.book.sheets.iter();
-                let found = sheets.position(|sheet| sheet.name.to_lowercase() == name);
-                found.ok_or_else(|| Value::error("#REF!"))?
-            }
+            Some(name) => self.find(name).ok_or_else(|| Value::error("#REF!"))?,
         };
         let limits = [MAX_ROWS, MAX_COLUMNS];
         let moved = |corner: [parser::Index; 2]| {
@@ -285,36 +425,58 @@ impl<'b> Calculator<'b> {
     }
 
     fn value(&mut self, expr: &Expr, place: Place) -> Result<Value, Unsupported> {
+        // Long sums are nested at the left.
+        let mut first = expr;
+        let mut rest = Vec::new();
+        while let Expr::Binary(operator, a, b) = first {
+            rest.push((*operator, b));
+            first = a;
+        }
+        let mut out = self.nested(|own| own.single(first, place))?;
+        for (operator, b) in rest.into_iter().rev() {
+            let b = self.nested(|own| own.value(b, place))?;
+            out = binary(operator, &out, &b).unwrap_or_else(|error| error);
+        }
+        Ok(out)
+    }
+
+    /// The value of an expression without an operator between two others.
+    fn single(&mut self, expr: &Expr, place: Place) -> Result<Value, Unsupported> {
         Ok(match expr {
             Expr::Value(value) => value.clone(),
-            Expr::Reference(reference) => match self.area(reference, place) {
-                Err(error) => error,
-                Ok((sheet, range)) => {
-                    // An area stands for its cell in the same row or column.
-                    let [row, column] = place.at;
-                    let row = if range.top == range.bottom {
-                        range.top
-                    } else {
-                        row
-                    };
-                    let column = if range.left == range.right {
-                        range.left
-                    } else {
-                        column
-                    };
-                    self.read(1)?;
-                    match range.contains(row, column) {
-                        true => Value::of(self.sheet(sheet).cells.get(&(row, column)))?,
-                        false => Value::error("#VALUE!"),
+            Expr::Reference(_) | Expr::Name(_) | Expr::Table(_) => {
+                match self.target(expr, place)? {
+                    None => match expr {
+                        Expr::Name(name) => {
+                            self.named(name, place, |own, expr, place| own.value(expr, place))?
+                        }
+                        _ => Value::error("#REF!"),
+                    },
+                    Some(Err(error)) => error,
+                    Some(Ok((sheet, range))) => {
+                        // An area stands for its cell in the same row or column.
+                        let [row, column] = place.at;
+                        let row = if range.top == range.bottom {
+                            range.top
+                        } else {
+                            row
+                        };
+                        let column = if range.left == range.right {
+                            range.left
+                        } else {
+                            column
+                        };
+                        self.read(1)?;
+                        match range.contains(row, column) {
+                            true => Value::of(self.sheet(sheet).cells.get(&(row, column)))?,
+                            false => Value::error("#VALUE!"),
+                        }
                     }
                 }
-            },
+            }
             Expr::Negative(inner) => number(self.value(inner, place)?.number().map(|v| -v)),
             Expr::Percent(inner) => number(self.value(inner, place)?.number().map(|v| v / 100.0)),
-            Expr::Binary(operator, a, b) => {
-                let (a, b) = (self.value(a, place)?, self.value(b, place)?);
-                binary(*operator, &a, &b).unwrap_or_else(|error| error)
-            }
+            Expr::Binary(..) => self.value(expr, place)?,
             Expr::Call(name, arguments) => self.call(name, arguments, place)?,
         })
     }
@@ -350,6 +512,8 @@ fn binary(operator: Operator, a: &Value, b: &Value) -> Result<Value, Value> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a failed setup fails the test")]
 mod tests {
+    use folio_core::sheet::Table;
+
     use super::*;
 
     /// A sheet "Data" with numbers in A1 to A4, other values in column B, and
@@ -390,8 +554,31 @@ mod tests {
             ..Default::default()
         };
         other.cells.insert((0, 0), cell(CellValue::Number(7.0)));
+        // A table in A1 to B5 with headers and a total row.
+        data.tables.push(Table {
+            name: "Deals".into(),
+            columns: vec!["Total [$]".into(), "Note".into()],
+            range: CellRange {
+                left: 0,
+                top: 0,
+                right: 1,
+                bottom: 4,
+            },
+            style: Default::default(),
+            shown: vec![TablePart::HeaderRow, TablePart::TotalRow],
+        });
+        let names = [
+            (None, "all", "Data!$A$1:$A$4"),
+            (None, "limit", "SUM(All)*2"),
+            (Some(1), "limit", "0"),
+            (None, "beside", "Data!B1"),
+            (None, "income", "SUM(Deals[Total '[$']])"),
+            (None, "endless", "1+Endless"),
+        ];
+        let names = names.map(|(sheet, name, text)| ((sheet, name.into()), text.into()));
         Workbook {
             sheets: vec![data, other],
+            names: names.into(),
             ..Default::default()
         }
     }
@@ -469,6 +656,21 @@ mod tests {
             ("WEEKDAY(45351,2)", "4"),
             ("EDATE(DATE(2024,1,31),1)", "45351"),
             ("MONTH(45351.9)", "2"),
+            // The name of a sheet comes before that of the workbook.
+            ("Limit+1", "24"),
+            ("'It''s 2'!limit", "0"),
+            ("COUNTIF(all,\">0\")", "2"),
+            ("Beside", "Yes"),
+            // The first and the last row of the table are no data.
+            ("Income", "8.5"),
+            ("SUM(Deals[[#All],[Total '[$']]])", "11.5"),
+            ("COUNTA(Deals[])", "6"),
+            ("COUNTA(deals[[Total '[$']]:[Note]])", "6"),
+            ("COUNTA(Deals[[#Headers],[#Data],[Note]])", "4"),
+            ("Deals[[#Totals],[Note]]", "12"),
+            ("Deals[Other]", "#REF!"),
+            // The first row is not one with data.
+            ("Deals[@Note]", "#VALUE!"),
         ] {
             let value = evaluate(formula, HERE).unwrap();
             let shown = match &value {
@@ -490,6 +692,9 @@ mod tests {
         assert_eq!(shown("A$2"), "-1.5");
         assert_eq!(shown("SUM(A$1:A2)"), "11.5");
         assert_eq!(shown("ROW()*10+COLUMN()"), "42");
+        // Those in names start at the first cell, not at that of the formula.
+        assert_eq!(evaluate("Beside", place), Ok(Value::Blank));
+        assert_eq!(shown("Deals[[#This Row],[Total '[$']]]"), "10");
         let back = Place {
             origin: [3, 0],
             at: [0, 0],
@@ -503,6 +708,9 @@ mod tests {
             "NOW()",
             "Name",
             "Table1[Total]",
+            "Deals[Total",
+            "Deals[[Note]",
+            "Endless",
             "{1,2}",
             "A1:A2:A3",
             "A",
@@ -516,5 +724,10 @@ mod tests {
             assert!(evaluate(formula, HERE).is_err(), "{formula}");
         }
         assert!(evaluate(&"(".repeat(100_000), HERE).is_err());
+        assert!(evaluate(&"1+".repeat(100_000), HERE).is_err());
+        let long = format!("1{}", "+1".repeat(4_000));
+        assert_eq!(evaluate(&long, HERE), Ok(Value::Number(4_001.0)));
+        let deep = format!("{}1{}", "ABS(".repeat(60), ")".repeat(60));
+        assert_eq!(evaluate(&deep, HERE), Ok(Value::Number(1.0)));
     }
 }

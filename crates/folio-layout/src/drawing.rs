@@ -641,7 +641,10 @@ impl Flow<'_, '_> {
                         (lines, needed, below)
                     }
                 };
-                let mut free = (depth - (needed - below)).max(0);
+                let mut free = depth - (needed - below);
+                if !self.text_spills {
+                    free = free.max(0);
+                }
                 if source.fit_height && !vertical && needed > height {
                     object.height += needed - height;
                     free = below;

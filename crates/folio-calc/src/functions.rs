@@ -100,11 +100,11 @@ impl Calculator<'_> {
                 let i = usize::from(name == "COLUMN");
                 let index = match arguments.first() {
                     None => place.at[i],
-                    Some(Expr::Reference(reference)) => match self.area(reference, place) {
-                        Ok((_, range)) => [range.top, range.left][i],
-                        Err(error) => return Ok(error),
+                    Some(own) => match self.target(own, place)? {
+                        Some(Ok((_, range))) => [range.top, range.left][i],
+                        Some(Err(error)) => return Ok(error),
+                        None => return Err(Unsupported(format!("the function {name}"))),
                     },
-                    Some(_) => return Err(Unsupported(format!("the function {name}"))),
                 };
                 return Ok(Value::Number(f64::from(index + 1)));
             }
@@ -163,8 +163,8 @@ impl Calculator<'_> {
     ) -> Result<Value, Unsupported> {
         let mut found: Vec<Result<bool, Value>> = Vec::new();
         for argument in arguments {
-            if let Expr::Reference(reference) = argument {
-                let area = match self.area(reference, place) {
+            if let Some(area) = self.target(argument, place)? {
+                let area = match area {
                     Ok(area) => area,
                     Err(error) => return Ok(error),
                 };
@@ -192,7 +192,7 @@ impl Calculator<'_> {
     fn total(&mut self, arguments: &[Expr], place: Place) -> Result<Total, Unsupported> {
         let mut out = Total::default();
         for argument in arguments {
-            let Expr::Reference(reference) = argument else {
+            let Some(area) = self.target(argument, place)? else {
                 let value = self.value(argument, place)?;
                 out.filled += 1;
                 match value.number() {
@@ -201,7 +201,7 @@ impl Calculator<'_> {
                 }
                 continue;
             };
-            let area = match self.area(reference, place) {
+            let area = match area {
                 Ok(area) => area,
                 Err(error) => {
                     out.error = out.error.or(Some(error));
@@ -230,10 +230,10 @@ impl Calculator<'_> {
     }
 
     fn count_if(&mut self, cells: &Expr, test: &Expr, place: Place) -> Result<Value, Unsupported> {
-        let Expr::Reference(reference) = cells else {
+        let Some(area) = self.target(cells, place)? else {
             return Err(Unsupported("COUNTIF without an area".into()));
         };
-        let area = match self.area(reference, place) {
+        let area = match area {
             Ok(area) => area,
             Err(error) => return Ok(error),
         };

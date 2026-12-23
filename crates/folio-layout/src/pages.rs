@@ -61,6 +61,7 @@ pub fn layout_word<'l>(
                 notes_before,
                 endnotes: Vec::new(),
                 halo_pixels: PIXEL_BUDGET,
+                text_spills: false,
             },
             limits,
             page_count,

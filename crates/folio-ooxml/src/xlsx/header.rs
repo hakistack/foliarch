@@ -10,6 +10,7 @@ use folio_core::word::{
     UnderlinePattern, VerticalAlign,
 };
 
+use super::sheet::Book;
 use super::styles::{THEME_COLORS, tinted};
 use crate::docx::props::{Context, hex};
 
@@ -143,7 +144,8 @@ impl Parser<'_> {
 }
 
 /// Reads the text of a header or footer.
-pub(super) fn read(text: &str, sheet: &str, default: &RunProps, ctx: &mut Context) -> MarginText {
+pub(super) fn read(text: &str, sheet: &str, book: &Book, ctx: &mut Context) -> MarginText {
+    let default = &book.styles.default_font;
     let mut parser = Parser {
         sheet,
         default,
@@ -181,9 +183,16 @@ pub(super) fn read(text: &str, sheet: &str, default: &RunProps, ctx: &mut Contex
                 let name = parser.sheet.to_owned();
                 parser.text.push_str(&name);
             }
-            'F' | 'Z' => ctx.unsupported(
-                "xlsx.header-file-name",
-                "the name of the file in a header or footer was left out, because it is not part of the document",
+            'F' => match book.file_name {
+                Some(name) => parser.text.push_str(name),
+                None => ctx.unsupported(
+                    "xlsx.header-file-name",
+                    "the name of the file in a header or footer was left out, because it is not known",
+                ),
+            },
+            'Z' => ctx.unsupported(
+                "xlsx.header-file-path",
+                "the folder of the file in a header or footer was left out",
             ),
             'D' | 'T' => ctx.unsupported(
                 "xlsx.header-date",

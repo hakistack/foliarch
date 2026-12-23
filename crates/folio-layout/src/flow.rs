@@ -363,6 +363,9 @@ pub(crate) struct Flow<'d, 'l> {
     pub endnotes: Vec<usize>,
     /// Pixels that images of shadows may still take.
     pub halo_pixels: u64,
+    /// Whether text that is higher than its shape also goes on above it, as in
+    /// workbooks. Otherwise it only does so below.
+    pub text_spills: bool,
 }
 
 impl Flow<'_, '_> {

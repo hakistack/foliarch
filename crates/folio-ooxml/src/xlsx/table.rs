@@ -6,7 +6,7 @@ use folio_core::sheet::{FormatChange, Table, TablePart, TableStyle};
 use folio_core::word::{Border, Color, Rgb};
 use roxmltree::Node;
 
-use super::sheet::{flag, range};
+use super::sheet::{flag, range, unescaped};
 use super::styles::{Colors, Styles, THEME_COLORS, items, line_of, tinted};
 use crate::docx::drawing::child;
 use crate::docx::xml::integer;
@@ -46,7 +46,12 @@ pub(super) fn read(root: Node, styles: &Styles) -> Option<Table> {
         flag("showColumnStripes"),
         &[FirstColumnStripe, SecondColumnStripe],
     );
+    let name = root.attribute("displayName").or(root.attribute("name"));
+    let columns = items(child(root, "tableColumns"), "tableColumn");
+    let columns = columns.map(|n| unescaped(n.attribute("name").unwrap_or_default()));
     Some(Table {
+        name: name.unwrap_or_default().to_owned(),
+        columns: columns.collect(),
         range: root.attribute("ref").and_then(range)?,
         style,
         shown,

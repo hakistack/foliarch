@@ -31,6 +31,7 @@ pub(super) struct Book<'a> {
     pub date_1904: bool,
     /// Whether Microsoft Excel wrote the file.
     pub is_excel: bool,
+    pub file_name: Option<&'a str>,
 }
 
 /// Reads a number, but neither infinity nor NaN.
@@ -81,8 +82,11 @@ pub(super) fn range(text: &str) -> Option<CellRange> {
     })
 }
 
+/// Characters in a cell. Excel has the same limit.
+const MAX_TEXT: usize = 32_767;
+
 /// Text in which files write characters that XML does not allow as `_x000D_`.
-fn unescaped(text: &str) -> String {
+pub(super) fn unescaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("_x") {
@@ -107,8 +111,41 @@ fn unescaped(text: &str) -> String {
     out.replace("\r\n", "\n").replace('\r', "")
 }
 
+/// Cuts text that is longer than any that Excel writes, as one cell after the
+/// other could show it.
+fn shortened(value: CellValue, ctx: &mut Context) -> CellValue {
+    let mut left = MAX_TEXT;
+    let mut is_cut = false;
+    let mut cut = |text: &str| {
+        let end = text.char_indices().nth(left).map(|(end, _)| end);
+        is_cut |= end.is_some();
+        let own = &text[..end.unwrap_or(text.len())];
+        left -= own.chars().count();
+        own.to_owned()
+    };
+    let out = match &value {
+        CellValue::Text(text) if text.len() > MAX_TEXT => CellValue::Text(cut(text).into()),
+        CellValue::Rich(runs) if runs.iter().map(|run| run.1.len()).sum::<usize>() > MAX_TEXT => {
+            let runs = runs.iter().map(|(props, text)| (props.clone(), cut(text)));
+            CellValue::Rich(runs.collect())
+        }
+        _ => value,
+    };
+    if is_cut {
+        ctx.unsupported(
+            "xlsx.long-text",
+            format!("text in a cell was cut after {MAX_TEXT} characters"),
+        );
+    }
+    out
+}
+
 /// Reads a shared string or the text of a cell.
-pub(super) fn text(node: Node, colors: &Colors) -> CellValue {
+pub(super) fn text(node: Node, colors: &Colors, ctx: &mut Context) -> CellValue {
+    shortened(whole_text(node, colors), ctx)
+}
+
+fn whole_text(node: Node, colors: &Colors) -> CellValue {
     let own = |n: Node| {
         let parts = n.children().filter_map(|n| n.text());
         unescaped(&parts.collect::<String>())
@@ -301,7 +338,7 @@ fn cells(root: Node, sheet: &mut Sheet, book: &Book, ctx: &mut Context) {
             }
             next_column = column + 1;
             let formula = child(n, "f");
-            let value = value(n, book);
+            let value = value(n, book, ctx);
             if formula.is_some() && value == CellValue::Empty {
                 uncalculated += 1;
             }
@@ -321,15 +358,15 @@ fn cells(root: Node, sheet: &mut Sheet, book: &Book, ctx: &mut Context) {
     }
 }
 
-fn value(n: Node, book: &Book) -> CellValue {
+fn value(n: Node, book: &Book, ctx: &mut Context) -> CellValue {
     let kind = n.attribute("t").unwrap_or("n");
     if kind == "inlineStr" {
-        return child(n, "is").map_or(CellValue::Empty, |n| text(n, &book.styles.colors));
+        return child(n, "is").map_or(CellValue::Empty, |n| text(n, &book.styles.colors, ctx));
     }
     let Some(content) = child(n, "v").and_then(|n| n.text()) else {
         return CellValue::Empty;
     };
-    let plain = |content: &str| CellValue::Text(unescaped(content).into());
+    let mut plain = |content: &str| shortened(CellValue::Text(unescaped(content).into()), ctx);
     match kind {
         "s" => {
             let index = integer(content).unwrap_or(-1);
@@ -407,7 +444,14 @@ fn print_setup(root: Node, sheet: &mut Sheet, book: &Book, fit: bool, ctx: &mut 
         };
         print.paper = own.unwrap_or(print.paper);
     }
-    if setup.and_then(|n| n.attribute("orientation")) == Some("landscape") {
+    // Excel prints charts across the paper, unless told otherwise.
+    let usual = if sheet.is_chart {
+        "landscape"
+    } else {
+        "portrait"
+    };
+    let orientation = setup.and_then(|n| n.attribute("orientation"));
+    if orientation.unwrap_or(usual) == "landscape" {
         print.paper.reverse();
     }
 
@@ -431,7 +475,7 @@ fn print_setup(root: Node, sheet: &mut Sheet, book: &Book, fit: bool, ctx: &mut 
                 let text = child(n, name).and_then(|n| n.text()).unwrap_or_default();
                 match text.is_empty() {
                     true => Default::default(),
-                    false => header::read(text, &sheet.name, &book.styles.default_font, ctx),
+                    false => header::read(text, &sheet.name, book, ctx),
                 }
             };
             PageMargins {
@@ -573,6 +617,19 @@ mod tests {
         assert_eq!(unescaped("a_x0009_b_x000D__x000A_c"), "a\tb\nc");
         assert_eq!(unescaped("_x005F_x0041_"), "_x0041_");
         assert_eq!(unescaped("_x_xé_xZZZZ_"), "_x_xé_xZZZZ_");
+    }
+
+    #[test]
+    fn long_text_is_cut_and_reported() {
+        let long = |count| "é".repeat(count);
+        let mut ctx = Context::default();
+        let whole = CellValue::Text(long(MAX_TEXT).into());
+        assert_eq!(shortened(whole.clone(), &mut ctx), whole);
+        assert!(ctx.diagnostics.is_empty());
+        let run = |text: String| (RunProps::default(), text);
+        let runs = |last| CellValue::Rich([run("a".into()), run(long(last))].into());
+        assert_eq!(shortened(runs(MAX_TEXT), &mut ctx), runs(MAX_TEXT - 1));
+        assert!(!ctx.diagnostics.is_empty());
     }
 
     #[test]

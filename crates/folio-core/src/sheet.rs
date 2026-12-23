@@ -33,6 +33,9 @@ pub struct Workbook {
     pub formats: Vec<CellFormat>,
     /// Sheets in order.
     pub sheets: Vec<Sheet>,
+    /// Formulas of names in lower case, by the position of the sheet that they
+    /// belong to, or `None` for those of the whole workbook.
+    pub names: HashMap<(Option<usize>, String), String>,
 }
 
 /// A sheet with cells.
@@ -42,6 +45,8 @@ pub struct Sheet {
     pub name: String,
     /// Whether the sheet is hidden, and so is not printed.
     pub hidden: bool,
+    /// Whether the sheet has no cells, but a chart that fills a page.
+    pub is_chart: bool,
     /// Whether the first column is at the right.
     pub rtl: bool,
     /// Cells by row and column.
@@ -250,6 +255,10 @@ pub struct FormatChange {
 /// An area with a table style.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Table {
+    /// Name in formulas.
+    pub name: String,
+    /// Names of the columns.
+    pub columns: Vec<String>,
     /// The cells, including headers and totals.
     pub range: CellRange,
     /// How the parts look.

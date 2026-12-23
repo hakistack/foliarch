@@ -701,6 +701,10 @@ impl<'l> FontSet<'l> {
             name.starts_with("arial") || name.contains("sans") && !name.starts_with("comicsans")
         };
         let named = names.iter().any(named_sans).then_some(FontClass::Sans);
+        let named_mono = |name: &String| {
+            name.contains("typewriter") || name.contains("console") || name.ends_with("mono")
+        };
+        let mono = names.iter().any(named_mono).then_some(FontClass::Mono);
         let find = |name: &str| library.find(name, bold, italic);
         let own = names.iter().filter_map(|name| find(name));
         let by_name = names
@@ -708,7 +712,11 @@ impl<'l> FontSet<'l> {
             .chain(&bases)
             .flat_map(|name| std::iter::once(name.as_str()).chain(similar(name)))
             .chain(east_asian.into_iter().flatten().copied())
-            .chain(class_fonts(info.class.or(sans).or(named)).iter().copied())
+            .chain(
+                class_fonts(mono.or(info.class).or(sans).or(named))
+                    .iter()
+                    .copied(),
+            )
             .chain(FALLBACKS.iter().copied())
             .filter_map(find);
         let all: Vec<_> = by_name.chain(library.ordered.iter().copied()).collect();

@@ -5,6 +5,9 @@
 //! `sc/source/ui/view/printfun.cxx`, and `ScTable::UpdatePageBreaks` in
 //! `sc/source/core/data/table5.cxx` (MPL-2.0).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use folio_core::Result;
 use folio_core::sheet::{CellRange, MAX_COLUMNS, MAX_ROWS, PageMargins, PrintScale, PrintSetup};
 
@@ -65,6 +68,8 @@ pub(super) type Box = [i64; 4];
 pub(super) struct Paging<'g, 'b> {
     pub grid: &'g Grid<'b>,
     pub boxes: &'g [Box],
+    /// The last columns that the texts of cells reach, once they are known.
+    pub ends: RefCell<HashMap<(u32, u32), u32>>,
 }
 
 impl Paging<'_, '_> {
@@ -221,12 +226,18 @@ impl Paging<'_, '_> {
             {
                 continue;
             }
+            let known = self.ends.borrow().get(&(*row, *column)).copied();
+            if let Some(last) = known {
+                end = end.max(last);
+                continue;
+            }
             let mut missing = composer.overflow(grid, *row, *column)?;
             let mut last = *column;
             while missing > 0.0 && last + 1 < MAX_COLUMNS && grid.is_empty(*row, last + 1) {
                 last += 1;
                 missing -= grid.columns.size(last) as f32;
             }
+            self.ends.borrow_mut().insert((*row, *column), last);
             end = end.max(last);
         }
         Ok(end)
@@ -298,7 +309,23 @@ impl Paging<'_, '_> {
         let print = &self.grid.sheet.print;
         let mut pages = |zoom| -> Result<_> {
             let frame = frame(composer, print, zoom)?;
-            Ok((frame, self.pages(&frame, area)))
+            let [columns, mut rows] = self.pages(&frame, area);
+            if let PrintScale::Fit { .. } = print.scale {
+                // Pages that are not printed do not make the others smaller.
+                let mut shown = Vec::new();
+                for (top, bottom) in rows {
+                    let part = CellRange {
+                        top,
+                        bottom,
+                        ..area
+                    };
+                    if !self.is_blank(composer, &part, false)? {
+                        shown.push((top, bottom));
+                    }
+                }
+                rows = shown;
+            }
+            Ok((frame, [columns, rows]))
         };
         let (across, down) = match print.scale {
             PrintScale::Percent(percent) => return pages(i32::from(percent).max(MIN_ZOOM)),

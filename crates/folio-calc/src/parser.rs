@@ -6,12 +6,16 @@ use crate::{Unsupported, Value};
 
 /// Parentheses and functions inside of each other that are read.
 const MAX_DEPTH: usize = 64;
+/// Length of a formula, which is the same in Excel.
+const MAX_LENGTH: usize = 8_192;
 
 /// A part of a formula.
 #[derive(Clone, Debug)]
 pub(crate) enum Expr {
     Value(Value),
     Reference(Reference),
+    Name(Name),
+    Table(TableReference),
     Negative(Box<Expr>),
     Percent(Box<Expr>),
     Binary(Operator, Box<Expr>, Box<Expr>),
@@ -37,6 +41,24 @@ pub(crate) struct Reference {
     /// Row and column of the first and the last corner.
     pub first: [Index; 2],
     pub last: [Index; 2],
+}
+
+/// A name that the workbook defines.
+#[derive(Clone, Debug)]
+pub(crate) struct Name {
+    /// Name of the sheet that it belongs to.
+    pub sheet: Option<String>,
+    pub name: String,
+}
+
+/// Cells of a table.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TableReference {
+    pub table: String,
+    /// Rows such as `#Headers`; those with data if there are none.
+    pub parts: Vec<String>,
+    /// The first and the last column, or all.
+    pub columns: Option<[String; 2]>,
 }
 
 /// A row or a column.
@@ -67,6 +89,9 @@ const ERRORS: [&str; 7] = [
 ];
 
 pub(crate) fn parse(text: &str) -> Result<Expr, Unsupported> {
+    if text.chars().nth(MAX_LENGTH).is_some() {
+        return Err(Unsupported("a very long formula".into()));
+    }
     let mut parser = Parser {
         rest: text.trim().trim_start_matches('='),
         depth: 0,
@@ -236,8 +261,77 @@ impl<'t> Parser<'t> {
                 return Ok(Expr::Value(Value::Bool(value)));
             }
         }
+        if self.accept("[") {
+            return self.table(name).ok_or_else(|| unreadable(start));
+        }
         self.rest = start;
         self.reference(None)
+    }
+
+    /// The rest of a reference to a table, such as `Total]` or
+    /// `[#Headers],[First]:[Last]]`.
+    fn table(&mut self, name: &str) -> Option<Expr> {
+        let mut out = TableReference {
+            table: name.to_owned(),
+            ..Default::default()
+        };
+        if self.accept("@") {
+            out.parts.push("#This Row".into());
+        }
+        if self.accept("]") {
+            return Some(Expr::Table(out));
+        }
+        let is_list = self.accept("[");
+        loop {
+            let (item, is_part) = self.item()?;
+            if is_part {
+                out.parts.push(item);
+            } else {
+                let last = match is_list && self.accept(":") {
+                    true => self.accept("[").then(|| self.item())??.0,
+                    false => item.clone(),
+                };
+                out.columns = Some([item, last]);
+            }
+            if !is_list || self.accept("]") {
+                return Some(Expr::Table(out));
+            }
+            if !self.accept(",") || !self.accept("[") {
+                return None;
+            }
+        }
+    }
+
+    /// Text up to `]`, and whether it stands for rows. An apostrophe comes
+    /// before characters that have a meaning.
+    fn item(&mut self) -> Option<(String, bool)> {
+        let mut out = String::new();
+        let is_part = self.rest.starts_with('#');
+        let mut chars = self.rest.char_indices();
+        while let Some((at, c)) = chars.next() {
+            match c {
+                ']' => {
+                    self.rest = &self.rest[at + 1..];
+                    return Some((out, is_part));
+                }
+                '\'' => out.push(chars.next()?.1),
+                _ => out.push(c),
+            }
+        }
+        None
+    }
+
+    /// A name at a place where a reference could stand.
+    fn defined(&mut self, sheet: Option<String>) -> Option<Expr> {
+        let name = self.take(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?'));
+        let is_name = name.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '\\'));
+        let is_whole = !self.rest.starts_with([':', '(', '[', '!', '$']);
+        (is_name && is_whole).then(|| {
+            Expr::Name(Name {
+                sheet,
+                name: name.to_owned(),
+            })
+        })
     }
 
     fn arguments(&mut self, start: &str) -> Result<Vec<Expr>, Unsupported> {
@@ -265,13 +359,23 @@ impl<'t> Parser<'t> {
         if self.accept("#REF!") {
             return Ok(Expr::Value(Value::error("#REF!")));
         }
+        let reference = self.cells(sheet.clone());
+        if let Some(reference) = reference {
+            return Ok(Expr::Reference(reference));
+        }
+        self.rest = start;
+        self.defined(sheet).ok_or_else(|| unreadable(start))
+    }
+
+    /// A cell or an area.
+    fn cells(&mut self, sheet: Option<String>) -> Option<Reference> {
         let is_part = |c: char| c.is_ascii_alphanumeric() || c == '$';
-        let first = corner(self.take(is_part)).ok_or_else(|| unreadable(start))?;
+        let first = corner(self.take(is_part))?;
         let mut last = first;
         let is_area = self.rest.starts_with(':');
         if is_area {
             self.accept(":");
-            last = corner(self.take(is_part)).ok_or_else(|| unreadable(start))?;
+            last = corner(self.take(is_part))?;
         }
         // A name, a call or a table can start like a reference.
         let is_whole = !self.rest.starts_with(|c: char| {
@@ -286,13 +390,13 @@ impl<'t> Parser<'t> {
         let pairs = [0, 1].map(|i| first[i].is_some() == last[i].is_some());
         let is_cell = first.iter().all(Option::is_some);
         if !is_whole || pairs != [true; 2] || !(is_cell || is_area) {
-            return Err(unreadable(start));
+            return None;
         }
-        Ok(Expr::Reference(Reference {
+        Some(Reference {
             sheet,
             first: [full(first[0], 0), full(first[1], 0)],
             last: [full(last[0], MAX_ROWS - 1), full(last[1], MAX_COLUMNS - 1)],
-        }))
+        })
     }
 }
 

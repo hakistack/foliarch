@@ -37,6 +37,8 @@ struct Xlsx {
     /// Types and content of parts that the first sheet refers to, which are its
     /// `p0`, `p1` and so on. They can refer to each other by the same names.
     parts: &'static [(&'static str, &'static str)],
+    /// Whether the first sheet has no cells, but a chart.
+    is_chart: bool,
 }
 
 impl Xlsx {
@@ -58,11 +60,15 @@ impl Xlsx {
         let mut list = String::new();
         let mut files = Vec::new();
         for (i, (content, attributes)) in self.sheets.iter().enumerate() {
+            let kind = match self.is_chart && i == 0 {
+                true => "chartsheet",
+                false => "worksheet",
+            };
             types += &format!(
-                r#"<Override PartName="/xl/s{i}.xml" ContentType="{office}.worksheet+xml"/>"#
+                r#"<Override PartName="/xl/s{i}.xml" ContentType="{office}.{kind}+xml"/>"#
             );
             relationships += &format!(
-                r#"<Relationship Id="s{i}" Type="{RELATIONSHIPS}/worksheet" Target="s{i}.xml"/>"#
+                r#"<Relationship Id="s{i}" Type="{RELATIONSHIPS}/{kind}" Target="s{i}.xml"/>"#
             );
             list += &format!(
                 r#"<sheet name="Sheet{0}" sheetId="{0}" {attributes} r:id="s{i}"/>"#,
@@ -70,9 +76,7 @@ impl Xlsx {
             );
             files.push((
                 format!("xl/s{i}.xml"),
-                format!(
-                    r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">{content}</worksheet>"#
-                ),
+                format!(r#"<{kind} xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">{content}</{kind}>"#),
             ));
         }
         let Self {
@@ -320,6 +324,17 @@ fn sheets_shrink_to_the_pages_they_should_fit() {
     // 12 columns of 1110 twips in 4 inches make 43 percent.
     let step = word(&words, "c11").x - word(&words, "c10").x;
     assert!(close(step, 1110.0 * 0.43), "{step}");
+
+    // Pages without content are not printed, and so do not count.
+    let gap = [
+        row("", &(text(0, "first") + &text(0, "b"))),
+        row(r#"r="60""#, &text(0, "last")),
+    ];
+    let two = fitted.replace(r#"fitToHeight="0""#, r#"fitToHeight="2""#);
+    let words = Xlsx::new(&format!("{fit}{widths}"), &gap.concat(), &two).words();
+    assert_eq!(word(&words, "last").page, 1);
+    let step = word(&words, "b").x - word(&words, "first").x;
+    assert!(close(step, 1110.0), "{step}");
 }
 
 #[test]
@@ -371,6 +386,17 @@ fn headers_and_footers_count_the_pages_of_the_workbook() {
     }
     let top = words.iter().filter(|word| word.text == "top");
     assert!(top.clone().count() == 2 && top.clone().all(|word| close(word.end, right)));
+
+    // The name of the file is only known from outside.
+    let after = format!("{SETUP}<headerFooter><oddHeader>&amp;F</oddHeader></headerFooter>");
+    let book = Xlsx::new("", &row("", &text(0, "a")), &after).build();
+    let convert = |options: ConvertOptions| {
+        let engine = Engine::builder().build();
+        engine.convert(&book, &options.strict(true))
+    };
+    let options = ConvertOptions::new(Format::Pdf);
+    assert!(matches!(convert(options.clone()), Err(Error::Strict(_))));
+    convert(options.file_name("a.xlsx")).unwrap();
 }
 
 #[test]
@@ -430,10 +456,15 @@ fn conditions_change_the_cells_that_meet_them() {
         .concat();
     let color = |rules: &str| {
         let after = format!(
-            r#"<conditionalFormatting sqref="A1:A5">{rules}</conditionalFormatting>{SETUP}"#
+            r#"<conditionalFormatting sqref="A1:A5">{rules}</conditionalFormatting>{SETUP}<tableParts><tablePart r:id="p0"/></tableParts>"#
         );
         let book = Xlsx {
             changes: CHANGES,
+            names: r#"<definedNames><definedName name="Own">Numbers[Of it]</definedName></definedNames>"#,
+            parts: &[(
+                "table",
+                r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="A1:A5" displayName="Numbers" totalsRowCount="1"><tableColumns><tableColumn name="Of it"/></tableColumns></table>"#,
+            )],
             ..Xlsx::new(WIDTHS, &rows, &after)
         };
         let fills = fills(&book.pages());
@@ -459,6 +490,9 @@ fn conditions_change_the_cells_that_meet_them() {
     );
     let rank = r#"<cfRule type="top10" dxfId="2" priority="1" bottom="1" rank="2"/>"#;
     assert_eq!(color(rank), [Some(BLUE), Some(BLUE), None, None, None]);
+    // The name of a column of the table, without its header and its total.
+    let named = r#"<cfRule type="cellIs" dxfId="2" priority="1" operator="equal"><formula>MAX(own)</formula></cfRule>"#;
+    assert_eq!(color(named), [None, None, None, Some(BLUE), None]);
     let scale = r#"<cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="num" val="2"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/><color rgb="FF0000FF"/></colorScale></cfRule>"#;
     let shown = color(scale);
     assert_eq!([shown[0], shown[1], shown[4]], [RED, GREEN, BLUE].map(Some));
@@ -622,6 +656,44 @@ fn charts_show_the_visible_cells_that_they_refer_to() {
     let mut shown: Vec<_> = words[6..].iter().map(|word| word.text.as_str()).collect();
     shown.sort_unstable();
     assert_eq!(shown, ["11", "13", "north", "south"]);
+}
+
+#[test]
+fn a_chart_can_be_a_whole_sheet() {
+    const DRAWING: &str = r#"<d:wsDr xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><d:absoluteAnchor><d:pos x="0" y="0"/><d:ext cx="900000" cy="600000"/><d:graphicFrame><d:nvGraphicFramePr><d:cNvPr id="1" name="c"/></d:nvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="p1"/></a:graphicData></a:graphic></d:graphicFrame><d:clientData/></d:absoluteAnchor></d:wsDr>"#;
+    const CHART: &str = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:order val="0"/><c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>west</c:v></c:pt><c:pt idx="1"><c:v>east</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:delete val="1"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+    let margins = r#"<pageMargins left="1" top="1" right="1" bottom="1" header="0.5" footer="0.5"/><drawing r:id="p0"/>"#;
+    let book = Xlsx {
+        sheets: vec![(margins.into(), "")],
+        parts: &[("drawing", DRAWING), ("chart", CHART)],
+        is_chart: true,
+        ..Default::default()
+    };
+    let layout = book.pages();
+    let [page] = &layout.pages[..] else {
+        panic!("{} pages", layout.pages.len());
+    };
+    assert!(page.width > page.height);
+    // The chart is as wide as the page, not as its anchor says.
+    let words = find_words(&layout);
+    let middle = |text| (word(&words, text).x + word(&words, text).end) / 2.0;
+    let half = (page.width.0 as f32 - 2.0 * 1440.0) / 2.0;
+    let step = middle("east") - middle("west");
+    assert!(step > half * 0.8 && step < half, "{step} of {half}");
+}
+
+#[test]
+fn text_in_the_middle_of_a_low_shape_goes_past_both_edges() {
+    const DRAWING: &str = r#"<d:wsDr xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><d:oneCellAnchor><d:from><d:col>0</d:col><d:colOff>0</d:colOff><d:row>0</d:row><d:rowOff>635000</d:rowOff></d:from><d:ext cx="1270000" cy="63500"/><d:sp><d:nvSpPr><d:cNvPr id="1" name="a"/></d:nvSpPr><d:spPr><a:prstGeom prst="rect"/></d:spPr><d:txBody><a:bodyPr anchor="ctr"/><a:p><a:r><a:rPr sz="1000"/><a:t>low</a:t></a:r></a:p></d:txBody></d:sp><d:clientData/></d:oneCellAnchor></d:wsDr>"#;
+    let after = format!(r#"{SETUP}<drawing r:id="p0"/>"#);
+    let book = Xlsx {
+        parts: &[("drawing", DRAWING)],
+        ..Xlsx::new(WIDTHS, &row(r#"ht="100" customHeight="1""#, ""), &after)
+    };
+    // The shape is 100 twips high, and its middle is 1050 below the margin.
+    // Letters of 200 twips stand about 70 below the middle of their line.
+    let baseline = word(&book.words(), "low").y - 1440.0;
+    assert!((1100.0..1140.0).contains(&baseline), "{baseline}");
 }
 
 #[test]
