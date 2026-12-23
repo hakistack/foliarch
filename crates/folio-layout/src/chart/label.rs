@@ -59,7 +59,7 @@ impl Painter<'_, '_, '_> {
                 }
                 _ => super::category_name(chart, group.axes, spot.index),
             },
-            LabelField::Series => series.name.clone(),
+            LabelField::Series => super::series_name(series, spot.series),
         };
         let paragraphs = match &labels.text {
             Some(text) => {

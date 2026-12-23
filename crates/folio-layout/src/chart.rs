@@ -15,7 +15,7 @@ mod solid;
 mod table;
 mod text;
 
-use folio_core::chart::{Categories, Category, Chart, GroupKind, Side, Title};
+use folio_core::chart::{Categories, Category, Chart, GroupKind, Series, Side, Title};
 use folio_core::drawing::{Canvas, PathCommand};
 use folio_core::{DiagnosticKind, Result};
 
@@ -328,6 +328,14 @@ fn name(categories: &Categories, index: usize, format: &str, date_1904: bool) ->
         }
         None if categories.names.is_empty() => general(index as f64 + 1.0),
         None => String::new(),
+    }
+}
+
+/// The name of a series, given its position in its group.
+fn series_name(series: &Series, index: usize) -> String {
+    match series.name.is_empty() {
+        true => format!("Series{}", index + 1),
+        false => series.name.clone(),
     }
 }
 

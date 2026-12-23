@@ -90,10 +90,7 @@ fn entries(chart: &Chart, legend: &Legend) -> Vec<Entry> {
             let Some(key) = key(group, i, None) else {
                 continue;
             };
-            let name = match series.name.is_empty() {
-                true => format!("Series{}", i + 1),
-                false => series.name.clone(),
-            };
+            let name = super::series_name(series, i);
             add(Entry { key, name }, reversed);
         }
         for trend in group.series.iter().flat_map(|series| &series.trend_lines) {

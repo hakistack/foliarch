@@ -9,6 +9,7 @@ mod grid;
 mod icon;
 mod look;
 mod paging;
+mod sparkline;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -228,8 +229,9 @@ fn sheet_text(book: &Workbook, sheet: &Sheet, out: &mut String) {
 /// Where an object is on its sheet, from the first cell.
 fn place(grid: &Grid, object: &Anchored) -> Box {
     let point = |point: &CellPoint| {
+        // A point past its cell stays in the cell.
         let inside = |axis: &Axis, index: u32, by: Twips| {
-            axis.offset(index) + i64::from(by.0.clamp(0, axis.size(index).max(0)))
+            axis.offset(index) + i64::from(by.0.clamp(0, (axis.size(index) - 1).max(0)))
         };
         [
             inside(&grid.columns, point.column, point.x),
@@ -497,6 +499,7 @@ impl Painter<'_, '_, '_, '_> {
     fn block(&mut self, block: &Block) -> Result<()> {
         self.fills(block);
         self.marks(block);
+        self.sparklines(block);
         self.borders(block);
         let covered = self.texts(block)?;
         if self.grid.sheet.print.grid_lines {
@@ -534,13 +537,7 @@ impl Painter<'_, '_, '_, '_> {
     }
 
     fn single(&self, block: &Block, row: u32, column: u32) -> Area {
-        let range = self.grid.merge(row, column).copied().unwrap_or(CellRange {
-            left: column,
-            top: row,
-            right: column,
-            bottom: row,
-        });
-        self.area(block, &range)
+        self.area(block, &self.grid.cells(row, column))
     }
 
     fn fills(&mut self, block: &Block) {
@@ -608,6 +605,26 @@ impl Painter<'_, '_, '_, '_> {
                     }
                 }
                 self.items.extend(items);
+            }
+        }
+    }
+
+    fn sparklines(&mut self, block: &Block) {
+        let ends = |slots: &[Slot]| Some((slots.first()?.index, slots.last()?.index));
+        let (Some(rows), Some(columns)) = (ends(&block.rows), ends(&block.columns)) else {
+            return;
+        };
+        let shown = CellRange {
+            left: columns.0,
+            top: rows.0,
+            right: columns.1,
+            bottom: rows.1,
+        };
+        for own in &self.grid.sheet.sparklines {
+            let cells = self.grid.cells(own.row, own.column);
+            if cells.intersects(&shown) {
+                let items = sparkline::draw(own, self.area(block, &cells));
+                self.items.push(clipped(items, block.area));
             }
         }
     }

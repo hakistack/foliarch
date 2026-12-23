@@ -221,6 +221,16 @@ impl<'b> Grid<'b> {
     }
 
     /// The format of cells in a column that do not exist.
+    /// A cell with those that are merged with it.
+    pub fn cells(&self, row: u32, column: u32) -> CellRange {
+        self.merge(row, column).copied().unwrap_or(CellRange {
+            left: column,
+            top: row,
+            right: column,
+            bottom: row,
+        })
+    }
+
     fn column_format(&self, column: u32) -> usize {
         let columns = &self.sheet.columns;
         let after = columns.partition_point(|span| span.first <= column);
@@ -412,6 +422,12 @@ impl<'b> Grid<'b> {
             entry.cells.push((*row, looks[cell.format]));
             if cell.value != CellValue::Empty || cell.formula.is_some() {
                 entry.data = Some(*row);
+            }
+        }
+        for own in &sheet.sparklines {
+            if area.contains(own.row, own.column) && self.columns.size(own.column) > 0 {
+                let entry = columns.entry(own.column).or_default();
+                entry.data = entry.data.max(Some(own.row));
             }
         }
         let rows = sheet.rows.range(area.top..=area.bottom);

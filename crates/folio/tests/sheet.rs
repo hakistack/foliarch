@@ -620,6 +620,36 @@ fn charts_show_the_visible_cells_that_they_refer_to() {
 }
 
 #[test]
+fn small_charts_can_share_their_limits() {
+    let rows = [[2, -1], [4, -1]].map(|values| {
+        let cells = values.map(|value| number(0, &value.to_string()));
+        row(ROW, &cells.concat())
+    });
+    let after = format!(
+        r#"{SETUP}<colBreaks><brk id="4" man="1"/></colBreaks><extLst><ext><x:sparklineGroups xmlns:x="urn:x" xmlns:m="urn:m"><x:sparklineGroup type="column" negative="1" minAxisType="group" maxAxisType="group"><x:colorSeries rgb="FF0000FF"/><x:colorNegative rgb="FFFF0000"/><x:sparklines><x:sparkline><m:f>Sheet1!A1:B1</m:f><m:sqref>E1</m:sqref></x:sparkline><x:sparkline><m:f>Sheet1!A2:B2</m:f><m:sqref>E2</m:sqref></x:sparkline></x:sparklines></x:sparklineGroup></x:sparklineGroups></ext></extLst>"#
+    );
+    // Charts are content that makes a page of its own.
+    let mut layout = Xlsx::new(WIDTHS, &rows.concat(), &after).pages();
+    assert_eq!(layout.pages.len(), 2);
+    let items = layout.pages.remove(1).items.into_iter();
+    let bars: Vec<_> = items
+        .filter_map(|item| match item {
+            Item::Rect(area, color) => Some((area, color)),
+            _ => None,
+        })
+        .collect();
+    let colors: Vec<_> = bars.iter().map(|bar| bar.1).collect();
+    assert_eq!(colors, [BLUE, RED, BLUE, RED]);
+    let unit = bars[1].0.height;
+    assert!(unit > 20.0, "{bars:?}");
+    for (bar, value) in bars.iter().zip([2.0, 1.0, 4.0, 1.0]) {
+        assert!(close(bar.0.height, value * unit), "{bars:?}");
+    }
+    // Bars go up and down from the same line.
+    assert!(close(bars[0].0.y + bars[0].0.height, bars[1].0.y));
+}
+
+#[test]
 fn lines_only_end_in_cells_that_wrap() {
     let rows = row("", &text(0, "one\ntwo")) + &row("", &text(1, "one\ntwo"));
     let book = Xlsx {

@@ -109,9 +109,14 @@ impl<'c> Layer<'c> {
         Self { group, points }
     }
 
-    /// Lowest and highest value.
-    pub fn range(&self) -> Option<(f64, f64)> {
-        range(self.points.iter().flatten().flatten().map(|p| p.to))
+    /// Lowest and highest value of the points that have a place on the other axis.
+    pub fn range(&self, is_placed: impl Fn(usize) -> bool) -> Option<(f64, f64)> {
+        let points = self
+            .points
+            .iter()
+            .flat_map(|points| points.iter().enumerate());
+        let placed = points.filter(|(index, _)| is_placed(*index));
+        range(placed.filter_map(|(_, point)| Some(point.as_ref()?.to)))
     }
 
     fn is_pair(&self) -> bool {
@@ -197,20 +202,6 @@ impl<'c> Plot<'c> {
         let mut grids: Vec<Grid> = Vec::new();
         for (index, set) in chart.axes.iter().enumerate() {
             let [x_intervals, y_intervals] = intervals.get(index).copied().unwrap_or([10; 2]);
-            let percent = self
-                .layers_of(index)
-                .any(|layer| stacking(&layer.group.kind) == Stacking::Percent);
-            let ranges = self.layers_of(index).filter_map(Layer::range);
-            let y = Scale::new(&Request {
-                percent,
-                spacious: !percent && !chart.tight,
-                to_zero: true,
-                ..request(
-                    &set.y,
-                    range(ranges.flat_map(|(low, high)| [low, high])),
-                    y_intervals,
-                )
-            });
             let x = match (grids.first(), set.x.kind) {
                 (Some(first), _) if self.shares_x => first.x.clone(),
                 (_, AxisKind::Value) => {
@@ -233,6 +224,22 @@ impl<'c> Plot<'c> {
                     Positions::new(&set.x, &set.categories, count, chart.date_1904)
                 }
             };
+            let percent = self
+                .layers_of(index)
+                .any(|layer| stacking(&layer.group.kind) == Stacking::Percent);
+            let ranges = self
+                .layers_of(index)
+                .filter_map(|layer| layer.range(|i| x.number(i).is_some()));
+            let y = Scale::new(&Request {
+                percent,
+                spacious: !percent && !chart.tight,
+                to_zero: true,
+                ..request(
+                    &set.y,
+                    range(ranges.flat_map(|(low, high)| [low, high])),
+                    y_intervals,
+                )
+            });
             let mut grid = Grid {
                 x,
                 y,

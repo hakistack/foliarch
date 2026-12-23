@@ -530,11 +530,6 @@ fn paper(number: i32) -> Option<[Twips; 2]> {
 fn report(root: Node, ctx: &mut Context) {
     let has = |name: &str| root.descendants().any(|n| n.tag_name().name() == name);
     let known = [
-        (
-            "sparklineGroup",
-            "xlsx.sparkline",
-            "small charts in cells were dropped",
-        ),
         ("control", "xlsx.control", "form controls were dropped"),
         ("oleObject", "xlsx.object", "embedded objects were dropped"),
         (

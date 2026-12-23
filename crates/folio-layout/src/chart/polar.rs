@@ -725,7 +725,7 @@ impl Painter<'_, '_, '_> {
         let count = longest
             .max(axes.categories.names.len())
             .clamp(1, MAX_SPOKES);
-        let values = layers.iter().filter_map(Layer::range);
+        let values = layers.iter().filter_map(|layer| layer.range(|_| true));
         let request = Request {
             range: range(values.flat_map(|(low, high)| [low, high])),
             min: axes.y.min,

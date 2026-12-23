@@ -47,10 +47,13 @@ impl Source {
                 }
                 right => right,
             };
-            // Like Excel, leave out the total of a table at the end.
+            // Like Excel, leave out the total of a table below its values.
             let is_total = |table: &Table| {
                 let has_total = table.shown.contains(&TablePart::TotalRow);
-                has_total && table.range.bottom == bottom && table.range.contains(bottom, area.left)
+                has_total
+                    && area.top < bottom
+                    && table.range.bottom == bottom
+                    && table.range.contains(bottom, area.left)
             };
             let end = bottom + 1 - u32::from(sheet.tables.iter().any(is_total));
             let hidden_column = |column: u32| {

@@ -1363,6 +1363,10 @@ impl Reader<'_> {
         };
         let name = child(node, "tx").and_then(|n| self.linked_text(n));
         let name = name.unwrap_or_default();
+        let shown_name = match name.is_empty() {
+            true => format!("Series{}", order + 1),
+            false => name.clone(),
+        };
         let properties = child(node, "spPr");
         if self.is_set(node, "invertIfNegative", false)
             && values.iter().flatten().any(|value| *value < 0.0)
@@ -1424,7 +1428,7 @@ impl Reader<'_> {
                 && matches!(kind, GroupKind::Line { .. } | GroupKind::Scatter),
             trend_lines: children(node, "trendline")
                 .take(16)
-                .filter_map(|n| self.trend_line(n, &name))
+                .filter_map(|n| self.trend_line(n, &shown_name))
                 .collect(),
             name,
             error_bars: children(node, "errBars")

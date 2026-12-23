@@ -261,6 +261,10 @@ impl Paging<'_, '_> {
         if has_lines {
             return Ok(false);
         }
+        let mut sparklines = sheet.sparklines.iter();
+        if sparklines.any(|own| grid.cells(own.row, own.column).intersects(area)) {
+            return Ok(false);
+        }
         let (left, top) = (grid.columns.offset(area.left), grid.rows.offset(area.top));
         let right = grid.columns.offset(area.right + 1);
         let bottom = grid.rows.offset(area.bottom + 1);

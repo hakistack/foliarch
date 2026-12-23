@@ -60,12 +60,49 @@ pub struct Sheet {
     pub tables: Vec<Table>,
     /// Formats that depend on the content of cells, the most important first.
     pub conditions: Vec<Condition>,
+    /// Small charts in cells.
+    pub sparklines: Vec<Sparkline>,
     /// Links by the area that they cover.
     pub links: Vec<(CellRange, Arc<LinkTarget>)>,
     /// Pictures, shapes and charts in drawing order.
     pub objects: Vec<Anchored>,
     /// How the sheet is printed.
     pub print: PrintSetup,
+}
+
+/// A chart that fills a cell.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sparkline {
+    /// Row of the cell.
+    pub row: u32,
+    /// Column of the cell.
+    pub column: u32,
+    /// Whether the values are bars instead of points on a line.
+    pub is_bars: bool,
+    /// The values in the order of their places. A line has a gap where there is
+    /// none.
+    pub points: Vec<Option<SparklinePoint>>,
+    /// Number of places.
+    pub places: f64,
+    /// The values at the bottom and at the top of the cell.
+    pub range: [f64; 2],
+    /// Colour of the line.
+    pub color: Rgb,
+    /// Width of the line in twips.
+    pub width: f32,
+    /// Colour of a line at 0.
+    pub axis: Option<Rgb>,
+}
+
+/// A value of a small chart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparklinePoint {
+    /// Place, counted from 0.
+    pub place: f64,
+    /// Value.
+    pub value: f64,
+    /// Colour of the bar, or of a mark on the line.
+    pub color: Option<Rgb>,
 }
 
 /// A rectangle of cells, including its last column and row.

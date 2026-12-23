@@ -5,6 +5,7 @@ mod drawing;
 mod header;
 mod sheet;
 mod source;
+mod sparkline;
 mod styles;
 mod table;
 
@@ -83,7 +84,7 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
     let mut reader = BodyReader::new(&mut package, limits, ctx);
     // Names that belong to one sheet refer to it by its position.
     let mut positions = Vec::new();
-    let mut drawings = Vec::new();
+    let mut rests = Vec::new();
     for (position, n) in items(Some(list), "sheet").enumerate() {
         let target = qualified_attr(n, "id").and_then(|id| relationships.get(id));
         let Some(target) = target.filter(|r| !r.external) else {
@@ -105,9 +106,9 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
         }
         match read_sheet(&mut reader, &target.target, &mut sheet, &book) {
             Err(error) => damaged_part(error, &mut reader.ctx)?,
-            Ok(drawing) => {
+            Ok(rest) => {
                 positions.push(position as i32);
-                drawings.push(drawing);
+                rests.push(rest);
                 out.sheets.push(sheet);
             }
         }
@@ -131,20 +132,29 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
         numbers: numbers.collect(),
         names,
     };
+    let mut sparklines = Vec::new();
+    for rest in &rests {
+        sparklines.push(sparkline::resolve(
+            &rest.sparklines,
+            &source,
+            &mut reader.ctx,
+        ));
+    }
     reader.charts.cells = Some(Box::new(move |formula, visible_only| {
         source.read(formula, visible_only)
     }));
     let mut objects = Vec::new();
-    for (sheet, part) in sheets.iter().zip(drawings) {
-        objects.push(match part {
+    for (sheet, rest) in sheets.iter().zip(rests) {
+        objects.push(match rest.drawing {
             Some(part) => drawing::read(&mut reader, &part, sheet)?,
             None => Vec::new(),
         });
     }
     reader.charts.cells = None;
     out.sheets = Rc::unwrap_or_clone(sheets);
-    for (sheet, objects) in out.sheets.iter_mut().zip(objects) {
-        sheet.objects = objects;
+    let all = objects.into_iter().zip(sparklines);
+    for (sheet, (objects, sparklines)) in out.sheets.iter_mut().zip(all) {
+        (sheet.objects, sheet.sparklines) = (objects, sparklines);
     }
     let diagnostics = reader.ctx.diagnostics;
     out.default_font = styles.default_font;
@@ -153,13 +163,15 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
     Ok((out, diagnostics))
 }
 
-/// Reads a sheet without its drawing, whose part it returns.
-fn read_sheet(
-    reader: &mut BodyReader,
-    part: &str,
-    sheet: &mut Sheet,
-    book: &Book,
-) -> Result<Option<String>> {
+/// Content of a sheet that can need the cells of others.
+struct Rest {
+    /// The part with the drawing.
+    drawing: Option<String>,
+    sparklines: Vec<sparkline::Group>,
+}
+
+/// Reads a sheet, except for what it returns.
+fn read_sheet(reader: &mut BodyReader, part: &str, sheet: &mut Sheet, book: &Book) -> Result<Rest> {
     let xml = reader.package.read_xml(part)?;
     let xml = xml.ok_or_else(|| Error::invalid(part, "the part is missing"))?;
     let doc = parse_xml(part, &xml, reader.limits)?;
@@ -185,7 +197,10 @@ fn read_sheet(
     let drawing = child(root, "drawing").and_then(|n| qualified_attr(n, "id"));
     let drawing = drawing.and_then(|id| relationships.get(id));
     let drawing = drawing.filter(|r| !r.external);
-    Ok(drawing.map(|target| target.target.clone()))
+    Ok(Rest {
+        drawing: drawing.map(|target| target.target.clone()),
+        sparklines: sparkline::read(root, &book.styles.colors),
+    })
 }
 
 /// Applies the names that say what is printed.

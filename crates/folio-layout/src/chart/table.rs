@@ -150,7 +150,8 @@ impl Painter<'_, '_, '_> {
             let series = &group.series[s];
             let format = series.labels.as_ref().filter(|labels| labels.value);
             let format = format.map_or(&series.format, |labels| &labels.format);
-            let name = self.plain(&series.name, &table.text, Some(self.size[0] / 3.0))?;
+            let name = super::series_name(series, s);
+            let name = self.plain(&name, &table.text, Some(self.size[0] / 3.0))?;
             heading_width = heading_width.max(name.width + indent + 2.0 * pad[0]);
             let mut row = vec![name];
             for index in 0..columns {
