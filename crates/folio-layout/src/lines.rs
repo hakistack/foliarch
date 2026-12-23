@@ -12,10 +12,11 @@ use std::rc::Rc;
 use folio_core::Twips;
 use folio_core::drawing::WrapSide;
 use folio_core::word::{
-    Alignment, Color, Hyphenation, LineSpacing, Rgb, TabAlign, TabStops, Underline,
+    Alignment, Border, Color, Hyphenation, LineAlign, LineSpacing, Relief, Rgb, TabAlign, TabStops,
 };
 
-use crate::display::{Area, Glyph, GlyphRun, Item};
+use crate::borders::{box_items, underline_items};
+use crate::display::{Area, Glyph, GlyphRun, Item, TextMode};
 use crate::shape::{Atom, AtomKind, SOFT_HYPHEN, ShapedText};
 
 /// Narrowest space, relative to its natural width, that justification in
@@ -118,6 +119,8 @@ pub(crate) struct LineFormat<'a> {
     /// Which part of a list label is at the start of the first line.
     pub label_alignment: Alignment,
     pub spacing: LineSpacing,
+    /// How pieces of different height line up.
+    pub align: LineAlign,
     pub tabs: &'a TabStops,
     pub default_tab: f32,
     pub compatibility_mode: u32,
@@ -152,6 +155,7 @@ impl<'a> LineFormat<'a> {
             alignment: Alignment::Start,
             label_alignment: Alignment::Start,
             spacing: LineSpacing::Multiple(240),
+            align: LineAlign::Baseline,
             tabs,
             default_tab: 720.0,
             compatibility_mode: 15,
@@ -375,9 +379,15 @@ pub(crate) fn break_lines(
                 notes: Vec::new(),
                 displaced: skip > 0.0 || !room.gaps.is_empty(),
             };
+            let (ascent, natural, _) = format.natural_height(shaped, start..end, last);
+            let level = Level {
+                baseline: baseline as f32,
+                top: (baseline - ascent) as f32,
+                height: natural as f32,
+            };
             for (part, measured, from) in &parts {
                 let last = measured.atoms.end == shaped.atoms.len();
-                part.build(shaped, measured, *from, baseline, last, &mut line);
+                part.build(shaped, measured, *from, level, last, &mut line);
             }
             for item in &mut line.items {
                 item.translate(0.0, skip);
@@ -620,7 +630,7 @@ impl LineFormat<'_> {
             _ => None,
         };
         Cursor {
-            x: from,
+            x: from + shaped.cut_edge(start),
             limit,
             pending,
             tabs: Vec::new(),
@@ -723,10 +733,14 @@ impl LineFormat<'_> {
             }
             _ => 0.0,
         };
+        let cut_edge = match visible {
+            0 => 0.0,
+            _ => shaped.cut_edge(visible_end - 1),
+        };
         Measured {
             atoms,
             tabs: cursor.tabs,
-            width: cursor.x + hyphen - from,
+            width: cursor.x + hyphen + cut_edge - from,
             visible_end,
             spaces,
             space_width: space_width / spaces.max(1) as f32,
@@ -734,12 +748,11 @@ impl LineFormat<'_> {
         }
     }
 
-    /// Height of a line and its baseline below the line's top.
-    fn height(
+    /// Ascent and height of what a line contains, and the height of its text.
+    fn natural_height(
         &self,
         shaped: &ShapedText,
         atoms: Range<usize>,
-        first: bool,
         last: bool,
     ) -> (i32, i32, i32) {
         let mut ascent = 0;
@@ -780,7 +793,18 @@ impl LineFormat<'_> {
             text_height = self.mark.1;
             descent = descent.max(text_height - ascent);
         }
-        let height = ascent + descent;
+        (ascent, ascent + descent, text_height)
+    }
+
+    /// Height of a line and its baseline below the line's top.
+    fn height(
+        &self,
+        shaped: &ShapedText,
+        atoms: Range<usize>,
+        first: bool,
+        last: bool,
+    ) -> (i32, i32, i32) {
+        let (ascent, height, text_height) = self.natural_height(shaped, atoms, last);
         if let Some(pitch) = self.grid {
             return self.height_on_grid((ascent, height, text_height), pitch, first);
         }
@@ -846,7 +870,7 @@ impl LineFormat<'_> {
         shaped: &ShapedText,
         measured: &Measured,
         from: f32,
-        baseline: i32,
+        level: Level,
         last: bool,
         line: &mut Line,
     ) {
@@ -895,15 +919,19 @@ impl LineFormat<'_> {
             true => left,
             false => left + indent.map_or(0.0, |tab| tab.width),
         };
+        let order = visual_order(shaped, visible.clone(), self.rtl);
+        let visual_start = order.first().copied().unwrap_or(visible.start);
         let mut painter = Painter {
             shaped,
             format: self,
             line,
-            baseline: baseline as f32,
-            x: left,
+            level,
+            x: left + shaped.cut_edge(visual_start),
             run: None,
+            framed: None,
         };
-        for i in visual_order(shaped, visible.clone(), self.rtl) {
+        let mut at_end = 0.0;
+        for i in order {
             let atom = &shaped.atoms[i];
             let tab = measured.tabs.iter().find(|tab| tab.atom == i);
             let extra = match i > last_tab || measured.tabs.is_empty() {
@@ -912,8 +940,11 @@ impl LineFormat<'_> {
             };
             let ends_line = i + 1 == visible.end && !last;
             painter.atom(atom, tab.copied(), extra, ends_line);
+            at_end = shaped.cut_edge(i);
         }
         painter.flush();
+        painter.x += at_end;
+        painter.close_box();
     }
 }
 
@@ -977,18 +1008,98 @@ fn visual_order(shaped: &ShapedText, atoms: Range<usize>, rtl: bool) -> Vec<usiz
     order
 }
 
+/// Where a line puts its content.
+#[derive(Clone, Copy)]
+struct Level {
+    baseline: f32,
+    /// Top and height of the content.
+    top: f32,
+    height: f32,
+}
+
+/// A run whose glyphs are still being collected.
+struct OpenRun {
+    style: usize,
+    /// Whether it consists of blanks that are not underlined.
+    is_bare: bool,
+    glyphs: GlyphRun,
+}
+
+/// A box around text whose end has not been reached.
+struct OpenBox {
+    border: Border,
+    from: f32,
+    top: f32,
+    bottom: f32,
+}
+
 /// Turns atoms into display items, joining those that look alike.
 struct Painter<'a> {
     shaped: &'a ShapedText,
     format: &'a LineFormat<'a>,
     line: &'a mut Line,
-    baseline: f32,
+    level: Level,
     x: f32,
-    run: Option<(usize, GlyphRun)>,
+    run: Option<OpenRun>,
+    framed: Option<OpenBox>,
 }
 
 impl Painter<'_> {
+    /// The baseline of a piece with this ascent and height.
+    fn baseline(&self, ascent: i32, height: i32) -> f32 {
+        let Level {
+            baseline,
+            top,
+            height: line,
+        } = self.level;
+        let free = line - height as f32;
+        match self.format.align {
+            LineAlign::Baseline => baseline,
+            LineAlign::Top => top + ascent as f32,
+            LineAlign::Center => top + free / 2.0 + ascent as f32,
+            LineAlign::Bottom => top + free + ascent as f32,
+        }
+    }
+
+    /// Opens, enlarges or closes the box around text for the next atom.
+    fn update_box(&mut self, atom: &Atom) {
+        let style = &self.shaped.styles[atom.style];
+        if self.framed.as_ref().map(|framed| framed.border) != style.border {
+            self.flush();
+            self.close_box();
+        }
+        let Some(border) = style.border else {
+            return;
+        };
+        let top = self.baseline(style.ascent, style.height) - style.ascent as f32;
+        let bottom = top + style.height as f32;
+        let cut_edge = match atom.kind {
+            AtomKind::Edge { .. } => 0,
+            _ => border.width.0 + border.space.0,
+        };
+        let framed = self.framed.get_or_insert(OpenBox {
+            border,
+            from: self.x - cut_edge as f32,
+            top,
+            bottom,
+        });
+        framed.top = framed.top.min(top);
+        framed.bottom = framed.bottom.max(bottom);
+    }
+
+    fn close_box(&mut self) {
+        let Some(framed) = self.framed.take() else {
+            return;
+        };
+        let round = |value: f32| value.round() as i32;
+        let (left, right) = (round(framed.from), round(self.x));
+        let (top, bottom) = (round(framed.top), round(framed.bottom));
+        let items = box_items([left, top, right, bottom], [Some(framed.border); 4]);
+        self.line.items.extend(items);
+    }
+
     fn atom(&mut self, atom: &Atom, tab: Option<SetTab>, stretch: f32, ends_line: bool) {
+        self.update_box(atom);
         match &atom.kind {
             AtomKind::Glyphs(glyphs) | AtomKind::Space(glyphs) => {
                 self.glyphs(atom, glyphs.clone(), stretch);
@@ -1002,7 +1113,7 @@ impl Painter<'_> {
                 self.flush();
                 self.glyphs(atom, glyphs.clone(), 0.0);
                 // The text has no such character.
-                if let Some((_, run)) = &mut self.run {
+                if let Some(OpenRun { glyphs: run, .. }) = &mut self.run {
                     run.text = SOFT_HYPHEN.to_string().into();
                 }
                 self.x += width;
@@ -1014,11 +1125,20 @@ impl Painter<'_> {
                     self.x += tab.width;
                 }
             }
+            AtomKind::Edge { .. } => {
+                self.flush();
+                let from = self.x;
+                self.x += atom.width;
+                if let Some(color) = self.shaped.styles[atom.style].background {
+                    let area = self.text_box(atom.style, from);
+                    self.line.items.push(Item::Rect(area, color));
+                }
+            }
             AtomKind::Object(object) => {
                 self.flush();
                 let area = Area {
                     x: self.x,
-                    y: self.baseline - object.height as f32,
+                    y: self.baseline(object.height, object.height) - object.height as f32,
                     width: object.width as f32,
                     height: object.height as f32,
                 };
@@ -1034,15 +1154,16 @@ impl Painter<'_> {
             }
             AtomKind::Equation(piece) => {
                 self.flush();
+                let baseline = self.baseline(piece.ascent, piece.ascent + piece.descent);
                 let items = piece.items.iter().cloned().map(|mut item| {
-                    item.translate(self.x, self.baseline);
+                    item.translate(self.x, baseline);
                     item
                 });
                 self.line.items.extend(items);
                 if let Some(link) = &self.shaped.styles[atom.style].link {
                     let area = Area {
                         x: self.x,
-                        y: self.baseline - piece.ascent as f32,
+                        y: baseline - piece.ascent as f32,
                         width: atom.width,
                         height: (piece.ascent + piece.descent) as f32,
                     };
@@ -1054,23 +1175,35 @@ impl Painter<'_> {
     }
 
     fn glyphs(&mut self, atom: &Atom, glyphs: Range<usize>, stretch: f32) {
-        let joins =
-            |(style, run): &(usize, GlyphRun)| *style == atom.style && run.font == atom.font;
+        let style = &self.shaped.styles[atom.style];
+        let is_bare =
+            matches!(atom.kind, AtomKind::Space(_)) && style.underline.is_some_and(|u| u.words);
+        let joins = |run: &OpenRun| {
+            run.style == atom.style && run.glyphs.font == atom.font && run.is_bare == is_bare
+        };
         if !self.run.as_ref().is_some_and(joins) {
             self.flush();
-            let style = &self.shaped.styles[atom.style];
-            let run = GlyphRun {
+            let glyphs = GlyphRun {
                 font: atom.font,
                 size: style.size,
                 color: self.color(atom.style),
                 x: self.x,
-                y: self.baseline - style.raise,
+                y: self.baseline(style.ascent, style.height) - style.raise,
                 text: self.shaped.text.clone(),
                 glyphs: Vec::new(),
+                stretch: style.stretch,
+                mode: match style.outline {
+                    true => TextMode::Hollow,
+                    false => TextMode::Filled,
+                },
             };
-            self.run = Some((atom.style, run));
+            self.run = Some(OpenRun {
+                style: atom.style,
+                is_bare,
+                glyphs,
+            });
         }
-        if let Some((_, run)) = &mut self.run {
+        if let Some(OpenRun { glyphs: run, .. }) = &mut self.run {
             run.glyphs.extend_from_slice(&self.shaped.glyphs[glyphs]);
             if let Some(glyph) = run.glyphs.last_mut() {
                 glyph.advance += stretch / run.size.max(1.0);
@@ -1088,54 +1221,120 @@ impl Painter<'_> {
 
     /// Emits the text collected so far with its decorations.
     fn flush(&mut self) {
-        let Some((style, run)) = self.run.take() else {
-            return;
-        };
-        let from = run.x;
-        let color = run.color;
-        self.decorate(style, from, Some(Item::Text(run)), color);
+        if let Some(run) = self.run.take() {
+            let from = run.glyphs.x;
+            self.decorate(run.style, from, Some(run.glyphs), run.is_bare);
+        }
     }
 
-    fn decorate(&mut self, style: usize, from: f32, content: Option<Item>, color: Rgb) {
+    /// The area of text with this style from `from` to the current position.
+    fn text_box(&self, style: usize, from: f32) -> Area {
         let style = &self.shaped.styles[style];
-        let area = |y: f32, height: f32| Area {
+        Area {
             x: from,
-            y,
+            y: self.baseline(style.ascent, style.height) - style.ascent as f32,
             width: self.x - from,
-            height,
-        };
-        let items = &mut self.line.items;
-        let text_box = area(self.baseline - style.ascent as f32, style.height as f32);
-        if let Some(background) = style.background {
-            items.push(Item::Rect(text_box, background));
+            height: style.height as f32,
         }
-        items.extend(content);
-        let baseline = self.baseline - style.raise;
-        let thickness = (style.size / 18.0).max(5.0);
-        let below = baseline + style.size * 0.09;
-        match style.underline {
-            Underline::None => {}
-            Underline::Single => items.push(Item::Rect(area(below, thickness), color)),
-            Underline::Double => {
-                let thin = thickness * 0.7;
-                items.push(Item::Rect(area(below, thin), color));
-                items.push(Item::Rect(area(below + thin * 2.0, thin), color));
+    }
+
+    fn decorate(&mut self, index: usize, from: f32, content: Option<GlyphRun>, is_bare: bool) {
+        let style = &self.shaped.styles[index];
+        let text_box = self.text_box(index, from);
+        if let Some(background) = style.background {
+            self.line.items.push(Item::Rect(text_box, background));
+        }
+        let color = self.color(index);
+        let baseline = self.baseline(style.ascent, style.height) - style.raise;
+        let mut text = Vec::new();
+        text.extend(content.map(Item::Text));
+        if let Some(underline) = style.underline.filter(|_| !is_bare) {
+            let color = underline.color.unwrap_or(color);
+            let (line, at) = (style.lines[0], [from, baseline]);
+            text.extend(underline_items(underline, line, at, text_box.width, color));
+        }
+        let strike = style.lines[1];
+        let mut strike_out = |top: f32, height: f32| {
+            let area = Area {
+                x: from,
+                y: baseline + top,
+                width: text_box.width,
+                height,
+            };
+            text.push(Item::Rect(area, color));
+        };
+        match style.strikes {
+            0 => {}
+            1 => strike_out(strike.top, strike.width),
+            _ => {
+                let thin = 2.0 * strike.width / 3.0;
+                strike_out(strike.top - strike.width / 2.0, thin);
+                strike_out(strike.top - strike.width / 2.0 + 3.0 * thin, thin);
             }
         }
-        if style.strike {
-            let y = baseline - style.size * 0.27;
-            items.push(Item::Rect(area(y, thickness), color));
+        if style.shadow || style.relief != Relief::None {
+            text = self.with_depth(index, text);
         }
+        let items = &mut self.line.items;
+        items.append(&mut text);
         if let Some(link) = &style.link {
             items.push(Item::Link(text_box, link.clone()));
         }
+    }
+
+    /// Adds the shadow or relief of text behind it, as LibreOffice's
+    /// `PDFWriterImpl::drawShadow` and `drawRelief` do.
+    fn with_depth(&self, style: usize, text: Vec<Item>) -> Vec<Item> {
+        const BLACK: Rgb = Rgb(0, 0, 0);
+        const WHITE: Rgb = Rgb(255, 255, 255);
+        const LIGHT_GREY: Rgb = Rgb(192, 192, 192);
+        /// Distance of the two layers of a relief.
+        const RELIEF: f32 = 6.0;
+        let color = self.color(style);
+        let style = &self.shaped.styles[style];
+        let (behind, front, distance) = match style.relief {
+            Relief::None => {
+                let behind = if color == BLACK { LIGHT_GREY } else { BLACK };
+                (behind, color, style.height as f32 / 40.0)
+            }
+            relief => {
+                let front = if color == BLACK { WHITE } else { color };
+                let behind = if front == WHITE { BLACK } else { LIGHT_GREY };
+                let distance = match relief {
+                    Relief::Engraved => -RELIEF,
+                    _ => RELIEF,
+                };
+                (behind, front, distance)
+            }
+        };
+        let paint = |item: &Item, to: Rgb| {
+            let mut item = item.clone();
+            match &mut item {
+                Item::Text(run) => run.color = to,
+                Item::Rect(_, color) => *color = to,
+                _ => {}
+            }
+            item
+        };
+        let mut out: Vec<Item> = Vec::with_capacity(2 * text.len());
+        out.extend(text.iter().map(|item| {
+            let mut item = paint(item, behind);
+            if let Item::Text(run) = &mut item {
+                run.mode = TextMode::Decoration;
+            }
+            item.translate(distance, distance);
+            item
+        }));
+        out.extend(text.iter().map(|item| paint(item, front)));
+        out
     }
 
     fn tab(&mut self, atom: &Atom, tab: SetTab) {
         self.flush();
         let from = self.x;
         let color = self.color(atom.style);
-        let size = self.shaped.styles[atom.style].size;
+        let style = &self.shaped.styles[atom.style];
+        let (size, baseline) = (style.size, self.baseline(style.ascent, style.height));
         let leader = tab.leader.and_then(|c| {
             let glyph = self.shaped.leaders.get(&(atom.style, c))?;
             let width = glyph.advance * size;
@@ -1145,20 +1344,21 @@ impl Painter<'_> {
                 text: i * c.len_utf8()..(i + 1) * c.len_utf8(),
                 ..glyph.clone()
             });
-            (width >= 1.0).then(|| {
-                Item::Text(GlyphRun {
-                    font: atom.font,
-                    size,
-                    color,
-                    x: from,
-                    y: self.baseline,
-                    text: c.to_string().repeat(count).into(),
-                    glyphs: glyphs.collect(),
-                })
+            (width >= 1.0).then(|| GlyphRun {
+                font: atom.font,
+                size,
+                color,
+                x: from,
+                y: baseline,
+                text: c.to_string().repeat(count).into(),
+                glyphs: glyphs.collect(),
+                stretch: style.stretch,
+                mode: TextMode::Filled,
             })
         });
         self.x += tab.width;
-        self.decorate(atom.style, from, leader, color);
+        let is_bare = style.underline.is_some_and(|underline| underline.words);
+        self.decorate(atom.style, from, leader, is_bare);
         self.x = from;
     }
 }

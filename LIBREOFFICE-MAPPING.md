@@ -70,7 +70,8 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Table position, padding, row height | `sw/source/writerfilter/dmapper/DomainMapperTableHandler.cxx`; `sw/source/core/layout/tabfrm.cxx` | `table.rs` |
 | Conditional table styles | `DomainMapperTableHandler.cxx`, `endTableGetCellProperties` | `table.rs` |
 | Table style against default paragraph style | `DomainMapperTableHandler.cxx`, `ApplyParagraphPropertiesFromTableStyle` | `flow.rs` |
-| Border widths | `editeng/source/items/borderline.cxx`, `ConvertBorderWidthFromWord` | `props.rs` |
+| Border widths, shades and dashes | `editeng/source/items/borderline.cxx`, `ConvertBorderWidthFromWord`; `svtools/source/control/ctrlbox.cxx` | `props.rs`, `borders.rs` |
+| Text on the top, middle or bottom of lines | `sw/source/core/text/itrtxt.cxx`, `SwTextIter::AdjustBaseLine` | `lines.rs` |
 | Text frame defaults | `DomainMapper_Impl.cxx`, `MakeFrameProperties` | `body.rs` |
 | Column widths | `sw/source/writerfilter/dmapper/PropertyMap.cxx`, `ApplyColumnProperties` | `body.rs` |
 | Space and line above footnotes | `sw/source/core/layout/ftnfrm.cxx`, `SwFootnoteContFrame` | `pages.rs` |
@@ -83,6 +84,8 @@ algorithms. Their results were compared with LibreOffice.
 
 - Missing fonts: [ADR 3](docs/adr/0003-substitute-fonts-by-metrics.md).
 - The space around a hidden paragraph counts once.
+- Triple, thin-thick-thin and wavy borders have all their lines. LibreOffice
+  draws two lines or a straight one, which are narrower.
 - In tables on a page with a document grid, line spacing applies. LibreOffice
   ignores it there.
 - A continuous section with other margins uses them. LibreOffice keeps the

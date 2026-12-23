@@ -319,6 +319,17 @@ pub struct Face {
     leading: f32,
     /// Whether the font says that it covers an East Asian code page.
     east_asian: bool,
+    /// Lines below and through text.
+    pub(crate) underline: TextLine,
+    pub(crate) strikeout: TextLine,
+}
+
+/// Position of a line that goes with text, as fractions of the em.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TextLine {
+    /// Distance of its top below the baseline.
+    pub top: f32,
+    pub width: f32,
 }
 
 impl Face {
@@ -326,6 +337,7 @@ impl Face {
         let font = Font::new(data.clone(), index)?;
         let units_per_em = f32::from(font.units_per_em().max(1));
         let (ascent, descent, leading) = line_metrics(&font);
+        let [underline, strikeout] = text_lines(&font, [ascent, descent], units_per_em);
         Some(Self {
             data,
             index,
@@ -333,6 +345,8 @@ impl Face {
             ascent: ascent / units_per_em,
             descent: descent / units_per_em,
             leading: leading / units_per_em,
+            underline,
+            strikeout,
             east_asian: font.tables().os2().is_ok_and(|os2| {
                 let pages = os2.ul_code_page_range_1().unwrap_or_default();
                 // Japanese, both Chinese ones and Korean Wansung.
@@ -386,6 +400,35 @@ impl Face {
         };
         (ascent + extra, height + extra)
     }
+}
+
+/// Lines below and through text (`FontMetricData::ImplInitTextLineSize`).
+fn text_lines(font: &Font, [ascent, descent]: [f32; 2], em: f32) -> [TextLine; 2] {
+    let tables = font.tables();
+    let post = tables.post();
+    let post = post.map(|t| (t.underline_position(), t.underline_thickness()));
+    let os2 = tables.os2();
+    let os2 = os2.map(|t| (t.y_strikeout_position(), t.y_strikeout_size()));
+    if let (Ok((under, under_width)), Ok((through, through_width))) = (post, os2)
+        && under_width.to_i16() > 0
+        && through_width > 0
+    {
+        let line = |top: i16, width: i16| TextLine {
+            top: -f32::from(top) / em,
+            width: f32::from(width) / em,
+        };
+        return [
+            line(under.to_i16(), under_width.to_i16()),
+            line(through, through_width),
+        ];
+    }
+    let descent = descent.min(ascent / 3.0) / em;
+    let width = descent / 4.0;
+    let line = |middle: f32| TextLine {
+        top: middle - width / 2.0,
+        width,
+    };
+    [line(descent / 2.0), line(-ascent / em / 3.0)]
 }
 
 /// Chooses ascent, descent and line gap in font units.

@@ -6,15 +6,16 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use folio_core::drawing::{PathCommand, Placement, Stroke};
+use folio_core::drawing::Placement;
 use folio_core::word::{
-    Alignment, Block, Border, BorderStyle, Borders, BreakKind, FieldKind, Inline, LabelSuffix,
+    Alignment, Block, Border, Borders, BreakKind, FieldKind, Inline, LabelSuffix, LineAlign,
     LineSpacing, NoteKind, Numbering, Paragraph, ParagraphProps, ParagraphSpace, Rgb, Run,
     RunProps, StyleKind, WordDocument,
 };
 use folio_core::{Diagnostics, Result, Twips};
 
-use crate::display::{Area, Item, Outline};
+use crate::borders::{border_items, box_items};
+use crate::display::{Area, Item};
 use crate::drawing::{Float, Object, Site, Top};
 use crate::fonts::FontSet;
 use crate::lines::{Line, LineFormat, break_lines};
@@ -501,6 +502,7 @@ impl Flow<'_, '_> {
                 first_line: first_line as f32,
                 alignment: props.alignment.unwrap_or_default(),
                 label_alignment: label_alignment.unwrap_or_default(),
+                align: props.line_align.unwrap_or(LineAlign::Baseline),
                 spacing: props.line_spacing.unwrap_or(LineSpacing::Multiple(240)),
                 tabs: &props.tabs,
                 default_tab: doc.settings.default_tab.0.max(1) as f32,
@@ -723,7 +725,8 @@ impl Flow<'_, '_> {
             let first = i == 0;
             let inset = if first { spacing.inset(frame) } else { 0 };
             let height = inset + line.height;
-            let mut items = frame.items(height, first && !joined);
+            let top = frame.borders.top.filter(|_| first && !joined);
+            let mut items = frame.items(height, [top, None]);
             if first
                 && joined
                 && let Some(border) = visible(frame.borders.inside_h)
@@ -921,21 +924,14 @@ impl Frame<'_> {
     }
 
     /// Everything behind and beside a strip of this height.
-    fn items(&self, height: i32, top: bool) -> Vec<Item> {
+    fn items(&self, height: i32, [top, bottom]: [Option<Border>; 2]) -> Vec<Item> {
         let (left, right) = self.outer();
         let mut out = Vec::new();
         if let Some(color) = self.background {
             out.push(rect(left, 0, right - left, height, color));
         }
-        if let Some(b) = visible(self.borders.start) {
-            out.extend(border_items(left, 0, b.width.0, height, b));
-        }
-        if let Some(b) = visible(self.borders.end) {
-            out.extend(border_items(right - b.width.0, 0, b.width.0, height, b));
-        }
-        if let Some(b) = visible(self.borders.top).filter(|_| top) {
-            out.extend(self.horizontal(0, b));
-        }
+        let sides = [self.borders.start, top, self.borders.end, bottom];
+        out.extend(box_items([left, 0, right, height], sides));
         out
     }
 
@@ -944,48 +940,8 @@ impl Frame<'_> {
             return Closing::default();
         };
         let height = border.space.0 + border.width.0;
-        let mut items = self.items(height, false);
-        items.extend(self.horizontal(border.space.0, border));
+        let items = self.items(height, [None, Some(border)]);
         Closing { height, items }
-    }
-}
-
-/// Draws a border in the given area.
-pub(crate) fn border_items(x: i32, y: i32, width: i32, height: i32, border: Border) -> Vec<Item> {
-    let is_vertical = width == border.width.0 && height > width;
-    let across = if is_vertical { width } else { height };
-    match border.style {
-        BorderStyle::Double if across >= 3 => {
-            let line = across / 3;
-            [0, across - line]
-                .map(|offset| match is_vertical {
-                    true => rect(x + offset, y, line, height, border.color),
-                    false => rect(x, y + offset, width, line, border.color),
-                })
-                .into()
-        }
-        BorderStyle::Dashed => {
-            let path = match is_vertical {
-                true => [PathCommand::Move([0.5, 0.0]), PathCommand::Line([0.5, 1.0])],
-                false => [PathCommand::Move([0.0, 0.5]), PathCommand::Line([1.0, 0.5])],
-            };
-            let outline = Outline {
-                path: path.as_slice().into(),
-                fill: None,
-                stroke: Some(Stroke {
-                    dash: Stroke::DASHED,
-                    ..Stroke::solid(border.color, border.width.0 as f32)
-                }),
-            };
-            let area = Area {
-                x: x as f32,
-                y: y as f32,
-                width: width as f32,
-                height: height as f32,
-            };
-            vec![Item::Path(area, outline)]
-        }
-        _ => vec![rect(x, y, width, height, border.color)],
     }
 }
 

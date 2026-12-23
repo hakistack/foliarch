@@ -25,9 +25,9 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 15 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 17 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 6 |
-| partial | Works with the listed limitations | 10 |
+| partial | Works with the listed limitations | 9 |
 | experimental | Implemented, but not compared with a reference | 1 |
 | missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 4 |
 
@@ -41,7 +41,8 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Text | Style inheritance, themes, toggles | validated |  |
 | Text | Right-to-left and complex scripts | validated | Tables with `w:bidiVisual` are not mirrored |
 | Text | East Asian text | partial | The document grid sets line heights but not character widths; ruby text and vertical text are ignored; `w:wordWrap` divides Korean words only |
-| Text | Character formatting | partial | Character borders, scaling, emphasis marks, embossing and shadows are ignored; other underlines than single and double are drawn as single |
+| Text | Character formatting | validated | Emphasis marks and text fitted to a width are ignored; animations have no effect on paper |
+| Text | Borders of paragraphs and text | validated | `dashDotStroked` and art borders are drawn in a simpler style |
 | Text | Hyphenation | partial | The last line of a page can end with a divided word, which Word avoids by default |
 | Text | Font substitution | partial | Unknown families get a font of the declared class. Fonts embedded in the document are not used |
 | Lists | Multilevel numbering | validated | Spelled-out numbers and ordinals are always in English; counting in Hindi, Thai and Vietnamese and custom formats are written as decimal; picture bullets become text |

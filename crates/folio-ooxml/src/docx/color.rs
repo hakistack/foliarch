@@ -43,15 +43,13 @@ pub(super) fn read_transparent(node: Node, theme: &Theme) -> Option<(Rgb, f32)> 
             continue;
         };
         color = match change.tag_name().name() {
-            "hueMod" => hsl(color, |[h, s, l]| [h * amount, s, l]),
+            "hueMod" => color.map_hsl(|[h, s, l]| [h * amount, s, l]),
             // Degrees in 60000ths, of which `fraction` made 100000ths.
-            "hueOff" => hsl(color, |[h, s, l]| {
-                [h + amount * 100_000.0 / 21_600_000.0, s, l]
-            }),
-            "satMod" => hsl(color, |[h, s, l]| [h, s * amount, l]),
-            "satOff" => hsl(color, |[h, s, l]| [h, s + amount, l]),
-            "lumMod" => hsl(color, |[h, s, l]| [h, s, l * amount]),
-            "lumOff" => hsl(color, |[h, s, l]| [h, s, l + amount]),
+            "hueOff" => color.map_hsl(|[h, s, l]| [h + amount * 100_000.0 / 21_600_000.0, s, l]),
+            "satMod" => color.map_hsl(|[h, s, l]| [h, s * amount, l]),
+            "satOff" => color.map_hsl(|[h, s, l]| [h, s + amount, l]),
+            "lumMod" => color.map_hsl(|[h, s, l]| [h, s, l * amount]),
+            "lumOff" => color.map_hsl(|[h, s, l]| [h, s, l + amount]),
             "tint" => linear(color, |c| 1.0 - (1.0 - c) * amount),
             "shade" => linear(color, |c| c * amount),
             name => {
@@ -92,31 +90,6 @@ fn linear(Rgb(r, g, b): Rgb, change: impl Fn(f32) -> f32) -> Rgb {
         byte(gamma(change(value), 1.0 / GAMMA))
     };
     Rgb(part(r), part(g), part(b))
-}
-
-/// Changes hue, saturation and lightness, each from 0 to 1.
-fn hsl(Rgb(r, g, b): Rgb, change: impl Fn([f32; 3]) -> [f32; 3]) -> Rgb {
-    let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.0);
-    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
-    let (light, range) = ((max + min) / 2.0, max - min);
-    let saturation = match range > 0.0 {
-        true => range / (1.0 - (2.0 * light - 1.0).abs()),
-        false => 0.0,
-    };
-    let hue = match max {
-        _ if range == 0.0 => 0.0,
-        max if max == r => (g - b) / range,
-        max if max == g => (b - r) / range + 2.0,
-        _ => (r - g) / range + 4.0,
-    };
-    let [hue, saturation, light] = change([hue / 6.0, saturation, light]);
-    let (hue, light) = (hue.rem_euclid(1.0) * 6.0, light.clamp(0.0, 1.0));
-    let chroma = (1.0 - (2.0 * light - 1.0).abs()) * saturation.clamp(0.0, 1.0);
-    let part = |offset: f32| {
-        let distance = ((hue + offset) % 6.0 - 3.0).abs();
-        byte(light + chroma * ((distance - 1.0).clamp(0.0, 1.0) - 0.5))
-    };
-    Rgb(part(0.0), part(4.0), part(2.0))
 }
 
 /// Reads a VML colour that can depend on another one, as in `fill darken(118)`.
@@ -175,10 +148,10 @@ mod tests {
         // Office's "Accent 1, Lighter 80%" and "Darker 50%" of 4472C4.
         let base = Rgb(0x44, 0x72, 0xC4);
         let light = |change: fn(f32) -> f32| move |[h, s, l]: [f32; 3]| [h, s, change(l)];
-        let lighter = hsl(hsl(base, light(|l| l * 0.2)), light(|l| l + 0.8));
+        let lighter = base.map_hsl(light(|l| l * 0.2)).map_hsl(light(|l| l + 0.8));
         assert_eq!(lighter, Rgb(0xDA, 0xE3, 0xF3));
-        assert_eq!(hsl(base, light(|l| l * 0.5)), Rgb(0x20, 0x38, 0x64));
-        assert_eq!(hsl(Rgb(0, 0, 0), light(|l| l + 0.5)), Rgb(128, 128, 128));
+        assert_eq!(base.map_hsl(light(|l| l * 0.5)), Rgb(0x20, 0x38, 0x64));
+        assert_eq!(Rgb(0, 0, 0).map_hsl(light(|l| l + 0.5)), Rgb(128, 128, 128));
     }
 
     #[test]
@@ -189,7 +162,7 @@ mod tests {
         let near = |a: u8, b: u8| a.abs_diff(b) <= 2;
         assert!(near(shade.0, 0x38) && near(shade.1, 0x5D) && near(shade.2, 0x8A));
         // A third of a turn makes red green.
-        let turned = hsl(Rgb(200, 0, 0), |[h, s, l]| [h + 1.0 / 3.0, s, l]);
+        let turned = Rgb(200, 0, 0).map_hsl(|[h, s, l]| [h + 1.0 / 3.0, s, l]);
         assert_eq!(turned, Rgb(0, 200, 0));
     }
 

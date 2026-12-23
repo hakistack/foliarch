@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 
 use folio_core::word::{
-    Alignment, Border, BorderStyle, Borders, CellAlign, CellMargins, CellProps, Color, LineSpacing,
-    Numbering, ParagraphProps, ParagraphSpace, Rgb, RunProps, TabAlign, TabStop, TableLook,
-    TableProps, Underline, VerticalAlign, Width,
+    Alignment, Border, BorderGap, BorderStyle, Borders, CellAlign, CellMargins, CellProps, Color,
+    LineAlign, LineSpacing, Numbering, ParagraphProps, ParagraphSpace, Relief, Rgb, RunProps,
+    TabAlign, TabStop, TableLook, TableProps, Underline, UnderlinePattern, VerticalAlign, Width,
 };
 use folio_core::{DiagnosticKind, Diagnostics, Twips};
 use roxmltree::Node;
@@ -177,14 +177,25 @@ impl Context {
                     let half_points = val(n).and_then(integer);
                     out.raise = half_points.map(|v| Twips(v.clamp(-3276, 3276) * 10));
                 }
-                "u" => out.underline = val(n).map(|v| self.underline(v)),
+                "u" => out.underline = val(n).map(|_| underline(n)),
                 "strike" => out.strike = Some(flag(n)),
-                "dstrike" => {
-                    out.strike = Some(flag(n));
-                    if flag(n) {
-                        self.ignored(n);
-                    }
+                "dstrike" => out.double_strike = Some(flag(n)),
+                "outline" => out.outline = Some(flag(n)),
+                "shadow" => out.shadow = Some(flag(n)),
+                "emboss" | "imprint" => {
+                    out.relief = Some(match n.tag_name().name() {
+                        _ if !flag(n) => out.relief.unwrap_or(Relief::None),
+                        "emboss" => Relief::Embossed,
+                        _ => Relief::Engraved,
+                    });
                 }
+                "w" => {
+                    let percent = val(n).and_then(|v| integer(v.trim_end_matches('%')));
+                    // Word ignores a scale that is out of range.
+                    let legal = percent.filter(|v| (1..=600).contains(v));
+                    out.scale = Some(legal.unwrap_or(100) as u16);
+                }
+                "bdr" => out.border = self.border(n),
                 "color" => {
                     out.color = match val(n) {
                         Some("auto") => Some(Color::Auto),
@@ -206,10 +217,7 @@ impl Context {
                 "vanish" => out.hidden = Some(flag(n)),
                 "spacing" => out.spacing = length(n, "val"),
                 "kern" => out.kerning = val(n).and_then(integer).map(|v| v != 0),
-                "w" | "em" | "bdr" | "emboss" | "imprint" | "outline" | "shadow" | "effect"
-                | "fitText" | "eastAsianLayout"
-                    if is_on(val(n)) && !matches!(val(n), Some("none" | "100" | "100%")) =>
-                {
+                "em" | "fitText" | "eastAsianLayout" if val(n) != Some("none") => {
                     self.ignored(n);
                 }
                 // No visible effect, or handled by the caller.
@@ -231,21 +239,6 @@ impl Context {
         }
         out.font_east_asia = font("eastAsiaTheme", &["eastAsia"]);
         out.font_complex = font("cstheme", &["cs"]);
-    }
-
-    fn underline(&mut self, value: &str) -> Underline {
-        match value {
-            "none" => Underline::None,
-            "single" => Underline::Single,
-            "double" => Underline::Double,
-            other => {
-                self.approximated(
-                    "docx.underline",
-                    format!("underline style {other} is drawn as a single line"),
-                );
-                Underline::Single
-            }
-        }
     }
 
     pub fn paragraph_props(&mut self, node: Node) -> ParagraphProps {
@@ -312,9 +305,15 @@ impl Context {
                 "pBdr" => out.borders = self.borders(n),
                 "shd" => out.background = Some(shading(n)),
                 "bidi" => out.rtl = Some(flag(n)),
-                "textDirection" | "textAlignment" | "mirrorIndents"
-                    if !matches!(val(n), Some("auto" | "baseline" | "lrTb")) =>
-                {
+                "textAlignment" => {
+                    out.line_align = Some(match val(n) {
+                        Some("top") => LineAlign::Top,
+                        Some("center") => LineAlign::Center,
+                        Some("bottom") => LineAlign::Bottom,
+                        _ => LineAlign::Baseline,
+                    });
+                }
+                "textDirection" | "mirrorIndents" if !matches!(val(n), Some("lrTb" | "0")) => {
                     self.ignored(n);
                 }
                 // No visible effect, or handled by the caller.
@@ -347,38 +346,61 @@ impl Context {
         let visible = !matches!(style, "none" | "nil");
         // Line pattern, and total width per eighth of a point plus a constant,
         // as in `ConvertBorderWidthFromWord` in LibreOffice's
-        // `editeng/source/items/borderline.cxx` (MPL-2.0).
-        let (kind, exact, factor, extra) = match style {
-            "single" | "none" | "nil" => (BorderStyle::Single, true, 1, 0),
-            "thick" => (BorderStyle::Single, true, 2, 0),
-            "outset" | "inset" => (BorderStyle::Single, false, 2, 15),
-            "threeDEmboss" | "threeDEngrave" => (BorderStyle::Single, false, 2, 0),
-            "double" => (BorderStyle::Double, true, 3, 0),
-            "dashed" | "dashSmallGap" => (BorderStyle::Dashed, true, 1, 0),
-            "dotted" | "dotDash" | "dotDotDash" => (BorderStyle::Dashed, false, 1, 0),
-            "thinThickSmallGap" | "thickThinSmallGap" => (BorderStyle::Double, false, 1, 30),
-            "thinThickMediumGap" | "thickThinMediumGap" | "triple" | "doubleWave" => {
-                (BorderStyle::Double, false, 2, 0)
+        // `editeng/source/items/borderline.cxx` (MPL-2.0), which has no triple
+        // and wavy lines.
+        use BorderGap::{Large, Medium, Small};
+        let (kind, factor, extra) = match style {
+            "single" | "none" | "nil" => (BorderStyle::Single, 1, 0),
+            "thick" => (BorderStyle::Single, 2, 0),
+            "double" => (BorderStyle::Double, 3, 0),
+            "triple" => (BorderStyle::Triple, 5, 0),
+            "dotted" => (BorderStyle::Dotted, 1, 0),
+            "dashed" => (BorderStyle::Dashed, 1, 0),
+            "dashSmallGap" => (BorderStyle::FineDashed, 1, 0),
+            "dotDash" => (BorderStyle::DotDash, 1, 0),
+            "dotDotDash" => (BorderStyle::DotDotDash, 1, 0),
+            // The names list the lines from the bottom or right.
+            "thinThickSmallGap" => (BorderStyle::ThickThin(Small), 1, 30),
+            "thickThinSmallGap" => (BorderStyle::ThinThick(Small), 1, 30),
+            "thinThickThinSmallGap" => (BorderStyle::ThinThickThin(Small), 1, 60),
+            "thinThickMediumGap" => (BorderStyle::ThickThin(Medium), 2, 0),
+            "thickThinMediumGap" => (BorderStyle::ThinThick(Medium), 2, 0),
+            "thinThickThinMediumGap" => (BorderStyle::ThinThickThin(Medium), 3, 0),
+            "thinThickLargeGap" => (BorderStyle::ThickThin(Large), 1, 45),
+            "thickThinLargeGap" => (BorderStyle::ThinThick(Large), 1, 45),
+            "thinThickThinLargeGap" => (BorderStyle::ThinThickThin(Large), 2, 60),
+            "threeDEmboss" => (BorderStyle::Embossed, 2, 0),
+            "threeDEngrave" => (BorderStyle::Engraved, 2, 0),
+            "outset" => (BorderStyle::Outset, 2, 15),
+            "inset" => (BorderStyle::Inset, 2, 15),
+            "wave" => (BorderStyle::Wave, 3, 0),
+            "doubleWave" => (BorderStyle::DoubleWave, 6, 0),
+            other => {
+                self.approximated(
+                    "docx.border",
+                    format!("border style {other} is drawn in a simpler style"),
+                );
+                match other {
+                    "dashDotStroked" => (BorderStyle::DotDash, 3, 0),
+                    _ => (BorderStyle::Single, 1, 0),
+                }
             }
-            "thinThickLargeGap" | "thickThinLargeGap" => (BorderStyle::Double, false, 1, 45),
-            _ => (BorderStyle::Single, false, 1, 0),
         };
-        if !exact {
-            self.approximated(
-                "docx.border",
-                format!("border style {style} is drawn in a simpler style"),
-            );
-        }
         // Eighths of a point.
         let size = match attr(n, "sz").and_then(integer).unwrap_or(0) {
             size if size <= 0 => 6,
             size => size.min(255),
         };
+        let least = if kind == BorderStyle::FineDashed {
+            20
+        } else {
+            1
+        };
         let points = attr(n, "space").and_then(integer).unwrap_or(0);
         Some(Border {
             style: kind,
             width: match visible {
-                true => Twips(((size * factor * 5 + 1) / 2 + extra).max(1)),
+                true => Twips(((size * factor * 5 + 1) / 2 + extra).max(least)),
                 false => Twips::ZERO,
             },
             color: attr(n, "color").and_then(hex).unwrap_or(Rgb(0, 0, 0)),
@@ -430,6 +452,35 @@ impl Context {
         }
         out
     }
+}
+
+/// The line below text, or `None` to remove an inherited one.
+fn underline(n: Node) -> Option<Underline> {
+    let (pattern, heavy) = match val(n)? {
+        "none" => return None,
+        "double" => (UnderlinePattern::Double, false),
+        "thick" => (UnderlinePattern::Single, true),
+        "dotted" => (UnderlinePattern::Dotted, false),
+        "dottedHeavy" => (UnderlinePattern::Dotted, true),
+        "dash" => (UnderlinePattern::Dashed, false),
+        "dashedHeavy" => (UnderlinePattern::Dashed, true),
+        "dashLong" => (UnderlinePattern::LongDashed, false),
+        "dashLongHeavy" => (UnderlinePattern::LongDashed, true),
+        "dotDash" => (UnderlinePattern::DotDash, false),
+        "dashDotHeavy" => (UnderlinePattern::DotDash, true),
+        "dotDotDash" => (UnderlinePattern::DotDotDash, false),
+        "dashDotDotHeavy" => (UnderlinePattern::DotDotDash, true),
+        "wave" => (UnderlinePattern::Wave, false),
+        "wavyHeavy" => (UnderlinePattern::Wave, true),
+        "wavyDouble" => (UnderlinePattern::DoubleWave, false),
+        _ => (UnderlinePattern::Single, false),
+    };
+    Some(Underline {
+        pattern,
+        heavy,
+        words: val(n) == Some("words"),
+        color: attr(n, "color").and_then(hex),
+    })
 }
 
 fn band_size(n: Node) -> Option<usize> {

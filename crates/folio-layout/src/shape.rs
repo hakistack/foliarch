@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use folio_core::word::{
-    BreakKind, Color, FieldKind, Hyphenation, Inline, LinkTarget, NumberFormat, Rgb, RunProps,
-    TabStops, Underline, VerticalAlign,
+    Border, BreakKind, Color, FieldKind, Hyphenation, Inline, LinkTarget, NumberFormat, Relief,
+    Rgb, RunProps, TabStops, Underline, VerticalAlign,
 };
 use folio_core::{DiagnosticKind, Diagnostics, Result};
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
@@ -17,7 +17,8 @@ use unicode_linebreak::{BreakClass, break_property, linebreaks};
 
 use crate::display::Glyph;
 use crate::drawing::Object;
-use crate::fonts::{FontId, FontSet};
+use crate::flow::visible;
+use crate::fonts::{FontId, FontSet, TextLine};
 use crate::math::{MathPiece, Start};
 
 /// Size of superscript and subscript text (`DFLT_ESC_PROP` in Writer).
@@ -39,8 +40,17 @@ pub(crate) struct TextStyle {
     pub size: f32,
     pub color: Color,
     pub background: Option<Rgb>,
-    pub underline: Underline,
-    pub strike: bool,
+    pub underline: Option<Underline>,
+    /// Number of lines through the text.
+    pub strikes: u8,
+    /// Position of lines below and through text.
+    pub lines: [TextLine; 2],
+    pub outline: bool,
+    pub shadow: bool,
+    pub relief: Relief,
+    pub border: Option<Border>,
+    /// Width of characters compared with their natural one.
+    pub stretch: f32,
     /// Distance of the baseline above that of the line.
     pub raise: f32,
     pub link: Option<Arc<LinkTarget>>,
@@ -60,6 +70,10 @@ pub(crate) enum AtomKind {
     /// The same where the text has no hyphen but its language allows one.
     AutoHyphen(Range<usize>, f32),
     Tab,
+    /// The start or end of a box around text.
+    Edge {
+        opens: bool,
+    },
     /// Ends the line, and moves the next one below objects if set.
     Break(bool),
     Object(Rc<Object>),
@@ -91,6 +105,20 @@ pub(crate) struct ShapedText {
     pub leaders: HashMap<(usize, char), Glyph>,
     /// Notes with the end of the text they belong to.
     pub notes: Vec<(usize, usize)>,
+}
+
+impl ShapedText {
+    /// Room for the end of a box around text that a line end adds next to an
+    /// atom, because the box goes on in another line.
+    pub fn cut_edge(&self, atom: usize) -> f32 {
+        match self.atoms.get(atom) {
+            Some(atom) if !matches!(atom.kind, AtomKind::Edge { .. }) => {
+                let border = self.styles[atom.style].border;
+                border.map_or(0, |border| border.width.0 + border.space.0) as f32
+            }
+            _ => 0.0,
+        }
+    }
 }
 
 /// Values of computed fields where a paragraph is placed.
@@ -292,16 +320,34 @@ impl<'s, 'l> Shaper<'s, 'l> {
             _ => (1.0, 0.0),
         };
         let own_raise = props.raise.unwrap_or_default().0;
+        let border = visible(props.border);
+        let around = border.map_or(0, |border| border.width.0 + border.space.0);
+        let face = &self.fonts.get(font).face;
+        let size = full_size * script_scale * scale;
+        let lines = [face.underline, face.strikeout].map(|line| TextLine {
+            top: line.top * size,
+            width: (line.width * size).max(1.0),
+        });
         self.styles.push(TextStyle {
-            size: full_size * script_scale * scale,
+            size,
             color: props.color.unwrap_or(Color::Auto),
             background: props.background.flatten(),
-            underline: props.underline.unwrap_or(Underline::None),
-            strike: props.strike == Some(true),
+            underline: props.underline.flatten(),
+            strikes: match (props.strike, props.double_strike) {
+                (_, Some(true)) => 2,
+                (Some(true), _) => 1,
+                _ => 0,
+            },
+            lines,
+            outline: props.outline == Some(true),
+            shadow: props.shadow == Some(true),
+            relief: props.relief.unwrap_or(Relief::None),
+            border,
+            stretch: f32::from(props.scale.unwrap_or(100)) / 100.0,
             raise: raise * (1.0 - script_scale) + own_raise as f32,
             link: link.cloned(),
-            ascent: ascent + own_raise.max(0),
-            height: height + own_raise.abs(),
+            ascent: ascent + own_raise.max(0) + around,
+            height: height + own_raise.abs() + 2 * around,
         });
         self.span_styles.push(SpanStyle {
             font,
@@ -503,7 +549,11 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 if matches!(kind, AtomKind::Tab) {
                     for leader in tabs.active().filter_map(|stop| stop.leader) {
                         let glyph = self.fonts.get(font).face.glyph(leader);
-                        leaders.extend(glyph.map(|glyph| ((span.style, leader), glyph)));
+                        let stretch = self.styles[span.style].stretch;
+                        leaders.extend(glyph.map(|mut glyph| {
+                            glyph.advance *= stretch;
+                            ((span.style, leader), glyph)
+                        }));
                     }
                 }
                 let width = match &kind {
@@ -548,6 +598,9 @@ impl<'s, 'l> Shaper<'s, 'l> {
             }
         }
 
+        if self.styles.iter().any(|style| style.border.is_some()) {
+            atoms = self.add_edges(atoms);
+        }
         if let Some(rule) = flow.hyphenation {
             self.add_hyphens(rule, &mut atoms, &mut glyphs);
         }
@@ -555,6 +608,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
         let mut opportunities = linebreaks(&text).map(|(at, _)| at);
         let mut next = opportunities.next();
         let mut after_hyphen = false;
+        let mut after_opening = false;
         for atom in &mut atoms {
             while next.is_some_and(|at| at < atom.text.start) {
                 next = opportunities.next();
@@ -565,6 +619,11 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 || is_quote_then_bracket(&text, start)
                 || matches!(&atom.kind, AtomKind::Equation(piece) if piece.start == Start::Operator);
             atom.break_before = (allowed || after_hyphen) && start > self.label_end;
+            // A box starts and ends in the line of its text.
+            let opens = matches!(atom.kind, AtomKind::Edge { opens: true });
+            let closes = matches!(atom.kind, AtomKind::Edge { opens: false });
+            atom.break_before &= !closes && !after_opening;
+            after_opening = opens;
             after_hyphen = matches!(atom.kind, AtomKind::AutoHyphen(..));
         }
         let label = atoms.partition_point(|atom| atom.text.end <= self.label_end);
@@ -582,6 +641,34 @@ impl<'s, 'l> Shaper<'s, 'l> {
             glyphs,
             notes: self.notes,
         })
+    }
+
+    /// Adds the space that the ends of boxes around text need.
+    fn add_edges(&self, atoms: Vec<Atom>) -> Vec<Atom> {
+        let border = |atom: &Atom| self.styles[atom.style].border;
+        let edge = |atom: &Atom, opens: bool, at: usize| {
+            let width = border(atom).map_or(0, |border| border.width.0 + border.space.0);
+            Atom {
+                kind: AtomKind::Edge { opens },
+                text: at..at,
+                width: width as f32,
+                ..atom.clone()
+            }
+        };
+        let mut out: Vec<Atom> = Vec::with_capacity(atoms.len() + 2);
+        for atom in atoms {
+            let previous = out.last().filter(|last| border(last).is_some()).cloned();
+            if previous.as_ref().and_then(border) != border(&atom) {
+                out.extend(previous.map(|last| edge(&last, false, last.text.end)));
+                if border(&atom).is_some() {
+                    out.push(edge(&atom, true, atom.text.start));
+                }
+            }
+            out.push(atom);
+        }
+        let last = out.last().filter(|last| border(last).is_some()).cloned();
+        out.extend(last.map(|last| edge(&last, false, last.text.end)));
+        out
     }
 
     /// Adds a place for a hyphen between the syllables of long words.
@@ -622,11 +709,14 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 )
                 && let Some(glyph) = self.fonts.get(previous.font).face.glyph('-')
             {
-                let width = glyph.advance * self.styles[previous.style].size;
+                let style = &self.styles[previous.style];
+                let advance = glyph.advance * style.stretch;
+                let width = advance * style.size;
                 let drawn = glyphs.len()..glyphs.len() + 1;
                 glyphs.push(Glyph {
                     // The painter gives it a text of its own.
                     text: 0..SOFT_HYPHEN.len_utf8(),
+                    advance,
                     ..glyph
                 });
                 out.push(Atom {
@@ -668,6 +758,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
         let face = &self.fonts.get(font).face;
         let shaper = ShaperFont::new(&face.font);
         let size = self.styles[style].size.max(1.0);
+        let stretch = self.styles[style].stretch;
         let spacing = self.span_styles[style].spacing;
         let no_kerning = [Feature::new(Tag::new(b"kern"), 0, ..)];
         let features = match self.span_styles[style].kerning {
@@ -720,8 +811,8 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 let mut glyph = Glyph {
                     id: infos[j].glyph_id,
                     text: span.clone(),
-                    advance: position.x_advance as f32 / em,
-                    x_offset: position.x_offset as f32 / em,
+                    advance: position.x_advance as f32 / em * stretch,
+                    x_offset: position.x_offset as f32 / em * stretch,
                     y_offset: position.y_offset as f32 / em,
                 };
                 if j + 1 == group.end {
@@ -755,7 +846,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 run("-", buffer);
                 let first = glyphs.len();
                 for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
-                    let advance = position.x_advance as f32 / em;
+                    let advance = position.x_advance as f32 / em * stretch;
                     *width += advance * size;
                     glyphs.push(Glyph {
                         id: info.glyph_id,

@@ -51,6 +51,35 @@ macro_rules! properties {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
+impl Rgb {
+    /// Changes hue, saturation and lightness, each from 0 to 1.
+    pub fn map_hsl(self, change: impl Fn([f32; 3]) -> [f32; 3]) -> Self {
+        let Self(r, g, b) = self;
+        let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.0);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let (light, range) = ((max + min) / 2.0, max - min);
+        let saturation = match range > 0.0 {
+            true => range / (1.0 - (2.0 * light - 1.0).abs()),
+            false => 0.0,
+        };
+        let hue = match max {
+            _ if range == 0.0 => 0.0,
+            max if max == r => (g - b) / range,
+            max if max == g => (b - r) / range + 2.0,
+            _ => (r - g) / range + 4.0,
+        };
+        let [hue, saturation, light] = change([hue / 6.0, saturation, light]);
+        let (hue, light) = (hue.rem_euclid(1.0) * 6.0, light.clamp(0.0, 1.0));
+        let chroma = (1.0 - (2.0 * light - 1.0).abs()) * saturation.clamp(0.0, 1.0);
+        let part = |offset: f32| {
+            let distance = ((hue + offset) % 6.0 - 3.0).abs();
+            let value = light + chroma * ((distance - 1.0).clamp(0.0, 1.0) - 0.5);
+            (value * 255.0).round() as u8
+        };
+        Self(part(0.0), part(4.0), part(2.0))
+    }
+}
+
 /// Text colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Color {
@@ -60,15 +89,52 @@ pub enum Color {
     Rgb(Rgb),
 }
 
-/// Underline style.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Underline {
-    /// Explicitly not underlined.
-    None,
+/// A line below text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Underline {
+    /// How it is drawn.
+    pub pattern: UnderlinePattern,
+    /// Twice as thick.
+    pub heavy: bool,
+    /// Leave out the space between words.
+    pub words: bool,
+    /// Colour; by default that of the text.
+    pub color: Option<Rgb>,
+}
+
+/// How an underline is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum UnderlinePattern {
     /// One line.
+    #[default]
     Single,
     /// Two lines.
     Double,
+    /// Dots.
+    Dotted,
+    /// Dashes.
+    Dashed,
+    /// Long dashes.
+    LongDashed,
+    /// Dashes with one dot between them.
+    DotDash,
+    /// Dashes with two dots between them.
+    DotDotDash,
+    /// A wavy line.
+    Wave,
+    /// Two wavy lines.
+    DoubleWave,
+}
+
+/// Text that seems to stand out of the page or to be pressed into it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Relief {
+    /// Flat.
+    None,
+    /// Raised.
+    Embossed,
+    /// Sunken.
+    Engraved,
 }
 
 /// Superscript and subscript.
@@ -109,10 +175,18 @@ properties! {
         italic: Option<bool>,
         /// Italic for complex scripts.
         italic_complex: Option<bool>,
-        /// Underline.
-        underline: Option<Underline>,
+        /// Underline; the inner `None` clears an inherited one.
+        underline: Option<Option<Underline>>,
         /// Strikethrough.
         strike: Option<bool>,
+        /// Strikethrough with two lines.
+        double_strike: Option<bool>,
+        /// Draw only the outlines of letters.
+        outline: Option<bool>,
+        /// Draw a shadow behind the letters.
+        shadow: Option<bool>,
+        /// Raised or sunken letters.
+        relief: Option<Relief>,
         /// Text colour.
         color: Option<Color>,
         /// Background; the inner `None` clears an inherited one.
@@ -129,6 +203,10 @@ properties! {
         hidden: Option<bool>,
         /// Extra space after each character.
         spacing: Option<Twips>,
+        /// Width of the characters in percent of their natural width.
+        scale: Option<u16>,
+        /// Box around the text.
+        border: Option<Border>,
         /// Apply the font's kerning pairs.
         kerning: Option<bool>,
     }
@@ -148,6 +226,19 @@ pub enum Alignment {
     Justify,
     /// Justified, including the last line.
     Distribute,
+}
+
+/// How pieces of different height line up in a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineAlign {
+    /// On a common baseline.
+    Baseline,
+    /// At the top of the line.
+    Top,
+    /// In the middle of the line.
+    Center,
+    /// At the bottom of the line.
+    Bottom,
 }
 
 /// Distance between baselines.
@@ -222,16 +313,55 @@ pub enum ParagraphSpace {
     Auto,
 }
 
-/// How a border is drawn.
+/// How a border is drawn. In uneven pairs the first line is at the top or left.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BorderStyle {
     /// One solid line.
     #[default]
     Single,
-    /// Two lines with a gap, each a third of the width.
+    /// Two equal lines with a gap of the same width.
     Double,
-    /// One broken line.
+    /// Three equal lines with gaps of the same width.
+    Triple,
+    /// Dots.
+    Dotted,
+    /// Dashes.
     Dashed,
+    /// Short dashes.
+    FineDashed,
+    /// Dashes with one dot between them.
+    DotDash,
+    /// Dashes with two dots between them.
+    DotDotDash,
+    /// A thick line and a thin one.
+    ThickThin(BorderGap),
+    /// A thin line and a thick one.
+    ThinThick(BorderGap),
+    /// A thick line between two thin ones.
+    ThinThickThin(BorderGap),
+    /// A raised edge, lit from the top left.
+    Embossed,
+    /// A sunken edge.
+    Engraved,
+    /// Edge of a raised area.
+    Outset,
+    /// Edge of a sunken area.
+    Inset,
+    /// A wavy line.
+    Wave,
+    /// Two wavy lines.
+    DoubleWave,
+}
+
+/// Size of the gaps in a border with lines of different width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BorderGap {
+    /// Fixed, like the thin line.
+    Small,
+    /// Half of the thick line.
+    Medium,
+    /// Grows instead of the lines.
+    Large,
 }
 
 /// One border line.
@@ -313,6 +443,8 @@ properties! {
         space_after: Option<ParagraphSpace>,
         /// Line spacing.
         line_spacing: Option<LineSpacing>,
+        /// How text and pictures of different height line up.
+        line_align: Option<LineAlign>,
         /// Drop the space between paragraphs of the same style.
         contextual_spacing: Option<bool>,
         /// Keep on the same page as the next paragraph.
@@ -912,6 +1044,8 @@ impl Styles {
         toggle(paragraph.bold, &mut character.bold);
         toggle(paragraph.italic, &mut character.italic);
         toggle(paragraph.strike, &mut character.strike);
+        toggle(paragraph.outline, &mut character.outline);
+        toggle(paragraph.shadow, &mut character.shadow);
         toggle(paragraph.caps, &mut character.caps);
         toggle(paragraph.small_caps, &mut character.small_caps);
         toggle(paragraph.hidden, &mut character.hidden);

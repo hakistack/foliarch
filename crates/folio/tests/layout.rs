@@ -369,3 +369,40 @@ fn words_are_divided_only_as_the_document_allows() {
         assert!(!line_ends(settings, props).contains(&true));
     }
 }
+
+#[test]
+fn a_character_scale_changes_widths_but_not_heights() {
+    let run = |props: &str| {
+        format!(
+            r#"<w:r><w:rPr>{props}</w:rPr><w:t>scaled</w:t></w:r><w:r><w:t xml:space="preserve"> next</w:t></w:r>"#
+        )
+    };
+    let body = format!(
+        r#"<w:p>{}</w:p><w:p>{}</w:p>{}"#,
+        run(""),
+        run(r#"<w:w w:val="200"/>"#),
+        p("", "below")
+    );
+    let words = lay_out(&Docx::new(body));
+    let [plain, next, wide, after_wide, below] = &words[..] else {
+        panic!("{words:?}");
+    };
+    assert!(close(wide.end - wide.x, 2.0 * (plain.end - plain.x)));
+    assert!(close(after_wide.x - wide.end, next.x - plain.end));
+    assert!(close(below.y - wide.y, wide.y - plain.y));
+}
+
+#[test]
+fn borders_take_the_room_of_all_their_lines() {
+    // Height of a paragraph with borders of 3 pt, compared with none.
+    let added = |style: &str| {
+        let border = |edge| format!(r#"<w:{edge} w:val="{style}" w:sz="24"/>"#);
+        let borders = format!("<w:pBdr>{}{}</w:pBdr>", border("top"), border("bottom"));
+        let words = lay_out(&Docx::new(p(&borders, "boxed") + &p("", "below")));
+        word(&words, "below").y - 1440.0
+    };
+    let none = added("nil");
+    assert!(close(added("single") - none, 2.0 * 60.0));
+    assert!(close(added("double") - none, 2.0 * 180.0));
+    assert!(close(added("triple") - none, 2.0 * 300.0));
+}

@@ -44,6 +44,23 @@ pub struct GlyphRun {
     pub text: Arc<str>,
     /// Glyphs.
     pub glyphs: Vec<Glyph>,
+    /// Width of the glyphs compared with their natural one. Distances in the
+    /// glyphs already include it.
+    pub stretch: f32,
+    /// How the glyphs are drawn.
+    pub mode: TextMode,
+}
+
+/// How glyphs are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextMode {
+    /// Filled letters.
+    #[default]
+    Filled,
+    /// White letters with a thin outline.
+    Hollow,
+    /// Decoration, such as a shadow, that does not count as text.
+    Decoration,
 }
 
 /// Something drawn on a page.

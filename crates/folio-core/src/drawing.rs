@@ -293,9 +293,10 @@ pub struct Stroke {
     pub opacity: f32,
     /// Width in twips, or in units of the [`Canvas`] that holds the line.
     pub width: f32,
-    /// Lengths of dashes and gaps in multiples of the width; none for a solid
-    /// line.
+    /// Lengths of dashes and gaps; none for a solid line.
     pub dash: &'static [f32],
+    /// What the lengths of dashes are multiples of, instead of the width.
+    pub dash_unit: Option<f32>,
 }
 
 impl Stroke {
@@ -309,6 +310,7 @@ impl Stroke {
             opacity: 1.0,
             width,
             dash: &[],
+            dash_unit: None,
         }
     }
 }

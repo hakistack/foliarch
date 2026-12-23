@@ -4,7 +4,8 @@
 use folio_core::drawing::{Drawing, DrawingContent, GroupItem, Shape, TextBox};
 use folio_core::word::{
     Alignment, Block, BreakKind, Color, Inline, LineSpacing, Paragraph, ParagraphProps,
-    ParagraphSpace, Run, RunProps, TabAlign, TabStop, TabStops, Underline, VerticalAlign,
+    ParagraphSpace, Run, RunProps, TabAlign, TabStop, TabStops, Underline, UnderlinePattern,
+    VerticalAlign,
 };
 use folio_core::{Result, Twips};
 use roxmltree::Node;
@@ -152,14 +153,15 @@ impl BodyReader<'_, '_, '_> {
                 italic: is_set("i"),
                 italic_complex: is_set("i"),
                 underline: Some(match attribute("u") {
-                    None | Some("none") => Underline::None,
-                    Some("dbl") => Underline::Double,
-                    Some(_) => Underline::Single,
+                    None | Some("none") => None,
+                    Some("dbl") => Some(Underline {
+                        pattern: UnderlinePattern::Double,
+                        ..Default::default()
+                    }),
+                    Some(_) => Some(Underline::default()),
                 }),
-                strike: Some(matches!(
-                    attribute("strike"),
-                    Some("sngStrike" | "dblStrike")
-                )),
+                strike: Some(attribute("strike") == Some("sngStrike")),
+                double_strike: Some(attribute("strike") == Some("dblStrike")),
                 caps: Some(attribute("cap") == Some("all")),
                 small_caps: Some(attribute("cap") == Some("small")),
                 vertical_align: Some(match offset {

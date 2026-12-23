@@ -12,10 +12,11 @@ use folio_core::word::{
 };
 use folio_core::{Diagnostics, Error, Limits, Result};
 
+use crate::borders::box_items;
 use crate::columns::{Area, Region, split_lines};
 use crate::display::{Destination, Heading, Item, Layout, Page};
 use crate::drawing::Site;
-use crate::flow::{Column, Content, Flow, Mark, Placed, Strip, border_items, rect, visible};
+use crate::flow::{Column, Content, Flow, Mark, Placed, Strip, rect, visible};
 use crate::fonts::{FontLibrary, FontSet};
 use crate::numbering::Counters;
 use crate::shape::FieldValues;
@@ -669,21 +670,8 @@ fn page_borders(section: &Section, first: bool) -> Vec<Item> {
     let right = page.width.0 - outer(edges.end, page.right.0);
     let top = outer(edges.top, page.top.0.abs());
     let bottom = page.height.0 - outer(edges.bottom, page.bottom.0.abs());
-    let (width, height) = (right - left, bottom - top);
-    let mut items = Vec::new();
-    if let Some(b) = visible(edges.top) {
-        items.extend(border_items(left, top, width, b.width.0, b));
-    }
-    if let Some(b) = visible(edges.bottom) {
-        items.extend(border_items(left, bottom - b.width.0, width, b.width.0, b));
-    }
-    if let Some(b) = visible(edges.start) {
-        items.extend(border_items(left, top, b.width.0, height, b));
-    }
-    if let Some(b) = visible(edges.end) {
-        items.extend(border_items(right - b.width.0, top, b.width.0, height, b));
-    }
-    items
+    let sides = [edges.start, edges.top, edges.end, edges.bottom];
+    box_items([left, top, right, bottom], sides)
 }
 
 /// Position of the text columns on the page.

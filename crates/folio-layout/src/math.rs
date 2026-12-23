@@ -16,7 +16,7 @@ use folio_core::word::{Alignment, BreakKind, Inline, Rgb, Run, RunProps};
 use folio_core::{DiagnosticKind, Result, Twips};
 use read_fonts::tables::math::{MathConstant, MathKernCorner, StretchAxis};
 
-use crate::display::{Area, Glyph, GlyphRun, Group, Item, Outline};
+use crate::display::{Area, Glyph, GlyphRun, Group, Item, Outline, TextMode};
 use crate::flow::{Column, Flow};
 use crate::fonts::FontId;
 use crate::lines::contrast;
@@ -292,6 +292,8 @@ impl Builder {
                 y: 0.0,
                 text: std::mem::take(&mut self.text).into(),
                 glyphs: std::mem::take(&mut self.glyphs),
+                stretch: 1.0,
+                mode: TextMode::Filled,
             }));
         }
     }
@@ -1075,6 +1077,8 @@ impl Setter<'_, '_, '_> {
             y: if uniform { -raise } else { 0.0 },
             glyphs: glyphs.collect(),
             text,
+            stretch: 1.0,
+            mode: TextMode::Filled,
         });
         let item = match uniform {
             true => run,

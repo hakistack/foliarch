@@ -7,7 +7,7 @@ use folio_core::drawing::{Fill as Interior, GradientShape, Paint, PathCommand, P
 use folio_core::word::{LinkTarget, Metadata, Rgb};
 use folio_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use folio_layout::{
-    Area, Destination, FontId, GlyphRun, Group, Heading, Item, Layout, Outline as Shape,
+    Area, Destination, FontId, GlyphRun, Group, Heading, Item, Layout, Outline as Shape, TextMode,
 };
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{LinkAnnotation, Target};
@@ -31,6 +31,8 @@ use krilla::{Data, Document};
 const ITALIC_SLOPE: f32 = 1.0 / 3.0;
 /// Stroke that stands in for bold text, as a fraction of the font size.
 const BOLD_STROKE: f32 = 1.0 / 25.0;
+/// Width of the outline of hollow letters, in points.
+const HOLLOW_STROKE: f32 = 0.25;
 /// Thinnest line, in points.
 const MIN_LINE: f32 = 0.05;
 /// Most copies of an image that fill a shape, in each direction.
@@ -177,29 +179,47 @@ impl Exporter<'_, '_> {
             .map(|glyph| KrillaGlyph {
                 glyph_id: GlyphId::new(glyph.id),
                 text_range: glyph.text.clone(),
-                x_advance: glyph.advance,
-                x_offset: glyph.x_offset,
+                x_advance: glyph.advance / run.stretch,
+                x_offset: glyph.x_offset / run.stretch,
                 y_offset: glyph.y_offset,
                 y_advance: 0.0,
                 location: None,
             })
             .collect();
         let size = run.size / 20.0;
-        surface.set_fill(Some(solid(run.color)));
-        surface.set_stroke(source.synthetic_bold.then(|| Stroke {
+        let is_hollow = run.mode == TextMode::Hollow;
+        let inside = if is_hollow {
+            Rgb(255, 255, 255)
+        } else {
+            run.color
+        };
+        surface.set_fill(Some(solid(inside)));
+        let width = match is_hollow {
+            true => Some(HOLLOW_STROKE),
+            false => source.synthetic_bold.then_some(size * BOLD_STROKE),
+        };
+        surface.set_stroke(width.map(|width| Stroke {
             paint: color(run.color).into(),
-            width: size * BOLD_STROKE,
+            width,
             ..Stroke::default()
         }));
         let (x, y) = (run.x / 20.0, run.y / 20.0);
         let mut start = Point::from_xy(x, y);
-        if source.synthetic_italic {
-            let slant = Transform::from_row(1.0, 0.0, -ITALIC_SLOPE, 1.0, x, y);
-            surface.push_transform(&slant);
+        let slope = if source.synthetic_italic {
+            -ITALIC_SLOPE
+        } else {
+            0.0
+        };
+        let is_transformed = slope != 0.0 || run.stretch != 1.0;
+        if is_transformed {
+            let transform = Transform::from_row(run.stretch, 0.0, slope, 1.0, x, y);
+            surface.push_transform(&transform);
             start = Point::from_xy(0.0, 0.0);
         }
-        surface.draw_glyphs(start, &glyphs, font.clone(), &run.text, size, false);
-        if source.synthetic_italic {
+        // Decoration is drawn as shapes, so that nobody finds its text.
+        let as_shapes = run.mode == TextMode::Decoration;
+        surface.draw_glyphs(start, &glyphs, font.clone(), &run.text, size, as_shapes);
+        if is_transformed {
             surface.pop();
         }
         surface.set_stroke(None);
@@ -297,12 +317,13 @@ impl Exporter<'_, '_> {
         );
         surface.set_stroke(shape.stroke.map(|stroke| {
             let width = (stroke.width / 20.0).max(MIN_LINE);
+            let unit = stroke.dash_unit.map_or(width, |unit| unit / 20.0);
             Stroke {
                 paint: color(stroke.color).into(),
                 width,
                 opacity: share(stroke.opacity),
                 dash: (!stroke.dash.is_empty()).then(|| StrokeDash {
-                    array: stroke.dash.iter().map(|part| part * width).collect(),
+                    array: stroke.dash.iter().map(|part| part * unit).collect(),
                     offset: 0.0,
                 }),
                 ..Stroke::default()

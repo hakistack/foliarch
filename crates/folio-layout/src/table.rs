@@ -14,10 +14,10 @@ use folio_core::word::{
 };
 use folio_core::{Result, Twips};
 
+use crate::borders::border_items;
 use crate::display::Item;
 use crate::flow::{
-    Closing, Column, Content, Flow, Mark, Placed, Previous, Strip, border_items, paragraph_props,
-    rect, visible,
+    Closing, Column, Content, Flow, Mark, Placed, Previous, Strip, paragraph_props, rect, visible,
 };
 
 /// Start and end padding of cells in tables that set none.
