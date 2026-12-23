@@ -1,0 +1,14 @@
+//! Types shared by every Folio crate: physical units, resource limits,
+//! diagnostics, errors and the semantic document models.
+
+mod diagnostics;
+pub mod drawing;
+mod error;
+mod limits;
+mod units;
+pub mod word;
+
+pub use diagnostics::{Diagnostic, DiagnosticKind, Diagnostics};
+pub use error::{Error, Result};
+pub use limits::Limits;
+pub use units::Twips;

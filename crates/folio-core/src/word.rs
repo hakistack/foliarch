@@ -1,0 +1,1228 @@
+//! Semantic model of a word-processing document.
+//!
+//! Formatting is stored the way documents author it: every property is
+//! optional and styles stay separate from direct formatting. [`Styles`]
+//! resolves the cascade when a consumer such as layout needs final values.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::Twips;
+use crate::drawing::{Drawing, Placement};
+
+/// Applies properties of a higher-priority layer over a lower one.
+trait Overlay {
+    fn overlay(&mut self, upper: &Self);
+}
+
+impl<T: Clone> Overlay for Option<T> {
+    fn overlay(&mut self, upper: &Self) {
+        if upper.is_some() {
+            self.clone_from(upper);
+        }
+    }
+}
+
+macro_rules! properties {
+    ($(#[$meta:meta])* $name:ident { $($(#[$field_meta:meta])* $field:ident: $ty:ty,)* }) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, Default, PartialEq)]
+        pub struct $name { $($(#[$field_meta])* pub $field: $ty,)* }
+
+        impl $name {
+            /// Replaces the properties that `upper` sets.
+            pub fn overlay(&mut self, upper: &Self) {
+                $(Overlay::overlay(&mut self.$field, &upper.$field);)*
+            }
+        }
+
+        impl Overlay for $name {
+            fn overlay(&mut self, upper: &Self) {
+                $name::overlay(self, upper);
+            }
+        }
+    };
+}
+
+/// An sRGB colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+/// Text colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Color {
+    /// Black or white, whichever contrasts with the background.
+    Auto,
+    /// A fixed colour.
+    Rgb(Rgb),
+}
+
+/// Underline style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Underline {
+    /// Explicitly not underlined.
+    None,
+    /// One line.
+    Single,
+    /// Two lines.
+    Double,
+}
+
+/// Superscript and subscript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VerticalAlign {
+    /// On the baseline.
+    Baseline,
+    /// Raised and reduced.
+    Superscript,
+    /// Lowered and reduced.
+    Subscript,
+}
+
+properties! {
+    /// Character formatting.
+    RunProps {
+        /// Character style identifier.
+        style: Option<String>,
+        /// Font family for Latin text.
+        font: Option<String>,
+        /// Font family for East Asian text.
+        font_east_asia: Option<String>,
+        /// Font family for complex scripts.
+        font_complex: Option<String>,
+        /// Language of East Asian text, such as `ja-JP`.
+        language_east_asia: Option<String>,
+        /// Font size.
+        size: Option<Twips>,
+        /// Font size for complex scripts.
+        size_complex: Option<Twips>,
+        /// Bold.
+        bold: Option<bool>,
+        /// Bold for complex scripts.
+        bold_complex: Option<bool>,
+        /// Italic.
+        italic: Option<bool>,
+        /// Italic for complex scripts.
+        italic_complex: Option<bool>,
+        /// Underline.
+        underline: Option<Underline>,
+        /// Strikethrough.
+        strike: Option<bool>,
+        /// Text colour.
+        color: Option<Color>,
+        /// Background; the inner `None` clears an inherited one.
+        background: Option<Option<Rgb>>,
+        /// Superscript or subscript.
+        vertical_align: Option<VerticalAlign>,
+        /// Distance above the baseline; negative below it.
+        raise: Option<Twips>,
+        /// Draw lowercase letters as capitals.
+        caps: Option<bool>,
+        /// Draw lowercase letters as small capitals.
+        small_caps: Option<bool>,
+        /// Hidden text.
+        hidden: Option<bool>,
+        /// Extra space after each character.
+        spacing: Option<Twips>,
+        /// Apply the font's kerning pairs.
+        kerning: Option<bool>,
+    }
+}
+
+/// Paragraph alignment. Start and end follow the paragraph direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Alignment {
+    /// Start edge.
+    #[default]
+    Start,
+    /// Centred.
+    Center,
+    /// End edge.
+    End,
+    /// Justified, except the last line.
+    Justify,
+    /// Justified, including the last line.
+    Distribute,
+}
+
+/// Distance between baselines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineSpacing {
+    /// Multiple of the natural line height, in 240ths.
+    Multiple(i32),
+    /// Natural height, but at least this.
+    AtLeast(Twips),
+    /// Exactly this, clipping taller text.
+    Exact(Twips),
+}
+
+/// How text lines up with a tab stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TabAlign {
+    /// Text starts at the stop.
+    Start,
+    /// Text is centred on the stop.
+    Center,
+    /// Text ends at the stop.
+    End,
+    /// The decimal separator is at the stop.
+    Decimal,
+    /// Removes an inherited stop at this position.
+    Clear,
+}
+
+/// A custom tab stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TabStop {
+    /// Distance from the text margin.
+    pub position: Twips,
+    /// Alignment.
+    pub align: TabAlign,
+    /// Character repeated to fill the gap.
+    pub leader: Option<char>,
+}
+
+/// Custom tab stops, ordered by position.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TabStops(Vec<TabStop>);
+
+impl TabStops {
+    /// Adds a stop, replacing one at the same position.
+    pub fn set(&mut self, stop: TabStop) {
+        match self.0.binary_search_by_key(&stop.position, |s| s.position) {
+            Ok(i) => self.0[i] = stop,
+            Err(i) => self.0.insert(i, stop),
+        }
+    }
+
+    /// Stops in effect, without the `Clear` entries.
+    pub fn active(&self) -> impl Iterator<Item = &TabStop> {
+        self.0.iter().filter(|s| s.align != TabAlign::Clear)
+    }
+}
+
+impl Overlay for TabStops {
+    fn overlay(&mut self, upper: &Self) {
+        upper.0.iter().for_each(|stop| self.set(*stop));
+    }
+}
+
+/// Space above or below a paragraph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParagraphSpace {
+    /// Fixed.
+    Fixed(Twips),
+    /// As in HTML: one blank line, but nothing at the edges of a table cell,
+    /// at the start of the document or between items of one list.
+    Auto,
+}
+
+/// How a border is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BorderStyle {
+    /// One solid line.
+    #[default]
+    Single,
+    /// Two lines with a gap, each a third of the width.
+    Double,
+    /// One broken line.
+    Dashed,
+}
+
+/// One border line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Border {
+    /// How it is drawn.
+    pub style: BorderStyle,
+    /// Total width; zero means an explicitly absent border.
+    pub width: Twips,
+    /// Colour.
+    pub color: Rgb,
+    /// Gap between the line and the content.
+    pub space: Twips,
+}
+
+properties! {
+    /// Borders around a paragraph, table or cell.
+    Borders {
+        /// Top edge.
+        top: Option<Border>,
+        /// Start edge.
+        start: Option<Border>,
+        /// Bottom edge.
+        bottom: Option<Border>,
+        /// End edge.
+        end: Option<Border>,
+        /// Between rows, or between paragraphs with equal borders.
+        inside_h: Option<Border>,
+        /// Between columns.
+        inside_v: Option<Border>,
+    }
+}
+
+properties! {
+    /// List membership. A style can change only the level.
+    Numbering {
+        /// List instance; zero removes inherited numbering.
+        num_id: Option<u32>,
+        /// Zero-based level.
+        level: Option<u8>,
+    }
+}
+
+impl Numbering {
+    /// The list level, unless the paragraph is outside any list.
+    pub fn item(&self) -> Option<NumberingRef> {
+        Some(NumberingRef {
+            num_id: self.num_id.filter(|id| *id != 0)?,
+            level: self.level.unwrap_or(0),
+        })
+    }
+}
+
+/// A list level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NumberingRef {
+    /// List instance.
+    pub num_id: u32,
+    /// Zero-based level.
+    pub level: u8,
+}
+
+properties! {
+    /// Paragraph formatting.
+    ParagraphProps {
+        /// Paragraph style identifier.
+        style: Option<String>,
+        /// Alignment.
+        alignment: Option<Alignment>,
+        /// Indent from the start margin.
+        indent_start: Option<Twips>,
+        /// Indent from the end margin.
+        indent_end: Option<Twips>,
+        /// First-line offset from `indent_start`; negative for a hanging indent.
+        first_line: Option<Twips>,
+        /// Space above.
+        space_before: Option<ParagraphSpace>,
+        /// Space below.
+        space_after: Option<ParagraphSpace>,
+        /// Line spacing.
+        line_spacing: Option<LineSpacing>,
+        /// Drop the space between paragraphs of the same style.
+        contextual_spacing: Option<bool>,
+        /// Keep on the same page as the next paragraph.
+        keep_next: Option<bool>,
+        /// Do not split across pages.
+        keep_lines: Option<bool>,
+        /// Start on a new page.
+        page_break_before: Option<bool>,
+        /// Avoid single first or last lines on a page.
+        widow_control: Option<bool>,
+        /// Fit line heights to the document grid; on unless turned off.
+        snap_to_grid: Option<bool>,
+        /// Break lines inside words too.
+        break_words: Option<bool>,
+        /// List membership.
+        numbering: Numbering,
+        /// Custom tab stops.
+        tabs: TabStops,
+        /// Zero-based heading level.
+        outline_level: Option<u8>,
+        /// Borders.
+        borders: Borders,
+        /// Background; the inner `None` clears an inherited one.
+        background: Option<Option<Rgb>>,
+        /// Right-to-left paragraph.
+        rtl: Option<bool>,
+    }
+}
+
+/// Where a break moves the following text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BreakKind {
+    /// Next line.
+    Line,
+    /// Next line below the objects that text flows around.
+    Clear,
+    /// Next page.
+    Page,
+    /// Next column.
+    Column,
+}
+
+/// A computed field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FieldKind {
+    /// Current page number.
+    Page,
+    /// Number of pages in the document.
+    PageCount,
+}
+
+/// A piece of content inside a run.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Inline {
+    /// Text without tabs or breaks.
+    Text(String),
+    /// Tab character.
+    Tab,
+    /// Forced break.
+    Break(BreakKind),
+    /// Computed value; layout replaces it.
+    Field(FieldKind),
+    /// Picture, shape or text box.
+    Drawing(Arc<Drawing>),
+    /// Refers to an entry of [`WordDocument::notes`], whose number is part of
+    /// the text around it.
+    Note(usize),
+}
+
+/// Destination of a hyperlink.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LinkTarget {
+    /// External address.
+    Uri(String),
+    /// Bookmark in this document.
+    Bookmark(String),
+}
+
+/// Content that shares character formatting.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Run {
+    /// Direct formatting.
+    pub props: RunProps,
+    /// Paragraph style that applies instead of the paragraph's own. Word
+    /// joins paragraphs with different styles into one line this way.
+    pub paragraph_style: Option<String>,
+    /// Hyperlink around the run.
+    pub link: Option<Arc<LinkTarget>>,
+    /// Content.
+    pub content: Vec<Inline>,
+}
+
+/// A paragraph.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Paragraph {
+    /// Direct formatting.
+    pub props: ParagraphProps,
+    /// Formatting of the paragraph mark, which sizes empty paragraphs.
+    pub mark: RunProps,
+    /// Bookmarks that start in the paragraph.
+    pub bookmarks: Vec<String>,
+    /// Content.
+    pub runs: Vec<Run>,
+}
+
+/// A table or cell width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Width {
+    /// Sized by content.
+    Auto,
+    /// Fixed.
+    Fixed(Twips),
+    /// Fiftieths of a percent of the available width.
+    Percent50(i32),
+}
+
+properties! {
+    /// Space between a cell's edges and its content.
+    CellMargins {
+        /// Top.
+        top: Option<Twips>,
+        /// Start.
+        start: Option<Twips>,
+        /// Bottom.
+        bottom: Option<Twips>,
+        /// End.
+        end: Option<Twips>,
+    }
+}
+
+properties! {
+    /// Table formatting.
+    TableProps {
+        /// Table style identifier.
+        style: Option<String>,
+        /// Preferred width.
+        width: Option<Width>,
+        /// Offset from the start margin.
+        indent: Option<Twips>,
+        /// Position between the margins.
+        alignment: Option<Alignment>,
+        /// Borders.
+        borders: Borders,
+        /// Default cell margins.
+        cell_margins: CellMargins,
+        /// Which regions of the style apply.
+        look: Option<TableLook>,
+        /// Rows in each group of [`TableRegion::OddRows`].
+        row_band: Option<usize>,
+        /// Columns in each group of [`TableRegion::OddColumns`].
+        column_band: Option<usize>,
+    }
+}
+
+/// Minimum or exact row height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RowHeight {
+    /// At least this.
+    AtLeast(Twips),
+    /// Exactly this.
+    Exact(Twips),
+}
+
+/// Position of a cell in a vertical merge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VerticalMerge {
+    /// Not merged.
+    #[default]
+    None,
+    /// First cell, which owns the content.
+    Start,
+    /// Covered by the cell above.
+    Continue,
+}
+
+/// Vertical position of content in a cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CellAlign {
+    /// Top.
+    #[default]
+    Top,
+    /// Middle.
+    Center,
+    /// Bottom.
+    Bottom,
+}
+
+properties! {
+    /// Table cell formatting.
+    CellProps {
+        /// Borders that override the table's.
+        borders: Borders,
+        /// Margins that override the table's.
+        margins: CellMargins,
+        /// Background; the inner `None` clears an inherited one.
+        background: Option<Option<Rgb>>,
+        /// Vertical alignment.
+        align: Option<CellAlign>,
+    }
+}
+
+properties! {
+    /// Formatting a table style gives to a part of a table.
+    TableFormat {
+        /// Paragraph formatting.
+        paragraph: ParagraphProps,
+        /// Character formatting.
+        run: RunProps,
+        /// Cell formatting.
+        cell: CellProps,
+    }
+}
+
+/// A part of a table that a table style can format differently. Later
+/// variants win over earlier ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TableRegion {
+    /// Every cell.
+    Whole,
+    /// Even groups of rows.
+    EvenRows,
+    /// Odd groups of rows.
+    OddRows,
+    /// Even groups of columns.
+    EvenColumns,
+    /// Odd groups of columns.
+    OddColumns,
+    /// Last column.
+    LastColumn,
+    /// First column.
+    FirstColumn,
+    /// Last row.
+    LastRow,
+    /// First row.
+    FirstRow,
+    /// First cell of the last row.
+    BottomStart,
+    /// Last cell of the last row.
+    BottomEnd,
+    /// First cell of the first row.
+    TopStart,
+    /// Last cell of the first row.
+    TopEnd,
+}
+
+/// Which regions of its style a table uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TableLook {
+    /// First row.
+    pub first_row: bool,
+    /// Last row.
+    pub last_row: bool,
+    /// First column.
+    pub first_column: bool,
+    /// Last column.
+    pub last_column: bool,
+    /// Alternating rows.
+    pub row_bands: bool,
+    /// Alternating columns.
+    pub column_bands: bool,
+}
+
+impl Default for TableLook {
+    /// What Word gives to new tables.
+    fn default() -> Self {
+        Self {
+            first_row: true,
+            last_row: false,
+            first_column: true,
+            last_column: false,
+            row_bands: true,
+            column_bands: false,
+        }
+    }
+}
+
+/// A table cell.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableCell {
+    /// Grid columns covered; never zero in an imported document.
+    pub grid_span: usize,
+    /// Vertical merge state.
+    pub vertical_merge: VerticalMerge,
+    /// Preferred width.
+    pub width: Option<Width>,
+    /// Formatting.
+    pub props: CellProps,
+    /// Content.
+    pub blocks: Vec<Block>,
+}
+
+/// A table row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableRow {
+    /// Grid columns skipped before the first cell.
+    pub grid_before: usize,
+    /// Height rule.
+    pub height: Option<RowHeight>,
+    /// Do not split across pages.
+    pub cant_split: bool,
+    /// Repeat at the top of each page.
+    pub header: bool,
+    /// Cells.
+    pub cells: Vec<TableCell>,
+}
+
+/// A table.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Table {
+    /// Direct formatting.
+    pub props: TableProps,
+    /// Width of each grid column.
+    pub grid: Vec<Twips>,
+    /// Rows.
+    pub rows: Vec<TableRow>,
+}
+
+/// Block-level content.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Block {
+    /// Paragraph.
+    Paragraph(Paragraph),
+    /// Table.
+    Table(Table),
+    /// Content outside the text flow, anchored to the next paragraph.
+    Frame(Frame),
+}
+
+impl Block {
+    /// Whether the block contains objects outside the text flow.
+    pub fn has_floats(&self) -> bool {
+        match self {
+            Self::Paragraph(paragraph) => {
+                let mut content = paragraph.runs.iter().flat_map(|run| &run.content);
+                content.any(|item| matches!(item, Inline::Drawing(d) if d.placement.is_some()))
+            }
+            Self::Table(_) => false,
+            Self::Frame(_) => true,
+        }
+    }
+}
+
+/// Positioned blocks, such as a floating table or a drop cap.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// Position.
+    pub placement: Placement,
+    /// Width; by default that of the content.
+    pub width: Option<Twips>,
+    /// Height; by default that of the content.
+    pub height: Option<RowHeight>,
+    /// Content.
+    pub blocks: Vec<Block>,
+}
+
+/// Where a section starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SectionStart {
+    /// New page.
+    #[default]
+    NextPage,
+    /// Same page.
+    Continuous,
+    /// Next even page.
+    EvenPage,
+    /// Next odd page.
+    OddPage,
+}
+
+/// Page size and margins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageGeometry {
+    /// Page width.
+    pub width: Twips,
+    /// Page height.
+    pub height: Twips,
+    /// Top margin; negative lets the header overlap the body.
+    pub top: Twips,
+    /// Bottom margin; negative lets the footer overlap the body.
+    pub bottom: Twips,
+    /// Left margin.
+    pub left: Twips,
+    /// Right margin.
+    pub right: Twips,
+    /// Page top to header.
+    pub header: Twips,
+    /// Footer to page bottom.
+    pub footer: Twips,
+    /// Binding margin.
+    pub gutter: Twips,
+}
+
+impl Default for PageGeometry {
+    /// US Letter with Word's default margins.
+    fn default() -> Self {
+        Self {
+            width: Twips(12240),
+            height: Twips(15840),
+            top: Twips(1440),
+            bottom: Twips(1440),
+            left: Twips(1440),
+            right: Twips(1440),
+            header: Twips(720),
+            footer: Twips(720),
+            gutter: Twips::ZERO,
+        }
+    }
+}
+
+/// Header or footer content for each kind of page. `None` means no content.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeaderFooter {
+    /// Pages without a more specific variant.
+    pub default: Option<Arc<Vec<Block>>>,
+    /// First page, when [`Section::title_page`] is set.
+    pub first: Option<Arc<Vec<Block>>>,
+    /// Even pages, when [`Settings::even_and_odd_headers`] is set.
+    pub even: Option<Arc<Vec<Block>>>,
+}
+
+/// Borders around a page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageBorders {
+    /// The four edges; their gaps count from the page edges or the text.
+    pub edges: Borders,
+    /// Whether gaps count from the edges of the page.
+    pub from_page: bool,
+    /// Pages that have them.
+    pub pages: BorderPages,
+}
+
+/// Pages of a section with borders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BorderPages {
+    /// Every page.
+    #[default]
+    All,
+    /// The first page of the section.
+    First,
+    /// Every page but the first.
+    NotFirst,
+}
+
+/// A text column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextColumn {
+    /// Width.
+    pub width: Twips,
+    /// Gap to the next column.
+    pub gap: Twips,
+}
+
+/// Content that shares page formatting.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Section {
+    /// Where it starts.
+    pub start: SectionStart,
+    /// Page size and margins.
+    pub page: PageGeometry,
+    /// Borders around the page.
+    pub borders: PageBorders,
+    /// Columns, or nothing for a single one between the margins.
+    pub columns: Vec<TextColumn>,
+    /// Whether a line separates the columns.
+    pub column_line: bool,
+    /// Distance between the lines of the document grid, if it has one.
+    pub grid_pitch: Option<Twips>,
+    /// First page number, when numbering restarts.
+    pub page_number_start: Option<u32>,
+    /// How page numbers are written.
+    pub page_number_format: NumberFormat,
+    /// Whether the first page has its own header and footer.
+    pub title_page: bool,
+    /// Headers, with inheritance from the previous section applied.
+    pub headers: HeaderFooter,
+    /// Footers, with inheritance from the previous section applied.
+    pub footers: HeaderFooter,
+    /// Content.
+    pub blocks: Vec<Block>,
+}
+
+/// What a style applies to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StyleKind {
+    /// Paragraphs.
+    Paragraph,
+    /// Runs.
+    Character,
+    /// Tables.
+    Table,
+}
+
+/// A named style.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Style {
+    /// What it applies to.
+    pub kind: StyleKind,
+    /// Name shown to users.
+    pub name: String,
+    /// Parent style.
+    pub based_on: Option<String>,
+    /// Paragraph formatting.
+    pub paragraph: ParagraphProps,
+    /// Character formatting.
+    pub run: RunProps,
+    /// Table formatting.
+    pub table: TableProps,
+    /// Formatting of parts of a table.
+    pub regions: Vec<(TableRegion, TableFormat)>,
+}
+
+/// Every style of a document and its defaults.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Styles {
+    /// Paragraph formatting below every style.
+    pub default_paragraph: ParagraphProps,
+    /// Character formatting below every style.
+    pub default_run: RunProps,
+    /// Style of paragraphs that name none.
+    pub default_paragraph_style: Option<String>,
+    /// Styles by identifier.
+    pub by_id: HashMap<String, Style>,
+}
+
+impl Styles {
+    /// The style and its ancestors, base first. Cycles and references to
+    /// missing or different-kind styles end the chain.
+    pub fn chain(&self, id: Option<&str>, kind: StyleKind) -> Vec<&Style> {
+        let mut seen = Vec::new();
+        let mut chain = Vec::new();
+        let mut next = id;
+        while let Some(id) = next.filter(|id| !seen.contains(id)) {
+            let Some(style) = self.by_id.get(id).filter(|s| s.kind == kind) else {
+                break;
+            };
+            seen.push(id);
+            chain.push(style);
+            next = style.based_on.as_deref();
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// The identifier of the style a paragraph uses.
+    pub fn paragraph_style_id<'a>(&'a self, props: &'a ParagraphProps) -> Option<&'a str> {
+        props
+            .style
+            .as_deref()
+            .filter(|id| self.by_id.contains_key(*id))
+            .or(self.default_paragraph_style.as_deref())
+    }
+
+    /// Character formatting a paragraph's style gives its runs, over `base`.
+    pub fn paragraph_run_props(&self, base: &RunProps, paragraph: &ParagraphProps) -> RunProps {
+        let mut out = base.clone();
+        let id = self.paragraph_style_id(paragraph);
+        for style in self.chain(id, StyleKind::Paragraph) {
+            out.overlay(&style.run);
+        }
+        out
+    }
+
+    /// Final formatting of a run, given the result of
+    /// [`paragraph_run_props`](Self::paragraph_run_props) for its paragraph.
+    pub fn resolve_run(&self, paragraph: &RunProps, direct: &RunProps) -> RunProps {
+        let mut character = RunProps::default();
+        for style in self.chain(direct.style.as_deref(), StyleKind::Character) {
+            character.overlay(&style.run);
+        }
+        // ECMA-376 17.7.3: a toggle set by both styles cancels out.
+        let toggle = |below: Option<bool>, own: &mut Option<bool>| {
+            if *own == Some(true) && below == Some(true) {
+                *own = Some(false);
+            }
+        };
+        toggle(paragraph.bold, &mut character.bold);
+        toggle(paragraph.italic, &mut character.italic);
+        toggle(paragraph.strike, &mut character.strike);
+        toggle(paragraph.caps, &mut character.caps);
+        toggle(paragraph.small_caps, &mut character.small_caps);
+        toggle(paragraph.hidden, &mut character.hidden);
+
+        let mut out = paragraph.clone();
+        out.overlay(&character);
+        out.overlay(direct);
+        out
+    }
+}
+
+/// Text of a list label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NumberFormat {
+    /// 1, 2, 3.
+    #[default]
+    Decimal,
+    /// 01, 02, 03.
+    DecimalZero,
+    /// a, b, c.
+    LowerLetter,
+    /// A, B, C.
+    UpperLetter,
+    /// i, ii, iii.
+    LowerRoman,
+    /// I, II, III.
+    UpperRoman,
+    /// Fixed text.
+    Bullet,
+    /// No number.
+    None,
+}
+
+impl NumberFormat {
+    /// Writes a number.
+    pub fn format(self, value: u32) -> String {
+        match self {
+            Self::Decimal => value.to_string(),
+            Self::DecimalZero => format!("{value:02}"),
+            Self::LowerLetter => letters(value).to_ascii_lowercase(),
+            Self::UpperLetter => letters(value),
+            Self::LowerRoman => roman(value).to_ascii_lowercase(),
+            Self::UpperRoman => roman(value),
+            Self::Bullet | Self::None => String::new(),
+        }
+    }
+}
+
+/// A to Z, then AA, BB and so on, as Word counts.
+fn letters(value: u32) -> String {
+    let Some(index) = value.checked_sub(1) else {
+        return "0".into();
+    };
+    let letter = char::from(b'A' + (index % 26) as u8);
+    // Word repeats a letter at most 30 times (780 items).
+    letter.to_string().repeat((index / 26 % 30 + 1) as usize)
+}
+
+fn roman(mut value: u32) -> String {
+    const NUMERALS: [(u32, &str); 13] = [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    if value == 0 || value > 32_767 {
+        return value.to_string();
+    }
+    let mut out = String::new();
+    for (amount, numeral) in NUMERALS {
+        while value >= amount {
+            out.push_str(numeral);
+            value -= amount;
+        }
+    }
+    out
+}
+
+/// What separates a list label from the text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LabelSuffix {
+    /// Tab.
+    #[default]
+    Tab,
+    /// Space.
+    Space,
+    /// Nothing.
+    Nothing,
+}
+
+/// One level of a list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListLevel {
+    /// First number.
+    pub start: u32,
+    /// Number format.
+    pub format: NumberFormat,
+    /// Label, where `%1` to `%9` stand for the numbers of levels 0 to 8.
+    pub text: String,
+    /// Separator after the label.
+    pub suffix: LabelSuffix,
+    /// Label position in the space before the text.
+    pub alignment: Alignment,
+    /// Write the numbers of all levels in the label as decimals.
+    pub decimal: bool,
+    /// The deepest level, counted from one, that restarts this one; zero for
+    /// none. By default every higher level does.
+    pub restart: Option<u8>,
+    /// Paragraph formatting the level adds.
+    pub paragraph: ParagraphProps,
+    /// Label formatting.
+    pub run: RunProps,
+}
+
+/// A list instance with level overrides already applied.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct List {
+    /// Definition the instance uses. Instances that share it also share
+    /// counters, except for levels in `restarts`.
+    pub abstract_id: u32,
+    /// Levels.
+    pub levels: Vec<ListLevel>,
+    /// Levels whose counter restarts in this instance.
+    pub restarts: Vec<u8>,
+}
+
+/// Document-wide settings that affect layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Word version whose layout to follow: 15 for Word 2013 and later. A
+    /// document that names none gets 12.
+    pub compatibility_mode: u32,
+    /// Distance between default tab stops.
+    pub default_tab: Twips,
+    /// Whether even pages have their own headers and footers.
+    pub even_and_odd_headers: bool,
+    /// Let the default paragraph style decide the font size in tables even
+    /// when it is 11 or 12 points.
+    pub default_style_wins_in_tables: bool,
+    /// After a page break that ends a paragraph, continue the paragraph on
+    /// the new page with an empty line.
+    pub split_page_break_and_mark: bool,
+    /// Ignore the external leading of fonts.
+    pub no_leading: bool,
+    /// Fit line heights in tables to the document grid too.
+    pub grid_in_tables: bool,
+    /// Add the space after a paragraph to the space before the next one,
+    /// instead of using the larger of the two.
+    pub add_paragraph_spacing: bool,
+    /// Fill columns one after the other instead of making them equally high.
+    pub no_column_balance: bool,
+    /// Place endnotes after their section instead of after the document.
+    pub endnotes_after_section: bool,
+    /// Do not justify lines that end with a line break.
+    pub no_justify_before_break: bool,
+    /// Character that decimal tab stops align.
+    pub decimal_symbol: char,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            compatibility_mode: 12,
+            default_tab: Twips(720),
+            even_and_odd_headers: false,
+            default_style_wins_in_tables: false,
+            split_page_break_and_mark: false,
+            no_leading: false,
+            grid_in_tables: false,
+            add_paragraph_spacing: false,
+            no_column_balance: false,
+            endnotes_after_section: false,
+            no_justify_before_break: false,
+            decimal_symbol: '.',
+        }
+    }
+}
+
+/// Design of a font, which guides the choice of a substitute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FontClass {
+    /// With serifs, such as Times New Roman.
+    Serif,
+    /// Without serifs, such as Arial.
+    Sans,
+    /// Fixed pitch, such as Courier New.
+    Mono,
+}
+
+/// What a document says about a font it uses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontInfo {
+    /// Another name of the font.
+    pub alternative: Option<String>,
+    /// Design.
+    pub class: Option<FontClass>,
+}
+
+/// Where a note is printed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NoteKind {
+    /// At the bottom of the page.
+    Footnote,
+    /// After the text.
+    Endnote,
+}
+
+/// A footnote or endnote.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    /// Where it is printed.
+    pub kind: NoteKind,
+    /// Content, including its number.
+    pub blocks: Vec<Block>,
+}
+
+/// Descriptive metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Metadata {
+    /// Title.
+    pub title: Option<String>,
+    /// Author.
+    pub author: Option<String>,
+    /// Subject.
+    pub subject: Option<String>,
+    /// Keywords.
+    pub keywords: Option<String>,
+    /// Language tag.
+    pub language: Option<String>,
+}
+
+/// A word-processing document.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WordDocument {
+    /// Metadata.
+    pub metadata: Metadata,
+    /// Settings.
+    pub settings: Settings,
+    /// Styles.
+    pub styles: Styles,
+    /// Descriptions of fonts by name.
+    pub fonts: HashMap<String, FontInfo>,
+    /// List instances by identifier.
+    pub lists: HashMap<u32, List>,
+    /// Footnotes and endnotes.
+    pub notes: Vec<Note>,
+    /// Sections in order.
+    pub sections: Vec<Section>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(kind: StyleKind, based_on: Option<&str>, run: RunProps) -> Style {
+        Style {
+            kind,
+            name: String::new(),
+            based_on: based_on.map(Into::into),
+            paragraph: ParagraphProps::default(),
+            run,
+            table: TableProps::default(),
+            regions: Vec::new(),
+        }
+    }
+
+    fn bold(value: bool) -> RunProps {
+        RunProps {
+            bold: Some(value),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn toggles_cancel_between_styles_but_not_with_direct_formatting() {
+        let mut styles = Styles::default();
+        styles.by_id.insert(
+            "Strong".into(),
+            style(StyleKind::Character, None, bold(true)),
+        );
+        let strong = RunProps {
+            style: Some("Strong".into()),
+            ..Default::default()
+        };
+        assert_eq!(styles.resolve_run(&bold(true), &strong).bold, Some(false));
+        assert_eq!(styles.resolve_run(&bold(false), &strong).bold, Some(true));
+        assert_eq!(
+            styles.resolve_run(&bold(true), &bold(true)).bold,
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn numbers_are_written_as_word_does() {
+        assert_eq!(NumberFormat::UpperRoman.format(1994), "MCMXCIV");
+        assert_eq!(NumberFormat::UpperLetter.format(26), "Z");
+        assert_eq!(NumberFormat::LowerLetter.format(28), "bb");
+        assert_eq!(NumberFormat::DecimalZero.format(7), "07");
+    }
+
+    #[test]
+    fn style_cycles_terminate() {
+        let mut styles = Styles::default();
+        let kind = StyleKind::Paragraph;
+        styles
+            .by_id
+            .insert("A".into(), style(kind, Some("B"), bold(true)));
+        styles
+            .by_id
+            .insert("B".into(), style(kind, Some("A"), bold(false)));
+        assert_eq!(styles.chain(Some("A"), kind).len(), 2);
+    }
+
+    #[test]
+    fn cleared_tab_removes_the_inherited_stop_only() {
+        let stop = |position, align| TabStop {
+            position: Twips(position),
+            align,
+            leader: None,
+        };
+        let mut base = ParagraphProps::default();
+        base.tabs.set(stop(720, TabAlign::Start));
+        base.tabs.set(stop(1440, TabAlign::End));
+        let mut upper = ParagraphProps::default();
+        upper.tabs.set(stop(720, TabAlign::Clear));
+        upper.tabs.set(stop(300, TabAlign::Center));
+        base.overlay(&upper);
+        let positions: Vec<_> = base.tabs.active().map(|s| s.position.0).collect();
+        assert_eq!(positions, [300, 1440]);
+    }
+}
