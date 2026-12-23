@@ -393,9 +393,41 @@ pub struct Stroke {
     pub dash: &'static [f32],
     /// What the lengths of dashes are multiples of, instead of the width.
     pub dash_unit: Option<f32>,
+    /// Form of the ends, also of those of dashes.
+    pub cap: LineCap,
+}
+
+/// Form of the ends of a line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LineCap {
+    /// The line ends at its last point.
+    #[default]
+    Flat,
+    /// Half a circle around the last point.
+    Round,
+    /// Half a square around the last point.
+    Square,
 }
 
 impl Stroke {
+    /// Lengths of dashes and gaps without the caps, which Office counts as part
+    /// of the dashes.
+    pub fn drawn_dashes(&self) -> impl Iterator<Item = f32> {
+        // Some programs draw nothing for a dash without length.
+        const LEAST: f32 = 0.01;
+        let cap = match self.cap {
+            LineCap::Flat => 0.0,
+            LineCap::Round | LineCap::Square => 1.0 - LEAST,
+        };
+        self.dash
+            .iter()
+            .enumerate()
+            .map(move |(i, part)| match i % 2 {
+                0 => part - cap,
+                _ => part + cap,
+            })
+    }
+
     /// Short dashes.
     pub const DASHED: &'static [f32] = &[4.0, 3.0];
 
@@ -407,6 +439,7 @@ impl Stroke {
             width,
             dash: &[],
             dash_unit: None,
+            cap: LineCap::Flat,
         }
     }
 }
@@ -435,6 +468,26 @@ pub struct TextBox {
     pub fit_height: bool,
     /// Colour of text that sets none.
     pub color: Option<Rgb>,
+    /// Outlines that the text is bent to, instead of standing in lines.
+    pub warp: Option<Box<Warp>>,
+}
+
+/// Outlines that the letters of a text are bent to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Warp {
+    /// Lines along the text, in fractions of the size of the shape. An even
+    /// number are pairs of the upper and the lower edge of the text. Of an odd
+    /// number, each is a line that the text follows. The lines of the text are
+    /// shared among the pairs or lines.
+    pub guides: Vec<Vec<PathCommand>>,
+    /// Whether text that follows a line keeps its size, unless it is too long,
+    /// instead of getting as long as the line.
+    pub keeps_size: bool,
+    /// Interior of the letters. The outer `None` leaves them the colour of the
+    /// text, the inner one leaves them empty.
+    pub fill: Option<Option<Fill>>,
+    /// Line around the letters.
+    pub stroke: Option<Stroke>,
 }
 
 /// Position of a floating object and its effect on the text around it.

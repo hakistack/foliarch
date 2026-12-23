@@ -69,6 +69,9 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Floating tables in cells and next to each other | `sw/source/writerfilter/dmapper/DomainMapperTableHandler.cxx`, `endTable`; `sw/source/core/objectpositioning/tocntntanchoredobjectposition.cxx`, `CalcOverlap`; `anchoredobjectposition.cxx` | `drawing.rs`, `table.rs` |
 | Space around objects, objects on their side | `sw/source/writerfilter/dmapper/GraphicImport.cxx`, `lcl_doMSOWidthHeightSwap` | `drawing.rs` |
 | Preset shapes | `oox/source/drawingml/customshapes/presetShapeDefinitions.xml`, packed by `tools/presets.py` | `presets.txt` |
+| Outlines that text is bent to | `oox/source/export/presetTextWarpDefinitions.xml`, packed by `tools/presets.py` | `presets.txt` |
+| WordArt | `svx/source/customshapes/EnhancedCustomShapeFontWork.cxx`; `oox/source/shape/WpsContext.cxx`, `onEndElement`; `oox/source/vml/vmlformatting.cxx`, `TextpathModel` | `warp.rs`, `folio-ooxml`: `drawing.rs` |
+| Round and square ends of dashes | `oox/source/drawingml/lineproperties.cxx`, `LineProperties::pushToPropMap` | `folio-core`: `drawing.rs` |
 | Arcs of shapes, lighter and darker faces | `svx/source/customshapes/EnhancedCustomShape2d.cxx` | `geometry.rs` |
 | Gradients of VML | `oox/source/vml/vmlformatting.cxx`, `FillModel::pushToPropMap` | `paint.rs` |
 | Tiled and cropped picture fills, theme gradients | `oox/source/drawingml/fillproperties.cxx`, `FillProperties::pushToPropMap` | `paint.rs` |
@@ -149,6 +152,10 @@ algorithms. Their results were compared with LibreOffice.
 - Metafiles: bitmaps have the size in the record; LibreOffice adds a pixel.
   Pattern brushes have pixels of 1/96 inch. The regions of `FillRgn` have no
   outline. Bitmaps for `AlphaBlend` keep their transparency.
+- Bent text (WordArt) is bold or italic where VML asks for it, its lines are
+  centred unless the file says otherwise, and shadows of VML shapes show. Shapes
+  of any form bend their text and keep their own fill and line. LibreOffice does
+  none of this, and it makes VML shapes without `trim` as high as their text.
 - Pattern fills repeat Office's squares of 8 by 8 pixels. LibreOffice hatches
   lines instead.
 - A glow reaches as far as its radius. LibreOffice draws a second one around

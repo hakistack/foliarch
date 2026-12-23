@@ -88,6 +88,29 @@ fn guide<'a>(node: Node<'a, '_>) -> Option<(&'a str, &'a str)> {
         .flatten()
 }
 
+/// The outlines that text is bent to, from `prstTxWarp`. `None` means that they
+/// are not known.
+pub(super) fn text_guides(node: Node, size: [i32; 2]) -> Option<Vec<Vec<PathCommand>>> {
+    let adjustments = node.descendants().filter_map(guide).collect();
+    let geometry = preset(node.attribute("prst")?, size, adjustments)?;
+    Some(contours(geometry))
+}
+
+/// The contours of all paths of a shape.
+pub(super) fn contours(geometry: Geometry) -> Vec<Vec<PathCommand>> {
+    let mut out: Vec<Vec<PathCommand>> = Vec::new();
+    for path in geometry.paths {
+        for (i, step) in path.steps.into_iter().enumerate() {
+            match out.last_mut() {
+                Some(contour) if i > 0 && !matches!(step, Move(_)) => contour.push(step),
+                _ => out.push(vec![step]),
+            }
+        }
+    }
+    out.retain(|contour| contour.len() > 1);
+    out
+}
+
 /// Evaluates a preset shape.
 pub(super) fn preset(
     name: &str,

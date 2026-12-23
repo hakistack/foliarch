@@ -42,6 +42,39 @@ pub(super) fn qualified_attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a s
         .map(|a| a.value())
 }
 
+/// Copies an element of Word's own extension of DrawingML without namespaces, so
+/// that it reads like DrawingML. The extension counts transparency instead of
+/// opacity.
+pub(super) fn unqualified(node: Node) -> String {
+    /// Such elements are no deeper than this.
+    const MAX_DEPTH: usize = 12;
+    fn write(node: Node, depth: usize, out: &mut String) {
+        let name = node.tag_name().name();
+        out.push('<');
+        out.push_str(name);
+        for attribute in node.attributes() {
+            let value = attribute.value();
+            if value.contains(['<', '&', '"']) {
+                continue;
+            }
+            let opacity = match (name, value.trim_end_matches('%').parse::<f64>()) {
+                ("alpha", Ok(value)) => Some((100_000.0 - value).to_string()),
+                _ => None,
+            };
+            let value = opacity.as_deref().unwrap_or(value);
+            out.push_str(&format!(" {}=\"{value}\"", attribute.name()));
+        }
+        out.push('>');
+        for n in node.children().filter(|n| n.is_element() && depth > 0) {
+            write(n, depth - 1, out);
+        }
+        out.push_str(&format!("</{name}>"));
+    }
+    let mut out = String::new();
+    write(node, MAX_DEPTH, &mut out);
+    out
+}
+
 /// The `w:val` attribute.
 pub(super) fn val<'a>(node: Node<'a, '_>) -> Option<&'a str> {
     attr(node, "val")

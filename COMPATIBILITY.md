@@ -60,7 +60,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Drawings | Text wrap | validated | An outline without a polygon in the file counts as a box |
 | Drawings | Shapes and text boxes (DrawingML and VML) | validated | Reflections, inner shadows and soft edges are left out. Linked text boxes of different width break their lines for the first one |
 | Drawings | SmartArt | partial | Needs the finished drawing that Word stores in the file; 15 of the 17 files with diagrams in the reference corpus have it |
-| Drawings | WordArt | partial | Text is stretched over its box, but not bent; one colour stands for gradients, patterns and pictures |
+| Drawings | WordArt | partial | Letters become outlines, so the PDF has no text to search or copy for them; `extract-text` does. Text has the fill and outline of its first run. Vertical text is not bent, and shadows and glows of letters are left out |
 | Drawings | Vertical text in text boxes | supported |  |
 | Drawings | Charts | partial | Bar, line, area, pie, doughnut, scatter, bubble, radar and stock charts, with data tables and shapes on top; bars and pies also in 3D. 3D lines and areas are drawn flat, and values are written in full instead of in display units. Surface charts and the types new in Office 2016 are missing |
 | Drawings | Equations | validated | Without an installed math font, signs are enlarged characters of a text font. Argument sizes (`m:argSz`), arrays spread over the width, and document settings for margins, small fractions and breaks after operators are ignored. Equation 3 and MathType objects show their preview image |

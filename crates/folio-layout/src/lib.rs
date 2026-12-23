@@ -23,6 +23,7 @@ mod shape;
 mod symbols;
 mod table;
 mod text;
+mod warp;
 
 pub use display::{
     Area, Destination, Glyph, GlyphRun, Group, Heading, Item, Layout, Outline, Page, TextMode,

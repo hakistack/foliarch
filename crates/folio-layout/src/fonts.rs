@@ -13,6 +13,9 @@ use harfrust::Font;
 use read_fonts::TableProvider;
 use read_fonts::tables::os2::SelectionFlags;
 use read_fonts::types::NameId;
+use skrifa::MetadataProvider;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
 
 type Blob = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
@@ -429,6 +432,17 @@ impl Face {
         })
     }
 
+    /// Draws the outline of a glyph in design units, with `y` upwards. Returns
+    /// whether it has one.
+    pub(crate) fn outline(&self, id: u32, pen: &mut impl OutlinePen) -> bool {
+        let Ok(font) = skrifa::FontRef::from_index((*self.data).as_ref(), self.index) else {
+            return false;
+        };
+        let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
+        let glyph = font.outline_glyphs().get(skrifa::GlyphId::new(id));
+        glyph.is_some_and(|glyph| glyph.draw(settings, pen).is_ok())
+    }
+
     /// Ascent and total height in twips of text at `size` twips, as Writer
     /// computes them: external leading goes above the ascent. Like Word, it
     /// makes lines of East Asian fonts higher unless they follow a grid
@@ -523,6 +537,13 @@ pub struct DocumentFont {
     pub synthetic_bold: bool,
     /// Slant the outlines, because the family has no italic face.
     pub synthetic_italic: bool,
+}
+
+impl DocumentFont {
+    /// Slope of upright text that stands in for italics, as in LibreOffice.
+    pub const ITALIC_SLOPE: f32 = 1.0 / 3.0;
+    /// Stroke that stands in for bold text, as a fraction of the font size.
+    pub const BOLD_STROKE: f32 = 1.0 / 25.0;
 }
 
 /// A family, whether it is bold and italic, and what its substitute must be

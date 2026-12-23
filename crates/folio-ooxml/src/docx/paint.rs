@@ -1,8 +1,8 @@
 //! Fills and lines of DrawingML and VML shapes.
 
 use folio_core::drawing::{
-    DrawingContent, Fill, Gradient, GradientShape, GradientStop, LineEnd, LineEndKind, Paint,
-    Pattern, Stroke, Tiling,
+    DrawingContent, Fill, Gradient, GradientShape, GradientStop, LineCap, LineEnd, LineEndKind,
+    Paint, Pattern, Stroke, Tiling,
 };
 use folio_core::word::Rgb;
 use folio_core::{Result, Twips};
@@ -36,6 +36,16 @@ pub(super) fn dashes(name: &str) -> &'static [f32] {
         "sysdashdot" | "shortdashdot" | "3 1 1 1" => &[3.0, 1.0, 1.0, 1.0],
         "sysdashdotdot" | "shortdashdotdot" | "3 1 1 1 1 1" => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
         _ => Stroke::DASHED,
+    }
+}
+
+/// Reads the form of line ends. Without one they are flat in Office, whatever
+/// the specification says.
+fn line_cap(name: Option<&str>) -> LineCap {
+    match name {
+        Some("rnd" | "round") => LineCap::Round,
+        Some("sq" | "square") => LineCap::Square,
+        _ => LineCap::Flat,
     }
 }
 
@@ -299,6 +309,7 @@ impl BodyReader<'_, '_, '_> {
         let stroke = Stroke {
             opacity,
             dash: dashes(dash.unwrap_or("solid")),
+            cap: line_cap(line.and_then(|n| n.attribute("cap"))),
             ..Stroke::solid(color, width.0 as f32)
         };
         Ok((Some(stroke), ends))
@@ -470,6 +481,7 @@ pub(super) fn vml_line(nodes: &[Node]) -> LineStyle {
     let stroke = Stroke {
         opacity: opacity.clamp(0.0, 1.0),
         dash: dashes(attribute("dashstyle").unwrap_or("solid")),
+        cap: line_cap(attribute("endcap")),
         ..Stroke::solid(color, width.0 as f32)
     };
     (Some(stroke), ends)

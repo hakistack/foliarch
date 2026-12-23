@@ -4,12 +4,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use folio_core::drawing::{
-    Fill as Interior, GradientShape, Paint, PathCommand, Pattern as Squares, Picture, Tiling,
+    Fill as Interior, GradientShape, LineCap, Paint, PathCommand, Pattern as Squares, Picture,
+    Tiling,
 };
 use folio_core::word::{LinkTarget, Metadata, Rgb};
 use folio_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use folio_layout::{
-    Area, Destination, FontId, GlyphRun, Group, Heading, Item, Layout, Outline as Shape, TextMode,
+    Area, Destination, DocumentFont, FontId, GlyphRun, Group, Heading, Item, Layout,
+    Outline as Shape, TextMode,
 };
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{LinkAnnotation, Target};
@@ -29,10 +31,6 @@ use krilla::surface::Surface;
 use krilla::text::{Font, GlyphId, KrillaGlyph};
 use krilla::{Data, Document};
 
-/// Slope of upright text that stands in for italics, as in LibreOffice.
-const ITALIC_SLOPE: f32 = 1.0 / 3.0;
-/// Stroke that stands in for bold text, as a fraction of the font size.
-const BOLD_STROKE: f32 = 1.0 / 25.0;
 /// Height of the middle of an East Asian character above the baseline, as a
 /// fraction of the font size.
 const EM_MIDDLE: f32 = 0.38;
@@ -211,7 +209,9 @@ impl Exporter<'_, '_> {
         surface.set_fill(Some(solid(inside)));
         let width = match is_hollow {
             true => Some(HOLLOW_STROKE),
-            false => source.synthetic_bold.then_some(size * BOLD_STROKE),
+            false => source
+                .synthetic_bold
+                .then_some(size * DocumentFont::BOLD_STROKE),
         };
         surface.set_stroke(width.map(|width| Stroke {
             paint: color(run.color).into(),
@@ -221,7 +221,7 @@ impl Exporter<'_, '_> {
         let (x, y) = (run.x / 20.0, run.y / 20.0);
         let mut start = Point::from_xy(x, y);
         let slope = if source.synthetic_italic {
-            -ITALIC_SLOPE
+            -DocumentFont::ITALIC_SLOPE
         } else {
             0.0
         };
@@ -366,9 +366,14 @@ impl Exporter<'_, '_> {
                 width,
                 opacity: share(stroke.opacity),
                 dash: (!stroke.dash.is_empty()).then(|| StrokeDash {
-                    array: stroke.dash.iter().map(|part| part * unit).collect(),
+                    array: stroke.drawn_dashes().map(|part| part * unit).collect(),
                     offset: 0.0,
                 }),
+                line_cap: match stroke.cap {
+                    LineCap::Flat => krilla::paint::LineCap::Butt,
+                    LineCap::Round => krilla::paint::LineCap::Round,
+                    LineCap::Square => krilla::paint::LineCap::Square,
+                },
                 ..Stroke::default()
             }
         }));

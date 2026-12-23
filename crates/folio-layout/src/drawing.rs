@@ -484,7 +484,9 @@ impl Flow<'_, '_> {
         if let DrawingContent::Shape(shape) = &drawing.content
             && !shape.halos.is_empty()
         {
-            let is_hollow = shape.outlines.iter().all(|outline| outline.fill.is_none());
+            let warp = shape.text.as_ref().and_then(|text| text.warp.as_ref());
+            let is_hollow = shape.outlines.iter().all(|outline| outline.fill.is_none())
+                && warp.is_none_or(|warp| warp.fill == Some(None));
             let size = [object.width as f32, object.height as f32];
             let budget = &mut self.halo_pixels;
             // As in LibreOffice and Word, a shadow includes the glow before it.
@@ -525,36 +527,56 @@ impl Flow<'_, '_> {
             };
             let fill = shape.outlines.iter().find_map(|o| o.fill.as_ref());
             inner.background = fill.and_then(Fill::color);
-            let linked = source.continues || !source.before.is_empty();
-            let (lines, needed, below) = match linked {
-                true => {
-                    let (lines, needed) = self.linked_text(source, depth, &inner)?;
-                    (lines, needed, 0)
+            let bent = match &source.warp {
+                Some(warp) => {
+                    let area = Area {
+                        x: 0.0,
+                        y: 0.0,
+                        width: (source.area[2] - source.area[0]) * object.width as f32,
+                        height: (source.area[3] - source.area[1]) * object.height as f32,
+                    };
+                    self.warped_text(source, warp, area, &inner)?
                 }
-                false => {
-                    let (lines, needed) = self.stack(&source.blocks, &mut inner)?;
-                    // The space below the last paragraph does not count.
-                    let below = inner.previous.as_ref().map_or(0, |p| p.space_below());
-                    (lines, needed, below)
-                }
+                None => None,
             };
-            let mut free = (depth - (needed - below)).max(0);
-            if source.fit_height && !vertical && needed > height {
-                object.height += needed - height;
-                free = below;
+            if let Some(mut items) = bent {
+                for item in &mut items {
+                    let [left, top] = [source.area[0], source.area[1]];
+                    item.translate(left * object.width as f32, top * object.height as f32);
+                }
+                text = items;
+            } else {
+                let linked = source.continues || !source.before.is_empty();
+                let (lines, needed, below) = match linked {
+                    true => {
+                        let (lines, needed) = self.linked_text(source, depth, &inner)?;
+                        (lines, needed, 0)
+                    }
+                    false => {
+                        let (lines, needed) = self.stack(&source.blocks, &mut inner)?;
+                        // The space below the last paragraph does not count.
+                        let below = inner.previous.as_ref().map_or(0, |p| p.space_below());
+                        (lines, needed, below)
+                    }
+                };
+                let mut free = (depth - (needed - below)).max(0);
+                if source.fit_height && !vertical && needed > height {
+                    object.height += needed - height;
+                    free = below;
+                }
+                let offset = match source.align {
+                    CellAlign::Top => 0,
+                    CellAlign::Center => free / 2,
+                    CellAlign::Bottom => free,
+                };
+                text = match vertical {
+                    true => {
+                        let area = [left, top, width, height].map(|v| v as f32);
+                        vec![sideways(lines, offset, source.direction, area)]
+                    }
+                    false => flatten(lines, left, top + offset),
+                };
             }
-            let offset = match source.align {
-                CellAlign::Top => 0,
-                CellAlign::Center => free / 2,
-                CellAlign::Bottom => free,
-            };
-            text = match vertical {
-                true => {
-                    let area = [left, top, width, height].map(|v| v as f32);
-                    vec![sideways(lines, offset, source.direction, area)]
-                }
-                false => flatten(lines, left, top + offset),
-            };
         }
         let area = object.area();
         for outline in &shape.outlines {

@@ -9,6 +9,7 @@ use common::{Docx, SECTION, Word, find_words, p, word, words};
 use folio::layout::{FontLibrary, Item, Layout, layout_word};
 use folio::word::Rgb;
 use folio::{ConvertOptions, Engine, Format};
+use folio_core::drawing::{Fill, Paint, PathCommand};
 
 /// Left margin, and right edge and bottom of the text area.
 const LEFT: f32 = 1440.0;
@@ -503,6 +504,65 @@ fn collect_fills(items: &[Item], at: [f32; 2], opacity: f32, out: &mut Vec<([f32
             _ => {}
         }
     }
+}
+
+/// The points of the letters of a text with a warp in a shape of 2000 by 1500
+/// twips, from the top left corner of the shape, and their fill.
+fn bent(warp: &str, text: &str) -> (Vec<[f32; 2]>, Fill) {
+    let effects = r#"<w14:textFill><w14:solidFill><w14:srgbClr w14:val="102030"><w14:alpha w14:val="25000"/></w14:srgbClr></w14:solidFill></w14:textFill>"#;
+    let content = format!(
+        r#"<wps:txbx><w:txbxContent><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="40"/>{effects}</w:rPr><w:t>{text}</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr><a:prstTxWarp prst="{warp}"/></wps:bodyPr>"#
+    );
+    let shape = anchored(0, "<wp:wrapNone/>")
+        .replace(
+            r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>"#,
+            "",
+        )
+        .replace("<wps:bodyPr/>", &content);
+    let layout = pages(&Docx::new(format!("<w:p>{shape}</w:p>")));
+    assert!(find_words(&layout).is_empty());
+    let mut found = layout.pages[0].items.iter().filter_map(|item| match item {
+        Item::Path(area, outline) => Some((area, outline)),
+        _ => None,
+    });
+    let (area, outline) = found.next().unwrap();
+    assert!(found.next().is_none() && close(area.x, LEFT));
+    let points = outline.path.iter().filter_map(|step| match step {
+        PathCommand::Move([x, y]) | PathCommand::Line([x, y]) => {
+            Some([x * area.width, y * area.height])
+        }
+        _ => None,
+    });
+    (points.collect(), outline.fill.clone().unwrap())
+}
+
+#[test]
+fn text_bends_to_its_outlines() {
+    let highest = |points: &[[f32; 2]], from: f32, to: f32| {
+        let inside = points.iter().filter(|p| p[0] >= from && p[0] <= to);
+        inside.fold(f32::MAX, |least, point| least.min(point[1]))
+    };
+    // The upper edge rises from the middle of the side to the top.
+    let (points, fill) = bent("textTriangle", "HHHHH");
+    assert!((highest(&points, 0.0, 20.0) - 750.0).abs() < 20.0);
+    assert!(highest(&points, 800.0, 1200.0) < 150.0);
+    assert!((highest(&points, 1980.0, 2000.0) - 750.0).abs() < 20.0);
+    let ends = |axis: usize| {
+        let values = points.iter().map(|point| point[axis]);
+        values.fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)))
+    };
+    assert!(close(ends(0).0, 0.0) && close(ends(0).1, 2000.0));
+    assert!(close(ends(1).1, 1500.0));
+    // Word counts transparency.
+    assert_eq!(fill.paint, Paint::Solid(Rgb(0x10, 0x20, 0x30)));
+    assert!((fill.opacity - 0.75).abs() < 0.01);
+
+    // Text on a curve keeps its size and lies around the middle of the curve.
+    let (points, _) = bent("textArchUp", "H");
+    let sides = points.iter().map(|point| (point[0] - 1000.0).abs());
+    assert!(sides.fold(0.0, f32::max) < 200.0);
+    let top = highest(&points, 0.0, 2000.0);
+    assert!((-160.0..-100.0).contains(&top), "{top}");
 }
 
 #[test]

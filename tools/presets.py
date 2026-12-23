@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Pack LibreOffice's definitions of preset shapes into one line per shape.
+"""Pack LibreOffice's definitions of preset shapes, and of the outlines that
+text is bent to, into one line per shape.
 
-    tools/presets.py libreoffice-core/oox/source/drawingml/customshapes/presetShapeDefinitions.xml \\
-        > crates/folio-ooxml/src/docx/presets.txt
+    cd libreoffice-core/oox/source
+    tools/presets.py drawingml/customshapes/presetShapeDefinitions.xml \\
+        export/presetTextWarpDefinitions.xml > crates/folio-ooxml/src/docx/presets.txt
 
 A line holds, separated by `|`: name, adjustments, guides, text rectangle and
 paths. A path starts with its width, height, fill mode and stroke flag.
@@ -37,7 +39,7 @@ def path(node):
 
 
 def main():
-    for shape in ET.parse(sys.argv[1]).getroot():
+    for shape in (shape for path in sys.argv[1:] for shape in ET.parse(path).getroot()):
         rect = next((n for n in shape if local(n) == "rect"), None)
         area = " ".join(rect.get(side) for side in "ltrb") if rect is not None else "l t r b"
         paths = next(n for n in shape if local(n) == "pathLst")

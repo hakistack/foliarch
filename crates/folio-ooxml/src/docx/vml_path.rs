@@ -31,7 +31,12 @@ pub(super) fn read(shape: Node, kind: Option<Node>) -> Option<Geometry> {
             number.filter(|v: &f64| v.is_finite()).unwrap_or(default)
         })
     };
-    let size = pair("coordsize", 1000.0).map(|v| if v > 0.0 { v } else { 1000.0 });
+    let default = match attribute("coordsize") {
+        // Damaged; all types that Office writes have this size.
+        Some(size) if !size.starts_with(|c: char| c.is_ascii_digit()) => 21600.0,
+        _ => 1000.0,
+    };
+    let size = pair("coordsize", default).map(|v| if v > 0.0 { v } else { default });
     let mut values = Values {
         size,
         adjustments: Vec::new(),

@@ -4,14 +4,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use folio_core::drawing::{
-    Canvas, CanvasItem, Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Label,
-    LabelAlign, Offset, Paint, PathCommand, Placement, Shape, ShapeOutline, TextBox,
-    VerticalAnchor, Wrap, WrapSide,
+    Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, Paint, PathCommand,
+    Placement, Shape, ShapeOutline, Stroke, TextBox, VerticalAnchor, Warp, Wrap, WrapSide,
 };
-use folio_core::word::{Alignment, Block, CellAlign, Color, Inline, Rgb, RunProps, TextDirection};
+use folio_core::word::{
+    Alignment, Block, CellAlign, Inline, Paragraph, ParagraphProps, Rgb, Run, RunProps,
+    TextDirection,
+};
 use folio_core::{Result, Twips};
 use folio_image::Recolor;
-use roxmltree::Node;
+use roxmltree::{Document, Node};
 
 use super::body::BodyReader;
 use super::color;
@@ -21,7 +23,7 @@ use super::image::{StoredImage, cropped, vml_effects};
 use super::linked::{INSETS, SharedText};
 use super::paint::{LineStyle, shade, style_reference, vml_line};
 use super::vml_path;
-use super::xml::{find, is_on, limited, qualified_attr};
+use super::xml::{find, is_on, limited, qualified_attr, unqualified};
 
 /// Deepest nesting of groups that is read.
 const MAX_GROUPS: usize = 16;
@@ -339,10 +341,14 @@ impl BodyReader<'_, '_, '_> {
                     "letters that stand upright below each other are turned",
                 );
             }
-            let warp = body.and_then(|n| child(n, "prstTxWarp")?.attribute("prst"));
-            if warp.is_some_and(|warp| warp != "textNoShape") {
-                self.straightened_text();
-            }
+            let warp = body.and_then(|n| child(n, "prstTxWarp"));
+            let warp = match warp.filter(|n| n.attribute("prst") != Some("textNoShape")) {
+                Some(warp) => {
+                    let text = plain.or(content);
+                    self.warp(warp, vertical, text, [width.0, height.0])?
+                }
+                None => None,
+            };
             let font = style.and_then(|n| child(n, "fontRef"));
             let mut insets = INSETS;
             for (inset, name) in insets.iter_mut().zip(["lIns", "tIns", "rIns", "bIns"]) {
@@ -371,9 +377,58 @@ impl BodyReader<'_, '_, '_> {
                 blocks: shared.blocks,
                 before: shared.before,
                 continues: shared.continues,
+                warp,
             });
         }
         Ok(DrawingContent::Shape(out))
+    }
+
+    /// Reads how text is bent. It has the colours of its first run, as in
+    /// LibreOffice.
+    fn warp(
+        &mut self,
+        node: Node,
+        direction: &str,
+        text: Option<Node>,
+        size: [i32; 2],
+    ) -> Result<Option<Box<Warp>>> {
+        let guides = match direction {
+            "horz" => geometry::text_guides(node, size),
+            _ => None,
+        };
+        let Some(guides) = guides else {
+            self.straightened_text();
+            return Ok(None);
+        };
+        let mut warp = Warp {
+            guides,
+            keeps_size: matches!(
+                node.attribute("prst"),
+                Some("textArchUp" | "textArchDown" | "textCircle" | "textButton")
+            ),
+            ..Warp::default()
+        };
+        let run = text.and_then(|text| text.descendants().find(|n| n.tag_name().name() == "r"));
+        if let Some(props) = run.and_then(|run| child(run, "rPr")) {
+            (warp.fill, warp.stroke) = self.text_paint(props)?;
+        }
+        Ok(Some(warp.into()))
+    }
+
+    /// Reads the fill and the outline of letters. DrawingML has them among the
+    /// other properties of a run, Word in elements of its own.
+    fn text_paint(&mut self, props: Node) -> Result<(Option<Option<Fill>>, Option<Stroke>)> {
+        let own = |name| child(props, name).map(unqualified);
+        let (fill, line) = (own("textFill"), own("textOutline"));
+        let fill = match fill.as_deref().map(Document::parse) {
+            Some(Ok(document)) => self.fill(document.root_element())?,
+            _ => self.fill(props)?,
+        };
+        let line = match line.as_deref().map(Document::parse) {
+            Some(Ok(document)) => self.line(Some(document.root_element()), None)?,
+            _ => self.line(child(props, "ln"), None)?,
+        };
+        Ok((fill, line.0))
     }
 
     /// Reads the background of a drawing canvas or diagram.
@@ -616,7 +671,9 @@ impl BodyReader<'_, '_, '_> {
         let rotation = rotation.ok().filter(|v| v.is_finite()).unwrap_or(0.0) % 360.0;
         // Text in a turned VML shape stays upright.
         let text = match &mut drawing.content {
-            DrawingContent::Shape(shape) if rotation != 0.0 => shape.text.take(),
+            DrawingContent::Shape(shape) if rotation != 0.0 => {
+                shape.text.take_if(|text| text.warp.is_none())
+            }
             _ => None,
         };
         drawing.rotation = rotation;
@@ -690,21 +747,28 @@ impl BodyReader<'_, '_, '_> {
         if let Some(text) = child(node, "textpath")
             && let Some(string) = text.attribute("string").filter(|s| !s.trim().is_empty())
         {
-            // Of the types of shapes for text, only this one is straight.
-            let number = kind.and_then(|kind| qualified_attr(kind, "spt"));
-            if number.is_some_and(|number| number != "136") {
+            let geometry = vml_path::read(node, kind);
+            let guides = geometry.map(geometry::contours).unwrap_or_default();
+            if guides.is_empty() {
                 self.straightened_text();
             }
-            let fill = self.vml_fill(&nodes)?;
-            if let Some(fill) = &fill
-                && !matches!(fill.paint, Paint::Solid(_))
-            {
-                self.ctx.approximated(
-                    "docx.word-art",
-                    "text in several colours is drawn in their mean",
-                );
-            }
-            return Ok(word_art(string, text, fill.as_ref(), [width, height]));
+            let warp = Warp {
+                // The top and bottom of the box.
+                guides: match guides.is_empty() {
+                    true => [0.0, 1.0]
+                        .map(|y| vec![PathCommand::Move([0.0, y]), PathCommand::Line([1.0, y])])
+                        .into(),
+                    false => guides,
+                },
+                keeps_size: false,
+                fill: Some(self.vml_fill(&nodes)?),
+                stroke: vml_line(&nodes).0,
+            };
+            return Ok(DrawingContent::Shape(Shape {
+                outlines: Vec::new(),
+                text: Some(word_art(string, text, warp)),
+                halos: vml_shadow(&nodes).into_iter().collect(),
+            }));
         }
 
         let line = vml_line(&nodes);
@@ -811,6 +875,7 @@ impl BodyReader<'_, '_, '_> {
                 blocks: shared.blocks,
                 before: shared.before,
                 continues: shared.continues,
+                warp: None,
             });
         }
         Ok(DrawingContent::Shape(Shape {
@@ -913,6 +978,10 @@ fn mirror(drawing: &mut Drawing, axes: [bool; 2]) {
             }
         }
         DrawingContent::Shape(shape) => {
+            let warp = shape.text.as_mut().and_then(|text| text.warp.as_mut());
+            for guide in warp.into_iter().flat_map(|warp| &mut warp.guides) {
+                flip(guide, axes);
+            }
             for outline in &mut shape.outlines {
                 flip(&mut outline.path, axes);
                 if let Some(fill) = &mut outline.fill
@@ -964,55 +1033,52 @@ fn outlines(
     paths.filter(visible).collect()
 }
 
-/// Most pixels of an image whose mean colour is computed.
-const MAX_FILL_PIXELS: u64 = 25_000_000;
-
-/// Text that is stretched over an area.
-fn word_art(text: &str, node: Node, fill: Option<&Fill>, size: [Twips; 2]) -> DrawingContent {
-    // Height of common fonts and of their part above the baseline, in
-    // multiples of the font size.
-    const HEIGHT: f32 = 1.11;
-    const ASCENT: f32 = 0.9;
+/// Text of VML that is bent to outlines.
+fn word_art(text: &str, node: Node, warp: Warp) -> TextBox {
     let style = css(node.attribute("style").unwrap_or_default());
     let is = |name: &str, value: &str| style.get(name).is_some_and(|v| *v == value);
     let font = style
         .get("font-family")
         .map(|v| v.trim_matches(['"', '\'']).to_owned());
-    // Labels are opaque, so a transparent colour is mixed with the paper.
-    let color = fill.and_then(|fill| match &fill.paint {
-        Paint::Picture(picture, _) => {
-            let pixels = folio_image::pixels(&picture.data, MAX_FILL_PIXELS).ok()?;
-            let [r, g, b] = pixels.average();
-            Some(color::blend(Rgb(r, g, b), 255, fill.opacity))
-        }
-        _ => fill.color(),
-    });
     let props = RunProps {
         font: font.clone(),
         font_east_asia: font.clone(),
         font_complex: font,
         bold: Some(is("font-weight", "bold")),
         italic: Some(is("font-style", "italic")),
-        color: Some(Color::Rgb(color.unwrap_or(Rgb(0, 0, 0)))),
         ..Default::default()
     };
-    let [width, height] = size.map(|side| side.0 as f32);
-    let lines: Vec<_> = text.trim_end().lines().collect();
-    let line_height = height / lines.len().max(1) as f32;
-    let labels = lines.iter().enumerate().map(|(i, line)| {
-        CanvasItem::Label(Label {
-            text: line.trim().to_owned(),
-            position: [0.0, line_height * (i as f32 + ASCENT / HEIGHT)],
-            align: LabelAlign::Start,
-            size: line_height / HEIGHT,
-            props: props.clone(),
-            width: Some(width),
+    let alignment = match style.get("v-text-align").copied() {
+        Some("left") => Alignment::Start,
+        Some("right") => Alignment::End,
+        _ => Alignment::Center,
+    };
+    let lines = text.trim_end().lines().map(|line| {
+        Block::Paragraph(Paragraph {
+            props: ParagraphProps {
+                alignment: Some(alignment),
+                ..Default::default()
+            },
+            runs: vec![Run {
+                props: props.clone(),
+                content: vec![Inline::Text(line.trim().to_owned())],
+                ..Default::default()
+            }],
+            ..Default::default()
         })
     });
-    DrawingContent::Canvas(Arc::new(Canvas {
-        size: [width, height],
-        items: labels.collect(),
-    }))
+    TextBox {
+        blocks: lines.collect(),
+        before: Vec::new(),
+        continues: false,
+        area: geometry::WHOLE,
+        insets: [Twips::ZERO; 4],
+        direction: TextDirection::Horizontal,
+        align: CellAlign::Center,
+        fit_height: false,
+        color: None,
+        warp: Some(warp.into()),
+    }
 }
 
 fn is_vml_object(name: &str) -> bool {
