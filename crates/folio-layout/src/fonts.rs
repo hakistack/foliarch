@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::display::Glyph;
+use crate::math_font::MathFont;
 use folio_core::word::{FontClass, FontInfo};
 use folio_core::{DiagnosticKind, Diagnostics, Error, Result};
 use fontdb::{Database, ID, Source};
@@ -59,6 +60,31 @@ const SUBSTITUTES: &[(&str, &[&str])] = &[
     ("georgia", &["gelasio", "dejavuserif", "liberationserif"]),
     ("symbol", &["opensymbol", "dejavusans"]),
     ("wingdings", &["opensymbol", "dejavusans"]),
+];
+
+/// Fonts with a table for formulas, best first. Cambria Math comes from
+/// Office, so the others stand in for it. Text in Cambria Math outside of
+/// formulas gets a substitute of Cambria instead.
+const MATH_FONTS: &[&str] = &[
+    "cambriamath",
+    "stixtwomath",
+    "xitsmath",
+    "libertinusmath",
+    "texgyretermesmath",
+    "texgyrepagellamath",
+    "newcomputermodernmath",
+    "newcmmath",
+    "latinmodernmath",
+    "texgyrescholamath",
+    "texgyrebonummath",
+    "asanamath",
+    "stixmath",
+    "notosansmath",
+    "freeserif",
+    "texgyredejavumath",
+    "dejavumathtexgyre",
+    "dejavuserif",
+    "dejavusans",
 ];
 
 /// Suffixes that name a weight or a special-purpose variant of a family.
@@ -421,6 +447,8 @@ pub struct FontSet<'l> {
     ids: HashMap<(ID, bool, bool), FontId>,
     requests: HashMap<Request, FontId>,
     fallbacks: HashMap<(char, bool, bool), Option<FontId>>,
+    /// Fonts for formulas by the requested family.
+    math: HashMap<String, MathFont>,
     /// What the document says about its fonts.
     declared: HashMap<String, FontInfo>,
 }
@@ -433,6 +461,7 @@ impl<'l> FontSet<'l> {
             ids: HashMap::new(),
             requests: HashMap::new(),
             fallbacks: HashMap::new(),
+            math: HashMap::new(),
             declared,
         }
     }
@@ -539,6 +568,62 @@ impl<'l> FontSet<'l> {
         }
         self.requests.insert(key, font);
         Ok(font)
+    }
+
+    /// Finds a font for formulas, which is the requested one if it has the
+    /// table for them. Without any, letters and signs come from the font that
+    /// ordinary text would use.
+    pub(crate) fn math(&mut self, family: &str, diagnostics: &mut Diagnostics) -> Result<MathFont> {
+        if let Some(font) = self.math.get(family) {
+            return Ok(font.clone());
+        }
+        let font = self.find_math(family, diagnostics)?;
+        self.math.insert(family.to_owned(), font.clone());
+        Ok(font)
+    }
+
+    fn find_math(&mut self, family: &str, diagnostics: &mut Diagnostics) -> Result<MathFont> {
+        let library = self.library;
+        let own = normalize(family);
+        // Any other font for formulas says so in its name.
+        let mut named: Vec<_> = library.families.keys().map(String::as_str).collect();
+        named.retain(|name| name.contains("math"));
+        named.sort_unstable();
+        let names = std::iter::once(own.as_str())
+            .chain(MATH_FONTS.iter().copied())
+            .chain(named);
+        let found = names
+            .filter_map(|name| Some((name, library.find(name, false, false)?)))
+            .find(|(_, id)| library.load(*id).is_some_and(|face| face.has_math()));
+        if let Some((name, id)) = found
+            && let Some(font) = self.add(id, false, false)
+        {
+            let families = library.db.face(id).map_or(&[][..], |info| &info.families);
+            let used = families.first().map_or(name, |(name, _)| name);
+            if name != own {
+                diagnostics.report(
+                    DiagnosticKind::FontSubstitution,
+                    "font.substitution",
+                    format!("{family} is not available for formulas; {used} was used"),
+                );
+            }
+            return Ok(MathFont::new(
+                font,
+                self.get(font).face.clone(),
+                used.into(),
+            ));
+        }
+        diagnostics.report(
+            DiagnosticKind::Approximated,
+            "font.math",
+            "no installed font is made for formulas; brackets, roots and large operators are enlarged characters of a text font",
+        );
+        let font = self.select(family, false, false, None, diagnostics)?;
+        Ok(MathFont::new(
+            font,
+            self.get(font).face.clone(),
+            family.into(),
+        ))
     }
 
     /// Finds an installed font with a glyph for `c`.

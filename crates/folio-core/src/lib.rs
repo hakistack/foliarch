@@ -5,6 +5,7 @@ mod diagnostics;
 pub mod drawing;
 mod error;
 mod limits;
+pub mod math;
 mod units;
 pub mod word;
 

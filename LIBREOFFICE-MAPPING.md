@@ -18,7 +18,8 @@ without tests.
 | `sc` | 833,612 | Calc | none yet |
 | `sd` | 298,060 | Impress and Draw | none yet |
 | `xmloff` | 185,398 | ODF | none yet |
-| `chart2`, `starmath` | | Charts, equations | none yet |
+| `starmath` | | Equations | `folio-core::math`, `folio-ooxml::docx::math`, `folio-layout::math` |
+| `chart2` | | Charts | none yet |
 
 ## Filters
 

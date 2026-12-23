@@ -87,6 +87,9 @@ impl<'d> Writer<'d> {
                                 }
                                 Inline::Break(_) | Inline::Field(_) => {}
                                 Inline::Drawing(drawing) => self.drawing(drawing),
+                                Inline::Equation(equation) => {
+                                    self.out.push_str(&equation.to_string());
+                                }
                                 Inline::Note(note) => {
                                     if !self.notes.contains(note) {
                                         self.notes.push(*note);

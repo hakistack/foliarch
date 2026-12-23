@@ -544,6 +544,11 @@ impl LineFormat<'_> {
             let style = &shaped.styles[atom.style];
             match &atom.kind {
                 AtomKind::Object(object) => ascent = ascent.max(object.height),
+                AtomKind::Equation(piece) => {
+                    ascent = ascent.max(style.ascent).max(piece.ascent);
+                    descent = descent.max(style.height - style.ascent).max(piece.descent);
+                    text_height = text_height.max(style.height);
+                }
                 AtomKind::Space(_) | AtomKind::Tab | AtomKind::Break(_) => {
                     blank = blank.max((style.ascent, style.height));
                 }
@@ -654,7 +659,8 @@ impl LineFormat<'_> {
         }
 
         let free = measured.limit - from - measured.width;
-        let justify = match self.alignment {
+        let alignment = equation_alignment(shaped, visible.clone()).unwrap_or(self.alignment);
+        let justify = match alignment {
             Alignment::Distribute => true,
             Alignment::Justify => {
                 let ends_with_break = self.no_justify_before_break
@@ -671,7 +677,7 @@ impl LineFormat<'_> {
         if justify && measured.spaces > 0 {
             stretch = free / measured.spaces as f32;
         } else {
-            offset = match self.alignment {
+            offset = match alignment {
                 Alignment::Center => free / 2.0,
                 Alignment::End => free,
                 _ => 0.0,
@@ -715,6 +721,17 @@ impl LineFormat<'_> {
     }
 }
 
+/// Alignment of a line that belongs to an equation on lines of its own.
+fn equation_alignment(shaped: &ShapedText, atoms: Range<usize>) -> Option<Alignment> {
+    match &shaped.atoms.get(atoms.clone())? {
+        [atom] => match &atom.kind {
+            AtomKind::Equation(piece) => piece.alignment,
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Compares in whole twips, as Writer does.
 fn fits(position: f32, limit: f32) -> bool {
     position.round() <= limit.round()
@@ -722,6 +739,23 @@ fn fits(position: f32, limit: f32) -> bool {
 
 fn stretches(atom: &Atom, text: &str) -> bool {
     matches!(atom.kind, AtomKind::Space(_)) || &text[atom.text.clone()] == "\u{A0}"
+}
+
+/// Automatic text colour on a background.
+pub(crate) fn contrast(background: Option<Rgb>) -> Rgb {
+    let Some(Rgb(r, g, b)) = background else {
+        return Rgb(0, 0, 0);
+    };
+    // `Color::IsDark` in `tools/source/generic/color.cxx`.
+    let linear = |c: u8| match f32::from(c) / 255.0 {
+        c if c <= 0.04045 => c / 12.92,
+        c => ((c + 0.055) / 1.055).powf(2.4),
+    };
+    let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    match luminance * 255.0 <= 87.0 {
+        true => Rgb(255, 255, 255),
+        false => Rgb(0, 0, 0),
+    }
 }
 
 /// Orders atoms from left to right (rule L2 of the bidirectional algorithm).
@@ -793,6 +827,24 @@ impl Painter<'_> {
                 }
                 self.x += area.width;
             }
+            AtomKind::Equation(piece) => {
+                self.flush();
+                let items = piece.items.iter().cloned().map(|mut item| {
+                    item.translate(self.x, self.baseline);
+                    item
+                });
+                self.line.items.extend(items);
+                if let Some(link) = &self.shaped.styles[atom.style].link {
+                    let area = Area {
+                        x: self.x,
+                        y: self.baseline - piece.ascent as f32,
+                        width: atom.width,
+                        height: (piece.ascent + piece.descent) as f32,
+                    };
+                    self.line.items.push(Item::Link(area, link.clone()));
+                }
+                self.x += atom.width;
+            }
         }
     }
 
@@ -825,19 +877,7 @@ impl Painter<'_> {
         let style = &self.shaped.styles[style];
         match (style.color, style.background.or(self.format.background)) {
             (Color::Rgb(color), _) => color,
-            (Color::Auto, Some(Rgb(r, g, b))) => {
-                // `Color::IsDark` in `tools/source/generic/color.cxx`.
-                let linear = |c: u8| match f32::from(c) / 255.0 {
-                    c if c <= 0.04045 => c / 12.92,
-                    c => ((c + 0.055) / 1.055).powf(2.4),
-                };
-                let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-                match luminance * 255.0 <= 87.0 {
-                    true => Rgb(255, 255, 255),
-                    false => Rgb(0, 0, 0),
-                }
-            }
-            (Color::Auto, None) => Rgb(0, 0, 0),
+            (Color::Auto, background) => contrast(background),
         }
     }
 

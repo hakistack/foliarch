@@ -4,6 +4,7 @@ mod body;
 mod color;
 mod drawing;
 mod geometry;
+mod math;
 mod notes;
 mod props;
 mod tables;
@@ -46,6 +47,7 @@ pub fn import_docx(bytes: &[u8], limits: &Limits) -> Result<(WordDocument, Diagn
     })?;
     part(&relationships, "settings", &mut ctx, &mut |n, ctx| {
         out.settings = tables::settings(n);
+        ctx.math = math::MathSettings::read(n);
         let is_set = |name| xml::child(n, name).is_some_and(xml::flag);
         ctx.gutter_at_top = is_set("gutterAtTop");
         if is_set("mirrorMargins") {

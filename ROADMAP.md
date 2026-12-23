@@ -21,7 +21,6 @@ them contain other unsupported features as well.
 | Floating tables across pages | 56 | They go into the text flow now |
 | EMF and WMF images | 60 | Convert to outlines and text of the display list |
 | Tight wrap | 42 | Use the wrap polygon of the document |
-| Equations | 37 | OMML layout; needs the `MATH` table of a font |
 | Comments | 34 | LibreOffice leaves them out by default, so this is an option |
 | Rotation of shapes and images | 42 | The display list needs a transform |
 | Vertical text | 36 | In cells, text boxes and sections |

@@ -10,6 +10,7 @@ use folio_core::word::{
 use folio_core::{DiagnosticKind, Diagnostics, Twips};
 use roxmltree::Node;
 
+use super::math::MathSettings;
 use super::xml::{attr, children, find, flag, integer, is_on, length, val};
 
 /// Font families and colours of a document theme.
@@ -93,6 +94,7 @@ impl Theme {
 pub(super) struct Context {
     pub theme: Theme,
     pub diagnostics: Diagnostics,
+    pub math: MathSettings,
     /// Whether the binding margin is at the top of pages.
     pub gutter_at_top: bool,
 }

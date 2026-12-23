@@ -409,6 +409,12 @@ impl Flow<'_, '_> {
             }
         }
 
+        let background = props.background.flatten().or(column.background);
+        let indents = [props.indent_start, props.indent_end, props.first_line];
+        let [start, end, first] = indents.map(|indent| indent.unwrap_or_default().0);
+        let room = column.width - start - end - first.max(0);
+        let equations = self.equations(&runs, &base, background, room, column)?;
+
         let leading = !doc.settings.no_leading;
         let grid = column.grid.filter(|_| props.snap_to_grid != Some(false));
         let mut shaper = Shaper::new(
@@ -418,6 +424,7 @@ impl Flow<'_, '_> {
             grid.is_some(),
         );
         shaper.objects = objects;
+        shaper.equations = equations;
         let mark_height = shaper.line_height(&mark)?;
         let mut label_alignment = None;
         if let Some((level, text)) = &label {
@@ -866,9 +873,10 @@ fn plain_text(paragraph: &Paragraph) -> String {
     let content = paragraph.runs.iter().flat_map(|run| &run.content);
     content
         .map(|item| match item {
-            Inline::Text(text) => text.as_str(),
-            Inline::Tab | Inline::Break(_) => " ",
-            Inline::Field(_) | Inline::Drawing(_) | Inline::Note(_) => "",
+            Inline::Text(text) => text.clone(),
+            Inline::Tab | Inline::Break(_) => " ".into(),
+            Inline::Equation(equation) => equation.to_string().replace('\n', " "),
+            Inline::Field(_) | Inline::Drawing(_) | Inline::Note(_) => String::new(),
         })
         .collect()
 }

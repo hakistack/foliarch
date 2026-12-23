@@ -17,6 +17,7 @@ use unicode_linebreak::{BreakClass, break_property, linebreaks};
 use crate::display::Glyph;
 use crate::drawing::Object;
 use crate::fonts::{FontId, FontSet};
+use crate::math::{MathPiece, Start};
 
 /// Size of superscript and subscript text (`DFLT_ESC_PROP` in Writer).
 const SCRIPT_SCALE: f32 = 0.58;
@@ -25,6 +26,8 @@ const SMALL_CAPS_SCALE: f32 = 0.8;
 /// Marks a line break in paragraph text; bidi keeps it inside the paragraph.
 const LINE_SEPARATOR: char = '\u{2028}';
 const OBJECT: char = '\u{FFFC}';
+/// Stands for a piece of an equation, which text joins like a word.
+const EQUATION: char = 'x';
 const SOFT_HYPHEN: char = '\u{AD}';
 
 /// Formatting shared by a range of atoms.
@@ -55,6 +58,7 @@ pub(crate) enum AtomKind {
     /// Ends the line, and moves the next one below objects if set.
     Break(bool),
     Object(Rc<Object>),
+    Equation(Rc<MathPiece>),
 }
 
 /// The smallest piece of a line, in logical order.
@@ -171,6 +175,8 @@ pub(crate) struct Shaper<'s, 'l> {
     label_end: usize,
     /// Objects in the line, in the order of their anchors.
     pub objects: VecDeque<Rc<Object>>,
+    /// Pieces of each equation, in the order of the text.
+    pub equations: VecDeque<Vec<MathPiece>>,
     notes: Vec<(usize, usize)>,
     script: Script,
 }
@@ -223,6 +229,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             span_styles: Vec::new(),
             label_end: 0,
             objects: VecDeque::new(),
+            equations: VecDeque::new(),
             notes: Vec::new(),
             script: Script::Latin,
         }
@@ -349,6 +356,10 @@ impl<'s, 'l> Shaper<'s, 'l> {
                     self.notes.push((self.text.len(), *index));
                     continue;
                 }
+                Inline::Equation(_) => {
+                    self.push_equation(style);
+                    continue;
+                }
                 Inline::Drawing(drawing) if drawing.placement.is_some() => continue,
                 Inline::Drawing(_) => match self.objects.pop_front() {
                     Some(object) => (OBJECT, special(AtomKind::Object(object))),
@@ -361,6 +372,24 @@ impl<'s, 'l> Shaper<'s, 'l> {
             self.spans.push(span);
         }
         Ok(())
+    }
+
+    /// Adds the pieces of the next equation.
+    fn push_equation(&mut self, style: usize) {
+        for piece in self.equations.pop_front().unwrap_or_default() {
+            let line_break =
+                (piece.start == Start::Line).then_some((LINE_SEPARATOR, AtomKind::Break(false)));
+            let piece = (EQUATION, AtomKind::Equation(Rc::new(piece)));
+            for (c, kind) in line_break.into_iter().chain([piece]) {
+                let start = self.text.len();
+                self.text.push(c);
+                self.spans.push(Span {
+                    text: start..self.text.len(),
+                    style,
+                    special: Some(kind),
+                });
+            }
+        }
     }
 
     fn push_text(
@@ -460,6 +489,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 }
                 let width = match &kind {
                     AtomKind::Object(object) => object.width as f32,
+                    AtomKind::Equation(piece) => piece.width,
                     _ => 0.0,
                 };
                 atoms.push(Atom {
@@ -508,7 +538,8 @@ impl<'s, 'l> Shaper<'s, 'l> {
             }
             let start = atom.text.start;
             let allowed = next == Some(start) && (break_words || !is_in_korean_word(&text, start))
-                || is_quote_then_bracket(&text, start);
+                || is_quote_then_bracket(&text, start)
+                || matches!(&atom.kind, AtomKind::Equation(piece) if piece.start == Start::Operator);
             atom.break_before = allowed && start > self.label_end;
         }
         let label = atoms.partition_point(|atom| atom.text.end <= self.label_end);

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::Twips;
 use crate::drawing::{Drawing, Placement};
+use crate::math::Equation;
 
 /// Applies properties of a higher-priority layer over a lower one.
 trait Overlay {
@@ -372,6 +373,8 @@ pub enum Inline {
     Field(FieldKind),
     /// Picture, shape or text box.
     Drawing(Arc<Drawing>),
+    /// Mathematical equation.
+    Equation(Arc<Equation>),
     /// Refers to an entry of [`WordDocument::notes`], whose number is part of
     /// the text around it.
     Note(usize),
