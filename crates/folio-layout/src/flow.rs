@@ -19,7 +19,7 @@ use crate::drawing::{Float, Object, Site, Top};
 use crate::fonts::FontSet;
 use crate::lines::{Line, LineFormat, Obstacle, break_lines};
 use crate::numbering::Counters;
-use crate::shape::{FieldValues, Shaper};
+use crate::shape::{FieldValues, Shaper, TextFlow};
 use crate::table::Row;
 
 /// A place that links and the outline can refer to.
@@ -437,7 +437,14 @@ impl Flow<'_, '_> {
             shaper.push(&run.content, props, run.link.as_ref(), column.fields)?;
         }
         let rtl = props.rtl == Some(true);
-        let shaped = shaper.finish(rtl, &props.tabs, props.break_words == Some(true))?;
+        let hyphenation = doc.settings.hyphenation;
+        let hyphenation = hyphenation.filter(|_| props.no_hyphens != Some(true));
+        let shaped = shaper.finish(&TextFlow {
+            rtl,
+            tabs: &props.tabs,
+            break_words: props.break_words == Some(true),
+            hyphenation: hyphenation.as_ref(),
+        })?;
 
         let twips = |v: Option<folio_core::Twips>| v.unwrap_or_default().0;
         let start = twips(props.indent_start);
@@ -503,6 +510,7 @@ impl Flow<'_, '_> {
                 in_table: column.in_table,
                 decimal_symbol: doc.settings.decimal_symbol,
                 no_justify_before_break: doc.settings.no_justify_before_break,
+                hyphenation,
             },
             &obstacles,
         );

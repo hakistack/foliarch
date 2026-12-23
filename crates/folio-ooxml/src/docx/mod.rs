@@ -54,9 +54,6 @@ pub fn import_docx(bytes: &[u8], limits: &Limits) -> Result<(WordDocument, Diagn
                 "margins are not mirrored on facing pages",
             );
         }
-        if is_set("autoHyphenation") {
-            ctx.approximated("docx.hyphenation", "words are not hyphenated automatically");
-        }
         note_rules.read(n, ctx);
     })?;
     part(&relationships, "fontTable", &mut ctx, &mut |n, _| {

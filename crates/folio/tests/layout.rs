@@ -273,3 +273,38 @@ fn right_to_left_paragraphs_start_at_the_right() {
     let last = words.last().unwrap();
     assert!(last.x < RIGHT - 2000.0);
 }
+
+#[test]
+fn words_are_divided_only_as_the_document_allows() {
+    let text = [
+        "internationalization of a characteristically extraordinary",
+        "representation requires understanding communication",
+    ]
+    .join(" ");
+    let text = [text.as_str(); 12].join(" ");
+    // Whether each line ends with a hyphen.
+    let line_ends = |settings: &str, props: &str| {
+        let props = format!(r#"{props}<w:ind w:right="2300"/>"#);
+        let docx = Docx::new(p(&props, &text)).part("settings", settings);
+        let words = lay_out(&docx);
+        let whole = words.iter().map(|w| w.text.as_str());
+        let whole = whole.collect::<Vec<_>>().join(" ").replace("\u{AD} ", "");
+        assert_eq!(whole, text);
+        let ends = words.chunk_by(|a, b| (a.page, a.y) == (b.page, b.y));
+        ends.map(|line| line.last().unwrap().text.ends_with('\u{AD}'))
+            .collect::<Vec<_>>()
+    };
+    let on = r#"<w:autoHyphenation/><w:hyphenationZone w:val="100"/>"#;
+    let divided = line_ends(on, "");
+    assert!(divided.windows(2).any(|pair| pair == [true, true]));
+
+    let limited = format!(r#"{on}<w:consecutiveHyphenLimit w:val="1"/>"#);
+    let limited = line_ends(&limited, "");
+    assert!(limited.contains(&true));
+    assert!(limited.windows(2).all(|pair| pair != [true, true]));
+
+    let wide_zone = r#"<w:autoHyphenation/><w:hyphenationZone w:val="3000"/>"#;
+    for (settings, props) in [("", ""), (wide_zone, ""), (on, "<w:suppressAutoHyphens/>")] {
+        assert!(!line_ends(settings, props).contains(&true));
+    }
+}

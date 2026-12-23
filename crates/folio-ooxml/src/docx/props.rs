@@ -122,6 +122,7 @@ impl Context {
                 "rFonts" => self.fonts(n, &mut out),
                 "lang" => {
                     out.language_east_asia = attr(n, "eastAsia").map(Into::into);
+                    out.language = val(n).map(Into::into);
                 }
                 "sz" => {
                     let half_points = val(n).and_then(integer).filter(|v| *v > 0);
@@ -238,6 +239,7 @@ impl Context {
                 "pageBreakBefore" => out.page_break_before = Some(flag(n)),
                 "widowControl" => out.widow_control = Some(flag(n)),
                 "snapToGrid" => out.snap_to_grid = Some(flag(n)),
+                "suppressAutoHyphens" => out.no_hyphens = Some(flag(n)),
                 "wordWrap" => {
                     let breaks = !flag(n);
                     if breaks {

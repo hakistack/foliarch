@@ -9,10 +9,12 @@
 use std::ops::Range;
 
 use folio_core::Twips;
-use folio_core::word::{Alignment, Color, LineSpacing, Rgb, TabAlign, TabStops, Underline};
+use folio_core::word::{
+    Alignment, Color, Hyphenation, LineSpacing, Rgb, TabAlign, TabStops, Underline,
+};
 
 use crate::display::{Area, Glyph, GlyphRun, Item};
-use crate::shape::{Atom, AtomKind, ShapedText};
+use crate::shape::{Atom, AtomKind, SOFT_HYPHEN, ShapedText};
 
 /// Narrowest space, relative to its natural width, that justification in
 /// documents of Word 2013 and later may use to fit another word.
@@ -60,6 +62,8 @@ pub(crate) struct LineFormat<'a> {
     pub decimal_symbol: char,
     /// Whether justification leaves out lines that end with a break.
     pub no_justify_before_break: bool,
+    /// How words without hyphens of their own are divided.
+    pub hyphenation: Option<Hyphenation>,
 }
 
 impl<'a> LineFormat<'a> {
@@ -83,6 +87,7 @@ impl<'a> LineFormat<'a> {
             in_table: false,
             decimal_symbol: '.',
             no_justify_before_break: false,
+            hyphenation: None,
         }
     }
 }
@@ -208,6 +213,8 @@ pub(crate) fn break_lines(
     let mut lines: Vec<Line> = Vec::new();
     let mut start = 0;
     let mut top = 0.0;
+    // Lines in a row that end with an automatic hyphen.
+    let mut hyphens = 0;
     let label_shift = match format.label_alignment {
         Alignment::End => shaped.label_width,
         Alignment::Center => shaped.label_width / 2.0,
@@ -225,7 +232,10 @@ pub(crate) fn break_lines(
         let mut attempt = 0;
         let (mut line, end) = loop {
             let (skip, narrow) = format.beside(obstacles, from, top, height);
-            let own = narrow.unwrap_or(*format);
+            let mut own = narrow.unwrap_or(*format);
+            own.hyphenation = format
+                .hyphenation
+                .filter(|rule| rule.max_lines == 0 || hyphens < rule.max_lines);
             let from = match narrow {
                 Some(own) => from.max(own.start),
                 None => from,
@@ -269,6 +279,8 @@ pub(crate) fn break_lines(
         if end == shaped.atoms.len() && !forced {
             return lines;
         }
+        let hyphenated = matches!(shaped.atoms[end - 1].kind, AtomKind::AutoHyphen(..));
+        hyphens = if hyphenated { hyphens + 1 } else { 0 };
         start = end;
     }
 }
@@ -330,7 +342,10 @@ impl LineFormat<'_> {
     /// Finds the atoms of the line that begins with `start`.
     fn next_line(&self, shaped: &ShapedText, start: usize, from: f32) -> Measured {
         let limit = self.column - self.end;
-        let natural = self.measure(shaped, start..self.fit(shaped, start, from, limit), from);
+        let natural = {
+            let end = self.fit(shaped, start, from, limit);
+            self.measure(shaped, start..end, from)
+        };
         let shrinks = self.compatibility_mode >= 15
             && matches!(self.alignment, Alignment::Justify | Alignment::Distribute)
             && natural.tabs.is_empty()
@@ -342,7 +357,11 @@ impl LineFormat<'_> {
 
         let space = natural.space_width;
         let slack = space * (1.0 - MIN_SPACE) * (natural.spaces + 1) as f32;
-        let end = self.fit(shaped, start, from, limit + slack);
+        let whole_words = Self {
+            hyphenation: None,
+            ..*self
+        };
+        let end = whole_words.fit(shaped, start, from, limit + slack);
         if end <= natural.atoms.end {
             return natural;
         }
@@ -362,15 +381,25 @@ impl LineFormat<'_> {
     fn fit(&self, shaped: &ShapedText, start: usize, from: f32, limit: f32) -> usize {
         let mut cursor = self.cursor(shaped, start, from, limit);
         let mut candidate = None;
+        // The last place for an automatic hyphen after the candidate, and
+        // where the candidate starts.
+        let mut hyphen_at = None;
+        let mut word_start = from;
         for (i, atom) in shaped.atoms.iter().enumerate().skip(start) {
             if i > start && atom.break_before {
-                let hyphen = match shaped.atoms[i - 1].kind {
-                    AtomKind::SoftHyphen(_, width) => width,
-                    _ => 0.0,
+                let (hyphen, automatic) = match shaped.atoms[i - 1].kind {
+                    AtomKind::SoftHyphen(_, width) => (width, false),
+                    AtomKind::AutoHyphen(_, width) => (width, true),
+                    _ => (0.0, false),
                 };
                 // What comes before fits, apart from blanks, which may hang.
                 if hyphen == 0.0 || fits(cursor.position() + hyphen, cursor.limit) {
-                    candidate = Some(i);
+                    if automatic {
+                        hyphen_at = Some(i);
+                    } else {
+                        (candidate, hyphen_at) = (Some(i), None);
+                        word_start = cursor.position();
+                    }
                 }
             }
             match atom.kind {
@@ -385,6 +414,17 @@ impl LineFormat<'_> {
                 _ => {
                     cursor.advance(atom, &shaped.text);
                     if !fits(cursor.position(), cursor.limit) {
+                        // A small gap is better than a divided word. The
+                        // blank before the word counts as part of the text
+                        // (`SwTextGuess::Guess`).
+                        let zone = self.hyphenation.map(|rule| rule.zone.0 as f32);
+                        if let (Some(zone), Some(hyphen_at)) = (zone, hyphen_at)
+                            && (candidate.is_none()
+                                || zone == 0.0
+                                || word_start <= cursor.limit - zone)
+                        {
+                            return hyphen_at;
+                        }
                         // A word wider than the line is divided anywhere.
                         return candidate.unwrap_or(i.max(start + 1));
                     }
@@ -514,7 +554,11 @@ impl LineFormat<'_> {
         }
         cursor.settle();
         let hyphen = match line[..visible].last().map(|atom| &atom.kind) {
-            Some(AtomKind::SoftHyphen(_, width)) if atoms.end < shaped.atoms.len() => *width,
+            Some(AtomKind::SoftHyphen(_, width) | AtomKind::AutoHyphen(_, width))
+                if atoms.end < shaped.atoms.len() =>
+            {
+                *width
+            }
             _ => 0.0,
         };
         Measured {
@@ -768,7 +812,16 @@ impl Painter<'_> {
                 self.glyphs(atom, glyphs.clone(), 0.0);
                 self.x += width;
             }
-            AtomKind::SoftHyphen(..) | AtomKind::Break(_) => {}
+            AtomKind::AutoHyphen(glyphs, width) if ends_line => {
+                self.flush();
+                self.glyphs(atom, glyphs.clone(), 0.0);
+                // The text has no such character.
+                if let Some((_, run)) = &mut self.run {
+                    run.text = SOFT_HYPHEN.to_string().into();
+                }
+                self.x += width;
+            }
+            AtomKind::SoftHyphen(..) | AtomKind::AutoHyphen(..) | AtomKind::Break(_) => {}
             AtomKind::Tab => {
                 if let Some(tab) = tab {
                     self.tab(atom, tab);

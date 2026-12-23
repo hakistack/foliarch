@@ -10,6 +10,7 @@ license.workspace = true
 folio-core.workspace = true
 fontdb.workspace = true
 harfrust.workspace = true
+hypher.workspace = true
 read-fonts.workspace = true
 unicode-bidi.workspace = true
 unicode-linebreak.workspace = true

@@ -7,7 +7,7 @@ use folio_core::{Result, Twips};
 use crate::display::{Area, Group, Item, Outline};
 use crate::flow::Flow;
 use crate::lines::{LineFormat, break_lines};
-use crate::shape::{FieldValues, Shaper};
+use crate::shape::{FieldValues, Shaper, TextFlow};
 
 /// An area in which the fractions of a path are coordinates.
 const UNIT: Area = Area {
@@ -40,7 +40,12 @@ impl Flow<'_, '_> {
         let content = [folio_core::word::Inline::Text(text.to_owned())];
         shaper.push(&content, props, None, FieldValues::default())?;
         let tabs = TabStops::default();
-        let shaped = shaper.finish(false, &tabs, false)?;
+        let shaped = shaper.finish(&TextFlow {
+            rtl: false,
+            tabs: &tabs,
+            break_words: false,
+            hyphenation: None,
+        })?;
         let lines = break_lines(&shaped, &LineFormat::single(&tabs, mark), &[]);
         let mut items = Vec::new();
         let mut width = 0.0;

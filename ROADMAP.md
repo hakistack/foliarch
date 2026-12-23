@@ -15,7 +15,6 @@ them contain other unsupported features as well.
 
 | Work | Files | Notes |
 |---|---|---|
-| Automatic hyphenation | 249 | Needs patterns for each language; without it, lines break elsewhere |
 | Charts | 120 | Needs a chart model and renderer that spreadsheets and slides can share |
 | Tracked changes | 105 | LibreOffice prints them with colours and change bars; Folio shows them as accepted. Decide whether to offer both |
 | Floating tables across pages | 56 | They go into the text flow now |
@@ -28,6 +27,10 @@ them contain other unsupported features as well.
 
 Known differences without a diagnostic:
 
+- The last line of a page can end with a divided word. Word and LibreOffice move
+  the word to the next page unless `allowHyphenationAtTrackBottom` is set.
+- Folio divides a few words that LibreOffice leaves whole, such as `Ih-res`,
+  because the patterns of both differ.
 - `w:line` without `w:lineRule` should keep the rule of the style
   (`tdf125469_singleSpacing`).
 - A floating table followed directly by another table overlaps it (`tdf134227`).

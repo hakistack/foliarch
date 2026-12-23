@@ -61,6 +61,7 @@ texts are in the packages on <https://crates.io>. This list was written with
 | harfrust | 0.16.2 | MIT |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 |
 | heck | 0.5.0 | MIT OR Apache-2.0 |
+| hypher | 0.1.8 | MIT OR Apache-2.0 |
 | image-webp | 0.2.5 | MIT OR Apache-2.0 |
 | imagesize | 0.14.0 | MIT |
 | indexmap | 2.15.0 | Apache-2.0 OR MIT |

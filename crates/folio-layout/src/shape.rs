@@ -6,11 +6,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use folio_core::word::{
-    BreakKind, Color, FieldKind, Inline, LinkTarget, NumberFormat, Rgb, RunProps, TabStops,
-    Underline, VerticalAlign,
+    BreakKind, Color, FieldKind, Hyphenation, Inline, LinkTarget, NumberFormat, Rgb, RunProps,
+    TabStops, Underline, VerticalAlign,
 };
 use folio_core::{DiagnosticKind, Diagnostics, Result};
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
+use hypher::Lang;
 use unicode_bidi::{BidiInfo, Level};
 use unicode_linebreak::{BreakClass, break_property, linebreaks};
 
@@ -25,7 +26,9 @@ const SMALL_CAPS_SCALE: f32 = 0.8;
 /// Marks a line break in paragraph text; bidi keeps it inside the paragraph.
 const LINE_SEPARATOR: char = '\u{2028}';
 const OBJECT: char = '\u{FFFC}';
-const SOFT_HYPHEN: char = '\u{AD}';
+pub(crate) const SOFT_HYPHEN: char = '\u{AD}';
+/// Letters of the shortest word that is divided, as in LibreOffice.
+const MIN_WORD: usize = 5;
 
 /// Formatting shared by a range of atoms.
 #[derive(Clone, Debug)]
@@ -51,6 +54,8 @@ pub(crate) enum AtomKind {
     Space(Range<usize>),
     /// Invisible unless the line ends here; the glyphs draw the hyphen.
     SoftHyphen(Range<usize>, f32),
+    /// The same where the text has no hyphen but its language allows one.
+    AutoHyphen(Range<usize>, f32),
     Tab,
     /// Ends the line, and moves the next one below objects if set.
     Break(bool),
@@ -153,6 +158,18 @@ struct SpanStyle {
     italic: bool,
     spacing: f32,
     kerning: bool,
+    /// Whose rules divide words.
+    language: Option<Lang>,
+}
+
+/// What decides how a paragraph's text is divided.
+#[derive(Clone, Copy)]
+pub(crate) struct TextFlow<'a> {
+    pub rtl: bool,
+    pub tabs: &'a TabStops,
+    /// Whether lines can end inside words.
+    pub break_words: bool,
+    pub hyphenation: Option<&'a Hyphenation>,
 }
 
 /// Collects the content of one paragraph, then shapes it.
@@ -285,6 +302,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             italic: props.italic == Some(true),
             spacing: props.spacing.unwrap_or_default().0 as f32,
             kerning: props.kerning == Some(true),
+            language: language(props.language.as_deref().unwrap_or("en")),
         });
         Ok(self.styles.len() - 1)
     }
@@ -437,7 +455,8 @@ impl<'s, 'l> Shaper<'s, 'l> {
     }
 
     /// Shapes everything added so far.
-    pub fn finish(mut self, rtl: bool, tabs: &TabStops, break_words: bool) -> Result<ShapedText> {
+    pub fn finish(mut self, flow: &TextFlow) -> Result<ShapedText> {
+        let TextFlow { rtl, tabs, .. } = *flow;
         let base = if rtl { Level::rtl() } else { Level::ltr() };
         let levels = (rtl || !self.text.is_ascii())
             .then(|| BidiInfo::new(&self.text, Some(base)))
@@ -499,17 +518,23 @@ impl<'s, 'l> Shaper<'s, 'l> {
             }
         }
 
+        if let Some(rule) = flow.hyphenation {
+            self.add_hyphens(rule, &mut atoms, &mut glyphs);
+        }
         let text: Arc<str> = self.text.into();
         let mut opportunities = linebreaks(&text).map(|(at, _)| at);
         let mut next = opportunities.next();
+        let mut after_hyphen = false;
         for atom in &mut atoms {
             while next.is_some_and(|at| at < atom.text.start) {
                 next = opportunities.next();
             }
             let start = atom.text.start;
-            let allowed = next == Some(start) && (break_words || !is_in_korean_word(&text, start))
+            let allowed = next == Some(start)
+                && (flow.break_words || !is_in_korean_word(&text, start))
                 || is_quote_then_bracket(&text, start);
-            atom.break_before = allowed && start > self.label_end;
+            atom.break_before = (allowed || after_hyphen) && start > self.label_end;
+            after_hyphen = matches!(atom.kind, AtomKind::AutoHyphen(..));
         }
         let label = atoms.partition_point(|atom| atom.text.end <= self.label_end);
         let label = match &atoms[..label] {
@@ -526,6 +551,63 @@ impl<'s, 'l> Shaper<'s, 'l> {
             glyphs,
             notes: self.notes,
         })
+    }
+
+    /// Adds a place for a hyphen between the syllables of long words.
+    fn add_hyphens(&self, rule: &Hyphenation, atoms: &mut Vec<Atom>, glyphs: &mut Vec<Glyph>) {
+        let mut places = Vec::new();
+        let mut spans = atoms.iter().peekable();
+        for word in words(&self.text) {
+            while spans.next_if(|atom| atom.text.end <= word.start).is_some() {}
+            let Some(first) = spans.peek().filter(|_| word.start >= self.label_end) else {
+                continue;
+            };
+            let language = self.span_styles[first.style].language;
+            let Some(language) = language.filter(|_| !first.level.is_rtl()) else {
+                continue;
+            };
+            let source = &self.text[word.clone()];
+            if rule.skip_capitals && !source.contains(char::is_lowercase) {
+                continue;
+            }
+            let mut at = word.start;
+            let syllables = hypher::hyphenate(source, language);
+            places.extend(syllables.map(|syllable| {
+                at += syllable.len();
+                at
+            }));
+        }
+
+        let mut places = places.into_iter().peekable();
+        let mut out: Vec<Atom> = Vec::with_capacity(atoms.len());
+        for atom in atoms.drain(..) {
+            let start = atom.text.start;
+            while places.next_if(|at| *at < start).is_some() {}
+            if places.next_if_eq(&start).is_some()
+                && let Some(previous) = out.last()
+                && matches!(
+                    (&previous.kind, &atom.kind),
+                    (AtomKind::Glyphs(_), AtomKind::Glyphs(_))
+                )
+                && let Some(glyph) = self.fonts.get(previous.font).face.glyph('-')
+            {
+                let width = glyph.advance * self.styles[previous.style].size;
+                let drawn = glyphs.len()..glyphs.len() + 1;
+                glyphs.push(Glyph {
+                    // The painter gives it a text of its own.
+                    text: 0..SOFT_HYPHEN.len_utf8(),
+                    ..glyph
+                });
+                out.push(Atom {
+                    kind: AtomKind::AutoHyphen(drawn, width),
+                    text: start..start,
+                    width: 0.0,
+                    ..previous.clone()
+                });
+            }
+            out.push(atom);
+        }
+        *atoms = out;
     }
 
     fn font_for(&mut self, style: usize, c: char) -> FontId {
@@ -657,6 +739,27 @@ impl<'s, 'l> Shaper<'s, 'l> {
             }
         }
     }
+}
+
+/// The language of a tag such as `es-PR`.
+fn language(tag: &str) -> Option<Lang> {
+    let code = tag.split('-').next()?.to_ascii_lowercase();
+    // Patterns exist for Bokmål and Nynorsk, not for Norwegian as such.
+    let code = if code == "no" { "nb" } else { &code };
+    Lang::from_iso(code.as_bytes().try_into().ok()?)
+}
+
+/// Words that are long enough to be divided. Addresses have none.
+fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
+    let start_of = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
+    let is_address = |token: &&str| {
+        token.contains("://") || token.contains(['@', '\\']) || token.starts_with("www.")
+    };
+    text.split(char::is_whitespace)
+        .filter(move |token| !is_address(token))
+        .flat_map(|token| token.split(|c: char| !c.is_alphabetic()))
+        .filter(|word| word.chars().nth(MIN_WORD - 1).is_some())
+        .map(move |word| start_of(word)..start_of(word) + word.len())
 }
 
 /// Characters that take the font of the text before them, which keeps words

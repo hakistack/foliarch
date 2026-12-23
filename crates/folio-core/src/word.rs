@@ -92,6 +92,8 @@ properties! {
         font_complex: Option<String>,
         /// Language of East Asian text, such as `ja-JP`.
         language_east_asia: Option<String>,
+        /// Language of Latin text, such as `es-PR`.
+        language: Option<String>,
         /// Font size.
         size: Option<Twips>,
         /// Font size for complex scripts.
@@ -322,6 +324,8 @@ properties! {
         snap_to_grid: Option<bool>,
         /// Break lines inside words too.
         break_words: Option<bool>,
+        /// Never divide words with hyphens.
+        no_hyphens: Option<bool>,
         /// List membership.
         numbering: Numbering,
         /// Custom tab stops.
@@ -627,6 +631,10 @@ pub struct Table {
 
 /// Block-level content.
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly all blocks are paragraphs, so a box saves nothing"
+)]
 pub enum Block {
     /// Paragraph.
     Paragraph(Paragraph),
@@ -1052,6 +1060,19 @@ pub struct Settings {
     pub no_justify_before_break: bool,
     /// Character that decimal tab stops align.
     pub decimal_symbol: char,
+    /// Divide words at the end of lines.
+    pub hyphenation: Option<Hyphenation>,
+}
+
+/// How words are divided at the end of lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hyphenation {
+    /// Largest gap at the end of a line that is left as it is.
+    pub zone: Twips,
+    /// Most lines in a row that end with a hyphen, or 0 for any number.
+    pub max_lines: u32,
+    /// Whether words in capitals stay whole.
+    pub skip_capitals: bool,
 }
 
 impl Default for Settings {
@@ -1069,6 +1090,7 @@ impl Default for Settings {
             endnotes_after_section: false,
             no_justify_before_break: false,
             decimal_symbol: '.',
+            hyphenation: None,
         }
     }
 }

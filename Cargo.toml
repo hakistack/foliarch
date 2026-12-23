@@ -19,6 +19,7 @@ folio-pdf = { path = "crates/folio-pdf" }
 fontdb = { version = "0.24.0", default-features = false, features = ["fs", "fontconfig"] }
 harfrust = "0.16.2"
 read-fonts = "0.47.0"
+hypher = "0.1.8"
 krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
 roxmltree = "0.21.3"
 serde_json = "1.0.157"

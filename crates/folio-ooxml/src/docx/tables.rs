@@ -5,8 +5,9 @@ use std::collections::HashMap;
 
 use folio_core::Twips;
 use folio_core::word::{
-    Alignment, FontClass, FontInfo, LabelSuffix, List, ListLevel, NumberFormat, ParagraphProps,
-    RunProps, Settings, Style, StyleKind, Styles, TableFormat, TableProps, TableRegion,
+    Alignment, FontClass, FontInfo, Hyphenation, LabelSuffix, List, ListLevel, NumberFormat,
+    ParagraphProps, RunProps, Settings, Style, StyleKind, Styles, TableFormat, TableProps,
+    TableRegion,
 };
 use roxmltree::Node;
 
@@ -327,6 +328,16 @@ pub(super) fn fonts(root: Node) -> HashMap<String, FontInfo> {
 
 pub(super) fn settings(root: Node) -> Settings {
     let mut out = Settings::default();
+    if child(root, "autoHyphenation").is_some_and(flag) {
+        let limit = child(root, "consecutiveHyphenLimit").and_then(val);
+        out.hyphenation = Some(Hyphenation {
+            zone: child(root, "hyphenationZone")
+                .and_then(|n| length(n, "val"))
+                .unwrap_or(Twips(360)),
+            max_lines: limit.and_then(|v| v.parse().ok()).unwrap_or(0),
+            skip_capitals: child(root, "doNotHyphenateCaps").is_some_and(flag),
+        });
+    }
     for n in children(root) {
         match n.tag_name().name() {
             "defaultTabStop" => {
