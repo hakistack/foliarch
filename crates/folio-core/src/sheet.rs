@@ -507,8 +507,9 @@ pub struct CellPoint {
 pub enum ObjectPlace {
     /// Between two positions, so that it has the size of the cells there.
     Between(CellPoint, CellPoint),
-    /// At a position, with the size of the drawing.
-    At(CellPoint),
+    /// At a position, with the size of the area around the drawing, which may
+    /// be turned.
+    At(CellPoint, [Twips; 2]),
     /// At a distance from the left and top edge of the sheet, with the size of
     /// the drawing.
     Fixed(Twips, Twips),

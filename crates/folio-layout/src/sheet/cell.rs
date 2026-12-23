@@ -20,7 +20,7 @@ use crate::lines::{Line, LineFormat, break_lines};
 use crate::shape::{FieldValues, Shaper, TextFlow};
 use crate::value_format::{Shown, is_general, is_text_format, show_number, show_text};
 
-use super::grid::Grid;
+use super::grid::{Grid, PIXEL};
 
 /// Space between text and the edges of its cell in twips.
 pub(super) const MARGIN: i32 = 20;
@@ -195,8 +195,7 @@ impl Composer<'_, '_> {
         Ok((format.indent as f32 * INDENT * space).round())
     }
 
-    /// Height that a cell needs for text that is turned, stacked or divided
-    /// into lines, without margins.
+    /// Height that a cell needs for its text, without margins.
     pub fn needed_height(
         &mut self,
         book: &Workbook,
@@ -221,7 +220,15 @@ impl Composer<'_, '_> {
         };
         let text = self.text(&runs, shape)?;
         if !is_turned || format.stacked {
-            return Ok(text.height);
+            // Calc uses fonts with a size of whole pixels, and lines of which
+            // the parts above and below the baseline are whole pixels, too.
+            let size = runs.first().and_then(|(_, props)| props.size);
+            let size = size.unwrap_or_default().0.max(1) as f32 / 15.0;
+            let share = size.round() / size;
+            let pixels = |twips: i32| (twips as f32 / 15.0 * share).round();
+            let lines = text.lines.iter();
+            let lines = lines.map(|l| pixels(l.baseline) + pixels(l.height - l.baseline));
+            return Ok(lines.sum::<f32>() * PIXEL);
         }
         if is_upright {
             // Lines that do not fit beside each other ask for nothing.
@@ -774,7 +781,26 @@ fn is_rtl_letter(c: char) -> bool {
 type Runs = (Vec<(String, RunProps)>, Option<(usize, char)>);
 
 /// What a cell shows.
+/// The text in a cell as it is shown, in which lines only end if the cell
+/// divides text into lines.
 fn runs(book: &Workbook, cell: &Cell, format: &CellFormat) -> Runs {
+    let (mut runs, fill) = content(book, cell, format);
+    if !format.wraps() && !format.stacked {
+        runs.iter_mut()
+            .for_each(|(text, _)| text.retain(|c| c != '\n'));
+        // Spaces at the end are underlined and count for the alignment, unlike
+        // those where a line of a paragraph ends.
+        if let Some((text, _)) = runs.last_mut() {
+            let end = text.trim_end_matches(' ').len();
+            let spaces = text.len() - end;
+            text.truncate(end);
+            text.extend(std::iter::repeat_n('\u{A0}', spaces));
+        }
+    }
+    (runs, fill)
+}
+
+fn content(book: &Workbook, cell: &Cell, format: &CellFormat) -> Runs {
     let one = |shown: Shown| {
         let mut props = format.font.clone();
         if let Some(color) = shown.color {
@@ -805,6 +831,6 @@ fn runs(book: &Workbook, cell: &Cell, format: &CellFormat) -> Runs {
 
 /// What a cell shows as plain text.
 pub(super) fn plain_text(book: &Workbook, cell: &Cell) -> String {
-    let (runs, _) = runs(book, cell, &book.formats[cell.format]);
+    let (runs, _) = content(book, cell, &book.formats[cell.format]);
     runs.into_iter().map(|(text, _)| text).collect()
 }

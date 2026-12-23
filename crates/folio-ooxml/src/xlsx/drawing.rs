@@ -30,7 +30,16 @@ fn objects(reader: &mut BodyReader, part: &str, sheet: &mut Sheet) -> Result<()>
     };
     let doc = parse_xml(part, &xml, reader.limits)?;
     reader.relationships = reader.package.relationships(part)?;
-    for anchor in doc.root_element().children().filter(Node::is_element) {
+    // Objects of newer kinds come with a second form for older programs.
+    let anchors = doc.root_element().children().flat_map(|n| {
+        let choice = match n.tag_name().name() {
+            "AlternateContent" => child(n, "Choice"),
+            _ => None,
+        };
+        let inside = choice.into_iter().flat_map(|choice| choice.children());
+        inside.chain(choice.is_none().then_some(n))
+    });
+    for anchor in anchors.filter(Node::is_element) {
         let printed = child(anchor, "clientData").and_then(|n| n.attribute("fPrintsWithSheet"));
         if !is_on(printed) {
             continue;
@@ -45,6 +54,13 @@ fn objects(reader: &mut BodyReader, part: &str, sheet: &mut Sheet) -> Result<()>
         let Some((place, [width, height])) = place(anchor, object, sheet) else {
             continue;
         };
+        if is_before_sheet(&place) {
+            reader.ctx.unsupported(
+                "xlsx.object-outside-sheet",
+                "an object that starts before the first cell was left out",
+            );
+            continue;
+        }
         let content = reader.graphic(content(object), width, height, 0)?;
         let mut drawing = Drawing::new(content, width, height);
         turn(&mut drawing, object);
@@ -100,27 +116,46 @@ fn point(anchor: Node, name: &str) -> Option<CellPoint> {
     })
 }
 
+/// Whether an object starts to the left of or above the first cell. Calc leaves
+/// those out, too.
+fn is_before_sheet(place: &ObjectPlace) -> bool {
+    match place {
+        ObjectPlace::Between(from, _) | ObjectPlace::At(from, _) => {
+            from.column == 0 && from.x < Twips::ZERO || from.row == 0 && from.y < Twips::ZERO
+        }
+        ObjectPlace::Fixed(x, y) => *x < Twips::ZERO || *y < Twips::ZERO,
+    }
+}
+
 /// Where an object is and how large.
 fn place(anchor: Node, object: Node, sheet: &Sheet) -> Option<(ObjectPlace, [Twips; 2])> {
     let extent = |node: Option<Node>| {
         let size = |name| node.and_then(|n| emu(n, name)).unwrap_or_default();
         [size("cx"), size("cy")].map(|v| v.max(Twips::ZERO))
     };
-    let own = || {
-        let properties = child(object, "spPr").or_else(|| child(object, "grpSpPr"));
-        extent(child(child(properties?, "xfrm")?, "ext")).into()
-    };
+    let properties = child(object, "spPr").or_else(|| child(object, "grpSpPr"));
+    let transform = properties.and_then(|n| child(n, "xfrm"));
+    let turn = transform.and_then(|n| n.attribute("rot").and_then(integer));
+    let is_on_side = (2_700_000..8_100_000).contains(&turn.unwrap_or(0).rem_euclid(10_800_000));
     Some(match anchor.tag_name().name() {
         "twoCellAnchor" => {
             let (from, to) = (point(anchor, "from")?, point(anchor, "to")?);
-            let size: Option<[Twips; 2]> = own();
+            let size = transform.map(|n| extent(child(n, "ext")));
             let size = size.filter(|size| *size != [Twips::ZERO; 2]);
-            let size = size.unwrap_or_else(|| usual_size(sheet, from, to));
-            (ObjectPlace::Between(from, to), size)
+            // Objects that do not grow with the cells keep their own size.
+            let is_fixed = matches!(anchor.attribute("editAs"), Some("oneCell" | "absolute"));
+            let fixed = size.filter(|[x, y]| is_fixed && *x > Twips::ZERO && *y > Twips::ZERO);
+            let place = match fixed {
+                Some([width, height]) if is_on_side => ObjectPlace::At(from, [height, width]),
+                Some(size) => ObjectPlace::At(from, size),
+                None => ObjectPlace::Between(from, to),
+            };
+            (place, size.unwrap_or_else(|| usual_size(sheet, from, to)))
         }
         "oneCellAnchor" => {
             let from = point(anchor, "from")?;
-            (ObjectPlace::At(from), extent(child(anchor, "ext")))
+            let size = extent(child(anchor, "ext"));
+            (ObjectPlace::At(from, size), size)
         }
         "absoluteAnchor" => {
             let position = child(anchor, "pos")?;

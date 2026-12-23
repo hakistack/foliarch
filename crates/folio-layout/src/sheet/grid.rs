@@ -20,8 +20,11 @@ use super::look::{Looks, Shown};
 const ROW_HEIGHT: i32 = 256;
 /// Tallest row, as heights have 16 bits in LibreOffice.
 const MAX_HEIGHT: i32 = 0xFFFF;
-/// Twips in a pixel of a screen, whose multiples heights of text are.
-const PIXEL: f32 = 15.0;
+/// Twips in a pixel of a screen, in which Calc measures heights of text. It
+/// rounds pixels per twip to three places.
+pub(super) const PIXEL: f32 = 1.0 / 0.067;
+/// Twips of the pixels in which Excel measures widths.
+const WIDTH_PIXEL: f64 = 15.0;
 /// Rows with the same look below the data that do not count as used any more
 /// (`SC_VISATTR_STOP`).
 const SAME_ROWS: u32 = 84;
@@ -165,6 +168,8 @@ pub(super) struct Grid<'b> {
     pub book: &'b Workbook,
     pub sheet: &'b Sheet,
     pub columns: Axis,
+    /// Columns with the sizes that hidden ones would have.
+    unhidden: Axis,
     pub rows: Axis,
     merges: Merges<'b>,
     pub looks: Looks<'b>,
@@ -175,20 +180,24 @@ impl<'b> Grid<'b> {
         let digit = composer.digit_width(&book.default_font)?;
         let width = |width: ColumnWidth| match width {
             ColumnWidth::Digits(count) => (count * digit).round() as i32,
-            ColumnWidth::Content(count) => (count * digit + 5.0 * f64::from(PIXEL)).round() as i32,
+            ColumnWidth::Content(count) => (count * digit + 5.0 * WIDTH_PIXEL).round() as i32,
         };
         let usual = width(sheet.default_width);
-        let columns = sheet.columns.iter().map(|span| {
-            let size = match span.hidden {
-                true => 0,
-                false => span.width.map_or(usual, width),
-            };
-            (span.first, span.last, size)
-        });
+        let columns = |hides: bool| {
+            let sizes = sheet.columns.iter().map(|span| {
+                let size = match hides && span.hidden {
+                    true => 0,
+                    false => span.width.map_or(usual, width),
+                };
+                (span.first, span.last, size)
+            });
+            Axis::new(usual, sizes)
+        };
         let mut out = Self {
             book,
             sheet,
-            columns: Axis::new(usual, columns),
+            columns: columns(true),
+            unhidden: columns(false),
             rows: Axis::new(0, []),
             merges: Merges::new(&sheet.merges),
             looks: Looks::new(book, sheet),
@@ -341,24 +350,19 @@ impl<'b> Grid<'b> {
     ) -> Result<i32> {
         let format = &self.book.formats[cell.format];
         let wraps = format.wraps() && cell.value.is_text();
-        let has_lines = match &cell.value {
-            CellValue::Rich(_) => true,
-            CellValue::Text(text) => text.contains('\n'),
-            _ => false,
-        };
+        let is_rich = matches!(cell.value, CellValue::Rich(_));
         let turned =
             format.horizontal != HorizontalAlign::Fill && (format.rotation != 0 || format.stacked);
-        if cell.value.is_empty() || !(wraps || has_lines || turned) {
+        if cell.value.is_empty() || !(wraps || is_rich || turned) {
             return Ok(0);
         }
         let last = self.merge(row, column).map_or(column, |area| area.right);
-        // Hidden columns count with their original width in LibreOffice.
-        let width = self.columns.length(column, last) as i32;
+        let width = self.unhidden.length(column, last) as i32;
         let height = composer.needed_height(self.book, cell, format, width, wraps)?;
         if height <= 0.0 {
             return Ok(0);
         }
-        // Text and margins are whole pixels.
+        // Margins are whole pixels, and so is text as a whole.
         let margins = 2.0 * (MARGIN as f32 / PIXEL).floor();
         Ok((((height / PIXEL).round() + margins) * PIXEL) as i32)
     }

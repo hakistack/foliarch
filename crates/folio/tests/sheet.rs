@@ -34,8 +34,9 @@ struct Xlsx {
     changes: &'static str,
     /// What follows the sheets in the workbook.
     names: &'static str,
-    /// Tables of the first sheet, which are its `t0`, `t1` and so on.
-    tables: &'static [&'static str],
+    /// Types and content of parts that the first sheet refers to, which are its
+    /// `p0`, `p1` and so on.
+    parts: &'static [(&'static str, &'static str)],
 }
 
 impl Xlsx {
@@ -84,12 +85,12 @@ impl Xlsx {
             names,
             ..
         } = self;
-        let mut tables = String::new();
-        for (i, table) in self.tables.iter().enumerate() {
-            tables += &format!(
-                r#"<Relationship Id="t{i}" Type="{RELATIONSHIPS}/table" Target="t{i}.xml"/>"#
+        let mut parts = String::new();
+        for (i, (kind, content)) in self.parts.iter().enumerate() {
+            parts += &format!(
+                r#"<Relationship Id="p{i}" Type="{RELATIONSHIPS}/{kind}" Target="p{i}.xml"/>"#
             );
-            files.push((format!("xl/t{i}.xml"), (*table).into()));
+            files.push((format!("xl/p{i}.xml"), (*content).into()));
         }
         files.extend([
             (
@@ -114,7 +115,7 @@ impl Xlsx {
             ),
             (
                 "xl/_rels/s0.xml.rels".into(),
-                format!(r#"<Relationships xmlns="{package}/relationships">{tables}</Relationships>"#),
+                format!(r#"<Relationships xmlns="{package}/relationships">{parts}</Relationships>"#),
             ),
         ]);
         zip(files)
@@ -393,12 +394,14 @@ fn merged_cells_share_their_fill_and_room() {
 /// colour. Rows are 255 twips high.
 fn fills(layout: &Layout) -> Vec<(f32, i32, f32, Rgb)> {
     let items = layout.pages[0].items.iter();
-    let fills = items.filter_map(|item| match item {
-        Item::Rect(area, color) => {
-            let middle = area.y + area.height / 2.0 - 1440.0;
-            Some((area.x, (middle / 255.0).floor() as i32, area.width, *color))
-        }
-        _ => None,
+    let fills = items.filter_map(|item| {
+        let (area, color) = match item {
+            Item::Rect(area, color) => (area, *color),
+            Item::Path(area, outline) => (area, outline.fill.as_ref()?.color()?),
+            _ => return None,
+        };
+        let middle = area.y + area.height / 2.0 - 1440.0;
+        Some((area.x, (middle / 255.0).floor() as i32, area.width, color))
     });
     fills.collect()
 }
@@ -483,14 +486,15 @@ fn table_styles_are_behind_the_format_of_the_cells() {
     let rows = [0, 0, 0, 1, 0]
         .map(|style| row(ROW, &cells(style)))
         .concat();
-    let after = format!(r#"{SETUP}<tableParts><tablePart r:id="t0"/></tableParts>"#);
+    let after = format!(r#"{SETUP}<tableParts><tablePart r:id="p0"/></tableParts>"#);
     let book = Xlsx {
         fills: r#"<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill>"#,
         formats: r#"<xf fillId="1"/>"#,
         changes: r#"<dxfs><dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf><dxf><fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></dxf><dxf><font><color rgb="FFFFFF00"/></font><fill><patternFill><bgColor rgb="FF0000FF"/></patternFill></fill></dxf></dxfs><tableStyles><tableStyle name="Own"><tableStyleElement type="wholeTable" dxfId="0"/><tableStyleElement type="headerRow" dxfId="2"/><tableStyleElement type="firstRowStripe" dxfId="1"/></tableStyle></tableStyles>"#,
-        tables: &[
+        parts: &[(
+            "table",
             r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="A1:B4"><tableStyleInfo name="Own" showRowStripes="1"/></table>"#,
-        ],
+        )],
         ..Xlsx::new(WIDTHS, &rows, &after)
     };
     let layout = book.pages();
@@ -524,6 +528,81 @@ fn table_styles_are_behind_the_format_of_the_cells() {
     let (header, others): (Vec<_>, Vec<_>) = letters.partition(|(is_header, _)| *is_header);
     assert_eq!(header, [(true, yellow); 2]);
     assert_eq!(others, [(false, Rgb(0, 0, 0)); 8]);
+}
+
+#[test]
+fn borders_and_merged_cells_at_page_ends() {
+    // Five columns of 1110 twips fit on a page. The border between the fifth
+    // and the sixth belongs to the sixth.
+    let widths = r#"<cols><col min="1" max="12" width="10"/></cols>"#;
+    let cells = text(0, "a") + &"<c/>".repeat(4) + &text(1, "f");
+    let after = format!(
+        r#"<mergeCells><mergeCell ref="A2:F2"/></mergeCells>{SETUP}<rowBreaks><brk id="1" man="1"/></rowBreaks>"#
+    );
+    let book = Xlsx {
+        borders: r#"<border><left style="thick"><color rgb="FFFF0000"/></left></border>"#,
+        formats: r#"<xf borderId="1"/>"#,
+        ..Xlsx::new(widths, &(row("", &cells) + &row("", &text(0, "m"))), &after)
+    };
+    let layout = book.pages();
+    let has_line = |page: usize| {
+        let mut items = layout.pages[page].items.iter();
+        items.any(|item| matches!(item, Item::Rect(_, color) if *color == RED))
+    };
+    // Down, then over: the merged cell goes on on a page of its own.
+    assert_eq!(layout.pages.len(), 4);
+    assert_eq!([0, 1, 2, 3].map(has_line), [false, false, true, false]);
+}
+
+#[test]
+fn objects_keep_their_size_or_follow_the_cells() {
+    const DRAWING: &str = r#"<d:wsDr xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+<d:twoCellAnchor><d:from><d:col>0</d:col><d:colOff>0</d:colOff><d:row>0</d:row><d:rowOff>0</d:rowOff></d:from><d:to><d:col>1</d:col><d:colOff>0</d:colOff><d:row>1</d:row><d:rowOff>0</d:rowOff></d:to><d:sp><d:nvSpPr><d:cNvPr id="1" name="a"/></d:nvSpPr><d:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="635000" cy="127000"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></d:spPr></d:sp><d:clientData/></d:twoCellAnchor>
+<mc:AlternateContent><mc:Choice Requires="x"><d:twoCellAnchor editAs="oneCell"><d:from><d:col>1</d:col><d:colOff>0</d:colOff><d:row>1</d:row><d:rowOff>0</d:rowOff></d:from><d:to><d:col>2</d:col><d:colOff>0</d:colOff><d:row>2</d:row><d:rowOff>0</d:rowOff></d:to><d:sp><d:nvSpPr><d:cNvPr id="2" name="b"/></d:nvSpPr><d:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="317500" cy="127000"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></d:spPr></d:sp><d:clientData/></d:twoCellAnchor></mc:Choice><mc:Fallback/></mc:AlternateContent>
+<d:oneCellAnchor><d:from><d:col>0</d:col><d:colOff>-9000</d:colOff><d:row>0</d:row><d:rowOff>0</d:rowOff></d:from><d:ext cx="635000" cy="635000"/><d:sp><d:nvSpPr><d:cNvPr id="3" name="c"/></d:nvSpPr><d:spPr><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></d:spPr></d:sp><d:clientData/></d:oneCellAnchor></d:wsDr>"#;
+    let rows = row(ROW, &text(0, "x")).repeat(3);
+    let book = Xlsx {
+        parts: &[("drawing", DRAWING)],
+        ..Xlsx::new(WIDTHS, &rows, &format!(r#"{SETUP}<drawing r:id="p0"/>"#))
+    };
+    // The first object is as wide as its column, and the second keeps its 500
+    // twips.
+    let shown = fills(&book.pages());
+    let expected = [(LEFT, 0, 1110.0, RED), (LEFT + 1110.0, 1, 500.0, BLUE)];
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    for (own, other) in shown.iter().zip(expected) {
+        assert_eq!((own.1, own.3), (other.1, other.3), "{shown:?}");
+        assert!(close(own.0, other.0) && close(own.2, other.2), "{shown:?}");
+    }
+    // One before the first cell is left out and reported.
+    let options = ConvertOptions::new(Format::Pdf);
+    let (_, report) = Engine::builder()
+        .build()
+        .convert(&book.build(), &options)
+        .unwrap();
+    let mut codes = report.diagnostics.iter().map(|d| d.code);
+    assert!(codes.any(|code| code == "xlsx.object-outside-sheet"));
+}
+
+#[test]
+fn lines_only_end_in_cells_that_wrap() {
+    let rows = row("", &text(0, "one\ntwo")) + &row("", &text(1, "one\ntwo"));
+    let book = Xlsx {
+        formats: r#"<xf><alignment wrapText="1"/></xf>"#,
+        ..Xlsx::new(WIDTHS, &rows, SETUP)
+    };
+    let words = book.words();
+    let shown: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
+    assert_eq!(shown, ["onetwo", "one", "two"]);
+    assert_eq!(to_text(&book), "one two\none two\n");
+}
+
+#[test]
+fn an_empty_workbook_has_a_page_with_its_header() {
+    let after = format!("{SETUP}<headerFooter><oddHeader>&amp;A</oddHeader></headerFooter>");
+    let words = Xlsx::new("", "", &after).words();
+    assert_eq!(words.len(), 1);
+    assert_eq!((words[0].page, words[0].text.as_str()), (0, "Sheet1"));
 }
 
 #[test]

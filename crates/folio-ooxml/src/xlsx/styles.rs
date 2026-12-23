@@ -147,7 +147,11 @@ impl Styles {
             let number = index("numFmtId") as i32;
             let (borders, diagonals) = borders.get(index("borderId")).copied().unwrap_or_default();
             let mut out = CellFormat {
-                font: fonts.get(index("fontId")).cloned().unwrap_or_default(),
+                font: fonts
+                    .get(index("fontId"))
+                    .or(fonts.first())
+                    .cloned()
+                    .unwrap_or_default(),
                 number: match codes.get(&number) {
                     Some(code) => (*code).to_owned(),
                     None => built_in(number).to_owned(),

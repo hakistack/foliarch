@@ -18,7 +18,7 @@ use folio_core::drawing::{
     Stroke,
 };
 use folio_core::sheet::{Anchored, CellPoint, CellRange, HorizontalAlign, ObjectPlace, Workbook};
-use folio_core::sheet::{Cell, MAX_COLUMNS, MAX_ROWS, MarginText, PageMargins, PrintSetup, Sheet};
+use folio_core::sheet::{Cell, MAX_COLUMNS, MarginText, PageMargins, PrintSetup, Sheet};
 use folio_core::word::{Alignment, Border, NumberFormat, Paragraph, Rgb, WordDocument};
 use folio_core::{Diagnostics, Error, Limits, Result, Twips};
 
@@ -90,14 +90,25 @@ pub fn layout_workbook<'l>(
         let grid = Grid::new(&mut composer, book, sheet)?;
         let boxes = sheet.objects.iter().map(|object| place(&grid, object));
         let boxes: Vec<_> = boxes.collect();
+        let bounds = sheet.objects.iter().zip(&boxes).map(|(object, own)| {
+            let [x, y] = reach(&object.drawing, own);
+            [own[0] - x, own[1] - y, own[2] + x, own[3] + y]
+        });
         let paging = Paging {
             grid: &grid,
-            boxes: &boxes,
+            boxes: &bounds.collect::<Vec<_>>(),
         };
         let parts = paging.parts(&mut composer)?;
         page_count += parts.len();
         check(page_count)?;
         sheets.push((grid, boxes, parts));
+    }
+    // A document needs a page, which can still have a header and a footer.
+    if page_count == 0
+        && let Some((grid, _, parts)) = sheets.first_mut()
+    {
+        parts.push(Part::empty(&mut composer, &grid.sheet.print)?);
+        page_count = 1;
     }
 
     let mut pages = Vec::new();
@@ -164,7 +175,6 @@ pub fn layout_workbook<'l>(
         composer.flow.diagnostics.extend(found);
     }
     if pages.is_empty() {
-        // A document needs a page.
         let print = book.sheets.first().map(|sheet| sheet.print.clone());
         let [width, height] = print.unwrap_or_default().paper;
         pages.push(Page {
@@ -227,16 +237,37 @@ fn place(grid: &Grid, object: &Anchored) -> Box {
         ]
     };
     let drawing = &object.drawing;
-    let size = [drawing.width, drawing.height].map(|v| i64::from(v.0));
+    let mut size = [drawing.width, drawing.height];
     let [left, top] = match &object.place {
         ObjectPlace::Between(from, to) => {
             let ([left, top], [right, bottom]) = (point(from), point(to));
             return [left, top, right.max(left), bottom.max(top)];
         }
-        ObjectPlace::At(at) => point(at),
+        ObjectPlace::At(at, own) => {
+            size = *own;
+            point(at)
+        }
         ObjectPlace::Fixed(x, y) => [i64::from(x.0), i64::from(y.0)],
     };
-    [left, top, left + size[0], top + size[1]]
+    let [width, height] = size.map(|v| i64::from(v.0));
+    [left, top, left + width, top + height]
+}
+
+/// Whether an object lies on its side, so that the cells around it are those of
+/// the turned one.
+fn is_on_side(drawing: &Drawing) -> bool {
+    (45.0..135.0).contains(&drawing.rotation.rem_euclid(180.0))
+}
+
+/// How far a turned object goes past its box to the sides, and up and down.
+fn reach(drawing: &Drawing, own: &Box) -> [i64; 2] {
+    let (width, height) = ((own[2] - own[0]) as f32, (own[3] - own[1]) as f32);
+    let angle = drawing.rotation - if is_on_side(drawing) { 90.0 } else { 0.0 };
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let (sin, cos) = (sin.abs(), cos.abs());
+    let across = width * cos + height * sin - width;
+    let down = height * cos + width * sin - height;
+    [across, down].map(|more| (more / 2.0).max(0.0) as i64)
 }
 
 /// Draws an object into its box on the sheet. Positions count from the top
@@ -244,10 +275,7 @@ fn place(grid: &Grid, object: &Anchored) -> Box {
 fn draw_object(flow: &mut Flow, drawing: &Drawing, own: &Box) -> Result<Vec<Item>> {
     let limit = |size: i64| size.clamp(0, 1 << 24) as i32;
     let (width, height) = (limit(own[2] - own[0]), limit(own[3] - own[1]));
-    // The cells around an object that lies on its side are those of the
-    // turned one.
-    let is_turned = (45.0..135.0).contains(&drawing.rotation.rem_euclid(180.0));
-    let size = match is_turned {
+    let size = match is_on_side(drawing) {
         true => [height, width],
         false => [width, height],
     };
@@ -622,41 +650,16 @@ impl Painter<'_, '_, '_, '_> {
             columns.reverse();
         }
         let rows = &block.rows;
-        let (Some(left), Some(right)) = (columns.first(), columns.last()) else {
+        let (Some(right), Some(bottom)) = (columns.last(), rows.last()) else {
             return;
         };
-        let (Some(top), Some(bottom)) = (rows.first(), rows.last()) else {
-            return;
+        // A border shows only on the page of its cell, so there are no cells
+        // before the first one and after the last one.
+        let near = |slots: &[Slot]| -> Vec<Option<u32>> {
+            let own = slots.iter().map(|slot| Some(slot.index));
+            [None].into_iter().chain(own).chain([None]).collect()
         };
-        // The visible neighbour outside of the block, before or after it.
-        let near = |axis: &Axis, from: u32, after: bool, count: u32| {
-            let mut next = from;
-            loop {
-                next = match after {
-                    true => next + 1,
-                    false => next.checked_sub(1)?,
-                };
-                if next >= count {
-                    return None;
-                }
-                let (size, end) = axis.run(next);
-                match size > 0 {
-                    true => return Some(next),
-                    false if after => next = end.min(count),
-                    false => {}
-                }
-            }
-        };
-        let own = |slot: &Slot| Some(slot.index);
-        let axis = &self.grid.columns;
-        let mut across = vec![near(axis, left.index, rtl, MAX_COLUMNS)];
-        across.extend(columns.iter().map(own));
-        across.push(near(axis, right.index, !rtl, MAX_COLUMNS));
-        let axis = &self.grid.rows;
-        let mut down = vec![near(axis, top.index, false, MAX_ROWS)];
-        down.extend(rows.iter().map(own));
-        down.push(near(axis, bottom.index, true, MAX_ROWS));
-
+        let (across, down) = (near(&columns), near(rows));
         let mut xs: Vec<f32> = columns.iter().map(|slot| slot.start).collect();
         xs.push(right.start + right.size);
         let mut ys: Vec<f32> = rows.iter().map(|slot| slot.start).collect();
@@ -896,7 +899,8 @@ impl Painter<'_, '_, '_, '_> {
             grid.columns.offset(column.index),
             grid.rows.offset(row.index),
         ];
-        for (own, items) in self.boxes.iter().zip(self.objects) {
+        let objects = grid.sheet.objects.iter().zip(self.boxes);
+        for ((object, own), items) in objects.zip(self.objects) {
             let width = (own[2] - own[0]) as f32;
             let x = match grid.sheet.rtl {
                 true => column.start + column.size - (own[0] - left) as f32 - width,
@@ -905,10 +909,13 @@ impl Painter<'_, '_, '_, '_> {
             let y = row.start + (own[1] - top) as f32;
             let height = (own[3] - own[1]) as f32;
             let page = block.area;
-            if x > page.x + page.width
-                || y > page.y + page.height
-                || x + width < page.x
-                || y + height < page.y
+            let [across, down] = reach(&object.drawing, own).map(|more| more as f32);
+            let (left, right) = (x - across, x + width + across);
+            let (top, bottom) = (y - down, y + height + down);
+            if left > page.x + page.width
+                || top > page.y + page.height
+                || right < page.x
+                || bottom < page.y
             {
                 continue;
             }
@@ -916,10 +923,10 @@ impl Painter<'_, '_, '_, '_> {
                 item.translate(x, y);
                 item
             });
-            let is_inside = x >= page.x
-                && y >= page.y
-                && x + width <= page.x + page.width
-                && y + height <= page.y + page.height;
+            let is_inside = left >= page.x
+                && top >= page.y
+                && right <= page.x + page.width
+                && bottom <= page.y + page.height;
             match is_inside {
                 true => self.items.extend(items),
                 false => self.items.push(clipped(items.collect(), page)),

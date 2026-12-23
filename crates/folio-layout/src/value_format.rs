@@ -34,6 +34,17 @@ const WEEKDAYS: [&str; 7] = [
     "Saturday",
 ];
 
+/// First day of a Japanese era, and its names in three lengths.
+type Era = ((i64, u32, u32), [&'static str; 3]);
+
+const ERAS: [Era; 5] = [
+    ((1868, 1, 25), ["M", "明", "明治"]),
+    ((1912, 7, 30), ["T", "大", "大正"]),
+    ((1926, 12, 25), ["S", "昭", "昭和"]),
+    ((1989, 1, 8), ["H", "平", "平成"]),
+    ((2019, 5, 1), ["R", "令", "令和"]),
+];
+
 /// Stands in formatted text before a character that fills the rest of the
 /// cell.
 const FILL: char = '\u{1B}';
@@ -340,7 +351,7 @@ fn tokens(section: &str) -> Vec<Token> {
             'G' | 'g' if section_rest(&mut chars, "eneral") => Token::General,
             'A' | 'a' if dates && section_rest(&mut chars, "m/pm") => Token::Noon(true),
             'A' | 'a' if dates && section_rest(&mut chars, "/p") => Token::Noon(false),
-            _ if dates && matches!(lower, 'y' | 'm' | 'd' | 'h' | 's') => {
+            _ if dates && matches!(lower, 'y' | 'm' | 'd' | 'h' | 's' | 'g' | 'e') => {
                 let mut count = 1;
                 while chars.next_if(|c| c.eq_ignore_ascii_case(&lower)).is_some() {
                     count += 1;
@@ -436,20 +447,15 @@ fn number(tokens: &[Token], value: f64, digits: u8) -> String {
     if !scaled.is_finite() || scaled >= 1e18 {
         return rounded(value, digits);
     }
-    // Decimal fractions in the middle are rounded up although their binary
-    // values can be slightly below it.
-    let mut text = format!("{:.most$}", scaled * (1.0 + 1e-15));
-    if power != 0 && text.starts_with("10") {
+    let mut text = decimal(scaled, most);
+    if exponent.is_some() && text.starts_with("10") {
         power += 1;
-        text = format!("{:.most$}", scaled / 10.0);
+        text = decimal(scaled / 10.0, most);
     }
     let (integer, fraction) = text.split_once('.').unwrap_or((&text, ""));
     let mut fraction = fraction.to_owned();
-    let mut optional = decimals.iter().filter(|t| is_digit(t)).rev();
-    let mut open = 0;
     while fraction.len() > least && fraction.ends_with('0') {
         fraction.pop();
-        open += usize::from(optional.next() == Some(&Token::Digit('?')));
     }
     let is_zero = integer.chars().chain(fraction.chars()).all(|c| c == '0');
     let least_whole = places(whole, "0").min(30);
@@ -482,6 +488,8 @@ fn number(tokens: &[Token], value: f64, digits: u8) -> String {
     }
     let mut written = false;
     let mut in_exponent = false;
+    // What is left to write after the point.
+    let mut rest = None;
     for (index, token) in tokens.iter().enumerate() {
         match token {
             Token::Literal(_) if (first_digit..last_whole).contains(&index) => {}
@@ -496,8 +504,13 @@ fn number(tokens: &[Token], value: f64, digits: u8) -> String {
                     out += &integer;
                 }
                 out.push('.');
-                out += &fraction;
-                out += &" ".repeat(open);
+                rest = Some(fraction.chars());
+            }
+            Token::Digit(kind) if !in_exponent => {
+                if let Some(rest) = &mut rest {
+                    let blank = (*kind == '?').then_some(' ');
+                    out.extend(rest.next().or(blank));
+                }
             }
             Token::Percent => out.push('%'),
             Token::Exponent(sign) => {
@@ -514,6 +527,42 @@ fn number(tokens: &[Token], value: f64, digits: u8) -> String {
         }
     }
     out
+}
+
+/// A positive number below 1e18 with this many decimals. Office only knows its
+/// first 15 digits, and rounds up from the middle.
+fn decimal(value: f64, places: usize) -> String {
+    let text = format!("{value:.14e}");
+    let (digits, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let whole = exponent.parse::<i32>().unwrap_or(0) + 1;
+    let digits = digits.bytes().filter(u8::is_ascii_digit);
+    // Zeros between the point and the first digit, and one to carry to.
+    let before = 1 + usize::try_from(-whole).unwrap_or(0);
+    let mut all = vec![0; before];
+    all.extend(digits.map(|digit| digit - b'0'));
+    let whole = 1 + usize::try_from(whole).unwrap_or(0);
+    let end = whole + places;
+    let rounds_up = all.get(end).is_some_and(|digit| *digit >= 5);
+    all.resize(end, 0);
+    let mut carry = u8::from(rounds_up);
+    for digit in all.iter_mut().rev() {
+        *digit += carry;
+        carry = *digit / 10;
+        *digit %= 10;
+    }
+    let text = |digits: &[u8]| -> String {
+        let digits = digits.iter();
+        digits.map(|digit| char::from(b'0' + digit)).collect()
+    };
+    let integer = text(&all[..whole]);
+    let integer = match integer.trim_start_matches('0') {
+        "" => "0",
+        integer => integer,
+    };
+    match places {
+        0 => integer.to_owned(),
+        _ => format!("{integer}.{}", text(&all[whole..])),
+    }
 }
 
 /// Writes a number as a fraction if the code has places on both sides of a
@@ -676,6 +725,12 @@ fn date(tokens: &[Token], days: f64) -> String {
         true => (hour + 11) % 12 + 1,
         false => hour,
     };
+    // Years of the Japanese emperors.
+    let has_era = tokens.iter().any(|t| matches!(t, Token::Date('g', ..)));
+    let reign = ERAS.iter().rfind(|(first, _)| *first <= (year, month, day));
+    let (first, names) = reign.copied().unwrap_or(ERAS[0]);
+    let year_of_era = year - first.0 + 1;
+    let era = |form: usize| names[form];
     let mut out = String::new();
     let mut previous = ' ';
     for (index, token) in tokens.iter().enumerate() {
@@ -688,8 +743,10 @@ fn date(tokens: &[Token], days: f64) -> String {
             _ => None,
         });
         match token {
+            Token::Date('g', count, _) => out += era(count.min(&3) - 1),
+            Token::Date('e', count, _) if has_era => out += &two(year_of_era, *count),
             Token::Date('y', 1 | 2, _) => out += &two(year % 100, 2),
-            Token::Date('y', ..) => out += &year.to_string(),
+            Token::Date('y' | 'e', ..) => out += &year.to_string(),
             Token::Date('h', _, true) => out += &(seconds / 3600).to_string(),
             Token::Date('m', _, true) => out += &(seconds / 60).to_string(),
             Token::Date('s', _, true) => out += &seconds.to_string(),
@@ -768,6 +825,17 @@ mod tests {
             ("?/8", 1.25, "10/8"),
             ("0.0??", 1.5, "1.5  "),
             ("???", 7.0, "  7"),
+            (
+                "#,##0.000\" \"###",
+                6_543_210.123_456_78,
+                "6,543,210.123 457",
+            ),
+            ("0.000\" \"000\"m\"", 0.000_25, "0.000 250m"),
+            ("0.000000000", 6_543_210.123_456_78, "6543210.123456780"),
+            ("0.00", 9.995, "10.00"),
+            ("0.0", 0.049_9, "0.0"),
+            ("0", 0.5, "1"),
+            ("0.0E+0", 9.96, "1.0E+1"),
         ];
         for (code, value, expected) in cases {
             assert_eq!(format_number(code, value, false), expected, "{code}");
@@ -785,6 +853,10 @@ mod tests {
             ("hh:mm:ss", 0.25, "06:00:00"),
             ("[h]:mm", 1.5, "36:00"),
             ("mm:ss.0", 0.000_706, "01:01.0"),
+            ("[$]ggge\"年\"m\"月\"d\"日\";@", 45_440.0, "令和6年5月28日"),
+            ("[$-411]ge.m.d", 43_585.0, "H31.4.30"),
+            ("[$-411]gge.m.d", 43_586.0, "令1.5.1"),
+            ("e/m/d", 45_440.0, "2024/5/28"),
         ];
         for (code, value, expected) in cases {
             assert_eq!(format_number(code, value, false), expected, "{code}");
@@ -841,6 +913,8 @@ mod tests {
             "0/0000000000",
             "*",
             "s.00000000",
+            "ggggee m",
+            "0.0\"é\"??E+0\"é\"0",
         ];
         for code in codes {
             for value in [0.0, -1.0, 1e308, 5e-324, f64::NAN, f64::INFINITY] {

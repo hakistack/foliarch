@@ -45,6 +45,20 @@ pub(super) struct Part {
     pub frame: Frame,
 }
 
+impl Part {
+    /// The first cell on a page of its own.
+    pub fn empty(composer: &mut Composer, print: &PrintSetup) -> Result<Self> {
+        let area = CellRange {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let frame = frame(composer, print, 100)?;
+        Ok(Self { area, frame })
+    }
+}
+
 /// Where an object of a sheet is: left, top, right and bottom.
 pub(super) type Box = [i64; 4];
 
@@ -261,6 +275,10 @@ impl Paging<'_, '_> {
                 right: area.left - 1,
                 ..*area
             };
+            let mut merges = sheet.merges.iter();
+            if merges.any(|merge| merge.right >= area.left && merge.intersects(&before)) {
+                return Ok(false);
+            }
             return Ok(self.text_end(composer, &before)? < area.left);
         }
         Ok(true)
