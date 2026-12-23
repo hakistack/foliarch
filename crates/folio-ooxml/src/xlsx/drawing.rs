@@ -17,14 +17,20 @@ use crate::package::parse_xml;
 
 /// Reads the objects of a sheet from its drawing part. A damaged part is
 /// reported and skipped.
-pub(super) fn read(reader: &mut BodyReader, part: &str, sheet: &mut Sheet) -> Result<()> {
-    match objects(reader, part, sheet) {
-        Err(error) => damaged_part(error, &mut reader.ctx),
-        Ok(()) => Ok(()),
+pub(super) fn read(reader: &mut BodyReader, part: &str, sheet: &Sheet) -> Result<Vec<Anchored>> {
+    let mut out = Vec::new();
+    if let Err(error) = objects(reader, part, sheet, &mut out) {
+        damaged_part(error, &mut reader.ctx)?;
     }
+    Ok(out)
 }
 
-fn objects(reader: &mut BodyReader, part: &str, sheet: &mut Sheet) -> Result<()> {
+fn objects(
+    reader: &mut BodyReader,
+    part: &str,
+    sheet: &Sheet,
+    out: &mut Vec<Anchored>,
+) -> Result<()> {
     let Some(xml) = reader.package.read_xml(part)? else {
         return Ok(());
     };
@@ -66,7 +72,7 @@ fn objects(reader: &mut BodyReader, part: &str, sheet: &mut Sheet) -> Result<()>
         turn(&mut drawing, object);
         let description = properties.and_then(|n| n.attribute("descr"));
         drawing.description = description.filter(|d| !d.is_empty()).map(Into::into);
-        sheet.objects.push(Anchored {
+        out.push(Anchored {
             place,
             drawing: Arc::new(drawing),
         });

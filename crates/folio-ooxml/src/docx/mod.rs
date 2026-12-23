@@ -2,7 +2,7 @@
 
 pub(crate) mod body;
 mod changes;
-mod chart;
+pub(crate) mod chart;
 mod color;
 mod diagram;
 pub(crate) mod drawing;

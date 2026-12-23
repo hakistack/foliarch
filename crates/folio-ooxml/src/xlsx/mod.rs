@@ -4,13 +4,18 @@ mod condition;
 mod drawing;
 mod header;
 mod sheet;
+mod source;
 mod styles;
 mod table;
+
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use folio_core::sheet::{CellRange, CellValue, MAX_COLUMNS, MAX_ROWS, Sheet, Workbook};
 use folio_core::{Diagnostics, Error, Limits, Result};
 
 use self::sheet::{Book, range};
+use self::source::Source;
 use self::styles::{Styles, items};
 use crate::docx::body::BodyReader;
 use crate::docx::drawing::child;
@@ -78,6 +83,7 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
     let mut reader = BodyReader::new(&mut package, limits, ctx);
     // Names that belong to one sheet refer to it by its position.
     let mut positions = Vec::new();
+    let mut drawings = Vec::new();
     for (position, n) in items(Some(list), "sheet").enumerate() {
         let target = qualified_attr(n, "id").and_then(|id| relationships.get(id));
         let Some(target) = target.filter(|r| !r.external) else {
@@ -99,18 +105,46 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
         }
         match read_sheet(&mut reader, &target.target, &mut sheet, &book) {
             Err(error) => damaged_part(error, &mut reader.ctx)?,
-            Ok(()) => {
+            Ok(drawing) => {
                 positions.push(position as i32);
+                drawings.push(drawing);
                 out.sheets.push(sheet);
             }
         }
     }
+    let mut names = HashMap::new();
     for n in items(child(workbook, "definedNames"), "definedName") {
         let position = n.attribute("localSheetId").and_then(integer);
         let index = positions.iter().position(|p| Some(*p) == position);
         if let (Some(index), Some(text)) = (index, n.text()) {
             define(n.attribute("name"), text, &mut out.sheets[index]);
         }
+        if let (Some(name), Some(text)) = (n.attribute("name"), n.text()) {
+            names.insert((index, name.to_lowercase()), text.to_owned());
+        }
+    }
+    // Charts can refer to the cells of any sheet.
+    let sheets = Rc::new(std::mem::take(&mut out.sheets));
+    let numbers = styles.formats.iter().map(|format| format.number.clone());
+    let source = Source {
+        sheets: sheets.clone(),
+        numbers: numbers.collect(),
+        names,
+    };
+    reader.charts.cells = Some(Box::new(move |formula, visible_only| {
+        source.read(formula, visible_only)
+    }));
+    let mut objects = Vec::new();
+    for (sheet, part) in sheets.iter().zip(drawings) {
+        objects.push(match part {
+            Some(part) => drawing::read(&mut reader, &part, sheet)?,
+            None => Vec::new(),
+        });
+    }
+    reader.charts.cells = None;
+    out.sheets = Rc::unwrap_or_clone(sheets);
+    for (sheet, objects) in out.sheets.iter_mut().zip(objects) {
+        sheet.objects = objects;
     }
     let diagnostics = reader.ctx.diagnostics;
     out.default_font = styles.default_font;
@@ -119,7 +153,13 @@ pub fn import_xlsx(bytes: &[u8], limits: &Limits) -> Result<(Workbook, Diagnosti
     Ok((out, diagnostics))
 }
 
-fn read_sheet(reader: &mut BodyReader, part: &str, sheet: &mut Sheet, book: &Book) -> Result<()> {
+/// Reads a sheet without its drawing, whose part it returns.
+fn read_sheet(
+    reader: &mut BodyReader,
+    part: &str,
+    sheet: &mut Sheet,
+    book: &Book,
+) -> Result<Option<String>> {
     let xml = reader.package.read_xml(part)?;
     let xml = xml.ok_or_else(|| Error::invalid(part, "the part is missing"))?;
     let doc = parse_xml(part, &xml, reader.limits)?;
@@ -144,10 +184,8 @@ fn read_sheet(reader: &mut BodyReader, part: &str, sheet: &mut Sheet, book: &Boo
     }
     let drawing = child(root, "drawing").and_then(|n| qualified_attr(n, "id"));
     let drawing = drawing.and_then(|id| relationships.get(id));
-    match drawing.filter(|r| !r.external) {
-        Some(target) => drawing::read(reader, &target.target, sheet),
-        None => Ok(()),
-    }
+    let drawing = drawing.filter(|r| !r.external);
+    Ok(drawing.map(|target| target.target.clone()))
 }
 
 /// Applies the names that say what is printed.
@@ -171,14 +209,18 @@ fn define(name: Option<&str>, text: &str, sheet: &mut Sheet) {
 
 /// Reads areas such as `'A, B'!$A$1:$C$5,Sheet2!$A:$B`.
 fn areas(text: &str) -> Vec<CellRange> {
-    let mut quoted = false;
-    let is_end = |c: char| {
-        quoted ^= c == '\'';
-        c == ',' && !quoted
-    };
-    text.split(is_end)
+    list(text)
         .filter_map(|area| range(area.rsplit('!').next()?))
         .collect()
+}
+
+/// Divides a list at its commas, except those in quoted names.
+fn list(text: &str) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    text.split(move |c: char| {
+        quoted ^= c == '\'';
+        c == ',' && !quoted
+    })
 }
 
 #[cfg(test)]

@@ -48,6 +48,27 @@ pub(crate) struct Charts {
     office_2007: Option<bool>,
     /// Whether the shapes on top of a chart are being read.
     pub in_shapes: bool,
+    /// The cells that charts of a workbook refer to.
+    pub cells: Option<Box<Cells>>,
+}
+
+/// Finds the cells of a reference, only visible ones if asked to. There are
+/// none if the reference is of a kind that is not known.
+pub(crate) type Cells = dyn Fn(&str, bool) -> Option<CellData>;
+
+/// Content of the cells that a chart refers to.
+pub(crate) struct CellData {
+    pub points: Vec<Point>,
+    /// Number format of the first cell with content.
+    pub format: Option<String>,
+}
+
+/// Content of a cell.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Point {
+    Empty,
+    Number(f64),
+    Text(String),
 }
 
 #[derive(Clone)]
@@ -182,6 +203,8 @@ impl BodyReader<'_, '_, '_> {
             text: RunProps::default(),
             own_size: false,
             values: 0,
+            cells: self.charts.cells.as_deref(),
+            visible_only: true,
             diagnostics: Diagnostics::default(),
         };
         let chart = reader.chart(root);
@@ -268,6 +291,9 @@ struct Reader<'t> {
     own_size: bool,
     /// Values read so far.
     values: usize,
+    cells: Option<&'t Cells>,
+    /// Whether data in hidden cells is left out.
+    visible_only: bool,
     diagnostics: Diagnostics,
 }
 
@@ -297,6 +323,7 @@ impl Reader<'_> {
         let node = child(root, "chart")?;
         let plot = child(node, "plotArea")?;
         self.report_unsupported(root, node, plot);
+        self.visible_only = self.is_set(node, "plotVisOnly", !self.office_2007);
 
         let base = RunProps {
             font: self.theme.font("minorHAnsi"),
@@ -832,10 +859,10 @@ impl Reader<'_> {
             None => Vec::new(),
         };
         if text.iter().flatten().all(|span| span.text.is_empty()) {
-            let linked = source.and_then(|n| find(n, "v")).and_then(|n| n.text());
-            let automatic = linked.filter(|text| !text.is_empty()).unwrap_or(automatic);
+            let linked = source.and_then(|n| self.linked_text(n));
+            let linked = linked.filter(|text| !text.is_empty());
             text = vec![vec![Span {
-                text: automatic.to_owned(),
+                text: linked.unwrap_or_else(|| automatic.to_owned()),
                 props: base,
             }]];
         }
@@ -1156,6 +1183,42 @@ impl Reader<'_> {
         }
     }
 
+    /// The cells that a source refers to, if they are in the document. The
+    /// chart also has a copy of them, which can be old.
+    fn referred_cells(&mut self, node: Node) -> Option<CellData> {
+        let reference = find(node, "f")?.text()?;
+        let mut data = self.cells?(reference, self.visible_only)?;
+        let limit = MAX_POINTS.min(MAX_VALUES - self.values);
+        if data.points.len() > limit {
+            self.unsupported("docx.chart-data", "a chart has too many points");
+            data.points.truncate(limit);
+        }
+        self.values += data.points.len();
+        Some(data)
+    }
+
+    /// The text that a name or a title refers to.
+    fn linked_text(&mut self, node: Node) -> Option<String> {
+        let copy = find(node, "v").and_then(|n| n.text());
+        let texts = self.referred_cells(node).and_then(|data| {
+            let points = data.points.into_iter();
+            let texts = points
+                .filter(|point| *point != Point::Empty)
+                .map(|p| match p {
+                    Point::Text(text) => Some(text),
+                    // The copy has numbers in their format.
+                    _ if copy.is_some() => None,
+                    Point::Number(value) => Some(value.to_string()),
+                    Point::Empty => None,
+                });
+            texts.collect::<Option<Vec<_>>>()
+        });
+        match texts {
+            Some(texts) => Some(texts.join(" ")),
+            None => copy.map(str::to_owned),
+        }
+    }
+
     /// The part of a reference or literal that holds the points.
     fn cache<'a, 'i>(node: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
         node.descendants().find(|n| {
@@ -1191,6 +1254,15 @@ impl Reader<'_> {
 
     /// Numbers of a source, and their format.
     fn numbers(&mut self, node: Option<Node>) -> (Vec<Option<f64>>, String) {
+        if let Some(data) = node.and_then(|n| self.referred_cells(n)) {
+            // Text counts as 0, as below.
+            let points = data.points.into_iter().map(|point| match point {
+                Point::Empty => None,
+                Point::Number(value) => Some(value),
+                Point::Text(_) => Some(0.0),
+            });
+            return (points.collect(), data.format.unwrap_or_default());
+        }
         let Some(cache) = node.and_then(Self::cache) else {
             return Default::default();
         };
@@ -1209,7 +1281,27 @@ impl Reader<'_> {
         if let Some(cache) = find(node, "multiLvlStrCache") {
             return self.levels(cache);
         }
-        let Some(cache) = Self::cache(node) else {
+        let copy = Self::cache(node);
+        if let Some(data) = self.referred_cells(node) {
+            let is_number = |point: &Point| matches!(point, Point::Number(_));
+            // The copy of a reference to text has numbers in their format.
+            let is_text = copy.is_some_and(|n| n.tag_name().name().starts_with("str"));
+            if !is_text || !data.points.iter().any(is_number) {
+                let points = data.points.into_iter();
+                return Categories {
+                    names: points
+                        .map(|point| match point {
+                            Point::Empty => Category::default(),
+                            Point::Number(value) => Category::Number(value),
+                            Point::Text(text) => Category::Text(text),
+                        })
+                        .collect(),
+                    format: data.format.unwrap_or_default(),
+                    levels: Vec::new(),
+                };
+            }
+        }
+        let Some(cache) = copy else {
             return Categories::default();
         };
         let (points, size) = self.points(cache);
@@ -1269,9 +1361,8 @@ impl Reader<'_> {
             Some(n) if find(n, "strCache").is_some() || find(n, "strLit").is_some() => Vec::new(),
             n => self.numbers(n).0,
         };
-        let name = child(node, "tx")
-            .and_then(|n| find(n, "v"))
-            .and_then(|n| n.text());
+        let name = child(node, "tx").and_then(|n| self.linked_text(n));
+        let name = name.unwrap_or_default();
         let properties = child(node, "spPr");
         if self.is_set(node, "invertIfNegative", false)
             && values.iter().flatten().any(|value| *value < 0.0)
@@ -1324,7 +1415,6 @@ impl Reader<'_> {
         let labels = child(node, "dLbls").or(shared);
         let (labels, point_labels) = self.labels(node, labels, &format, values.len(), is_pie);
         Series {
-            name: name.unwrap_or_default().to_owned(),
             positions,
             sizes: match kind {
                 GroupKind::Bubble { .. } => self.numbers(source("bubbleSize")).0,
@@ -1334,8 +1424,9 @@ impl Reader<'_> {
                 && matches!(kind, GroupKind::Line { .. } | GroupKind::Scatter),
             trend_lines: children(node, "trendline")
                 .take(16)
-                .filter_map(|n| self.trend_line(n, name.unwrap_or_default()))
+                .filter_map(|n| self.trend_line(n, &name))
                 .collect(),
+            name,
             error_bars: children(node, "errBars")
                 .take(2)
                 .filter_map(|n| self.error_bars(n))
@@ -1775,8 +1866,9 @@ impl Reader<'_> {
         let is_wanted =
             node.tag_name().name() == "dateAx" || (is_date && self.is_set(node, "auto", false));
         let names = &set.categories.names;
-        let all = names.iter().all(|name| matches!(name, Category::Number(_)));
-        if is_wanted && all && !names.is_empty() {
+        let is_number = |name: &Category| matches!(name, Category::Number(_));
+        let is_text = |name: &Category| !is_number(name) && *name != Category::default();
+        if is_wanted && names.iter().any(is_number) && !names.iter().any(is_text) {
             set.x.kind = AxisKind::Date { between };
         }
     }

@@ -35,7 +35,7 @@ struct Xlsx {
     /// What follows the sheets in the workbook.
     names: &'static str,
     /// Types and content of parts that the first sheet refers to, which are its
-    /// `p0`, `p1` and so on.
+    /// `p0`, `p1` and so on. They can refer to each other by the same names.
     parts: &'static [(&'static str, &'static str)],
 }
 
@@ -92,6 +92,11 @@ impl Xlsx {
             );
             files.push((format!("xl/p{i}.xml"), (*content).into()));
         }
+        let parts =
+            format!(r#"<Relationships xmlns="{package}/relationships">{parts}</Relationships>"#);
+        for i in 0..self.parts.len() {
+            files.push((format!("xl/_rels/p{i}.xml.rels"), parts.clone()));
+        }
         files.extend([
             (
                 "[Content_Types].xml".into(),
@@ -113,10 +118,7 @@ impl Xlsx {
                 "xl/styles.xml".into(),
                 format!(r#"<styleSheet xmlns="{MAIN}"><numFmts>{numbers}</numFmts><fonts><font><sz val="10"/><name val="Liberation Sans"/></font>{fonts}</fonts><fills><fill/>{fills}</fills><borders><border/>{borders}</borders><cellXfs><xf/>{formats}</cellXfs>{changes}</styleSheet>"#),
             ),
-            (
-                "xl/_rels/s0.xml.rels".into(),
-                format!(r#"<Relationships xmlns="{package}/relationships">{parts}</Relationships>"#),
-            ),
+            ("xl/_rels/s0.xml.rels".into(), parts),
         ]);
         zip(files)
     }
@@ -582,6 +584,39 @@ fn objects_keep_their_size_or_follow_the_cells() {
         .unwrap();
     let mut codes = report.diagnostics.iter().map(|d| d.code);
     assert!(codes.any(|code| code == "xlsx.object-outside-sheet"));
+}
+
+#[test]
+fn charts_show_the_visible_cells_that_they_refer_to() {
+    const DRAWING: &str = r#"<d:wsDr xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><d:oneCellAnchor><d:from><d:col>0</d:col><d:colOff>0</d:colOff><d:row>5</d:row><d:rowOff>0</d:rowOff></d:from><d:ext cx="3000000" cy="1000000"/><d:graphicFrame><d:nvGraphicFramePr><d:cNvPr id="1" name="c"/></d:nvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="p1"/></a:graphicData></a:graphic></d:graphicFrame><d:clientData/></d:oneCellAnchor></d:wsDr>"#;
+    // The copies are old, and the last row of the table has its total.
+    const CHART: &str = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/></c:dLbls><c:cat><c:strRef><c:f>Sheet1!$A$1:$A$4</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>old</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>Values</c:f><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>99</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:delete val="1"/><c:crossAx val="1"/></c:valAx></c:plotArea><c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#;
+    let cells = |name: &str, value: &str| text(0, name) + &number(0, value);
+    let rows = [
+        row(ROW, &cells("north", "11")),
+        row(r#"hidden="1""#, &cells("east", "12")),
+        row(ROW, &cells("south", "13")),
+        row(ROW, &cells("total", "36")),
+    ];
+    let after =
+        format!(r#"{SETUP}<drawing r:id="p0"/><tableParts><tablePart r:id="p2"/></tableParts>"#);
+    let book = Xlsx {
+        names: "<definedNames><definedName name=\"Values\">Sheet1!$B$1:$B$4</definedName></definedNames>",
+        parts: &[
+            ("drawing", DRAWING),
+            ("chart", CHART),
+            (
+                "table",
+                r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="A1:B4" headerRowCount="0" totalsRowCount="1"/>"#,
+            ),
+        ],
+        ..Xlsx::new(WIDTHS, &rows.concat(), &after)
+    };
+    let words = book.words();
+    // The first six words are in the cells.
+    let mut shown: Vec<_> = words[6..].iter().map(|word| word.text.as_str()).collect();
+    shown.sort_unstable();
+    assert_eq!(shown, ["11", "13", "north", "south"]);
 }
 
 #[test]

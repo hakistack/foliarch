@@ -4,7 +4,7 @@
 
 use folio_core::Result;
 use folio_core::calendar::{EPOCH_1904, date, first_of_month};
-use folio_core::chart::{Axis, AxisKind, Categories, Crossing, DateUnit, LabelPlace};
+use folio_core::chart::{Axis, AxisKind, Categories, Category, Crossing, DateUnit, LabelPlace};
 use folio_core::drawing::Stroke;
 
 use super::MM;
@@ -214,18 +214,23 @@ impl Positions {
 /// Positions of dates, if all names of categories are dates.
 fn dates(axis: &Axis, names: &Categories, between: bool, date_1904: bool) -> Option<Positions> {
     let shift = if date_1904 { EPOCH_1904 } else { 0 };
-    let days: Option<Vec<i64>> = names
+    // Points without a date have no place, but any other text makes names of
+    // all dates.
+    let days: Option<Vec<Option<i64>>> = names
         .names
         .iter()
         .map(|name| match name {
-            folio_core::chart::Category::Number(v) if (0.0..2_958_466.0).contains(v) => {
-                Some(*v as i64 + shift)
-            }
+            Category::Number(v) if (0.0..2_958_466.0).contains(v) => Some(Some(*v as i64 + shift)),
+            Category::Text(text) if text.is_empty() => Some(None),
             _ => None,
         })
         .collect();
-    let days = days.filter(|days| !days.is_empty())?;
-    let unit = axis.units.base.unwrap_or_else(|| resolution(&days));
+    let days = days?;
+    let known: Vec<i64> = days.iter().flatten().copied().collect();
+    if known.is_empty() {
+        return None;
+    }
+    let unit = axis.units.base.unwrap_or_else(|| resolution(&known));
     let number = |days: i64| {
         let (year, month, _) = date(days);
         match unit {
@@ -238,16 +243,16 @@ fn dates(axis: &Axis, names: &Categories, between: bool, date_1904: bool) -> Opt
         let value = value.filter(|v| (0.0..2_958_466.0).contains(v))?;
         Some(number(value as i64 + shift))
     };
-    let dates: Vec<i64> = days.iter().map(|days| number(*days)).collect();
-    let first = limit(axis.min).or(dates.iter().min().copied())?;
-    let last = limit(axis.max).or(dates.iter().max().copied())?;
+    let dates: Vec<_> = days.into_iter().map(|days| days.map(number)).collect();
+    let first = limit(axis.min).or(dates.iter().flatten().min().copied())?;
+    let last = limit(axis.max).or(dates.iter().flatten().max().copied())?;
     Some(Positions::Dates {
         first,
         last: last.max(first),
         unit,
         between,
         reversed: axis.reversed,
-        dates: dates.into_iter().map(Some).collect(),
+        dates,
     })
 }
 

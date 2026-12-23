@@ -15,14 +15,16 @@ use crate::docx::xml::integer;
 /// LibreOffice's list (MPL-2.0).
 const STYLES: &str = include_str!("table_styles.txt");
 
-/// Reads a table, unless it has no style that is known.
+/// Reads a table. Its parts look like the other cells if it has no style that
+/// is known.
 pub(super) fn read(root: Node, styles: &Styles) -> Option<Table> {
-    let info = child(root, "tableStyleInfo")?;
-    let name = info.attribute("name")?;
+    let info = child(root, "tableStyleInfo");
+    let flag = |name| info.is_some_and(|n| flag(n, name));
+    let name = info.and_then(|n| n.attribute("name")).unwrap_or_default();
     let own = styles.tables.iter().find(|(own, _)| own == name);
     let style = match own {
         Some((_, style)) => style.clone(),
-        None => Arc::new(preset(name, &styles.colors)?),
+        None => Arc::new(preset(name, &styles.colors).unwrap_or_else(|| sorted(Vec::new()))),
     };
     let count = |name, usual| root.attribute(name).and_then(integer).unwrap_or(usual);
     let mut shown = vec![TablePart::Whole];
@@ -37,14 +39,11 @@ pub(super) fn read(root: Node, styles: &Styles) -> Option<Table> {
         &[HeaderRow, FirstHeaderCell, LastHeaderCell],
     );
     show(count("totalsRowCount", 0) > 0, &[TotalRow]);
-    show(flag(info, "showFirstColumn"), &[FirstColumn]);
-    show(flag(info, "showLastColumn"), &[LastColumn]);
+    show(flag("showFirstColumn"), &[FirstColumn]);
+    show(flag("showLastColumn"), &[LastColumn]);
+    show(flag("showRowStripes"), &[FirstRowStripe, SecondRowStripe]);
     show(
-        flag(info, "showRowStripes"),
-        &[FirstRowStripe, SecondRowStripe],
-    );
-    show(
-        flag(info, "showColumnStripes"),
+        flag("showColumnStripes"),
         &[FirstColumnStripe, SecondColumnStripe],
     );
     Some(Table {
