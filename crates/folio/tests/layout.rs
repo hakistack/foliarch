@@ -537,6 +537,21 @@ fn bent(warp: &str, text: &str) -> (Vec<[f32; 2]>, Fill) {
 }
 
 #[test]
+fn transparent_letters_show_what_is_behind_them() {
+    let run = r#"<w:r><w:rPr><w:color w:val="FF0000"/><w14:textFill><w14:solidFill><w14:srgbClr w14:val="0000FF"><w14:alpha w14:val="70000"/></w14:srgbClr></w14:solidFill></w14:textFill></w:rPr><w:t>faint</w:t></w:r>"#;
+    let layout = pages(&Docx::new(format!("<w:p>{run}</w:p>")));
+    let mut groups = layout.pages[0].items.iter().filter_map(|item| match item {
+        Item::Group(group) => Some(group),
+        _ => None,
+    });
+    let group = groups.next().unwrap();
+    assert!((group.opacity - 0.3).abs() < 0.01);
+    assert!(
+        matches!(&group.items[..], [Item::Text(run)] if run.color == Rgb(0, 0, 255) && &*run.text == "faint")
+    );
+}
+
+#[test]
 fn text_bends_to_its_outlines() {
     let highest = |points: &[[f32; 2]], from: f32, to: f32| {
         let inside = points.iter().filter(|p| p[0] >= from && p[0] <= to);

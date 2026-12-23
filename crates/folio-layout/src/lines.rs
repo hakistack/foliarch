@@ -17,7 +17,7 @@ use folio_core::word::{
 };
 
 use crate::borders::{box_items, underline_items};
-use crate::display::{Area, Glyph, GlyphRun, Item, TextMode};
+use crate::display::{Area, Glyph, GlyphRun, Group, Item, TextMode};
 use crate::shape::{Atom, AtomKind, SOFT_HYPHEN, ShapedText};
 
 /// Narrowest space, relative to its natural width, that justification in
@@ -1403,6 +1403,14 @@ impl Painter<'_> {
         }
         if style.shadow || style.relief != Relief::None {
             text = self.with_depth(index, text);
+        }
+        if style.opacity < 1.0 {
+            text = vec![Item::Group(Group {
+                transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                clip: None,
+                opacity: style.opacity,
+                items: text,
+            })];
         }
         let items = &mut self.line.items;
         items.append(&mut text);

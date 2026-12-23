@@ -87,6 +87,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Trend lines and their equations | `chart2/source/tools/*RegressionCurveCalculator.cxx`; `chart2/source/view/charttypes/VSeriesPlotter.cxx`, `createRegressionCurveEquationShapes` | `curve.rs`, `plot.rs` |
 | Changes of theme colours | `oox/source/drawingml/color.cxx`, `Color::getColor` | `color.rs` |
 | Automatic text colour | `tools/source/generic/color.cxx`, `Color::IsDark`; `svx/source/sdr/attribute/sdrallfillattributeshelper.cxx`, `getAverageColor` | `lines.rs`, `folio-core`: `drawing.rs` |
+| Transparent letters | `sw/source/writerfilter/dmapper/DomainMapper.cxx`, `LN_textFill_textFill` | `props.rs`, `lines.rs` |
 | Emphasis marks | `vcl/source/font/EmphasisMark.cxx`; `vcl/source/outdev/font.cxx`, `ImplDrawEmphasisMarks` | `emphasis.rs` |
 | Superscript size | `include/editeng/escapementitem.hxx`, `DFLT_ESC_PROP` | `shape.rs` |
 | Space between paragraphs | `sw/source/core/layout/flowfrm.cxx`, `SwFlowFrame::CalcUpperSpace`, `lcl_PartiallyCollapseUpper` | `flow.rs` |

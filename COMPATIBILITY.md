@@ -41,7 +41,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Text | Style inheritance, themes, toggles | validated |  |
 | Text | Right-to-left and complex scripts | validated |  |
 | Text | East Asian text | partial | Ruby beside vertical text is above it, and the distance that Word stores for ruby is ignored, as in LibreOffice; two lines in one (`w:eastAsianLayout`) are not drawn |
-| Text | Character formatting | validated | Text fitted to a width is ignored; animations have no effect on paper |
+| Text | Character formatting | validated | Text fitted to a width is ignored; animations have no effect on paper. Of the text effects of Word 2010, one colour with transparency is drawn; gradients, outlines, shadows, glows and reflections of ordinary letters are left out, as in LibreOffice |
 | Text | Borders of paragraphs and text | validated | `dashDotStroked` and art borders are drawn in a simpler style |
 | Text | Hyphenation | partial | In balanced columns and in rows that continue on another page, the last line can end with a divided word |
 | Text | Font substitution | partial | Unknown families get a font of the declared class. Installed fonts are preferred to those inside the document |

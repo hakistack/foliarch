@@ -41,6 +41,8 @@ const MIN_WORD: usize = 5;
 pub(crate) struct TextStyle {
     pub size: f32,
     pub color: Color,
+    /// From 0, invisible, to 1.
+    pub opacity: f32,
     pub background: Option<Rgb>,
     pub underline: Option<Underline>,
     /// Number of lines through the text.
@@ -485,6 +487,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
         self.styles.push(TextStyle {
             size,
             color: props.color.unwrap_or(Color::Auto),
+            opacity: 1.0 - f32::from(props.transparency.unwrap_or(0).min(100)) / 100.0,
             background: props.background.flatten(),
             underline: props.underline.flatten(),
             strikes: match (props.strike, props.double_strike) {

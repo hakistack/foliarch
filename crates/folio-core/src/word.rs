@@ -236,6 +236,8 @@ properties! {
         spacing: Option<Twips>,
         /// Width of the characters in percent of their natural width.
         scale: Option<u16>,
+        /// Transparency in percent.
+        transparency: Option<u8>,
         /// Box around the text.
         border: Option<Border>,
         /// Apply the font's kerning pairs.

@@ -77,6 +77,10 @@ impl Flow<'_, '_> {
                     _ => 0.0,
                 });
                 paragraph.props.alignment = Some(Alignment::Start);
+                // The fill of the warp has it already.
+                for run in &mut paragraph.runs {
+                    run.props.transparency = Some(0);
+                }
             }
         }
         let mut inner = Column {

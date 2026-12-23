@@ -321,6 +321,8 @@ impl BodyReader<'_, '_, '_> {
             halos: self.halos(properties, style),
         };
 
+        let warp = child(node, "bodyPr").and_then(|n| child(n, "prstTxWarp"));
+        self.ctx.bends_text = warp.is_some_and(|n| n.attribute("prst") != Some("textNoShape"));
         // Text of Word, or that of other programs in a locked canvas.
         let content = child(node, "txbx").and_then(|n| child(n, "txbxContent"));
         let plain = child(node, "txBody").or_else(|| child(child(node, "txSp")?, "txBody"));
@@ -332,6 +334,7 @@ impl BodyReader<'_, '_, '_> {
             }),
             None => self.box_text(node, content)?,
         };
+        self.ctx.bends_text = false;
         if let Some(shared) = shared {
             let body = child(plain.unwrap_or(node), "bodyPr");
             let vertical = body.and_then(|n| n.attribute("vert")).unwrap_or("horz");
@@ -699,7 +702,9 @@ impl BodyReader<'_, '_, '_> {
 
     /// The `v:shapetype` that a shape refers to.
     fn shape_type<'a, 'i>(&mut self, node: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
-        let name = node.attribute("type")?.strip_prefix('#')?;
+        let name = node.attribute("type")?;
+        // LibreOffice leaves out the sign for a reference.
+        let name = name.strip_prefix('#').unwrap_or(name);
         let document = node.document();
         let part = document.input_text();
         let part = (part.as_ptr().addr(), part.len());
@@ -749,7 +754,11 @@ impl BodyReader<'_, '_, '_> {
         {
             let geometry = vml_path::read(node, kind);
             let guides = geometry.map(geometry::contours).unwrap_or_default();
-            if guides.is_empty() {
+            // The built-in type for straight text need not be in the file.
+            let is_straight = node
+                .attribute("type")
+                .is_some_and(|v| v.ends_with("_t136") || v == "shapetype_136");
+            if guides.is_empty() && !is_straight {
                 self.straightened_text();
             }
             let warp = Warp {

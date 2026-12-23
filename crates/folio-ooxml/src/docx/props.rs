@@ -9,11 +9,14 @@ use folio_core::word::{
     UnderlinePattern, VerticalAlign, Width,
 };
 use folio_core::{DiagnosticKind, Diagnostics, Twips};
-use roxmltree::Node;
+use roxmltree::{Document, Node};
 
-use super::color::mix;
+use super::color::{self, mix};
 use super::math::MathSettings;
-use super::xml::{attr, children, find, flag, integer, is_on, length, limited, val};
+use super::xml::{attr, children, find, flag, integer, is_on, length, limited, unqualified, val};
+
+/// Word's extension for effects of letters.
+const WORD_2010: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 
 /// Font families and colours of a document theme.
 #[derive(Debug, Default)]
@@ -156,6 +159,9 @@ pub(super) struct Context {
     pub theme: Theme,
     pub diagnostics: Diagnostics,
     pub math: MathSettings,
+    /// Whether the text that is read follows a warp, which draws the fill and
+    /// the outline of its letters.
+    pub bends_text: bool,
     /// Whether the binding margin is at the top of pages.
     pub gutter_at_top: bool,
     /// Whether Word 2007 or older wrote the document.
@@ -296,7 +302,48 @@ impl Context {
                 _ => {}
             }
         }
+        self.text_effects(node, &mut out);
         out
+    }
+
+    /// Reads the formatting of letters from Word's own extension, which wins
+    /// over `w:color`.
+    fn text_effects(&mut self, node: Node, out: &mut RunProps) {
+        let effects = node
+            .children()
+            .filter(|n| n.tag_name().namespace() == Some(WORD_2010));
+        for n in effects {
+            let is_visible =
+                n.has_children() && !n.children().any(|n| n.tag_name().name() == "noFill");
+            let effect = match n.tag_name().name() {
+                "textFill" => {
+                    let source = unqualified(n);
+                    let document = Document::parse(&source).ok();
+                    let solid = document.as_ref().and_then(|document| {
+                        let mut parts = document.root_element().children();
+                        let fill = parts.find(|n| n.tag_name().name() == "solidFill")?;
+                        color::read_transparent(fill, &self.theme)
+                    });
+                    if let Some((color, opacity)) = solid {
+                        out.color = Some(Color::Rgb(color));
+                        out.transparency = Some(100 - (opacity * 100.0).round() as u8);
+                        continue;
+                    }
+                    "gradients"
+                }
+                "textOutline" => "outlines",
+                "shadow" => "shadows",
+                "glow" => "glows",
+                "reflection" => "reflections",
+                "props3d" => "solid edges",
+                _ => continue,
+            };
+            let is_drawn = self.bends_text && matches!(effect, "gradients" | "outlines");
+            if is_visible && !is_drawn {
+                let message = format!("{effect} of letters are left out");
+                self.approximated("docx.text-effect", message);
+            }
+        }
     }
 
     fn fonts(&mut self, n: Node, out: &mut RunProps) {
