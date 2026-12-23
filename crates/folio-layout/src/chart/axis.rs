@@ -9,6 +9,7 @@ use folio_core::drawing::Stroke;
 use super::MM;
 use super::format::{civil, first_of_month, format_number};
 use super::scale::Scale;
+use super::scene::Scene;
 use super::text::{Block, Painter, Place};
 use crate::display::Area;
 
@@ -275,12 +276,30 @@ pub(super) struct Grid {
     /// Whether categories run upwards instead of to the right.
     pub swapped: bool,
     pub area: Area,
+    /// Projection of a three-dimensional chart, which `area` surrounds.
+    pub scene: Option<Scene>,
 }
 
 impl Grid {
     /// The place of a position along each axis.
     pub fn at(&self, x: f64, y: f64) -> [f32; 2] {
-        let (right, up) = if self.swapped { (y, x) } else { (x, y) };
+        self.at_depth(x, y, 1.0)
+    }
+
+    /// A position in the box of a three-dimensional chart.
+    pub fn unit(&self, x: f64, y: f64, depth: f64) -> [f64; 3] {
+        match self.swapped {
+            true => [y, x, depth],
+            false => [x, y, depth],
+        }
+    }
+
+    /// The place of a position between the back, 0, and the front, 1.
+    pub fn at_depth(&self, x: f64, y: f64, depth: f64) -> [f32; 2] {
+        let [right, up, _] = self.unit(x, y, depth);
+        if let Some(scene) = &self.scene {
+            return scene.at([right, up, depth]);
+        }
         [
             self.area.x + right as f32 * self.area.width,
             self.area.y + (1.0 - up as f32) * self.area.height,
@@ -301,16 +320,18 @@ struct Label {
 
 /// An axis whose labels are arranged.
 pub(super) struct View<'c> {
-    axis: &'c Axis,
+    pub axis: &'c Axis,
     is_x: bool,
-    is_horizontal: bool,
+    pub is_horizontal: bool,
     /// Positions of the line and of the labels along the other axis.
     line: f64,
     label_line: f64,
+    /// Position of the labels between the back and the front.
+    depth: f64,
     /// Whether labels are towards the end of the other axis.
     high: bool,
-    ticks: Vec<f64>,
-    minor_ticks: Vec<f64>,
+    pub ticks: Vec<f64>,
+    pub minor_ticks: Vec<f64>,
     labels: Vec<Label>,
     degrees: f32,
     /// Outer levels of categories: ends of the groups, and labels.
@@ -335,6 +356,20 @@ impl<'c> View<'c> {
         }
     }
 
+    /// Moves labels to the edge of a three-dimensional chart that is free
+    /// (`VCartesianAxis::get2DAxisMainLine`).
+    fn stand(&mut self, scene: &Scene) {
+        let is_far = match self.is_horizontal {
+            true => scene.is_below == (self.label_line < 0.5),
+            false => scene.is_right == (self.label_line < 0.5),
+        };
+        // Far from the wall that it belongs to, it is at the other one.
+        self.depth = if is_far == scene.is_front { 1.0 } else { 0.0 };
+        if !self.is_horizontal && scene.is_front {
+            self.high = !self.high;
+        }
+    }
+
     fn outside(&self) -> f32 {
         if self.label_line != self.line || self.axis.major_ticks.outside {
             MAJOR_TICK
@@ -349,14 +384,21 @@ impl<'c> View<'c> {
     /// the outside.
     fn point(&self, grid: &Grid, at: f64, line: f64, distance: f32) -> [f32; 2] {
         let [x, y] = match self.is_x {
-            true => grid.at(at, line),
-            false => grid.at(line, at),
+            true => grid.at_depth(at, line, self.depth),
+            false => grid.at_depth(line, at, self.depth),
         };
         let distance = if self.high { -distance } else { distance };
         match self.is_horizontal {
             true => [x, y + distance],
             false => [x - distance, y],
         }
+    }
+
+    /// Length of the axis on the page.
+    pub fn length(&self, grid: &Grid) -> f32 {
+        let [from, to] = [0.0, 1.0].map(|at| self.point(grid, at, self.label_line, 0.0));
+        let across = usize::from(!self.is_horizontal);
+        (to[across] - from[across]).abs()
     }
 
     /// The middle of a label.
@@ -379,15 +421,14 @@ impl<'c> View<'c> {
         if self.axis.hidden {
             return out;
         }
-        if self.axis.stroke.is_some() {
+        if self.axis.stroke.is_some() && grid.scene.is_none() {
             for at in [0.0, 1.0] {
                 let point = self.point(grid, at, self.line, self.outside_ticks());
                 out = union(out, point_area(point));
             }
         }
-        for label in &self.labels {
-            let center = self.label_center(grid, label);
-            out = union(out, label.block.bounds(center, self.degrees));
+        if let Some(labels) = self.label_bounds(grid) {
+            out = union(out, labels);
         }
         if !self.levels.is_empty() {
             let depth = self.level_depth(self.levels.len());
@@ -397,6 +438,15 @@ impl<'c> View<'c> {
             );
         }
         out
+    }
+
+    /// What the labels at the axis cover.
+    pub fn label_bounds(&self, grid: &Grid) -> Option<Area> {
+        let areas = self.labels.iter().map(|label| {
+            let center = self.label_center(grid, label);
+            label.block.bounds(center, self.degrees)
+        });
+        areas.reduce(union)
     }
 
     fn outside_ticks(&self) -> f32 {
@@ -438,10 +488,8 @@ impl<'c> View<'c> {
     /// (`VCartesianAxis::estimateMaximumAutoMainIncrementCount`).
     pub fn intervals(&self, grid: &Grid, scale: &Scale, format: &str, date_1904: bool) -> usize {
         let [width, height] = self.label_size();
-        let (length, size) = match self.is_horizontal {
-            true => (grid.area.width, width),
-            false => (grid.area.height, height),
-        };
+        let length = self.length(grid);
+        let size = if self.is_horizontal { width } else { height };
         if size <= 0.0 {
             return 10;
         }
@@ -486,6 +534,8 @@ pub(super) struct Source<'c> {
     pub pass: Pass,
     /// Whether values are shares of 1.
     pub percent: bool,
+    /// Whether a data table has the names instead.
+    pub in_table: bool,
 }
 
 impl Painter<'_, '_, '_> {
@@ -509,6 +559,7 @@ impl Painter<'_, '_, '_> {
             is_horizontal,
             line,
             label_line,
+            depth: 1.0,
             high: high != other_reversed,
             ticks: match source.is_x {
                 true => grid.x.ticks(axis),
@@ -519,6 +570,9 @@ impl Painter<'_, '_, '_> {
             degrees: 0.0,
             levels: Vec::new(),
         };
+        if let Some(scene) = &grid.scene {
+            view.stand(scene);
+        }
         let scale = match (&grid.x, source.is_x) {
             (Positions::Values(scale), true) => Some(scale),
             (_, true) => None,
@@ -538,15 +592,12 @@ impl Painter<'_, '_, '_> {
             };
             view.minor_ticks.truncate(5000);
         }
-        if axis.hidden || axis.labels == LabelPlace::None {
+        if axis.hidden || axis.labels == LabelPlace::None || source.in_table {
             return Ok(view);
         }
 
         let texts = self.label_texts(source, grid, scale);
-        let length = match is_horizontal {
-            true => grid.area.width,
-            false => grid.area.height,
-        };
+        let length = view.length(grid);
         let slot = match grid.x {
             _ if !source.is_x => 0.0,
             Positions::Names { .. } => grid.x.slot() as f32 * length,
@@ -788,6 +839,9 @@ impl Painter<'_, '_, '_> {
     pub fn grid_lines(&mut self, view: &View, grid: &Grid) {
         let draw = |painter: &mut Self, ticks: &[f64], stroke: Option<Stroke>| {
             let Some(stroke) = stroke else { return };
+            if let Some(scene) = &grid.scene {
+                return painter.wall_lines(scene, view.is_horizontal, ticks, stroke);
+            }
             for at in ticks {
                 let (from, to) = match view.is_x {
                     true => (grid.at(*at, 0.0), grid.at(*at, 1.0)),
@@ -804,13 +858,18 @@ impl Painter<'_, '_, '_> {
         let Some(stroke) = view.axis.stroke.filter(|_| !view.axis.hidden) else {
             return;
         };
-        let from = view.point(grid, 0.0, view.line, 0.0);
-        let to = view.point(grid, 1.0, view.line, 0.0);
-        self.line(from, to, Some(stroke));
-        let kinds = [
+        let mut kinds = vec![
             (&view.minor_ticks, view.axis.minor_ticks, MINOR_TICK),
             (&view.ticks, view.axis.major_ticks, MAJOR_TICK),
         ];
+        if grid.scene.is_some() {
+            // The edges of the walls stand in for the axes.
+            kinds.clear();
+        } else {
+            let from = view.point(grid, 0.0, view.line, 0.0);
+            let to = view.point(grid, 1.0, view.line, 0.0);
+            self.line(from, to, Some(stroke));
+        }
         for (ticks, sides, length) in kinds {
             if !sides.inside && !sides.outside {
                 continue;

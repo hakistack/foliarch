@@ -159,7 +159,10 @@ impl Scale {
             let v = v.log(base);
             if v.is_finite() { v } else { 0.0 }
         };
-        let (low, high) = request.range.unwrap_or((1.0, base));
+        let (low, high) = match request.range {
+            _ if request.percent => (0.0, 1.0),
+            range => range.unwrap_or((1.0, base)),
+        };
         let mut low = log(request.min.unwrap_or(low));
         let mut high = log(request.max.unwrap_or(high));
         let (auto_low, auto_high) = (request.min.is_none(), request.max.is_none());
@@ -242,6 +245,13 @@ impl Scale {
     /// Lowest and highest value.
     pub fn limits(&self) -> (f64, f64) {
         (self.value(self.low), self.value(self.high))
+    }
+
+    /// Whether a part of the values from one to another is on the scale
+    /// (`PlottingPositionHelper::clipYRange`).
+    pub fn reaches(&self, from: f64, to: f64) -> bool {
+        let (low, high) = self.limits();
+        from.min(to) <= high && from.max(to) >= low
     }
 
     /// The value on the scale that is closest to zero, where bars start.

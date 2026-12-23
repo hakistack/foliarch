@@ -115,6 +115,17 @@ fn solid((color, opacity): (Rgb, f32)) -> Fill {
     }
 }
 
+/// A fill style of the theme for a colour. `None` if it is a picture.
+pub(super) fn style_fill(style: Node, color: Rgb, theme: &Theme) -> Option<Fill> {
+    let theme = theme.with_placeholder(color);
+    match style.tag_name().name() {
+        "solidFill" => color::read_transparent(style, &theme).map(solid),
+        "gradFill" => gradient(style, &theme).map(gradient_fill),
+        "pattFill" => Some(pattern_fill(style, &theme)),
+        _ => None,
+    }
+}
+
 /// Reads `a:pattFill`.
 pub(super) fn pattern_fill(node: Node, theme: &Theme) -> Fill {
     let color = |name| color::read_transparent(child(node, name)?, theme);
@@ -304,18 +315,11 @@ impl BodyReader<'_, '_, '_> {
         let Some(style) = style else {
             return color.into();
         };
-        let fill = match style.tag_name().name() {
-            "solidFill" => {
-                color::read_transparent(style, &theme.with_placeholder(color)).map(solid)
-            }
-            "gradFill" => gradient(style, &theme.with_placeholder(color)).map(gradient_fill),
-            "pattFill" => Some(pattern_fill(style, &theme.with_placeholder(color))),
-            _ => {
-                let message = "a picture of the theme that fills a shape is drawn in one colour";
-                self.ctx.approximated("docx.shape-fill", message);
-                None
-            }
-        };
+        let fill = style_fill(style, color, theme);
+        if style.tag_name().name() == "blipFill" {
+            let message = "a picture of the theme that fills a shape is drawn in one colour";
+            self.ctx.approximated("docx.shape-fill", message);
+        }
         fill.unwrap_or(color.into())
     }
 

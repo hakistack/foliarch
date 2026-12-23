@@ -2,17 +2,20 @@
 
 use folio_core::Result;
 use folio_core::chart::{
-    Axis, AxisKind, Blanks, Chart, ErrorAmount, ErrorBars, GroupKind, LabelPosition, Series,
-    SeriesGroup, Stacking, Trend, TrendLine,
+    Axis, AxisKind, Blanks, Chart, Equation, ErrorAmount, ErrorBars, GroupKind, LabelPosition,
+    Series, SeriesGroup, Stacking, Trend, TrendLine,
 };
 use folio_core::drawing::{PathCommand, Stroke};
 
 use super::axis::{Grid, Pass, Positions, Source, View, union};
-use super::curve::{Fit, moving_average, smooth};
+use super::curve::{DIGITS, Fit, moving_average, smooth};
+use super::format::rounded;
 use super::label::Spot;
 use super::scale::{Request, Scale};
+use super::solid::bar_scene;
+use super::table::TableView;
 use super::text::{Painter, Place};
-use super::{MM, adjusted, disc, reduced};
+use super::{MM, TITLE_PAD, adjusted, disc, reduced};
 use crate::display::Area;
 
 /// Most points with labels; more could not be read.
@@ -230,16 +233,29 @@ impl<'c> Plot<'c> {
                     Positions::new(&set.x, &set.categories, count, chart.date_1904)
                 }
             };
-            grids.push(Grid {
+            let mut grid = Grid {
                 x,
                 y,
                 swapped: self
                     .layers_of(index)
                     .any(|layer| super::is_horizontal(layer.group)),
                 area,
-            });
+                scene: None,
+            };
+            self.fit(&mut grid, area);
+            grids.push(grid);
         }
         grids
+    }
+
+    /// Moves a grid to another area, and a three-dimensional box into it.
+    fn fit(&self, grid: &mut Grid, area: Area) {
+        grid.area = area;
+        if let (Some(view), Some(layer)) = (&self.chart.view, self.layers.first()) {
+            let scene = bar_scene(view, layer, 1.0 / grid.x.slot(), area);
+            grid.area = scene.area;
+            grid.scene = Some(scene);
+        }
     }
 
     fn is_percent(&self, axes: usize) -> bool {
@@ -290,10 +306,10 @@ impl Painter<'_, '_, '_> {
         let mut grids = plot.grids(area, &intervals);
         let mut views = self.views(&plot, &grids, Pass::Estimate, fixed.is_some())?;
         if fixed.is_none() {
-            area = adjusted(area, covered(area, &views, &grids), room);
+            area = adjusted(used(area, &grids), covered(area, &views, &grids), room);
         }
         for ((grid, views), intervals) in grids.iter_mut().zip(&views).zip(&mut intervals) {
-            grid.area = area;
+            plot.fit(grid, area);
             let count = |view: &View, scale: &Scale, format: &str| {
                 view.intervals(grid, scale, format, chart.date_1904)
             };
@@ -306,14 +322,22 @@ impl Painter<'_, '_, '_> {
             grids = plot.grids(area, &intervals);
             views = self.views(&plot, &grids, Pass::Final, fixed.is_some())?;
             if fixed.is_none() {
-                area = adjusted(area, covered(area, &views, &grids), room);
+                let mut covered = covered(area, &views, &grids);
+                if let Some(table) = self.first_table(chart, &grids, &views)? {
+                    covered = union(covered, table.bounds());
+                }
+                area = adjusted(used(area, &grids), covered, room);
                 for grid in &mut grids {
-                    grid.area = area;
+                    plot.fit(grid, area);
                 }
             }
         }
+        let table = self.first_table(chart, &grids, &views)?;
 
-        self.frame(area, &chart.plot);
+        match grids.first().and_then(|grid| grid.scene.as_ref()) {
+            Some(scene) => self.walls(chart, scene),
+            None => self.frame(area, &chart.plot),
+        }
         for (views, grid) in views.iter().zip(&grids) {
             views.iter().for_each(|view| self.grid_lines(view, grid));
         }
@@ -328,12 +352,18 @@ impl Painter<'_, '_, '_> {
             };
             let mut own = Vec::new();
             match layer.group.kind {
-                GroupKind::Bar { .. } => self.bars(grid, layer, &mut own),
-                GroupKind::Area { .. } => self.areas(grid, layer, &mut own),
-                GroupKind::Bubble { .. } => self.bubbles(grid, layer, largest, &mut own),
-                _ => self.lines(chart, grid, layer, &mut own),
+                GroupKind::Bar { .. } => match &grid.scene {
+                    Some(scene) => self.solid_bars(grid, scene, layer, &mut own),
+                    None => self.bars(grid, layer, &mut own)?,
+                },
+                GroupKind::Area { .. } => self.areas(grid, layer, &mut own)?,
+                GroupKind::Bubble { .. } => self.bubbles(grid, layer, largest, &mut own)?,
+                _ => self.lines(chart, grid, layer, &mut own)?,
             }
             spots.push((layer.group, own));
+        }
+        if let Some(table) = &table {
+            self.table(table);
         }
         for (views, grid) in views.iter().zip(&grids) {
             views.iter().for_each(|view| self.axis_labels(view, grid));
@@ -342,9 +372,25 @@ impl Painter<'_, '_, '_> {
             self.labels(chart, group, &spots)?;
         }
         Ok(match fixed {
-            Some(_) => covered(area, &views, &grids),
+            Some(_) => {
+                let covered = covered(area, &views, &grids);
+                table.map_or(covered, |table| union(covered, table.bounds()))
+            }
             None => room,
         })
+    }
+
+    /// The data table, which belongs to the primary axes.
+    fn first_table<'c>(
+        &mut self,
+        chart: &'c Chart,
+        grids: &[Grid],
+        views: &[[View; 2]],
+    ) -> Result<Option<TableView<'c>>> {
+        match (grids.first(), views.first()) {
+            (Some(grid), Some(views)) => self.table_view(chart, grid, views),
+            _ => Ok(None),
+        }
     }
 
     fn views<'c>(
@@ -364,6 +410,7 @@ impl Painter<'_, '_, '_> {
                 fixed,
                 pass,
                 percent: !is_x && plot.is_percent(index),
+                in_table: is_x && !grid.swapped && plot.chart.table.is_some(),
             };
             out.push([
                 self.axis_view(&source(&set.x, true), grid)?,
@@ -389,7 +436,7 @@ impl Painter<'_, '_, '_> {
     }
 
     /// `BarChart::createShapes`
-    fn bars(&mut self, grid: &Grid, layer: &Layer, spots: &mut Vec<Spot>) {
+    fn bars(&mut self, grid: &Grid, layer: &Layer, spots: &mut Vec<Spot>) -> Result<()> {
         let GroupKind::Bar {
             stacking,
             gap,
@@ -398,7 +445,7 @@ impl Painter<'_, '_, '_> {
             ..
         } = &layer.group.kind
         else {
-            return;
+            return Ok(());
         };
         let is_clustered = *stacking == Stacking::None;
         let count = if is_clustered { layer.points.len() } else { 1 };
@@ -416,9 +463,8 @@ impl Painter<'_, '_, '_> {
                 true => grid.y.origin(),
                 false => point.from,
             };
-            let ends = [start, point.to].map(|v| grid.y.position(v).unwrap_or(0.0));
-            let is_visible = !ends.iter().all(|at| *at < 0.0) && !ends.iter().all(|at| *at > 1.0);
-            is_visible.then(|| ends.map(|at| at.clamp(0.0, 1.0)))
+            let is_visible = grid.y.reaches(start, point.to);
+            is_visible.then(|| [start, point.to].map(|v| grid.y.inside(v)))
         };
         let is_beyond = (0..layer.count()).any(|index| {
             let edges = [middle(0, index), middle(count.saturating_sub(1), index)];
@@ -448,13 +494,7 @@ impl Painter<'_, '_, '_> {
                             series: s,
                             index,
                             at: grid.at(x, at),
-                            place: match (is_up, grid.swapped) {
-                                (None, _) => Place::Center,
-                                (Some(true), false) => Place::Above,
-                                (Some(false), false) => Place::Below,
-                                (Some(true), true) => Place::Right,
-                                (Some(false), true) => Place::Left,
-                            },
+                            place: bar_place(is_up, grid.swapped),
                             gap: LABEL_GAP,
                             value: point.value,
                             total: point.total,
@@ -479,13 +519,20 @@ impl Painter<'_, '_, '_> {
             }
         });
         for s in 0..layer.points.len() {
-            self.trend_lines(grid, layer, s);
+            self.trend_lines(grid, layer, s)?;
             self.error_bars(grid, layer, s, &|index| middle(s, index));
         }
+        Ok(())
     }
 
     /// `AreaChart::createShapes` for lines
-    fn lines(&mut self, chart: &Chart, grid: &Grid, layer: &Layer, spots: &mut Vec<Spot>) {
+    fn lines(
+        &mut self,
+        chart: &Chart,
+        grid: &Grid,
+        layer: &Layer,
+        spots: &mut Vec<Spot>,
+    ) -> Result<()> {
         if let GroupKind::Line {
             high_low,
             drop,
@@ -525,7 +572,7 @@ impl Painter<'_, '_, '_> {
             self.clipped(grid.area, is_beyond, |painter| {
                 runs.iter().for_each(|run| painter.run(series, run));
             });
-            self.trend_lines(grid, layer, s);
+            self.trend_lines(grid, layer, s)?;
             self.error_bars(grid, layer, s, &|index| layer.position(grid, s, index));
             for (index, at) in marks {
                 let marker = series.point(index).marker.as_ref();
@@ -548,6 +595,7 @@ impl Painter<'_, '_, '_> {
                 });
             }
         }
+        Ok(())
     }
 
     /// Draws the line through some points, whose parts can have strokes of
@@ -625,7 +673,7 @@ impl Painter<'_, '_, '_> {
     }
 
     /// `AreaChart::createShapes` for areas
-    fn areas(&mut self, grid: &Grid, layer: &Layer, spots: &mut Vec<Spot>) {
+    fn areas(&mut self, grid: &Grid, layer: &Layer, spots: &mut Vec<Spot>) -> Result<()> {
         let is_stacked = stacking(&layer.group.kind) != Stacking::None;
         for (s, (series, points)) in layer.group.series.iter().zip(&layer.points).enumerate() {
             let mut top = Vec::new();
@@ -666,22 +714,29 @@ impl Painter<'_, '_, '_> {
             self.clipped(grid.area, is_beyond, |painter| {
                 painter.path(path, frame.fill.clone(), frame.stroke);
             });
-            self.trend_lines(grid, layer, s);
+            self.trend_lines(grid, layer, s)?;
             self.error_bars(grid, layer, s, &|index| layer.position(grid, s, index));
         }
         if let GroupKind::Area { drop, .. } = &layer.group.kind {
             self.high_low_lines(grid, layer, None, *drop);
         }
+        Ok(())
     }
 
     /// `BubbleChart::createShapes`
-    fn bubbles(&mut self, grid: &Grid, layer: &Layer, largest: f64, spots: &mut Vec<Spot>) {
+    fn bubbles(
+        &mut self,
+        grid: &Grid,
+        layer: &Layer,
+        largest: f64,
+        spots: &mut Vec<Spot>,
+    ) -> Result<()> {
         let GroupKind::Bubble { scale, diameter } = layer.group.kind else {
-            return;
+            return Ok(());
         };
         let most = grid.area.width.min(grid.area.height) * 0.25 / 2.0 * scale;
         for (s, (series, points)) in layer.group.series.iter().zip(&layer.points).enumerate() {
-            self.trend_lines(grid, layer, s);
+            self.trend_lines(grid, layer, s)?;
             for index in 0..points.len() {
                 let size = series.sizes.get(index).copied().flatten().unwrap_or(0.0);
                 let part = (size / largest).clamp(0.0, 1.0);
@@ -716,15 +771,16 @@ impl Painter<'_, '_, '_> {
             }
             self.error_bars(grid, layer, s, &|index| layer.position(grid, s, index));
         }
+        Ok(())
     }
 
     /// `VSeriesPlotter::createRegressionCurvesShapes`
-    fn trend_lines(&mut self, grid: &Grid, layer: &Layer, s: usize) {
+    fn trend_lines(&mut self, grid: &Grid, layer: &Layer, s: usize) -> Result<()> {
         let Some(series) = layer.group.series.get(s) else {
-            return;
+            return Ok(());
         };
         if series.trend_lines.is_empty() {
-            return;
+            return Ok(());
         }
         let count = layer.points.get(s).map_or(0, Vec::len);
         let points = (0..count).filter_map(|index| {
@@ -732,7 +788,8 @@ impl Painter<'_, '_, '_> {
         });
         let points: Vec<[f64; 2]> = points.collect();
         for trend in &series.trend_lines {
-            let curve = trend_curve(trend, &points);
+            let fit = Fit::new(trend.kind, trend.intercept, &points);
+            let curve = trend_curve(trend, fit.as_ref(), &points);
             let places = curve.iter().map(|[x, y]| {
                 let place = [grid.x.of_number(*x)?, grid.y.position(*y)?];
                 Some((
@@ -743,12 +800,17 @@ impl Painter<'_, '_, '_> {
             let mut path: Vec<PathCommand> = Vec::new();
             let mut is_beyond = false;
             let mut is_open = false;
+            // Left and top edge of the visible part.
+            let mut corner = [f32::MAX; 2];
             for place in places {
                 let Some((beyond, at)) = place else {
                     is_open = false;
                     continue;
                 };
                 is_beyond |= beyond;
+                if !beyond {
+                    corner = [corner[0].min(at[0]), corner[1].min(at[1])];
+                }
                 path.push(match is_open {
                     true => PathCommand::Line(at),
                     false => PathCommand::Move(at),
@@ -758,7 +820,50 @@ impl Painter<'_, '_, '_> {
             self.clipped(grid.area, is_beyond, |painter| {
                 painter.path(path, None, trend.stroke);
             });
+            if let Some(equation) = &trend.equation {
+                self.equation(equation, trend.kind, fit.as_ref(), corner)?;
+            }
         }
+        Ok(())
+    }
+
+    /// Draws the equation of a trend line with its left and top edge at a
+    /// point, or as close to it as the chart has room
+    /// (`VSeriesPlotter::createRegressionCurveEquationShapes`).
+    fn equation(
+        &mut self,
+        equation: &Equation,
+        kind: Trend,
+        fit: Option<&Fit>,
+        corner: [f32; 2],
+    ) -> Result<()> {
+        let formula = match (kind, fit) {
+            (Trend::MovingAverage(period), _) => {
+                format!("Moving average trend line with period = {period}")
+            }
+            (_, Some(fit)) => fit.formula(),
+            (_, None) => return Ok(()),
+        };
+        let quality = fit.map(|fit| format!("R² = {}", rounded(fit.quality, DIGITS)));
+        let lines = [
+            equation.formula.then_some(formula),
+            quality.filter(|_| equation.fit),
+        ];
+        let lines: Vec<String> = lines.into_iter().flatten().collect();
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let [width, height] = self.size;
+        let limit = width - 2.0 * TITLE_PAD[0];
+        let mut block = self.plain(&lines.join("\n"), &equation.props, Some(limit))?;
+        block.pad(TITLE_PAD[0], TITLE_PAD[1]);
+        let [x, y] = corner.map(|at| if at == f32::MAX { 0.0 } else { at });
+        let center = [
+            x.min(width - block.width).max(0.0) + block.width / 2.0,
+            y.min(height - block.height).max(0.0) + block.height / 2.0,
+        ];
+        self.framed_text(&block, center, 0.0, &equation.frame);
+        Ok(())
     }
 
     /// `VSeriesPlotter::createErrorBar`
@@ -824,9 +929,15 @@ impl Painter<'_, '_, '_> {
     }
 }
 
+/// The plot area without its axes, which a three-dimensional box need not
+/// fill.
+fn used(area: Area, grids: &[Grid]) -> Area {
+    grids.first().map_or(area, |grid| grid.area)
+}
+
 /// Everything that a plot area and its axes cover.
 fn covered(area: Area, views: &[[View; 2]], grids: &[Grid]) -> Area {
-    let mut out = area;
+    let mut out = used(area, grids);
     for (views, grid) in views.iter().zip(grids) {
         for view in views {
             out = union(out, view.bounds(grid));
@@ -859,7 +970,7 @@ fn in_order(grid: &Grid, count: usize) -> Vec<usize> {
 /// Position of a label along a bar, and whether it is beyond that position
 /// towards higher values
 /// (`BarChart::getLabelScreenPositionAndAlignment`).
-fn bar_label(position: LabelPosition, from: f64, to: f64) -> (f64, Option<bool>) {
+pub(super) fn bar_label(position: LabelPosition, from: f64, to: f64) -> (f64, Option<bool>) {
     let is_up = to >= from;
     match position {
         _ if from == to => (to, Some(true)),
@@ -867,6 +978,17 @@ fn bar_label(position: LabelPosition, from: f64, to: f64) -> (f64, Option<bool>)
         LabelPosition::InsideEnd => (to, Some(!is_up)),
         LabelPosition::InsideBase => (from, Some(is_up)),
         _ => ((from + to) / 2.0, None),
+    }
+}
+
+/// Side of a label's position where it goes.
+pub(super) fn bar_place(is_up: Option<bool>, is_horizontal: bool) -> Place {
+    match (is_up, is_horizontal) {
+        (None, _) => Place::Center,
+        (Some(true), false) => Place::Above,
+        (Some(false), false) => Place::Below,
+        (Some(true), true) => Place::Right,
+        (Some(false), true) => Place::Left,
     }
 }
 
@@ -891,18 +1013,18 @@ fn largest_bubble(layers: &[Layer]) -> f64 {
 }
 
 /// Points of a trend line.
-fn trend_curve(trend: &TrendLine, points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+fn trend_curve(trend: &TrendLine, fit: Option<&Fit>, points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     if let Trend::MovingAverage(period) = trend.kind {
         return moving_average(period, points);
     }
     let Some((low, high)) = range(points.iter().map(|p| p[0])) else {
         return Vec::new();
     };
-    let Some(fit) = Fit::new(trend.kind, trend.intercept, points) else {
+    let Some(fit) = fit else {
         return Vec::new();
     };
     let (low, high) = (low - trend.backward, high + trend.forward);
-    let count = if trend.kind == Trend::Linear { 1 } else { 100 };
+    let count = 100;
     (0..=count)
         .filter_map(|i| {
             let x = low + (high - low) * f64::from(i) / f64::from(count);

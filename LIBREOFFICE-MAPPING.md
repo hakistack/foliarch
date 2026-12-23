@@ -68,6 +68,10 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Number formats of fields | `DomainMapper_Impl.cxx`, `lcl_ParseNumberingType` | `body.rs` |
 | Arrowheads | `oox/source/drawingml/lineproperties.cxx`, `lclPushMarkerProperties` | `line_ends.rs` |
 | Defaults of charts | `oox/source/drawingml/chart/`, files named in the comments | `chart.rs` in `folio-ooxml` |
+| 3D charts: proportions, angles, light | `chart2/source/view/diagram/VDiagram.cxx`, `adjustAspectRatio3d`; `chart2/source/tools/ThreeDHelper.cxx`; `chart2/source/view/charttypes/BarChart.cxx`, `getPreferredDiagramAspectRatio` | `scene.rs`, `solid.rs` |
+| Labels in and around 3D pies, pies with a second plot | `chart2/source/view/charttypes/PieChart.cxx`, `performLabelBestFitInnerPlacement`, `leftConnEndpoints` | `polar.rs` |
+| Data tables of charts | `chart2/source/view/main/DataTableView.cxx` | `table.rs` in `chart/` |
+| Trend lines and their equations | `chart2/source/tools/*RegressionCurveCalculator.cxx`; `chart2/source/view/charttypes/VSeriesPlotter.cxx`, `createRegressionCurveEquationShapes` | `curve.rs`, `plot.rs` |
 | Changes of theme colours | `oox/source/drawingml/color.cxx`, `Color::getColor` | `color.rs` |
 | Automatic text colour | `tools/source/generic/color.cxx`, `Color::IsDark`; `svx/source/sdr/attribute/sdrallfillattributeshelper.cxx`, `getAverageColor` | `lines.rs`, `folio-core`: `drawing.rs` |
 | Superscript size | `include/editeng/escapementitem.hxx`, `DFLT_ESC_PROP` | `shape.rs` |
@@ -131,3 +135,11 @@ algorithms. Their results were compared with LibreOffice.
   (`- 2 -`). LibreOffice ignores both.
 - Characters of symbol fonts are public Unicode characters, also when text is
   extracted. LibreOffice keeps their private codes.
+- 3D charts consist of polygons that are drawn from the back to the front.
+  LibreOffice draws an image of 300 dpi.
+- The data table of a chart that combines bars and lines has all series in one
+  table. LibreOffice draws a table for each type on top of the others.
+- Numbers in the equation of a trend line have up to 12 digits. LibreOffice
+  shows 15, of which the last can be errors of rounding.
+
+Display units of chart axes are ignored, as in LibreOffice. Folio reports it.

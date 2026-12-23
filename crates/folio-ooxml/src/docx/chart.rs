@@ -3,25 +3,28 @@
 //! Defaults follow the importer of LibreOffice in
 //! `oox/source/drawingml/chart/`, whose files the comments name.
 
+mod shapes;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use folio_core::chart::{
-    Axes, Axis, AxisKind, Blanks, Categories, Category, Chart, Crossing, DataLabels, DateUnit,
-    DateUnits, ErrorAmount, ErrorBars, Frame, GroupKind, LabelField, LabelPlace, LabelPosition,
-    LabelSpan, Legend, Marker, PlotPosition, PointStyle, Region, Series, SeriesGroup, Side, Span,
-    Stacking, Symbol, Ticks, Title, Trend, TrendLine, UpDownBars, is_date_format,
+    Axes, Axis, AxisKind, Blanks, Categories, Category, Chart, Crossing, DataLabels, DataTable,
+    DateUnit, DateUnits, Equation, ErrorAmount, ErrorBars, Frame, GroupKind, LabelField,
+    LabelPlace, LabelPosition, LabelSpan, Legend, Marker, PlotPosition, PointStyle, Region,
+    SecondPlot, Series, SeriesGroup, Side, Solid, Span, Stacking, Symbol, Ticks, Title, Trend,
+    TrendLine, UpDownBars, View, is_date_format,
 };
-use folio_core::drawing::{DrawingContent, Fill, Paint, Picture, Stroke};
+use folio_core::drawing::{Drawing, DrawingContent, Fill, GroupItem, Paint, Picture, Stroke};
 use folio_core::word::{Color, Rgb, RunProps, Underline, UnderlinePattern};
 use folio_core::{DiagnosticKind, Diagnostics, Result, Twips};
-use roxmltree::Node;
+use roxmltree::{Document, Node};
 
 use super::body::BodyReader;
 use super::color::{self, linear};
 use super::damaged_part;
 use super::drawing::child;
-use super::paint::{dashes, gradient, pattern_fill, tiling};
+use super::paint::{dashes, gradient, pattern_fill, style_fill, tiling};
 use super::props::Theme;
 use super::xml::{find, integer, is_on, qualified_attr};
 use crate::package::{parse_xml, part_of_kind};
@@ -41,13 +44,22 @@ const TWIP: f32 = 635.0;
 /// Charts that were read before, and facts about the file that they depend on.
 #[derive(Default)]
 pub(super) struct Charts {
-    parts: HashMap<String, Option<Arc<Chart>>>,
+    parts: HashMap<String, Option<StoredChart>>,
     office_2007: Option<bool>,
+    /// Whether the shapes on top of a chart are being read.
+    pub in_shapes: bool,
+}
+
+#[derive(Clone)]
+struct StoredChart {
+    chart: Arc<Chart>,
+    /// Part with the shapes on top of it.
+    shapes: Option<String>,
 }
 
 impl BodyReader<'_, '_, '_> {
     /// Reads the chart that `c:chart` refers to.
-    pub fn chart(&mut self, node: Node) -> Result<DrawingContent> {
+    pub fn chart(&mut self, node: Node, width: Twips, height: Twips) -> Result<DrawingContent> {
         if node
             .tag_name()
             .namespace()
@@ -64,18 +76,39 @@ impl BodyReader<'_, '_, '_> {
             Some(part) => self.chart_part(part)?,
             None => None,
         };
-        Ok(match chart {
-            Some(chart) => DrawingContent::Chart(chart),
-            None => self.blank("docx.chart", "a chart without readable data was dropped"),
-        })
+        let Some(chart) = chart else {
+            return Ok(self.blank("docx.chart", "a chart without readable data was dropped"));
+        };
+        let content = DrawingContent::Chart(chart.chart);
+        let Some(part) = chart.shapes else {
+            return Ok(content);
+        };
+        let mut items = vec![GroupItem {
+            x: Twips::ZERO,
+            y: Twips::ZERO,
+            drawing: Drawing::new(content, width, height),
+        }];
+        // Charts can refer to each other in a circle.
+        if self.charts.in_shapes {
+            let message = "shapes on a chart that is on another chart were dropped";
+            self.ctx.unsupported("docx.chart-shapes", message);
+            return Ok(DrawingContent::Group(items));
+        }
+        self.charts.in_shapes = true;
+        let result = self.chart_shapes(&part, [width, height], &mut items);
+        self.charts.in_shapes = false;
+        if let Err(error) = result {
+            damaged_part(error, &mut self.ctx)?;
+        }
+        Ok(DrawingContent::Group(items))
     }
 
-    fn chart_part(&mut self, part: String) -> Result<Option<Arc<Chart>>> {
+    fn chart_part(&mut self, part: String) -> Result<Option<StoredChart>> {
         if let Some(chart) = self.charts.parts.get(&part) {
             return Ok(chart.clone());
         }
         let chart = match self.read_chart(&part) {
-            Ok(chart) => chart.map(Arc::new),
+            Ok(chart) => chart,
             Err(error) => {
                 damaged_part(error, &mut self.ctx)?;
                 None
@@ -85,7 +118,7 @@ impl BodyReader<'_, '_, '_> {
         Ok(chart)
     }
 
-    fn read_chart(&mut self, part: &str) -> Result<Option<Chart>> {
+    fn read_chart(&mut self, part: &str) -> Result<Option<StoredChart>> {
         let Some(xml) = self.package.read_xml(part)? else {
             return Ok(None);
         };
@@ -122,6 +155,10 @@ impl BodyReader<'_, '_, '_> {
 
         let root = doc.root_element();
         let theme = &self.ctx.theme;
+        let fills = Document::parse(&theme.fills).ok();
+        let fills = fills
+            .as_ref()
+            .and_then(|doc| child(doc.root_element(), "fillStyleLst"));
         let mut reader = Reader {
             colors: own_theme
                 .as_ref()
@@ -131,10 +168,16 @@ impl BodyReader<'_, '_, '_> {
             pictures,
             office_2007,
             style: value(root, "style")
-                .or_else(|| find(root, "style").and_then(|n| n.attribute("val")))
+                .or_else(|| {
+                    // New files have it twice, once for older programs.
+                    let mut choices = children(root, "AlternateContent");
+                    choices.find_map(|n| value(child(n, "Fallback")?, "style"))
+                })
                 .and_then(integer)
                 .filter(|v| (1..=48).contains(v))
                 .unwrap_or(2),
+            intense: fills.and_then(|n| n.children().filter(Node::is_element).nth(2)),
+            is_solid: false,
             last_series: 0,
             text: RunProps::default(),
             own_size: false,
@@ -143,7 +186,18 @@ impl BodyReader<'_, '_, '_> {
         };
         let chart = reader.chart(root);
         self.ctx.diagnostics.extend(reader.diagnostics);
-        Ok(chart)
+        let shapes = child(root, "userShapes").and_then(|n| {
+            let target = relationships.get(qualified_attr(n, "id")?)?;
+            (!target.external).then(|| target.target.clone())
+        });
+        if shapes.is_none() && child(root, "userShapes").is_some() {
+            let message = "the part with the shapes on top of a chart is missing";
+            self.ctx.unsupported("docx.chart-shapes", message);
+        }
+        Ok(chart.map(|chart| StoredChart {
+            chart: Arc::new(chart),
+            shapes,
+        }))
     }
 
     /// Office 2007 writes other defaults than the standard has
@@ -202,6 +256,10 @@ struct Reader<'t> {
     office_2007: bool,
     /// Number of the chart style.
     style: i32,
+    /// The intense fill of the theme.
+    intense: Option<Node<'t, 't>>,
+    /// Whether the chart is three-dimensional.
+    is_solid: bool,
     /// Highest index of a series, for the shades of default colours.
     last_series: usize,
     /// Text formatting of the whole chart.
@@ -260,6 +318,7 @@ impl Reader<'_> {
             .children()
             .filter(|n| n.tag_name().name().ends_with("Chart") && child(*n, "ser").is_some())
             .collect();
+        self.is_solid = types.iter().any(|n| n.tag_name().name().contains("3D"));
         self.last_series = types
             .iter()
             .flat_map(|n| children(*n, "ser"))
@@ -268,7 +327,7 @@ impl Reader<'_> {
             .unwrap_or(0);
         let mut chart = Chart {
             date_1904: self.is_set(root, "date1904", false),
-            tight: types.iter().any(|n| n.tag_name().name().contains("3D")),
+            tight: self.is_solid,
             frame: self.chart_frame(root),
             plot: self.plot_frame(plot, types.first().copied()),
             position: child(plot, "layout").and_then(|n| plot_position(n, is_pie(&types))),
@@ -280,6 +339,8 @@ impl Reader<'_> {
                 _ => Blanks::Zero,
             },
             legend: child(node, "legend").map(|n| self.legend(n)),
+            view: self.view(node, &types),
+            table: self.data_table(plot, &types),
             ..Default::default()
         };
         // LibreOffice leaves gaps between months (tdf#134118).
@@ -321,14 +382,6 @@ impl Reader<'_> {
             };
             self.approximated(code, message);
         }
-        if child(root, "userShapes").is_some() {
-            let message = "shapes drawn on top of a chart were dropped";
-            self.unsupported("docx.chart-shapes", message);
-        }
-        if child(plot, "dTable").is_some() {
-            let message = "the data table below a chart was dropped";
-            self.unsupported("docx.chart-data-table", message);
-        }
         if let Some(map) = child(root, "clrMapOvr") {
             let usual = [
                 ("bg1", "lt1"),
@@ -346,11 +399,17 @@ impl Reader<'_> {
         }
         if let Some(name) = plot.children().find_map(|n| {
             let name = n.tag_name().name();
-            (name.contains("3D") && name.ends_with("Chart") && name != "surface3DChart")
-                .then_some(name)
+            matches!(name, "line3DChart" | "area3DChart").then_some(name)
         }) {
             let message = format!("a three-dimensional chart ({name}) is drawn flat");
             self.approximated("docx.chart-3d", message);
+        }
+        let is_deep = child(plot, "bar3DChart").and_then(|n| value(n, "grouping"));
+        if is_deep == Some("standard")
+            && child(plot, "serAx").is_some_and(|n| !self.is_set(n, "delete", false))
+        {
+            let message = "the names of series along the depth of a chart are left out";
+            self.approximated("docx.chart-axis", message);
         }
         if chart.children().any(|n| n.tag_name().name() == "pivotFmts")
             && child(root, "pivotSource").is_some()
@@ -412,6 +471,18 @@ impl Reader<'_> {
         } else {
             tint(base, 1.0 - change)
         }
+    }
+
+    /// Default interior of bars, sectors and areas in a colour
+    /// (`spFilledSeries2dFills` and `spFilledSeries3dFills`).
+    fn series_fill(&self, color: Rgb) -> Fill {
+        let is_intense = match self.is_solid {
+            true => matches!(self.style, 18 | 26 | 42),
+            false => matches!(self.style, 17..=32 | 41..),
+        };
+        let style = self.intense.filter(|_| is_intense);
+        let fill = style.and_then(|style| style_fill(style, color, self.colors));
+        fill.unwrap_or(color.into())
     }
 
     /// Default outline of bars, sectors and areas (`spFilledSeriesLines`).
@@ -546,23 +617,108 @@ impl Reader<'_> {
         self.frame(root, Some(fill.into()), Some(line))
     }
 
-    fn plot_frame(&mut self, plot: Node, kind: Option<Node>) -> Frame {
-        let kind = kind.map_or("", |n| n.tag_name().name());
+    /// The direction that a chart is seen from
+    /// (`View3DConverter::convertFromModel`).
+    fn view(&mut self, chart: Node, types: &[Node]) -> Option<View> {
+        let is_pie = match types.first()?.tag_name().name() {
+            "pie3DChart" => true,
+            "bar3DChart" => false,
+            _ => return None,
+        };
+        if types.iter().any(|n| !n.tag_name().name().contains("3D")) {
+            let message = "a chart that combines solid and flat data is drawn flat";
+            self.approximated("docx.chart-3d", message);
+            return None;
+        }
+        let node = child(chart, "view3D");
+        let angle = |name, usual| node.and_then(|n| number_of(n, name)).unwrap_or(usual);
+        let elevation = angle("rotX", 15.0) as f32;
+        let oblique = match node {
+            Some(n) => self.is_set(n, "rAngAx", !self.office_2007),
+            None => !self.office_2007,
+        };
+        let oblique = oblique && !is_pie;
+        // Between 0 for a parallel projection and 100 for an eye close to the
+        // chart; Office writes twice as much.
+        let perspective = (angle("perspective", 30.0) / 2.0).floor().clamp(0.0, 100.0);
+        // `ThreeDHelper::PerspectiveToCameraDistance`
+        let (nearest, farthest) = (0.75, 20.0);
+        let factor = 100.0 * farthest * nearest / (farthest - nearest);
+        let distance = factor / (perspective + factor / farthest);
+        let fill = self.wall_fill();
+        Some(View {
+            elevation: elevation.clamp(if is_pie { 0.0 } else { -90.0 }, 90.0),
+            turn: if is_pie {
+                0.0
+            } else {
+                (angle("rotY", 20.0) % 360.0) as f32
+            },
+            oblique,
+            distance: (!oblique && perspective > 0.0).then_some(distance as f32),
+            floor: self.wall(child(chart, "floor"), fill),
+        })
+    }
+
+    /// Formatting of a wall or the floor.
+    fn wall(&mut self, node: Option<Node>, fill: Option<Fill>) -> Frame {
+        let stroke = (self.style < 41).then(|| self.part_line(Part::Axis));
+        match node {
+            Some(n) => self.frame(n, fill, stroke),
+            None => Frame { fill, stroke },
+        }
+    }
+
+    /// Default interior of walls (`spWallFloorFills`).
+    fn wall_fill(&self) -> Option<Fill> {
         let dark = |amount| Some(tint(self.scheme("dk1"), amount).into());
-        let fill: Option<Fill> = match self.style {
-            _ if kind.contains("ie") || kind.contains("oughnut") => None,
-            ..33 if kind.contains("3D") => None,
-            ..33 => Some(self.scheme("bg1").into()),
+        match self.style {
+            ..33 => None,
             33 | 34 => dark(0.2),
             35..=40 => Some(tint(self.scheme(&format!("accent{}", self.style - 34)), 0.2).into()),
             _ => dark(0.95),
+        }
+    }
+
+    /// Reads `c:dTable` (`DataTableConverter::convertFromModel`).
+    fn data_table(&mut self, plot: Node, types: &[Node]) -> Option<DataTable> {
+        let node = child(plot, "dTable")?;
+        let name = types.first()?.tag_name().name();
+        if !["bar", "line", "area", "stock"]
+            .iter()
+            .any(|kind| name.starts_with(kind))
+        {
+            let message = format!("the data table of a chart of type {name} was dropped");
+            self.unsupported("docx.chart-data-table", message);
+            return None;
+        }
+        let properties = child(node, "spPr");
+        if self.fill(properties, None).is_some() {
+            let message = "the background of a data table is white";
+            self.approximated("docx.chart-data-table", message);
+        }
+        let stroke = (self.style < 41).then(|| self.part_line(Part::Axis));
+        let is_on = |name| child(node, name).is_some_and(is_set_on);
+        Some(DataTable {
+            rows: is_on("showHorzBorder"),
+            columns: is_on("showVertBorder"),
+            outline: is_on("showOutline"),
+            keys: is_on("showKeys"),
+            stroke: self.stroke(properties, stroke),
+            text: self.text_props(node, &self.text),
+        })
+    }
+
+    fn plot_frame(&mut self, plot: Node, kind: Option<Node>) -> Frame {
+        let kind = kind.map_or("", |n| n.tag_name().name());
+        let fill = match self.style {
+            _ if kind.contains("ie") || kind.contains("oughnut") => None,
+            ..33 => Some(self.scheme("bg1").into()),
+            _ => self.wall_fill(),
         };
-        if kind.contains("3D") {
+        if kind == "bar3DChart" {
             let wall = plot.parent().and_then(|n| child(n, "backWall"));
-            return match wall {
-                Some(wall) => self.frame(wall, fill, None),
-                None => Frame { fill, stroke: None },
-            };
+            let fill = self.wall_fill();
+            return self.wall(wall, fill);
         }
         self.frame(plot, fill, None)
     }
@@ -900,23 +1056,14 @@ impl Reader<'_> {
         };
         let start = (number_of(node, "firstSliceAng").unwrap_or(0.0) % 360.0) as f32;
         Some(match node.tag_name().name() {
-            "barChart" | "bar3DChart" => {
-                let shape = value(node, "shape").or_else(|| {
-                    let mut series = children(node, "ser");
-                    series.find_map(|n| value(n, "shape").filter(|v| *v != "box"))
-                });
-                if shape.is_some_and(|shape| shape != "box") {
-                    let message = "bars shaped as cones, cylinders or pyramids are rectangles";
-                    self.approximated("docx.chart-3d", message);
-                }
-                GroupKind::Bar {
-                    horizontal: value(node, "barDir") == Some("bar"),
-                    stacking,
-                    gap: part("gapWidth", 1.5, 0.0, 5.0),
-                    overlap: part("overlap", 0.0, -1.0, 1.0),
-                    connectors: line(self, "serLines").filter(|_| stacking != Stacking::None),
-                }
-            }
+            "barChart" | "bar3DChart" => GroupKind::Bar {
+                horizontal: value(node, "barDir") == Some("bar"),
+                stacking,
+                gap: part("gapWidth", 1.5, 0.0, 5.0),
+                overlap: part("overlap", 0.0, -1.0, 1.0),
+                connectors: line(self, "serLines").filter(|_| stacking != Stacking::None),
+                deep: value(node, "grouping") == Some("standard"),
+            },
             "lineChart" | "line3DChart" | "stockChart" => GroupKind::Line {
                 stacking,
                 high_low: line(self, "hiLowLines"),
@@ -927,7 +1074,10 @@ impl Reader<'_> {
                 stacking,
                 drop: line(self, "dropLines"),
             },
-            "pieChart" => GroupKind::Pie { start },
+            "pieChart" => GroupKind::Pie {
+                start,
+                second: None,
+            },
             "pie3DChart" => {
                 let view = node
                     .ancestors()
@@ -935,12 +1085,25 @@ impl Reader<'_> {
                     .and_then(|n| number_of(n, "rotY"));
                 GroupKind::Pie {
                     start: (view.unwrap_or(0.0) % 360.0) as f32,
+                    second: None,
                 }
             }
             "ofPieChart" => {
-                let message = "the second plot of a pie chart is drawn as part of the first";
-                self.approximated("docx.chart-of-pie", message);
-                GroupKind::Pie { start: 0.0 }
+                // The file can also choose the points by their values
+                // (`splitType`), which LibreOffice does not read.
+                if !matches!(value(node, "splitType"), None | Some("auto" | "pos")) {
+                    let message = "the last points of a pie chart are in its second plot, not \
+                                   those with small values";
+                    self.approximated("docx.chart-of-pie", message);
+                }
+                let points = value(node, "splitPos").and_then(integer).unwrap_or(2);
+                GroupKind::Pie {
+                    start: 0.0,
+                    second: Some(SecondPlot {
+                        points: usize::try_from(points).unwrap_or(0),
+                        bar: value(node, "ofPieType") == Some("bar"),
+                    }),
+                }
             }
             "doughnutChart" => GroupKind::Doughnut { start },
             "scatterChart" => GroupKind::Scatter,
@@ -1128,10 +1291,18 @@ impl Reader<'_> {
             GroupKind::Line { .. } | GroupKind::Scatter | GroupKind::Radar { .. }
         );
         if varied && is_filled && (is_pie || !own_fill) {
-            for i in 0..values.len() {
+            // One more stands for all points in a second plot.
+            let more = matches!(
+                kind,
+                GroupKind::Pie {
+                    second: Some(_),
+                    ..
+                }
+            );
+            for i in 0..values.len() + usize::from(more) {
                 let color = self.series_color(i, values.len().saturating_sub(1));
                 let mut point = style.clone();
-                point.frame.fill = Some(color.into());
+                point.frame.fill = Some(self.series_fill(color));
                 points.insert(i, point);
             }
         }
@@ -1169,6 +1340,12 @@ impl Reader<'_> {
                 .take(2)
                 .filter_map(|n| self.error_bars(n))
                 .collect(),
+            solid: match value(node, "shape").or_else(|| value(node.parent()?, "shape")) {
+                Some("cylinder") => Solid::Cylinder,
+                Some("cone" | "coneToMax") => Solid::Cone,
+                Some("pyramid" | "pyramidToMax") => Solid::Pyramid,
+                _ => Solid::Block,
+            },
             values,
             format,
             style,
@@ -1189,7 +1366,7 @@ impl Reader<'_> {
         if !is_line {
             let outline = self.filled_outline(index);
             return PointStyle {
-                frame: self.frame(node, Some(color.into()), outline),
+                frame: self.frame(node, Some(self.series_fill(color)), outline),
                 marker: None,
                 explosion,
             };
@@ -1474,10 +1651,7 @@ impl Reader<'_> {
             ),
             _ => return None,
         };
-        if self.is_set(node, "dispEq", false) || self.is_set(node, "dispRSqr", false) {
-            let message = "the equation of a trend line is left out";
-            self.unsupported("docx.chart-trend-equation", message);
-        }
+        let equation = self.equation(node);
         let line = self.part_line(Part::Other);
         let name = child(node, "name").and_then(|n| n.text());
         let distance = |name| number_of(node, name).unwrap_or(0.0).max(0.0);
@@ -1491,6 +1665,46 @@ impl Reader<'_> {
             forward: distance("forward"),
             backward: distance("backward"),
             intercept: number_of(node, "intercept"),
+            equation,
+        })
+    }
+
+    /// Text next to a trend line (`TrendlineConverter::convertFromModel`).
+    fn equation(&mut self, node: Node) -> Option<Equation> {
+        let [formula, fit] = ["dispEq", "dispRSqr"].map(|name| self.is_set(node, name, false));
+        if !formula && !fit {
+            return None;
+        }
+        let label = child(node, "trendlineLbl");
+        // LibreOffice's importer does not read any of these.
+        let has = |name| label.and_then(|n| child(n, name));
+        let format = has("numFmt").and_then(|n| n.attribute("formatCode"));
+        let ignored = [
+            (
+                has("tx").is_some(),
+                "the edited text of a trend line is replaced by its equation",
+            ),
+            (
+                has("layout").is_some_and(|n| child(n, "manualLayout").is_some()),
+                "the equation of a trend line is at its usual place, not where it was moved",
+            ),
+            (
+                format.is_some_and(|code| !is_general(code)),
+                "the numbers in the equation of a trend line have all digits",
+            ),
+        ];
+        for (_, message) in ignored.into_iter().filter(|(is_set, _)| *is_set) {
+            self.approximated("docx.chart-trend-equation", message);
+        }
+        let base = self.text.clone();
+        Some(Equation {
+            formula,
+            fit,
+            props: label.map_or(base.clone(), |n| self.text_props(n, &base)),
+            frame: match label {
+                Some(n) => self.frame(n, None, None),
+                None => Frame::default(),
+            },
         })
     }
 
@@ -1524,7 +1738,7 @@ impl Reader<'_> {
         let between = nodes[1].and_then(|n| value(n, "crossBetween"));
         let name = group.tag_name().name();
         let between = match between {
-            _ if name == "bar3DChart" => true,
+            _ if name == "bar3DChart" || child(plot, "dTable").is_some() => true,
             _ if name == "radarChart" => false,
             Some(value) => value == "between",
             None => matches!(

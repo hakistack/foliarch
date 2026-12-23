@@ -62,7 +62,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Drawings | SmartArt | partial | Needs the finished drawing that Word stores in the file; 15 of the 17 files with diagrams in the reference corpus have it |
 | Drawings | WordArt | partial | Text is stretched over its box, but not bent; one colour stands for gradients, patterns and pictures |
 | Drawings | Vertical text in text boxes | partial | East Asian characters are turned with the line instead of standing upright |
-| Drawings | Charts | partial | Bar, line, area, pie, doughnut, scatter, bubble, radar and stock charts; 3D charts are drawn flat. Surface charts, the types new in Office 2016, data tables, trend line equations, display units and shapes on top of charts are missing |
+| Drawings | Charts | partial | Bar, line, area, pie, doughnut, scatter, bubble, radar and stock charts, with data tables and shapes on top; bars and pies also in 3D. 3D lines and areas are drawn flat, and values are written in full instead of in display units. Surface charts and the types new in Office 2016 are missing |
 | Drawings | Equations | validated | Without an installed math font, signs are enlarged characters of a text font. Argument sizes (`m:argSz`), arrays spread over the width, and document settings for margins, small fractions and breaks after operators are ignored. Equation 3 and MathType objects show their preview image |
 | Content | Fields | partial | PAGE and NUMPAGES are computed; others show the value stored in the file |
 | Content | Tracked changes | validated | Changes of table, section and list properties have no mark; changes inside equations are shown as accepted |

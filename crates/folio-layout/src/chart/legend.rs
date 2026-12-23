@@ -119,7 +119,10 @@ impl Painter<'_, '_, '_> {
         let [page_width, page_height] = self.size;
         let font = legend.text.size.map_or(200.0, |size| size.0 as f32);
         let distance = |part: f32| (font * part).max(100.0 * MM);
-        let symbol = [key_width(&entries, font), font * 0.6];
+        let symbol = [
+            key_width(entries.iter().map(|entry| &entry.key), font),
+            font * 0.6,
+        ];
         let before_text = symbol[0] + distance(0.22);
         let fixed = legend
             .size
@@ -428,8 +431,8 @@ impl Gaps {
 }
 
 /// Width of the widest symbol (`getPreferredLegendKeyAspectRatio`).
-fn key_width(entries: &[Entry], font: f32) -> f32 {
-    let widths = entries.iter().map(|entry| match &entry.key {
+pub(super) fn key_width<'k>(keys: impl Iterator<Item = &'k Key>, font: f32) -> f32 {
+    let widths = keys.map(|key| match key {
         Key::Line(Some(stroke), _) if !stroke.dash.is_empty() => 1600.0 * MM,
         Key::Line(Some(_), _) => 800.0 * MM,
         _ => font * 0.6,

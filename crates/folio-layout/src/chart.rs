@@ -11,6 +11,9 @@ mod legend;
 mod plot;
 mod polar;
 mod scale;
+mod scene;
+mod solid;
+mod table;
 mod text;
 
 use folio_core::chart::{Categories, Category, Chart, GroupKind, Side, Title};
@@ -95,6 +98,7 @@ impl Painter<'_, '_, '_> {
             height,
         };
         self.frame(rest, &chart.frame);
+        let background = self.items.len();
         if let Some(title) = &chart.title {
             let place = TitlePlace {
                 side: Side::Top,
@@ -108,6 +112,8 @@ impl Painter<'_, '_, '_> {
         if let Some(legend) = &chart.legend {
             self.legend(chart, legend, &mut rest)?;
         }
+        // They are on top of the data if they overlap it.
+        let front = self.items.split_off(background);
 
         let swapped = chart.groups.first().is_some_and(is_horizontal);
         let mut titles = Vec::new();
@@ -137,6 +143,7 @@ impl Painter<'_, '_, '_> {
         }
 
         let used = self.diagram(chart, rest)?;
+        self.items.extend(front);
         for (title, place) in titles {
             self.title(title, &place, used)?;
         }

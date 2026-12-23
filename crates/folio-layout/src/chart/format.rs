@@ -55,6 +55,11 @@ pub(super) fn format_number(code: &str, value: f64, date_1904: bool) -> String {
 
 /// A number without a format: up to ten digits.
 pub(super) fn general(value: f64) -> String {
+    rounded(value, 10)
+}
+
+/// A number without a format, with up to this many digits.
+pub(super) fn rounded(value: f64, digits: u8) -> String {
     let size = value.abs();
     if value == 0.0 || !value.is_finite() {
         return "0".to_owned();
@@ -67,7 +72,7 @@ pub(super) fn general(value: f64) -> String {
         let exponent = exponent.trim_start_matches('-');
         return format!("{digits}E{sign}{exponent:0>2}");
     }
-    let decimals = (9.0 - size.log10().floor()).clamp(0.0, 15.0) as usize;
+    let decimals = (f64::from(digits) - 1.0 - size.log10().floor()).clamp(0.0, 23.0) as usize;
     let text = format!("{value:.decimals$}");
     match text.contains('.') {
         true => trim_zeros(&text).to_owned(),

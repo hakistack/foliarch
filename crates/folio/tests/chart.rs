@@ -95,8 +95,9 @@ impl Drawn {
     }
 }
 
-/// A document with an object that can refer to a chart as `rId1`.
-fn document(object: &str, chart: &str) -> Vec<u8> {
+/// A document with an object that can refer to a chart as `rId1`, and shapes on
+/// top of that chart.
+fn document(object: &str, chart: &str, shapes: &str) -> Vec<u8> {
     let open = "http://schemas.openxmlformats.org";
     let office = format!("{open}/officeDocument/2006/relationships");
     let package = format!("{open}/package/2006");
@@ -130,15 +131,31 @@ fn document(object: &str, chart: &str) -> Vec<u8> {
         (
             "word/chart.xml".into(),
             format!(
-                r#"<c:chartSpace xmlns:c="{open}/drawingml/2006/chart" xmlns:a="{open}/drawingml/2006/main"><c:chart><c:autoTitleDeleted val="1"/>{chart}</c:chart></c:chartSpace>"#
+                r#"<c:chartSpace xmlns:c="{open}/drawingml/2006/chart" xmlns:a="{open}/drawingml/2006/main"><c:chart><c:autoTitleDeleted val="1"/>{chart}</c:chart><c:userShapes xmlns:r="{office}" r:id="rId1"/></c:chartSpace>"#
+            ),
+        ),
+        (
+            "word/_rels/chart.xml.rels".into(),
+            format!(
+                r#"<Relationships xmlns="{package}/relationships"><Relationship Id="rId1" Type="{office}/chartUserShapes" Target="shapes.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "word/shapes.xml".into(),
+            format!(
+                r#"<c:userShapes xmlns:c="{open}/drawingml/2006/chart" xmlns:a="{open}/drawingml/2006/main" xmlns:cdr="{open}/drawingml/2006/chartDrawing">{shapes}</c:userShapes>"#
             ),
         ),
     ])
 }
 
 fn draw_object(object: &str, chart: &str) -> (Drawn, Diagnostics) {
+    draw_document(&document(object, chart, ""))
+}
+
+fn draw_document(document: &[u8]) -> (Drawn, Diagnostics) {
     let engine = Engine::builder().build();
-    let (doc, mut diagnostics) = engine.read_word(&document(object, chart)).unwrap();
+    let (doc, mut diagnostics) = engine.read_word(document).unwrap();
     let (layout, more) = layout_word(&doc, &FONTS, engine.limits()).unwrap();
     diagnostics.extend(more);
     let mut drawn = Drawn::default();
@@ -286,6 +303,158 @@ fn sectors_have_angles_in_proportion_to_their_values() {
 }
 
 #[test]
+fn a_data_table_has_the_values_below_their_bars() {
+    let content = format!(
+        r#"<c:barDir val="col"/>{}{}"#,
+        series(0, RED, &["11", "22", "33"]),
+        series(1, GREEN, &["14", "25", "36"])
+    );
+    let table = r#"<c:dTable><c:showHorzBorder val="1"/><c:showVertBorder val="1"/><c:showOutline val="1"/><c:showKeys val="1"/></c:dTable></c:plotArea>"#;
+    let drawn = draw(&plot("barChart", &content).replace("</c:plotArea>", table));
+    let bars = drawn.shapes(RED).into_iter().zip(drawn.shapes(GREEN));
+    let columns = [
+        ["One", "11", "14"],
+        ["Two", "22", "25"],
+        ["Three", "33", "36"],
+    ];
+    for ((first, second), column) in bars.zip(columns) {
+        let places = column.map(|text| drawn.text(text));
+        for [x, _] in places {
+            assert!(close(x, (first[0] + second[2]) / 2.0), "{column:?}");
+        }
+        let [name, upper, lower] = places.map(|[_, y]| y);
+        assert!(
+            first[3] < name && name < upper && upper < lower,
+            "{column:?}"
+        );
+    }
+}
+
+/// A fill in the light of a three-dimensional chart, in the order of drawing.
+fn shades(drawn: &Drawn) -> Vec<Shape> {
+    let red = drawn.shapes.iter();
+    red.filter(|(Rgb(r, g, b), _)| *r > 50 && (*g, *b) == (0, 0))
+        .copied()
+        .collect()
+}
+
+#[test]
+fn solid_bars_have_a_front_a_side_and_a_top() {
+    let content = format!(
+        r#"<c:barDir val="col"/>{}"#,
+        series(0, RED, &["10", "20", "40"])
+    );
+    let view = r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D>"#;
+    let drawn = draw(&(view.to_owned() + &plot("bar3DChart", &content)));
+    let shades = shades(&drawn);
+    let brightest = shades.iter().map(|(color, _)| color.0).max().unwrap();
+    let mut fronts: Vec<_> = shades
+        .iter()
+        .filter(|(color, _)| color.0 == brightest)
+        .map(|(_, edges)| *edges)
+        .collect();
+    // Below the sides of a bar is its whole outline.
+    let sizes = fronts.clone();
+    fronts.retain(|a| {
+        let is_smaller = |b: &[f32; 4]| b[2] < a[2] - 1.0 && close(b[0], a[0]);
+        !sizes.iter().any(is_smaller)
+    });
+    assert_eq!(fronts.len(), 3);
+    let height = |[_, top, _, bottom]: [f32; 4]| bottom - top;
+    assert!(close(height(fronts[1]), 2.0 * height(fronts[0])));
+    assert!(close(height(fronts[2]), 4.0 * height(fronts[0])));
+    for front in fronts {
+        let is_beside = |edges: &[f32; 4]| close(edges[0], front[2]) && edges[2] > front[2];
+        let is_above = |edges: &[f32; 4]| close(edges[3], front[1]) && edges[1] < front[1];
+        assert!(shades.iter().any(|(_, edges)| is_beside(edges)));
+        assert!(shades.iter().any(|(_, edges)| is_above(edges)));
+    }
+}
+
+#[test]
+fn a_solid_pie_is_a_tilted_disc_with_an_edge() {
+    let values = points(&["1"]);
+    let fill = fill(RED);
+    let chart = format!(
+        r#"<c:view3D><c:rotX val="30"/></c:view3D><c:plotArea><c:pie3DChart><c:ser><c:idx val="0"/><c:dPt><c:idx val="0"/>{fill}</c:dPt><c:val><c:numLit>{values}</c:numLit></c:val></c:ser></c:pie3DChart></c:plotArea>"#
+    );
+    let shades = shades(&draw(&chart));
+    // The upper side is on top of the edge.
+    let (_, [left, top, right, bottom]) = *shades.last().unwrap();
+    let ratio = (bottom - top) / (right - left);
+    assert!((0.4..0.6).contains(&ratio), "{ratio}");
+    let lowest = shades.iter().map(|(_, edges)| edges[3]).fold(0.0, f32::max);
+    assert!(lowest > bottom + 50.0);
+}
+
+#[test]
+fn the_last_points_of_a_divided_pie_are_in_a_second_plot() {
+    let fills = [Rgb(255, 1, 0), RED, GREEN, BLUE];
+    let points_of = |(index, color): (usize, &Rgb)| {
+        let fill = fill(*color);
+        format!(r#"<c:dPt><c:idx val="{index}"/>{fill}</c:dPt>"#)
+    };
+    let colors: String = fills.iter().enumerate().map(points_of).collect();
+    let values = points(&["4", "2", "1", "3"]);
+    let chart = format!(
+        r#"<c:plotArea><c:ofPieChart><c:ofPieType val="bar"/><c:ser><c:idx val="0"/>{colors}<c:val><c:numLit>{values}</c:numLit></c:val></c:ser><c:splitPos val="2"/></c:ofPieChart></c:plotArea>"#
+    );
+    let drawn = draw(&chart);
+    let [first, second, third, last] = fills.map(|color| drawn.shapes(color)[0]);
+    let right = first[2].max(second[2]);
+    assert!(right < third[0] && right < last[0]);
+    let height = |[_, top, _, bottom]: [f32; 4]| bottom - top;
+    assert!(close(height(last), 3.0 * height(third)));
+}
+
+#[test]
+fn a_trend_line_shows_its_equation() {
+    let line = r#"<c:trendline><c:trendlineType val="linear"/><c:dispRSqr val="1"/><c:dispEq val="1"/></c:trendline><c:cat>"#;
+    let content = series(0, RED, &["1", "3", "5"]).replace("<c:cat>", line);
+    let drawn = draw(&plot("lineChart", &content));
+    let (formula, fit) = (drawn.text("f(x) = 2 x \u{2212} 1"), drawn.text("R² = 1"));
+    assert!(formula[1] < fit[1]);
+}
+
+#[test]
+fn shapes_on_a_chart_are_drawn_on_top_of_it() {
+    let green = r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>"#;
+    let anchor = |tag: &str, end: &str| {
+        format!(
+            r#"<cdr:{tag}><cdr:from><cdr:x>0.25</cdr:x><cdr:y>0.5</cdr:y></cdr:from>{end}<cdr:sp><cdr:nvSpPr><cdr:cNvPr id="2" name="Box"/><cdr:cNvSpPr/></cdr:nvSpPr><cdr:spPr><a:prstGeom prst="rect"/>{green}</cdr:spPr><cdr:txBody><a:bodyPr/><a:p><a:r><a:t>Note</a:t></a:r></a:p></cdr:txBody></cdr:sp></cdr:{tag}>"#
+        )
+    };
+    let [width, height] = SIZE.map(|size| size / 4.0 * 635.0);
+    let shapes = [
+        anchor(
+            "relSizeAnchor",
+            "<cdr:to><cdr:x>0.5</cdr:x><cdr:y>0.75</cdr:y></cdr:to>",
+        ),
+        anchor(
+            "absSizeAnchor",
+            &format!(r#"<cdr:ext cx="{width}" cy="{height}"/>"#),
+        ),
+    ];
+    let content = format!(r#"<c:barDir val="col"/>{}"#, series(0, RED, &["1"]));
+    let chart = plot("barChart", &content);
+    for shape in shapes {
+        let object = r#"<c:chart r:id="rId1"/>"#;
+        let (drawn, _) = draw_document(&document(object, &chart, &shape));
+        let page = drawn.shapes(Rgb(255, 255, 255))[0];
+        let [box_] = drawn.shapes(GREEN)[..] else {
+            panic!("one shape")
+        };
+        let [left, top] = [page[0] + SIZE[0] * 0.25, page[1] + SIZE[1] * 0.5];
+        let expected = [left, top, left + SIZE[0] * 0.25, top + SIZE[1] * 0.25];
+        let same = box_.iter().zip(expected).all(|(a, b)| close(*a, b));
+        assert!(same, "{box_:?} {expected:?}");
+        assert_eq!(drawn.shapes.last().unwrap().0, GREEN);
+        let [x, y] = drawn.text("Note");
+        assert!(left < x && x < box_[2] && top < y && y < box_[3]);
+    }
+}
+
+#[test]
 fn a_chart_in_a_group_is_drawn() {
     let object = r#"<wpg:wgp><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="200" cy="100"/><a:chOff x="0" y="0"/><a:chExt cx="200" cy="100"/></a:xfrm></wpg:grpSpPr><wpg:graphicFrame><wpg:xfrm><a:off x="100" y="0"/><a:ext cx="100" cy="100"/></wpg:xfrm><a:graphic><a:graphicData><c:chart r:id="rId1"/></a:graphicData></a:graphic></wpg:graphicFrame></wpg:wgp>"#;
     let content = format!(r#"<c:barDir val="col"/>{}"#, series(0, RED, &["1", "2"]));
@@ -329,17 +498,25 @@ fn hostile_data_is_drawn_without_failure() {
         "bubbleChart",
         "radarChart",
         "stockChart",
+        "bar3DChart",
+        "pie3DChart",
+        "ofPieChart",
     ];
-    let extras = r#"<c:grouping val="percentStacked"/><c:gapWidth val="1e300"/><c:firstSliceAng val="-1e300"/><c:holeSize val="-7"/><c:hiLowLines/><c:upDownBars/>"#;
+    let views = [
+        "",
+        r#"<c:view3D><c:rotX val="1e300"/><c:rotY val="-1e300"/><c:rAngAx val="0"/><c:perspective val="1e300"/></c:view3D>"#,
+        r#"<c:view3D><c:rotX val="90"/><c:rotY val="90"/><c:rAngAx val="1"/></c:view3D>"#,
+    ];
+    let extras = r#"<c:shape val="cone"/><c:splitPos val="2147483647"/><c:grouping val="percentStacked"/><c:gapWidth val="1e300"/><c:firstSliceAng val="-1e300"/><c:holeSize val="-7"/><c:hiLowLines/><c:upDownBars/>"#;
     for kind in kinds {
         for values in values {
-            for scaling in scalings {
+            for (scaling, view) in scalings.iter().zip(views) {
                 let cache = format!(
                     r#"<c:numLit>{}<c:formatCode>[&gt;=1e999]0E+0;;"</c:formatCode><c:pt idx="-1"><c:v>1</c:v></c:pt></c:numLit>"#,
                     points(values)
                 );
                 let series = format!(
-                    r#"<c:ser><c:idx val="-1"/><c:explosion val="1e300"/><c:dLbls><c:showVal val="1"/><c:showPercent val="1"/></c:dLbls><c:trendline><c:trendlineType val="poly"/><c:order val="6"/><c:forward val="1e308"/></c:trendline><c:errBars><c:errValType val="stdDev"/><c:val val="1e308"/></c:errBars><c:xVal>{cache}</c:xVal><c:cat>{cache}</c:cat><c:val>{cache}</c:val><c:yVal>{cache}</c:yVal><c:bubbleSize>{cache}</c:bubbleSize></c:ser>"#
+                    r#"<c:ser><c:idx val="-1"/><c:explosion val="1e300"/><c:dLbls><c:showVal val="1"/><c:showPercent val="1"/></c:dLbls><c:trendline><c:trendlineType val="poly"/><c:order val="6"/><c:forward val="1e308"/><c:dispRSqr val="1"/><c:dispEq val="1"/></c:trendline><c:errBars><c:errValType val="stdDev"/><c:val val="1e308"/></c:errBars><c:xVal>{cache}</c:xVal><c:cat>{cache}</c:cat><c:val>{cache}</c:val><c:yVal>{cache}</c:yVal><c:bubbleSize>{cache}</c:bubbleSize></c:ser>"#
                 );
                 let axis = |id: u8, tag: &str| {
                     format!(
@@ -349,7 +526,7 @@ fn hostile_data_is_drawn_without_failure() {
                 for tag in ["catAx", "dateAx", "valAx"] {
                     let axes = axis(1, tag) + &axis(2, "valAx");
                     draw(&format!(
-                        r#"<c:plotArea><c:{kind}>{extras}{series}{series}<c:axId val="1"/><c:axId val="2"/></c:{kind}>{axes}</c:plotArea><c:legend/>"#
+                        r#"{view}<c:plotArea><c:{kind}>{extras}{series}{series}<c:axId val="1"/><c:axId val="2"/></c:{kind}>{axes}<c:dTable><c:showKeys val="1"/></c:dTable></c:plotArea><c:legend/>"#
                     ));
                 }
             }
