@@ -20,7 +20,7 @@ use super::xml::{find, integer, is_on, limited, qualified_attr};
 const MAX_GROUPS: usize = 16;
 
 /// First child with this local name in any namespace.
-fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+pub(super) fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     node.children().find(|n| n.tag_name().name() == name)
 }
 
@@ -83,7 +83,7 @@ impl BodyReader<'_, '_, '_> {
 
     /// Something that cannot be drawn keeps its place, so that the text
     /// around it does not move.
-    fn blank(&mut self, code: &'static str, message: &str) -> DrawingContent {
+    pub fn blank(&mut self, code: &'static str, message: &str) -> DrawingContent {
         self.ctx.unsupported(code, message);
         DrawingContent::Shape(Shape::default())
     }
@@ -101,7 +101,7 @@ impl BodyReader<'_, '_, '_> {
             "wgp" | "grpSp" | "wpc" | "lockedCanvas" if depth < MAX_GROUPS => {
                 self.group(node, width, height, depth)
             }
-            "chart" => Ok(self.blank("docx.chart", "a chart was dropped")),
+            "chart" => self.chart(node),
             "relIds" => Ok(self.blank("docx.diagram", "a SmartArt diagram was dropped")),
             _ => Ok(self.blank("docx.shape", "a drawing object was dropped")),
         }
@@ -335,12 +335,16 @@ impl BodyReader<'_, '_, '_> {
         };
         let mut items = Vec::new();
         for n in node.children().filter(Node::is_element) {
-            if !matches!(n.tag_name().name(), "pic" | "wsp" | "wgp" | "grpSp") {
+            if !matches!(
+                n.tag_name().name(),
+                "pic" | "wsp" | "wgp" | "grpSp" | "graphicFrame"
+            ) {
                 continue;
             }
             let transform = ["spPr", "grpSpPr"]
                 .iter()
-                .find_map(|name| child(child(n, name)?, "xfrm"));
+                .find_map(|name| child(child(n, name)?, "xfrm"))
+                .or_else(|| child(n, "xfrm"));
             let number = |element, name| {
                 let value = transform.and_then(|t| child(t, element)?.attribute(name));
                 value.and_then(|v| v.trim().parse().ok()).unwrap_or(0.0)
@@ -351,7 +355,14 @@ impl BodyReader<'_, '_, '_> {
                 number("ext", "cx"),
                 number("ext", "cy"),
             );
-            let content = self.graphic(n, width, height, depth + 1)?;
+            let object = match n.tag_name().name() {
+                "graphicFrame" => {
+                    find(n, "graphicData").and_then(|n| n.children().find(Node::is_element))
+                }
+                _ => Some(n),
+            };
+            let Some(object) = object else { continue };
+            let content = self.graphic(object, width, height, depth + 1)?;
             items.push(GroupItem {
                 x,
                 y,

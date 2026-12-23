@@ -12,6 +12,7 @@ use folio_core::word::{
 use folio_core::{Limits, Result, Twips};
 use roxmltree::Node;
 
+use super::chart::Charts;
 use super::damaged_part;
 use super::drawing::{horizontal_anchor, vertical_anchor};
 use super::notes::{NotePart, NoteRules};
@@ -52,6 +53,7 @@ pub(super) struct BodyReader<'p, 'a, 'x> {
     /// Relationships of the part being read.
     pub relationships: Relationships,
     pub images: HashMap<String, Arc<[u8]>>,
+    pub charts: Charts,
     /// Open footnote and endnote parts.
     pub note_parts: [Option<NotePart<'x>>; 2],
     /// Numbering of notes in the document and in the current section.
@@ -82,6 +84,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             ctx,
             relationships: Relationships::new(),
             images: HashMap::new(),
+            charts: Charts::default(),
             note_parts: [None, None],
             note_rules: NoteRules::default(),
             section_note_rules: NoteRules::default(),

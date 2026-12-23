@@ -212,6 +212,12 @@ impl Flow<'_, '_> {
                 let items = self.canvas(canvas, object.area())?;
                 object.items.extend(items);
             }
+            DrawingContent::Chart(chart) => {
+                let area = object.area();
+                let canvas = self.chart(chart, area.width, area.height)?;
+                let items = self.canvas(&canvas, area)?;
+                object.items.extend(items);
+            }
         }
         if drawing.rotation != 0.0 {
             let center = [object.width as f32 / 2.0, object.height as f32 / 2.0];

@@ -18,6 +18,8 @@ pub(super) struct Theme {
     major: ThemeFonts,
     minor: ThemeFonts,
     colors: HashMap<String, Rgb>,
+    /// Width of the thinnest line style in English Metric Units.
+    pub line_width: Option<f32>,
 }
 
 #[derive(Debug, Default)]
@@ -54,6 +56,8 @@ impl Theme {
                     Some((name, super::color::read(n, &Self::default())?))
                 })
                 .collect(),
+            line_width: find(root, "lnStyleLst")
+                .and_then(|n| find(n, "ln")?.attribute("w")?.parse().ok()),
         }
     }
 
@@ -73,7 +77,7 @@ impl Theme {
         })
     }
 
-    fn font(&self, reference: &str) -> Option<String> {
+    pub fn font(&self, reference: &str) -> Option<String> {
         let fonts = match reference.starts_with("major") {
             true => &self.major,
             false => &self.minor,

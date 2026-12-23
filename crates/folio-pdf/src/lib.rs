@@ -289,12 +289,15 @@ impl Exporter<'_, '_> {
             surface.pop();
             surface.pop();
         }
-        surface.set_fill(
-            shape
-                .fill
-                .as_ref()
-                .and_then(|fill| interior(fill, area, &shape.path)),
-        );
+        let fill = shape
+            .fill
+            .as_ref()
+            .and_then(|fill| interior(fill, area, &shape.path));
+        // A path without either would be drawn in black.
+        if fill.is_none() && shape.stroke.is_none() {
+            return;
+        }
+        surface.set_fill(fill);
         surface.set_stroke(shape.stroke.map(|stroke| {
             let width = (stroke.width / 20.0).max(MIN_LINE);
             Stroke {

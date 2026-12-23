@@ -1,6 +1,7 @@
 //! Turns documents into pages of positioned text, lines and images.
 
 mod canvas;
+mod chart;
 mod columns;
 mod display;
 mod drawing;

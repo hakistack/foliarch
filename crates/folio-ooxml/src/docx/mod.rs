@@ -1,6 +1,7 @@
 //! DOCX import.
 
 mod body;
+mod chart;
 mod color;
 mod drawing;
 mod geometry;
