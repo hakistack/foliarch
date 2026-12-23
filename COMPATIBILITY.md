@@ -25,7 +25,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 14 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 15 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 5 |
 | partial | Works with the listed limitations | 7 |
 | experimental | Implemented, but not compared with a reference | 1 |
@@ -53,10 +53,11 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Pages | Columns | validated |  |
 | Pages | Footnotes and endnotes | validated | Numbering that restarts on every page counts through |
 | Pages | Widow, orphan and keep-together rules | supported |  |
-| Drawings | Raster images, inline and floating | supported | PNG, JPEG, GIF and WebP. EMF, WMF, TIFF, SVG and image effects are missing |
+| Drawings | Raster images, inline and floating | supported | PNG, JPEG, GIF, WebP, BMP and TIFF, of which the first page counts. SVG, rotation and image effects are missing |
+| Drawings | EMF, EMF+ and WMF images, also as previews of OLE objects | validated | Drawn as vectors. Text as glyph numbers, text in paths, OpenGL, masked bitmaps, flood fills and some raster operations are missing or approximated; the diagnostic image.metafile says which |
 | Drawings | Text wrap | validated | Text flows around the bounding box, not the outline |
 | Drawings | Shapes and text boxes (DrawingML and VML) | partial | Rotation, gradients, arrowheads, many preset outlines and linked text boxes are missing |
-| Drawings | Charts, SmartArt, WordArt, OLE previews in EMF | missing |  |
+| Drawings | Charts, SmartArt, WordArt | missing |  |
 | Drawings | Equations | missing |  |
 | Content | Fields | partial | PAGE and NUMPAGES are computed; others show the value stored in the file |
 | Content | Tracked changes | partial | Shown as accepted, without marks |

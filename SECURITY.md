@@ -43,7 +43,8 @@ The defaults suit a desktop. A service should lower them.
 
 ## Tests
 
-`cargo test` converts damaged and truncated documents. `fuzz/` has two targets
-for `cargo fuzz`: `convert` takes whole files, and `document_xml` takes the main
-part of a valid package. On 2026-12-23 each ran for ten minutes without a crash,
-time-out or memory error.
+`cargo test` converts damaged and truncated documents. `fuzz/` has three
+targets for `cargo fuzz`: `convert` takes whole files, `document_xml` takes the
+main part of a valid package, and `metafile` takes images that Folio converts.
+On 2026-12-23 the first two ran for ten minutes and the last one for five,
+without a crash, time-out or memory error.

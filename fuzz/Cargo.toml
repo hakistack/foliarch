@@ -10,6 +10,8 @@ cargo-fuzz = true
 
 [dependencies]
 folio = { path = "../crates/folio" }
+folio-core = { path = "../crates/folio-core" }
+folio-image = { path = "../crates/folio-image" }
 libfuzzer-sys = "0.4"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
@@ -23,6 +25,13 @@ bench = false
 [[bin]]
 name = "document_xml"
 path = "fuzz_targets/document_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "metafile"
+path = "fuzz_targets/metafile.rs"
 test = false
 doc = false
 bench = false

@@ -12,6 +12,7 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | Crate | Owns | Must not |
 |---|---|---|
 | `folio-core` | Document model, units, limits, errors, diagnostics | read or write any format |
+| `folio-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
 | `folio-ooxml` | OPC packages, WordprocessingML, DrawingML, VML | know about pages or fonts |
 | `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
 | `folio-pdf` | PDF output | move anything on the page |

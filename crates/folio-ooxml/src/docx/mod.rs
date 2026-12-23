@@ -4,6 +4,7 @@ mod body;
 mod color;
 mod drawing;
 mod geometry;
+mod image;
 mod notes;
 mod props;
 mod tables;

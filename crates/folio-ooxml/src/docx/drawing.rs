@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use folio_core::drawing::{
-    Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, Picture, Placement, Shape,
-    Stroke, TextBox, VerticalAnchor, Wrap,
+    Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, Placement, Shape, Stroke,
+    TextBox, VerticalAnchor, Wrap,
 };
 use folio_core::word::{CellAlign, Inline, Rgb};
 use folio_core::{Result, Twips};
@@ -14,6 +14,7 @@ use roxmltree::Node;
 use super::body::BodyReader;
 use super::color;
 use super::geometry::{self, flip};
+use super::image::StoredImage;
 use super::xml::{find, integer, is_on, limited, qualified_attr};
 
 /// Deepest nesting of groups that is read.
@@ -119,13 +120,14 @@ impl BodyReader<'_, '_, '_> {
             return Ok(self.missing_image());
         };
         let transform = find(node, "xfrm");
-        if transform.is_some_and(|n| {
-            let mut attributes = n.attributes();
-            attributes.any(|a| !matches!(a.value(), "0" | "false"))
-        }) {
+        let mirror = ["flipH", "flipV"].map(|name| {
+            let value = transform.and_then(|n| n.attribute(name));
+            value.is_some_and(|value| is_on(Some(value)))
+        });
+        if transform.is_some_and(|n| n.attribute("rot").is_some_and(|value| value != "0")) {
             self.ctx.approximated(
                 "docx.image-transform",
-                "rotation or mirroring of an image is ignored",
+                "the rotation of an image is ignored",
             );
         }
         let effect = blip
@@ -142,11 +144,7 @@ impl BodyReader<'_, '_, '_> {
             let value = value.and_then(geometry::fraction).unwrap_or(0.0);
             value.clamp(0.0, 1.0)
         };
-        Ok(DrawingContent::Picture(Picture {
-            data,
-            crop: ["l", "t", "r", "b"].map(edge),
-            mirror: [false; 2],
-        }))
+        Ok(data.content(["l", "t", "r", "b"].map(edge), mirror))
     }
 
     fn missing_image(&mut self) -> DrawingContent {
@@ -157,19 +155,41 @@ impl BodyReader<'_, '_, '_> {
     }
 
     /// The image a relationship refers to.
-    fn related_image(&mut self, id: &str) -> Result<Option<Arc<[u8]>>> {
+    fn related_image(&mut self, id: &str) -> Result<Option<StoredImage>> {
         let relationship = self.relationships.get(id).filter(|r| !r.external);
         let Some(part) = relationship.map(|r| r.target.clone()) else {
             return Ok(None);
         };
-        if let Some(data) = self.images.get(&part) {
-            return Ok(Some(data.clone()));
+        let known = self.images.get(&part).cloned();
+        let image = match known {
+            Some(image) => image,
+            None => {
+                let Some(data) = self.package.read(&part)? else {
+                    return Ok(None);
+                };
+                let image = StoredImage::new(data, self.limits, &mut self.ctx.diagnostics);
+                let image = image.unwrap_or_else(|error| {
+                    let message = format!("an image was left out: {error}");
+                    self.ctx.unsupported("docx.image", message);
+                    StoredImage::Canvas(Arc::default(), 0)
+                });
+                self.images.insert(part, image.clone());
+                image
+            }
+        };
+        match self.image_items.checked_sub(image.weight()) {
+            Some(rest) => {
+                self.image_items = rest;
+                Ok(Some(image))
+            }
+            None => {
+                self.ctx.unsupported(
+                    "docx.image",
+                    "the vector images of a document are too complex; some were left out",
+                );
+                Ok(Some(StoredImage::Canvas(Arc::default(), 0)))
+            }
         }
-        let data: Option<Arc<[u8]>> = self.package.read(&part)?.map(Into::into);
-        if let Some(data) = &data {
-            self.images.insert(part, data.clone());
-        }
-        Ok(data)
     }
 
     fn shape(&mut self, node: Node, width: Twips, height: Twips) -> Result<DrawingContent> {
@@ -502,11 +522,8 @@ impl BodyReader<'_, '_, '_> {
                 let value: Option<&str> = image.attribute(name);
                 value.and_then(vml_fraction).unwrap_or(0.0).clamp(0.0, 1.0)
             };
-            return Ok(DrawingContent::Picture(Picture {
-                data,
-                crop: ["cropleft", "croptop", "cropright", "cropbottom"].map(edge),
-                mirror: [false; 2],
-            }));
+            let crop = ["cropleft", "croptop", "cropright", "cropbottom"].map(edge);
+            return Ok(data.content(crop, [false; 2]));
         }
         if child(node, "textpath").is_some() {
             return Ok(self.blank("docx.word-art", "WordArt text was dropped"));
