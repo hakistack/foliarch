@@ -588,7 +588,10 @@ fn borders_and_merged_cells_at_page_ends() {
     let layout = book.pages();
     let has_line = |page: usize| {
         let mut items = layout.pages[page].items.iter();
-        items.any(|item| matches!(item, Item::Rect(_, color) if *color == RED))
+        // Thick lines are 2.5 points wide.
+        items.any(
+            |item| matches!(item, Item::Rect(area, color) if *color == RED && area.width == 50.0),
+        )
     };
     // Down, then over: the merged cell goes on on a page of its own.
     assert_eq!(layout.pages.len(), 4);

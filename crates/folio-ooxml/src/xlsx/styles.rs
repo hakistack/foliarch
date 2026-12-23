@@ -373,7 +373,7 @@ fn line(node: Node, colors: &Colors) -> Option<Border> {
 
 /// A border with one of the styles that have a name.
 pub(super) fn line_of(style: &str, color: Rgb) -> Option<Border> {
-    // In 1/100 mm.
+    // In twips (`API_LINE_THIN` and others).
     const HAIR: i32 = 1;
     const THIN: i32 = 15;
     const MEDIUM: i32 = 35;
@@ -396,7 +396,7 @@ pub(super) fn line_of(style: &str, color: Rgb) -> Option<Border> {
     };
     Some(Border {
         style,
-        width: Twips((width * 1440 + 1270) / 2540),
+        width: Twips(width),
         color,
         space: Twips::ZERO,
     })
