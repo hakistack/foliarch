@@ -165,9 +165,15 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             _ => child(n, "pPr").and_then(|n| child(n, "sectPr")),
         });
         self.start_note_section(ends.next().flatten());
-        for node in nodes {
+        let mut nodes = nodes.into_iter().peekable();
+        while let Some(node) = nodes.next() {
             let mut properties = None;
             if node.tag_name().name() == "sectPr" {
+                // Damaged files have properties of sections without content.
+                if blocks.is_empty() && nodes.peek().is_some() {
+                    self.start_note_section(ends.next().flatten());
+                    continue;
+                }
                 properties = Some(node);
             } else {
                 self.push_block(node, &mut blocks)?;
@@ -186,6 +192,15 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 }
             }
             if let Some(node) = properties {
+                // The last line break before the next section has no effect.
+                if nodes.peek().is_some()
+                    && let Some(Block::Paragraph(paragraph)) = blocks.last_mut()
+                    && let Some(run) = paragraph.runs.last_mut()
+                {
+                    let is_line =
+                        |item: &mut Inline| matches!(item, Inline::Break(BreakKind::Line));
+                    run.content.pop_if(is_line);
+                }
                 let mut section = self.section(node, sections.last())?;
                 section.blocks = std::mem::take(&mut blocks);
                 sections.push(section);

@@ -348,7 +348,7 @@ impl Site {
 
     /// Keeps a floating table in its cell and off the others
     /// (`SwToContentAnchoredObjectPosition::CalcOverlap`).
-    fn avoid_tables(&self, float: &mut Float, column: i32, y: i32) {
+    pub fn avoid_tables(&self, float: &mut Float, column: i32, y: i32) {
         if let Some([left, top, right]) = self.cell {
             let most = (column + right - float.object.width).max(-left);
             float.left = float.left.clamp(-left, most);

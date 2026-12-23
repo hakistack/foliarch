@@ -19,7 +19,7 @@ use crate::borders::box_items;
 use crate::columns::{Area, Region, TablePart, split_lines};
 use crate::display::{self, Destination, Heading, Item, Layout, Outline, Page};
 use crate::drawing::{Float, Object, Site, turned, turned_page};
-use crate::flow::{Column, Content, Flow, Mark, Placed, Strip, rect, visible};
+use crate::flow::{Column, Content, Flow, Mark, Placed, Strip, place_frames, rect, visible};
 use crate::fonts::{FontLibrary, FontSet};
 use crate::halo::PIXEL_BUDGET;
 use crate::numbering::Counters;
@@ -405,7 +405,15 @@ impl<'d> Paginator<'d, '_> {
                 is_table: true,
                 ..Default::default()
             };
-            let place = column.site.place(object, &placement, column.width, anchor);
+            // Tables that wait for the same anchor are also in its way.
+            let mut waiting = column.clone();
+            let floats = place_frames(&mut waiting, anchor);
+            let mut site = waiting.site;
+            let obstacles = floats.iter().filter_map(|f| f.obstacle(site.x, anchor));
+            site.obstacles.extend(obstacles.collect::<Vec<_>>());
+            let mut place = site.place(object, &placement, column.width, anchor);
+            place.object.height = height;
+            site.avoid_tables(&mut place, column.width, anchor);
             let y = place.y(anchor);
             let mut bottom = region.text_bottom(self.separator);
             if settings.compatibility_mode < 15 && kind == VerticalAnchor::Page {
@@ -429,6 +437,13 @@ impl<'d> Paginator<'d, '_> {
 
         while self.divided.is_some() {
             self.next_column(section, false)?;
+        }
+        if let Some(open) = self.open.as_mut().filter(|_| !column.frames.is_empty()) {
+            // They come before the table, although its parts are placed first.
+            let mut strip = Strip::empty();
+            let anchor = open.region.slot().position(&strip, &open.region);
+            strip.floats = place_frames(column, anchor);
+            open.region.push(strip, Vec::new());
         }
         self.divided = Some(DividedTable {
             rows: rows.into(),

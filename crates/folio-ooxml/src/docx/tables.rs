@@ -67,7 +67,14 @@ pub(super) fn styles(root: Node, ctx: &mut Context) -> Styles {
                     Some("table") => StyleKind::Table,
                     _ => continue,
                 };
-                if attr(n, "default").is_some_and(|v| is_on(Some(v))) {
+                let is_normal = || {
+                    child(n, "name")
+                        .and_then(val)
+                        .is_some_and(|name| name == "Normal")
+                };
+                if attr(n, "default").is_some_and(|v| is_on(Some(v)))
+                    || out.default_paragraph_style.is_none() && is_normal()
+                {
                     match kind {
                         StyleKind::Paragraph => out.default_paragraph_style = Some(id.into()),
                         // LibreOffice applies a table style only where it is named.

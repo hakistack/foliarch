@@ -370,7 +370,17 @@ impl Flow<'_, '_> {
             }
             Block::Paragraph(paragraph) => self.paragraph(paragraph, column, out),
             Block::Table(table) => self.table(table, column, out),
-            Block::Frame(frame) => self.frame(frame, column),
+            Block::Frame(frame) => {
+                // The anchor takes the page break of the frame along.
+                if column.allows_breaks
+                    && let Some(Block::Paragraph(first)) = frame.blocks.first()
+                    && paragraph_props(self.doc, first, &column.paragraph).page_break_before
+                        == Some(true)
+                {
+                    column.pending_break = Some(BreakKind::Page);
+                }
+                self.frame(frame, column)
+            }
         }
     }
 
@@ -856,8 +866,12 @@ impl Flow<'_, '_> {
             }
         }
 
-        // A break before any content moves the whole paragraph.
-        if parts[0].runs.is_empty() && parts[1..].iter().any(|p| !p.runs.is_empty()) {
+        // A break before any content moves the whole paragraph, and one alone
+        // moves the paragraph mark on request.
+        let has_text = |p: &Paragraph| !p.runs.is_empty();
+        if !has_text(&parts[0])
+            && (settings.split_page_break_and_mark || parts[1..].iter().any(has_text))
+        {
             let first = parts.remove(0);
             breaks.remove(0);
             if column.section_start {

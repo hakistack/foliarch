@@ -26,6 +26,10 @@ use crate::flow::{
 };
 use crate::lines::Obstacle;
 
+/// With more header rows than this LibreOffice repeats none
+/// (`HEADER_ROW_LIMIT_FOR_MSO_WORKAROUND`).
+const MAX_HEADER_ROWS: usize = 10;
+
 /// Start and end padding of cells in tables that set none.
 const DEFAULT_PADDING: i32 = 108;
 
@@ -465,13 +469,27 @@ impl Flow<'_, '_> {
         let rows = self.rows(table, &props, &geometry, &edges, &formats, &inner)?;
 
         let mut header_rows = table.rows.iter().take_while(|row| row.header).count();
-        if header_rows == table.rows.len() {
-            // Word repeats nothing when every row is a header.
+        let header_height: i32 = rows
+            .iter()
+            .take(header_rows)
+            .map(|(_, height)| height)
+            .sum();
+        let page = column.site.page.as_ref();
+        let too_high = page.is_some_and(|(page, _)| {
+            header_height > page.height.0 - page.top.0.abs() - page.bottom.0.abs()
+        });
+        if header_rows == table.rows.len() || header_rows > MAX_HEADER_ROWS || too_high {
+            // Word repeats nothing when every row is a header, or when they
+            // take up more than a page.
             header_rows = 0;
         }
         let previous = column.previous.take().unwrap_or_default();
         let first = first_paragraph_props(self, &table.rows[0], &inner);
         let forced = first.is_some_and(|p| p.page_break_before == Some(true));
+        let page_break = previous
+            .page_break
+            .or(forced.then_some(BreakKind::Page))
+            .or(column.pending_break.take());
         let before = previous.space_below();
         let mut floats = Vec::new();
         let (mut right, mut down) = (0, 0);
@@ -528,7 +546,7 @@ impl Flow<'_, '_> {
                 floats: std::mem::take(&mut floats),
                 can_break: !keep_with_next && (r == 0 || r > header_rows),
                 force_break: match r {
-                    0 => previous.page_break.or(forced.then_some(BreakKind::Page)),
+                    0 => page_break,
                     _ => None,
                 },
                 continues: r > 0,

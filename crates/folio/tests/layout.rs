@@ -108,6 +108,41 @@ fn table_headers_repeat_and_rows_stay_in_order() {
 }
 
 #[test]
+fn table_headers_higher_than_a_page_do_not_repeat() {
+    let row = |header: &str, name: &str| {
+        let height = r#"<w:trHeight w:val="1200" w:hRule="exact"/>"#;
+        format!(
+            "<w:tr><w:trPr>{height}{header}</w:trPr>{}</w:tr>",
+            cell("", name)
+        )
+    };
+    let rows = |headers: usize| -> Vec<_> {
+        let names: Vec<_> = (0..headers).map(|i| format!("h{i}")).collect();
+        let headers = names.iter().map(|name| row("<w:tblHeader/>", name));
+        let rows = headers.chain(["a", "b"].map(|name| row("", name)));
+        let body = p("", "above") + &table(&rows.collect::<String>());
+        let words = lay_out(&Docx::new(body));
+        words.into_iter().map(|w| (w.text, w.page)).collect()
+    };
+    let expect = |pages: &[(&str, usize)]| -> Vec<_> {
+        let own = pages.iter().map(|(text, page)| (text.to_string(), *page));
+        own.collect()
+    };
+    // Two rows fit on a page, and one fills less than half of it.
+    let pages = [("above", 0), ("h0", 0), ("a", 0), ("h0", 1), ("b", 1)];
+    assert_eq!(rows(1), expect(&pages));
+    let pages = [
+        ("above", 0),
+        ("h0", 0),
+        ("h1", 0),
+        ("h2", 1),
+        ("a", 1),
+        ("b", 2),
+    ];
+    assert_eq!(rows(3), expect(&pages));
+}
+
+#[test]
 fn a_decimal_tab_stop_aligns_numbers_in_cells_without_tab_characters() {
     let tabs = r#"<w:tabs><w:tab w:val="decimal" w:pos="1500"/></w:tabs>"#;
     let rows: String = ["1,234.5", "9.25", "77"]
@@ -1255,4 +1290,92 @@ fn a_row_of_a_table_in_a_cell_continues_on_the_next_page() {
     assert_eq!((page(0), page(19)), (0, 1));
     assert!((1..20).all(|i| page(i) >= page(i - 1)));
     assert!(words.iter().all(|word| word.y < BOTTOM));
+}
+
+/// Words of the document and their pages.
+fn word_pages(docx: &Docx) -> Vec<(String, usize)> {
+    let words = lay_out(docx).into_iter();
+    words.map(|word| (word.text, word.page)).collect()
+}
+
+#[test]
+fn two_floating_tables_continue_on_the_next_page() {
+    let height = r#"<w:trPr><w:trHeight w:val="600" w:hRule="exact"/></w:trPr>"#;
+    let position = r#"<w:tblPr><w:tblpPr w:vertAnchor="text" w:tblpX="0" w:tblpY="0"/></w:tblPr>"#;
+    let floating = |prefix: &str| {
+        let row = |i| format!("<w:tr>{height}{}</w:tr>", cell("", &format!("{prefix}{i}")));
+        let rows: String = (0..3).map(row).collect();
+        table(&rows).replace("<w:tblPr/>", position)
+    };
+    let body = |between: &str| floating("a") + between + &floating("b") + &p("", "");
+    // The second table is below the first one, and a page holds four rows.
+    for between in ["", "<w:p/>"] {
+        let words = lay_out(&Docx::new(body(between)));
+        let at = |name: &str| {
+            let word = word(&words, name);
+            (word.page, word.y)
+        };
+        let places = ["a0", "a1", "a2", "b0", "b1", "b2"].map(at);
+        assert!(places.is_sorted(), "{places:?}");
+        assert_eq!(places.map(|(page, _)| page), [0, 0, 0, 0, 1, 1]);
+    }
+}
+
+#[test]
+fn a_paragraph_with_only_a_page_break_takes_its_mark_along() {
+    // Nine lines and a page break, which has no room on the first page.
+    let line = |text: &str| {
+        p(
+            r#"<w:spacing w:line="320" w:lineRule="exact" w:before="0" w:after="0"/>"#,
+            text,
+        )
+    };
+    let lines: String = (0..9).map(|i| line(&format!("l{i}"))).collect();
+    let page_break = line("mark").replace("<w:t>mark</w:t>", r#"<w:br w:type="page"/>"#);
+    let body = lines + &page_break + &line("after");
+    let settings = "<w:compat><w:splitPgBreakAndParaMark/></w:compat>";
+    let pages = word_pages(&Docx::new(body).part("settings", settings));
+    assert_eq!(pages.last(), Some(&("after".to_owned(), 1)));
+}
+
+#[test]
+fn a_frame_takes_the_page_break_of_its_style_along() {
+    let styles = r#"<w:style w:type="paragraph" w:styleId="H"><w:name w:val="H"/><w:pPr><w:pageBreakBefore/></w:pPr></w:style>"#;
+    let frame = p(
+        r#"<w:pStyle w:val="H"/><w:framePr w:wrap="around"/>"#,
+        "frame",
+    );
+    let body = p("", "before") + &frame + &p("", "after");
+    let pages = word_pages(&Docx::new(body).part("styles", styles));
+    let page = |name: &str| pages.iter().find(|(text, _)| text == name).unwrap().1;
+    assert_eq!(["before", "frame", "after"].map(page), [0, 1, 1]);
+}
+
+#[test]
+fn the_last_line_break_of_a_section_has_no_effect() {
+    let section = |props: &str| format!(r#"<w:pPr><w:sectPr>{SECTION}{props}</w:sectPr></w:pPr>"#);
+    let distance = |breaks: usize| {
+        let run = format!("<w:r><w:t>a</w:t>{}</w:r>", "<w:br/>".repeat(breaks));
+        let body = format!("<w:p>{}{run}</w:p>{}", section(""), p("", "b"));
+        let end = format!(r#"{SECTION}<w:type w:val="continuous"/>"#);
+        let words = lay_out(&Docx {
+            section: end,
+            ..Docx::new(body)
+        });
+        word(&words, "b").y - word(&words, "a").y
+    };
+    assert!(close(distance(0), distance(1)));
+    assert!(close(distance(2) - distance(1), distance(1)));
+}
+
+#[test]
+fn the_normal_style_is_the_default_without_a_mark() {
+    let style = |mark: &str| {
+        let styles = format!(
+            r#"<w:style w:type="paragraph"{mark} w:styleId="N"><w:name w:val="Normal"/><w:pPr><w:ind w:left="700"/></w:pPr></w:style>"#
+        );
+        word(&lay_out(&Docx::new(p("", "a")).part("styles", styles)), "a").x
+    };
+    assert!(close(style(r#" w:default="1""#), LEFT + 700.0));
+    assert!(close(style(""), LEFT + 700.0));
 }
