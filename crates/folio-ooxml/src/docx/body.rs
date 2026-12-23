@@ -14,6 +14,7 @@ use roxmltree::{Node, NodeId};
 
 use super::damaged_part;
 use super::drawing::{horizontal_anchor, vertical_anchor};
+use super::image::StoredImage;
 use super::math::is_equation;
 use super::notes::{NotePart, NoteRules};
 use super::props::{Context, width};
@@ -39,6 +40,9 @@ struct Field {
     check_box: Option<bool>,
 }
 
+/// Most items of all vector images, counted for every place that shows them.
+const MAX_IMAGE_ITEMS: usize = 10_000_000;
+
 /// What happens to content at the current position in nested fields.
 enum Gate {
     Keep,
@@ -52,7 +56,9 @@ pub(super) struct BodyReader<'p, 'a, 'x> {
     pub ctx: Context,
     /// Relationships of the part being read.
     pub relationships: Relationships,
-    pub images: HashMap<String, Arc<[u8]>>,
+    pub images: HashMap<String, StoredImage>,
+    /// Items of vector images that may still be used.
+    pub image_items: usize,
     /// Open footnote and endnote parts.
     pub note_parts: [Option<NotePart<'x>>; 2],
     /// Numbering of notes in the document and in the current section.
@@ -85,6 +91,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             ctx,
             relationships: Relationships::new(),
             images: HashMap::new(),
+            image_items: MAX_IMAGE_ITEMS,
             note_parts: [None, None],
             note_rules: NoteRules::default(),
             section_note_rules: NoteRules::default(),

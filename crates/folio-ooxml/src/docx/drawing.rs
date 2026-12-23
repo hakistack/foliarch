@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use folio_core::drawing::{
     Canvas, CanvasItem, Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Label,
-    LabelAlign, Offset, Paint, PathCommand, Picture, Placement, Shape, ShapeOutline, TextBox,
+    LabelAlign, Offset, Paint, PathCommand, Placement, Shape, ShapeOutline, TextBox,
     VerticalAnchor, Wrap, WrapSide,
 };
 use folio_core::word::{Alignment, Block, CellAlign, Color, Inline, Rgb, RunProps, TextDirection};
@@ -15,6 +15,7 @@ use roxmltree::Node;
 use super::body::BodyReader;
 use super::color;
 use super::geometry::{self, Geometry, flip, vector};
+use super::image::{StoredImage, cropped};
 use super::paint::{LineStyle, shade, style_reference, vml_line};
 use super::vml_path;
 use super::xml::{find, is_on, limited, qualified_attr};
@@ -155,11 +156,7 @@ impl BodyReader<'_, '_, '_> {
             let value = value.and_then(geometry::fraction).unwrap_or(0.0);
             value.clamp(0.0, 1.0)
         };
-        let picture = Picture {
-            data,
-            crop: ["l", "t", "r", "b"].map(edge),
-            mirror: [false; 2],
-        };
+        let content = data.content(["l", "t", "r", "b"].map(edge));
         let properties = child(node, "spPr");
         let line = self.line(properties.and_then(|n| child(n, "ln")), None)?;
         let preset = properties.and_then(|n| child(n, "prstGeom")?.attribute("prst"));
@@ -168,21 +165,36 @@ impl BodyReader<'_, '_, '_> {
         // Without a line of its own, `line` returns a default one.
         let has_line = properties.is_some_and(|n| child(n, "ln").is_some());
         if !cut && (!has_line || line.0.is_none()) {
-            return Ok(DrawingContent::Picture(picture));
+            return Ok(content);
         }
         let geometry = properties.and_then(|n| geometry::read(n, [width.0, height.0]));
+        let geometry = geometry.unwrap_or_else(geometry::rectangle);
+        let line = if has_line { line } else { (None, [None; 2]) };
+        let DrawingContent::Picture(picture) = content else {
+            if cut {
+                self.ctx.approximated(
+                    "docx.image-shape",
+                    "a vector image is not cut to the shape around it",
+                );
+            }
+            let border = DrawingContent::Shape(Shape {
+                outlines: outlines(geometry, None, line),
+                text: None,
+            });
+            let items = [content, border].map(|content| GroupItem {
+                x: Twips::ZERO,
+                y: Twips::ZERO,
+                drawing: Drawing::new(content, width, height),
+            });
+            return Ok(DrawingContent::Group(items.into()));
+        };
         let fill = Fill {
             paint: Paint::Picture(picture, None),
             opacity: 1.0,
             even_odd: false,
         };
-        let line = if has_line { line } else { (None, [None; 2]) };
         Ok(DrawingContent::Shape(Shape {
-            outlines: outlines(
-                geometry.unwrap_or_else(geometry::rectangle),
-                Some(&fill),
-                line,
-            ),
+            outlines: outlines(geometry, Some(&fill), line),
             text: None,
         }))
     }
@@ -195,19 +207,41 @@ impl BodyReader<'_, '_, '_> {
     }
 
     /// The image a relationship refers to.
-    pub fn related_image(&mut self, id: &str) -> Result<Option<Arc<[u8]>>> {
+    pub fn related_image(&mut self, id: &str) -> Result<Option<StoredImage>> {
         let relationship = self.relationships.get(id).filter(|r| !r.external);
         let Some(part) = relationship.map(|r| r.target.clone()) else {
             return Ok(None);
         };
-        if let Some(data) = self.images.get(&part) {
-            return Ok(Some(data.clone()));
+        let known = self.images.get(&part).cloned();
+        let image = match known {
+            Some(image) => image,
+            None => {
+                let Some(data) = self.package.read(&part)? else {
+                    return Ok(None);
+                };
+                let image = StoredImage::new(data, self.limits, &mut self.ctx.diagnostics);
+                let image = image.unwrap_or_else(|error| {
+                    let message = format!("an image was left out: {error}");
+                    self.ctx.unsupported("docx.image", message);
+                    StoredImage::Canvas(Arc::default(), 0)
+                });
+                self.images.insert(part, image.clone());
+                image
+            }
+        };
+        match self.image_items.checked_sub(image.weight()) {
+            Some(rest) => {
+                self.image_items = rest;
+                Ok(Some(image))
+            }
+            None => {
+                self.ctx.unsupported(
+                    "docx.image",
+                    "the vector images of a document are too complex; some were left out",
+                );
+                Ok(Some(StoredImage::Canvas(Arc::default(), 0)))
+            }
         }
-        let data: Option<Arc<[u8]>> = self.package.read(&part)?.map(Into::into);
-        if let Some(data) = &data {
-            self.images.insert(part, data.clone());
-        }
-        Ok(data)
     }
 
     pub fn shape(&mut self, node: Node, width: Twips, height: Twips) -> Result<DrawingContent> {
@@ -617,11 +651,8 @@ impl BodyReader<'_, '_, '_> {
                 let value: Option<&str> = image.attribute(name);
                 value.and_then(vml_fraction).unwrap_or(0.0).clamp(0.0, 1.0)
             };
-            return Ok(DrawingContent::Picture(Picture {
-                data,
-                crop: ["cropleft", "croptop", "cropright", "cropbottom"].map(edge),
-                mirror: [false; 2],
-            }));
+            let crop = ["cropleft", "croptop", "cropright", "cropbottom"].map(edge);
+            return Ok(data.content(crop));
         }
         let kind = self.shape_type(node);
         let nodes: Vec<_> = [Some(node), kind].into_iter().flatten().collect();
@@ -858,7 +889,9 @@ fn mirror(drawing: &mut Drawing, axes: [bool; 2]) {
                 mirror(&mut item.drawing, axes);
             }
         }
-        DrawingContent::Canvas(_) => {}
+        DrawingContent::Canvas(canvas) => {
+            *canvas = cropped(canvas, [0.0; 4], axes).into();
+        }
     }
 }
 

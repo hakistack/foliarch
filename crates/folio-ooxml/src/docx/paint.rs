@@ -1,7 +1,8 @@
 //! Fills and lines of DrawingML and VML shapes.
 
 use folio_core::drawing::{
-    Fill, Gradient, GradientShape, GradientStop, LineEnd, LineEndKind, Paint, Picture, Stroke,
+    DrawingContent, Fill, Gradient, GradientShape, GradientStop, LineEnd, LineEndKind, Paint,
+    Stroke,
 };
 use folio_core::word::Rgb;
 use folio_core::{Result, Twips};
@@ -175,11 +176,11 @@ impl BodyReader<'_, '_, '_> {
     }
 
     fn picture_fill(&mut self, id: Option<&str>, tiled: bool) -> Result<Option<Fill>> {
-        let data = match id {
-            Some(id) => self.related_image(id)?,
+        let image = match id {
+            Some(id) => self.related_image(id)?.map(|image| image.content([0.0; 4])),
             None => None,
         };
-        let Some(data) = data else {
+        let Some(image) = image else {
             self.ctx.unsupported(
                 "docx.missing-image",
                 "a picture that fills a shape is absent from the file",
@@ -192,10 +193,12 @@ impl BodyReader<'_, '_, '_> {
                 "a picture that repeats inside a shape is stretched over it",
             );
         }
-        let picture = Picture {
-            data,
-            crop: [0.0; 4],
-            mirror: [false; 2],
+        let DrawingContent::Picture(picture) = image else {
+            self.ctx.unsupported(
+                "docx.shape-fill",
+                "a vector image that fills a shape is left out",
+            );
+            return Ok(None);
         };
         Ok(Some(Fill {
             paint: Paint::Picture(picture, None),

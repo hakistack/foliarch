@@ -12,6 +12,7 @@ without tests.
 | `sw` | 1,027,156 | Writer: model, layout, UI | `folio-core::word`, `folio-layout` |
 | `oox` | 113,989 | DrawingML, PPTX, XLSX | `folio-ooxml::docx::{drawing, geometry, color}` in part |
 | `vcl` | 548,644 | Fonts, drawing, PDF export | `folio-layout::fonts`, `folio-pdf`; crates for the rest |
+| `emfio` | 9,500 | EMF and WMF import | `folio-image::metafile` |
 | `editeng` | 84,025 | Text attributes, text in shapes | `folio-core::word` |
 | `sot` | 12,684 | OLE storage | crate `cfb`, for detection |
 | `filter` | 66,210 | Filter registry, assorted filters | `folio::format` |
@@ -76,6 +77,11 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Column widths | `sw/source/writerfilter/dmapper/PropertyMap.cxx`, `ApplyColumnProperties` | `body.rs` |
 | Space and line above footnotes | `sw/source/core/layout/ftnfrm.cxx`, `SwFootnoteContFrame` | `pages.rs` |
 | Height of headers and footers | `PropertyMap.cxx`, `PrepareHeaderFooterProperties` | `pages.rs` |
+| EMF records | `emfio/source/reader/emfreader.cxx`, `EmfReader::ReadEnhWMF` | `folio-image`: `emf.rs` |
+| WMF records, size of a WMF file | `emfio/source/reader/wmfreader.cxx`, `WmfReader::ReadHeader`, `GetPlaceableBound` | `wmf.rs` |
+| Mapping, fonts, masks of bitmaps | `emfio/source/reader/mtftools.cxx`, `MtfTools::ImplMap`, `DrawText`, `ResolveBitmapActions` | `gdi.rs`, `text.rs` |
+| EMF+ records, gradients along outlines | `drawinglayer/source/tools/emfphelperdata.cxx`, `EmfPlusHelperData` | `emfplus.rs`, `gradient.rs` |
+| EMF+ dashes and line ends | `drawinglayer/source/tools/emfppen.cxx`, `EMFPPen::GetStrokeAttribute`; `EmfPlusHelperData::CreateLineEnd` | `pen.rs`, `objects.rs` |
 
 Text wrap, column balancing, page breaking and row splitting are Folio's own
 algorithms. Their results were compared with LibreOffice.
@@ -90,3 +96,6 @@ algorithms. Their results were compared with LibreOffice.
   ignores it there.
 - A continuous section with other margins uses them. LibreOffice keeps the
   margins of the page (`endingSectionProps`).
+- Metafiles: bitmaps have the size in the record; LibreOffice adds a pixel.
+  Pattern brushes have pixels of 1/96 inch. The regions of `FillRgn` have no
+  outline. Bitmaps for `AlphaBlend` keep their transparency.

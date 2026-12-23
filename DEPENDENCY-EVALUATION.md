@@ -18,6 +18,10 @@ parts where Word's or Writer's behaviour matters.
 | unicode-linebreak | 0.1.5 | Apache | 2023-07 | Line break opportunities. Old, but small and stable |
 | hypher | 0.1.8 | MIT/Apache | 2026-09 | Divides words. Contains the TeX patterns with free licences for about 45 languages |
 | krilla | 0.8.2 | MIT/Apache | 2026-06 | PDF: [ADR 2](docs/adr/0002-krilla-for-pdf.md) |
+| png | 0.18.1 | MIT/Apache | 2026-02 | Writes converted bitmaps; krilla already contains it |
+| flate2 | 1.1.11 | MIT/Apache | 2026-11 | Unpacks EMZ and WMZ; zip already contains it |
+| tiff | 0.11.3 | MIT | 2026-02 | Reads TIFF with deflate, fax, JPEG and LZW. Refuses palettes, which `folio-image` works around |
+| encoding_rs | 0.8.44 | Apache/MIT, BSD | 2026-10 | Old code pages in metafiles |
 | tempfile | 3.27.0 | MIT/Apache | 2026-03 | Atomic output |
 | thiserror, clap, serde_json | | MIT/Apache | 2026 | Errors, arguments, JSON output |
 
@@ -49,6 +53,5 @@ Not evaluated beyond licence and activity.
 | hayro | 0.10.0 | Apache/MIT | Reading PDF, and rendering it for visual tests |
 | vello_cpu, tiny-skia, resvg | 0.5.0, 0.12.0, 0.51.0 | Apache/MIT, BSD | PNG and SVG |
 | icu_segmenter | 2.4.0 | Unicode-3.0 | Line breaks in Thai, Lao and Khmer |
-| encoding_rs | 0.8.44 | Apache/MIT, BSD | Old code pages in RTF and DOC |
-| tiff, moxcms | 0.11.3, 0.9.3 | MIT, BSD/Apache | TIFF and colour profiles |
+| moxcms | 0.9.3 | BSD/Apache | Colour profiles |
 | rtf-parser | 0.5.0 | MIT | RTF |

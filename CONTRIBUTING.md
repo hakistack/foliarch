@@ -47,3 +47,5 @@ cargo +nightly fuzz run document_xml -- -max_total_time=600
 ```
 
 Put `word/document.xml` of a few real files in `fuzz/corpus/document_xml` first.
+The target `metafile` needs EMF, WMF, BMP and TIFF files in
+`fuzz/corpus/metafile`; LibreOffice has many in `emfio/qa` and `vcl/qa`.

@@ -5,6 +5,7 @@ mod color;
 mod diagram;
 mod drawing;
 mod geometry;
+mod image;
 mod math;
 mod notes;
 mod paint;

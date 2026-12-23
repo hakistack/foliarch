@@ -308,6 +308,10 @@ impl Exporter<'_, '_> {
             }
             surface.pop();
             surface.pop();
+            if shape.stroke.is_none() {
+                // Without fill and stroke, krilla fills a path in black.
+                return;
+            }
         }
         surface.set_fill(
             shape

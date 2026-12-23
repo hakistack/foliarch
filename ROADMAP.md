@@ -18,7 +18,6 @@ them contain other unsupported features as well.
 | Charts | 120 | Needs a chart model and renderer that spreadsheets and slides can share |
 | Tracked changes | 105 | LibreOffice prints them with colours and change bars; Folio shows them as accepted. Decide whether to offer both |
 | Floating tables across pages | 56 | They go into the text flow now |
-| EMF and WMF images | 60 | Convert to outlines and text of the display list |
 | Comments | 34 | LibreOffice leaves them out by default, so this is an option |
 | Vertical text | 16 | In cells and sections; text boxes have it |
 
