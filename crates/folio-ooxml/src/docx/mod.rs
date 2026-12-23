@@ -70,6 +70,8 @@ pub fn import_docx(bytes: &[u8], limits: &Limits) -> Result<(WordDocument, Diagn
     part(&relationships, "styles", &mut ctx, &mut |n, ctx| {
         out.styles = tables::styles(n, ctx);
     })?;
+    let language = out.styles.default_run.language.as_deref();
+    ctx.is_english = language.is_none_or(|tag| tag.starts_with("en"));
     part(&relationships, "numbering", &mut ctx, &mut |n, ctx| {
         out.lists = tables::numbering(n, &mut out.styles, ctx);
     })?;

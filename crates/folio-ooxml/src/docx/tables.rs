@@ -289,13 +289,60 @@ fn list_level(node: Node, ctx: &mut Context) -> ListLevel {
 }
 
 pub(super) fn number_format(value: &str, ctx: &mut Context) -> NumberFormat {
-    match value {
-        "decimal" => NumberFormat::Decimal,
+    let format = match value {
+        "decimal" | "decimalHalfWidth" => NumberFormat::Decimal,
         "decimalZero" => NumberFormat::DecimalZero,
+        "numberInDash" => NumberFormat::DecimalInDash,
+        "decimalFullWidth" | "decimalFullWidth2" => NumberFormat::DecimalFullWidth,
+        "decimalEnclosedCircle" | "decimalEnclosedCircleChinese" => NumberFormat::DecimalInCircle,
+        "decimalEnclosedFullstop" => NumberFormat::DecimalWithStop,
+        "decimalEnclosedParen" => NumberFormat::DecimalInParentheses,
+        "hex" => NumberFormat::Hexadecimal,
         "lowerLetter" => NumberFormat::LowerLetter,
         "upperLetter" => NumberFormat::UpperLetter,
         "lowerRoman" => NumberFormat::LowerRoman,
         "upperRoman" => NumberFormat::UpperRoman,
+        "ordinal" => NumberFormat::Ordinal,
+        "cardinalText" => NumberFormat::CardinalText,
+        "ordinalText" => NumberFormat::OrdinalText,
+        "chicago" => NumberFormat::Chicago,
+        "russianLower" => NumberFormat::LowerRussian,
+        "russianUpper" => NumberFormat::UpperRussian,
+        "hebrew1" => NumberFormat::HebrewNumeral,
+        "hebrew2" => NumberFormat::HebrewLetter,
+        "arabicAlpha" => NumberFormat::ArabicLetter,
+        "arabicAbjad" => NumberFormat::ArabicAbjad,
+        "thaiLetters" => NumberFormat::ThaiLetter,
+        "thaiNumbers" => NumberFormat::ThaiDigit,
+        // The names in the standard are the wrong way round.
+        "hindiVowels" => NumberFormat::HindiConsonant,
+        "hindiConsonants" => NumberFormat::HindiVowel,
+        "hindiNumbers" => NumberFormat::HindiDigit,
+        "ideographTraditional" => NumberFormat::Stem,
+        "ideographZodiac" => NumberFormat::Branch,
+        "ideographZodiacTraditional" => NumberFormat::StemAndBranch,
+        "ideographEnclosedCircle" => NumberFormat::IdeographInCircle,
+        "ideographDigital"
+        | "japaneseDigitalTenThousand"
+        | "taiwaneseDigital"
+        | "koreanDigital2" => NumberFormat::IdeographDigit,
+        "chineseCounting"
+        | "chineseCountingThousand"
+        | "taiwaneseCounting"
+        | "taiwaneseCountingThousand" => NumberFormat::ChineseCounting,
+        "japaneseCounting" => NumberFormat::JapaneseCounting,
+        "chineseLegalSimplified" => NumberFormat::ChineseLegal,
+        "ideographLegalTraditional" => NumberFormat::TaiwaneseLegal,
+        "japaneseLegal" => NumberFormat::JapaneseLegal,
+        "koreanDigital" => NumberFormat::KoreanDigit,
+        "koreanCounting" => NumberFormat::KoreanCounting,
+        "koreanLegal" => NumberFormat::KoreanLegal,
+        "ganada" => NumberFormat::KoreanSyllable,
+        "chosung" => NumberFormat::KoreanConsonant,
+        "aiueoFullWidth" => NumberFormat::Aiueo,
+        "aiueo" => NumberFormat::AiueoHalfWidth,
+        "irohaFullWidth" => NumberFormat::Iroha,
+        "iroha" => NumberFormat::IrohaHalfWidth,
         "bullet" => NumberFormat::Bullet,
         "none" => NumberFormat::None,
         other => {
@@ -305,7 +352,15 @@ pub(super) fn number_format(value: &str, ctx: &mut Context) -> NumberFormat {
             );
             NumberFormat::Decimal
         }
+    };
+    use NumberFormat::{CardinalText, Ordinal, OrdinalText};
+    if matches!(format, Ordinal | CardinalText | OrdinalText) && !ctx.is_english {
+        ctx.approximated(
+            "docx.number-format",
+            format!("number format {value} is written in English"),
+        );
     }
+    format
 }
 
 /// Reads the font table.

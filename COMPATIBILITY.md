@@ -44,7 +44,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsx, xlsm, xltx, xltm, xl
 | Text | Character formatting | partial | Character borders, scaling, emphasis marks, embossing and shadows are ignored; other underlines than single and double are drawn as single |
 | Text | Hyphenation | partial | The last line of a page can end with a divided word, which Word avoids by default |
 | Text | Font substitution | partial | Unknown families get a font of the declared class. Fonts embedded in the document are not used |
-| Lists | Multilevel numbering | validated | East Asian, Hebrew, spelled-out and zero-padded formats are written as decimal; picture bullets become text |
+| Lists | Multilevel numbering | validated | Spelled-out numbers and ordinals are always in English; counting in Hindi, Thai and Vietnamese and custom formats are written as decimal; picture bullets become text |
 | Tables | Grid, merged cells, borders, shading, table styles | supported | Cell spacing, diagonal borders, vertical text and per-row overrides are ignored |
 | Tables | Rows across pages, repeated headers | validated |  |
 | Tables | Floating tables | partial | One that does not fit on its page goes into the text flow |

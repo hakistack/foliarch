@@ -10,6 +10,8 @@ use std::sync::Arc;
 use crate::Twips;
 use crate::drawing::{Drawing, Placement};
 
+pub use crate::number_format::NumberFormat;
+
 /// Applies properties of a higher-priority layer over a lower one.
 trait Overlay {
     fn overlay(&mut self, upper: &Self);
@@ -918,82 +920,6 @@ impl Styles {
     }
 }
 
-/// Text of a list label.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum NumberFormat {
-    /// 1, 2, 3.
-    #[default]
-    Decimal,
-    /// 01, 02, 03.
-    DecimalZero,
-    /// a, b, c.
-    LowerLetter,
-    /// A, B, C.
-    UpperLetter,
-    /// i, ii, iii.
-    LowerRoman,
-    /// I, II, III.
-    UpperRoman,
-    /// Fixed text.
-    Bullet,
-    /// No number.
-    None,
-}
-
-impl NumberFormat {
-    /// Writes a number.
-    pub fn format(self, value: u32) -> String {
-        match self {
-            Self::Decimal => value.to_string(),
-            Self::DecimalZero => format!("{value:02}"),
-            Self::LowerLetter => letters(value).to_ascii_lowercase(),
-            Self::UpperLetter => letters(value),
-            Self::LowerRoman => roman(value).to_ascii_lowercase(),
-            Self::UpperRoman => roman(value),
-            Self::Bullet | Self::None => String::new(),
-        }
-    }
-}
-
-/// A to Z, then AA, BB and so on, as Word counts.
-fn letters(value: u32) -> String {
-    let Some(index) = value.checked_sub(1) else {
-        return "0".into();
-    };
-    let letter = char::from(b'A' + (index % 26) as u8);
-    // Word repeats a letter at most 30 times (780 items).
-    letter.to_string().repeat((index / 26 % 30 + 1) as usize)
-}
-
-fn roman(mut value: u32) -> String {
-    const NUMERALS: [(u32, &str); 13] = [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    if value == 0 || value > 32_767 {
-        return value.to_string();
-    }
-    let mut out = String::new();
-    for (amount, numeral) in NUMERALS {
-        while value >= amount {
-            out.push_str(numeral);
-            value -= amount;
-        }
-    }
-    out
-}
-
 /// What separates a list label from the text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LabelSuffix {
@@ -1220,14 +1146,6 @@ mod tests {
             styles.resolve_run(&bold(true), &bold(true)).bold,
             Some(true)
         );
-    }
-
-    #[test]
-    fn numbers_are_written_as_word_does() {
-        assert_eq!(NumberFormat::UpperRoman.format(1994), "MCMXCIV");
-        assert_eq!(NumberFormat::UpperLetter.format(26), "Z");
-        assert_eq!(NumberFormat::LowerLetter.format(28), "bb");
-        assert_eq!(NumberFormat::DecimalZero.format(7), "07");
     }
 
     #[test]

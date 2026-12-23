@@ -128,6 +128,8 @@ pub(super) struct Context {
     pub gutter_at_top: bool,
     /// Whether Word 2007 or older wrote the document.
     pub before_word_2010: bool,
+    /// Whether the text is in English unless it says otherwise.
+    pub is_english: bool,
 }
 
 impl Context {
