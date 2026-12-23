@@ -16,7 +16,7 @@ use crate::package::{Package, Relationships, part_of_kind};
 const MAX_NOTES: usize = 65_536;
 
 /// A part with notes, by kind.
-pub(super) struct NotePart<'x> {
+pub(crate) struct NotePart<'x> {
     pub root: Node<'x, 'x>,
     pub relationships: &'x Relationships,
 }
@@ -39,7 +39,7 @@ enum Restart {
 
 /// How notes are numbered: footnotes, then endnotes.
 #[derive(Clone, Copy)]
-pub(super) struct NoteRules([Numbering; 2]);
+pub(crate) struct NoteRules([Numbering; 2]);
 
 impl Default for NoteRules {
     fn default() -> Self {

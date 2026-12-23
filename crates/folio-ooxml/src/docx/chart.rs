@@ -43,7 +43,7 @@ const TWIP: f32 = 635.0;
 
 /// Charts that were read before, and facts about the file that they depend on.
 #[derive(Default)]
-pub(super) struct Charts {
+pub(crate) struct Charts {
     parts: HashMap<String, Option<StoredChart>>,
     office_2007: Option<bool>,
     /// Whether the shapes on top of a chart are being read.

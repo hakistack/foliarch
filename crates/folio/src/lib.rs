@@ -19,6 +19,8 @@ mod engine;
 mod format;
 
 pub use engine::{ConvertOptions, Engine, EngineBuilder, Inspection, Report};
-pub use folio_core::{Diagnostic, DiagnosticKind, Diagnostics, Error, Limits, Result, Twips, word};
+pub use folio_core::{
+    Diagnostic, DiagnosticKind, Diagnostics, Error, Limits, Result, Twips, sheet, word,
+};
 pub use folio_layout as layout;
 pub use format::{Conversion, Fidelity, Format};

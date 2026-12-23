@@ -63,7 +63,7 @@ enum Gate {
     Replace(FieldKind),
 }
 
-pub(super) struct BodyReader<'p, 'a, 'x> {
+pub(crate) struct BodyReader<'p, 'a, 'x> {
     pub package: &'p mut Package<'a>,
     pub limits: &'a Limits,
     pub ctx: Context,

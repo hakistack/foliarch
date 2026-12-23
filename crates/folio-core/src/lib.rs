@@ -8,6 +8,7 @@ mod error;
 mod limits;
 pub mod math;
 mod number_format;
+pub mod sheet;
 mod units;
 pub mod word;
 

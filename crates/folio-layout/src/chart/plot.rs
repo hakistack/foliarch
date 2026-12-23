@@ -9,7 +9,6 @@ use folio_core::drawing::{PathCommand, Stroke};
 
 use super::axis::{Grid, Pass, Positions, Source, View, union};
 use super::curve::{DIGITS, Fit, moving_average, smooth};
-use super::format::rounded;
 use super::label::Spot;
 use super::scale::{Request, Scale};
 use super::solid::bar_scene;
@@ -17,6 +16,7 @@ use super::table::TableView;
 use super::text::{Painter, Place};
 use super::{MM, TITLE_PAD, adjusted, disc, reduced};
 use crate::display::Area;
+use crate::value_format::rounded;
 
 /// Most points with labels; more could not be read.
 const MAX_LABELS: usize = 5000;

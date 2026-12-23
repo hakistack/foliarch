@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use folio_core::chart::is_date_format;
+use folio_core::word::Rgb;
 
 /// Longest format code that is read.
 const MAX_CODE: usize = 256;
@@ -38,28 +39,151 @@ const WEEKDAYS: [&str; 7] = [
     "Saturday",
 ];
 
+/// Stands in formatted text before a character that fills the rest of the
+/// cell.
+const FILL: char = '\u{1B}';
+
+/// Most digits that a cell without a format shows.
+pub(crate) const MAX_DIGITS: u8 = 15;
+
+/// Text of a cell.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Shown {
+    pub text: String,
+    /// Character that fills the rest of the cell, and where in the text.
+    pub fill: Option<(usize, char)>,
+    /// Colour that the format gives it.
+    pub color: Option<Rgb>,
+}
+
+impl Shown {
+    fn new(mut text: String, section: &str) -> Self {
+        let mut fill = None;
+        while let Some(at) = text.find(FILL) {
+            text.remove(at);
+            if let Some(c) = text[at..].chars().next() {
+                text.remove(at);
+                fill = fill.or(Some((at, c)));
+            }
+        }
+        Self {
+            text,
+            fill,
+            color: color(section),
+        }
+    }
+}
+
 /// Formats a number with a code such as `#,##0.00` or `d-mmm-yy`.
-pub(super) fn format_number(code: &str, value: f64, date_1904: bool) -> String {
+pub(crate) fn format_number(code: &str, value: f64, date_1904: bool) -> String {
+    show_with(code, value, date_1904, 10).text
+}
+
+/// Formats the number in a cell.
+pub(crate) fn show_number(code: &str, value: f64, date_1904: bool) -> Shown {
+    show_with(code, value, date_1904, MAX_DIGITS)
+}
+
+/// `digits` limits numbers in the general format.
+fn show_with(code: &str, value: f64, date_1904: bool, digits: u8) -> Shown {
     let (section, value) = section(code, value);
     let tokens = tokens(&section);
-    if tokens.iter().any(|t| matches!(t, Token::Date(..))) {
+    let text = if tokens.iter().any(|t| matches!(t, Token::Date(..))) {
         let days = value + if date_1904 { EPOCH_1904 } else { 0.0 };
         // Office knows the years up to 9999.
-        if (0.0..2_958_466.0).contains(&days) {
-            return date(&tokens, days);
+        match (0.0..2_958_466.0).contains(&days) {
+            true => date(&tokens, days),
+            false => rounded(value, digits),
         }
-        return general(value);
+    } else {
+        number(&tokens, value, digits)
+    };
+    Shown::new(text, &section)
+}
+
+/// Formats the text in a cell, for which a code can have a fourth section.
+pub(crate) fn show_text(code: &str, text: &str) -> Shown {
+    let sections = sections(code);
+    let section = match &sections[..] {
+        [_, _, _, own, ..] => own,
+        [.., last] if last.contains('@') => last,
+        _ => {
+            return Shown {
+                text: text.to_owned(),
+                ..Default::default()
+            };
+        }
+    };
+    let mut out = String::new();
+    for token in tokens(section) {
+        match token {
+            Token::Literal(literal) => out += &literal,
+            Token::General => out += text,
+            _ => {}
+        }
     }
-    number(&tokens, value)
+    Shown::new(out, section)
+}
+
+/// Whether a code is that for text, which keeps numbers as they are typed.
+pub(crate) fn is_text_format(code: &str) -> bool {
+    code == "@"
+}
+
+/// Whether a code is the general format.
+pub(crate) fn is_general(code: &str) -> bool {
+    code.is_empty() || code.eq_ignore_ascii_case("general")
+}
+
+/// The colour in brackets at the start of a section.
+fn color(section: &str) -> Option<Rgb> {
+    section.split('[').skip(1).find_map(|part| {
+        let name = part.split(']').next()?.to_ascii_lowercase();
+        Some(match name.as_str() {
+            "black" => Rgb(0, 0, 0),
+            "blue" => Rgb(0, 0, 255),
+            "green" => Rgb(0, 255, 0),
+            "cyan" => Rgb(0, 255, 255),
+            "red" => Rgb(255, 0, 0),
+            "magenta" => Rgb(255, 0, 255),
+            "yellow" => Rgb(255, 255, 0),
+            "white" => Rgb(255, 255, 255),
+            _ => return None,
+        })
+    })
+}
+
+/// How many spaces are as wide as a character
+/// (`SvNumberformat::InsertBlanks`).
+fn blanks(c: char) -> usize {
+    match c {
+        ' '..='"'
+        | '\''..='*'
+        | ','..='/'
+        | ':'
+        | ';'
+        | 'I'
+        | '['..=']'
+        | '`'
+        | 'f'
+        | 'i'
+        | 'j'
+        | 'l'
+        | 'r'
+        | 't'
+        | '{'..='}' => 1,
+        '%' | '@' | 'G' | 'M'..='O' | 'Q' | 'W' | 'm' => 3,
+        _ => 2,
+    }
 }
 
 /// A number without a format: up to ten digits.
-pub(super) fn general(value: f64) -> String {
+pub(crate) fn general(value: f64) -> String {
     rounded(value, 10)
 }
 
 /// A number without a format, with up to this many digits.
-pub(super) fn rounded(value: f64, digits: u8) -> String {
+pub(crate) fn rounded(value: f64, digits: u8) -> String {
     let size = value.abs();
     if value == 0.0 || !value.is_finite() {
         return "0".to_owned();
@@ -89,7 +213,7 @@ fn trim_zeros(text: &str) -> &str {
 
 /// Whether a format shows names of months or days in another language than
 /// English.
-pub(super) fn needs_translation(code: &str) -> bool {
+pub(crate) fn needs_translation(code: &str) -> bool {
     let lower = code.to_ascii_lowercase();
     let Some((_, locale)) = lower.split_once("[$-") else {
         return false;
@@ -99,8 +223,8 @@ pub(super) fn needs_translation(code: &str) -> bool {
     !is_english && is_date_format(code) && (lower.contains("mmm") || lower.contains("ddd"))
 }
 
-/// The part of a code that applies to a value, and the value to format.
-fn section(code: &str, value: f64) -> (String, f64) {
+/// The parts of a code for different kinds of values.
+fn sections(code: &str) -> Vec<String> {
     let mut sections = vec![String::new()];
     let mut chars = code.chars().take(MAX_CODE);
     let mut end = None;
@@ -120,6 +244,12 @@ fn section(code: &str, value: f64) -> (String, f64) {
             _ => {}
         }
     }
+    sections
+}
+
+/// The part of a code that applies to a value, and the value to format.
+fn section(code: &str, value: f64) -> (String, f64) {
+    let mut sections = sections(code);
     let conditions: Vec<_> = sections.iter().map(|s| condition(s)).collect();
     let conditions = &conditions[..];
     let index = if conditions.iter().any(Option::is_some) {
@@ -192,14 +322,11 @@ fn tokens(section: &str) -> Vec<Token> {
         let token = match c {
             '"' => Token::Literal(chars.by_ref().take_while(|c| *c != '"').collect()),
             '\\' => Token::Literal(chars.next().into_iter().collect()),
-            '_' => {
-                chars.next();
-                Token::Literal(" ".to_owned())
-            }
-            '*' => {
-                chars.next();
-                continue;
-            }
+            '_' => Token::Literal(" ".repeat(chars.next().map_or(1, blanks))),
+            '*' => match chars.next() {
+                Some(c) => Token::Literal([FILL, c].iter().collect()),
+                None => continue,
+            },
             '[' => {
                 let text: String = chars.by_ref().take_while(|c| *c != ']').collect();
                 let first = text.chars().next().unwrap_or_default().to_ascii_lowercase();
@@ -254,14 +381,14 @@ fn section_rest(chars: &mut std::iter::Peekable<std::str::Chars>, rest: &str) ->
     matches
 }
 
-fn number(tokens: &[Token], value: f64) -> String {
+fn number(tokens: &[Token], value: f64, digits: u8) -> String {
     let is_digit = |t: &Token| matches!(t, Token::Digit(_));
     if !tokens.iter().any(is_digit) {
         let mut out = String::new();
         for token in tokens {
             match token {
                 Token::Literal(text) => out += text,
-                Token::General => out += &general(value),
+                Token::General => out += &rounded(value, digits),
                 Token::Percent => out.push('%'),
                 _ => {}
             }
@@ -269,10 +396,14 @@ fn number(tokens: &[Token], value: f64) -> String {
         // An empty code means no format, while an empty literal hides the
         // value.
         return if tokens.is_empty() {
-            general(value)
+            rounded(value, digits)
         } else {
             out
         };
+    }
+
+    if let Some(text) = fraction(tokens, value) {
+        return text;
     }
 
     let point = tokens.iter().position(|t| *t == Token::Point);
@@ -308,7 +439,7 @@ fn number(tokens: &[Token], value: f64) -> String {
         scaled /= 10f64.powi(power);
     }
     if !scaled.is_finite() || scaled >= 1e18 {
-        return general(value);
+        return rounded(value, digits);
     }
     // Decimal fractions in the middle are rounded up although their binary
     // values can be slightly below it.
@@ -319,8 +450,11 @@ fn number(tokens: &[Token], value: f64) -> String {
     }
     let (integer, fraction) = text.split_once('.').unwrap_or((&text, ""));
     let mut fraction = fraction.to_owned();
+    let mut optional = decimals.iter().filter(|t| is_digit(t)).rev();
+    let mut open = 0;
     while fraction.len() > least && fraction.ends_with('0') {
         fraction.pop();
+        open += usize::from(optional.next() == Some(&Token::Digit('?')));
     }
     let is_zero = integer.chars().chain(fraction.chars()).all(|c| c == '0');
     let least_whole = places(whole, "0").min(30);
@@ -329,6 +463,14 @@ fn number(tokens: &[Token], value: f64) -> String {
         integer => integer,
     };
     let mut integer = format!("{integer:0>least_whole$}");
+    // Unused places of the kind `?` are as wide as digits.
+    let blank = |place: &&Token| **place == Token::Digit('?');
+    let unused = whole
+        .iter()
+        .filter(|t| is_digit(t))
+        .rev()
+        .skip(integer.len());
+    let before = " ".repeat(unused.filter(blank).count());
     if groups {
         integer = grouped(&integer);
     }
@@ -337,6 +479,7 @@ fn number(tokens: &[Token], value: f64) -> String {
     if value < 0.0 && !is_zero {
         out.push('-');
     }
+    integer = before + &integer;
     // Literals between places divide the digits, counted from the right.
     let between = tokens.get(first_digit..last_whole).unwrap_or_default();
     if between.iter().any(|t| matches!(t, Token::Literal(_))) {
@@ -359,6 +502,7 @@ fn number(tokens: &[Token], value: f64) -> String {
                 }
                 out.push('.');
                 out += &fraction;
+                out += &" ".repeat(open);
             }
             Token::Percent => out.push('%'),
             Token::Exponent(sign) => {
@@ -375,6 +519,107 @@ fn number(tokens: &[Token], value: f64) -> String {
         }
     }
     out
+}
+
+/// Writes a number as a fraction if the code has places on both sides of a
+/// slash (`SvNumberformat::ImpGetFractionOutput`).
+fn fraction(tokens: &[Token], value: f64) -> Option<String> {
+    let slash = tokens
+        .iter()
+        .position(|t| matches!(t, Token::Literal(text) if text == "/"))?;
+    let is_digit = |t: &Token| matches!(t, Token::Digit(_));
+    let is_number =
+        |t: &Token| matches!(t, Token::Literal(text) if text.chars().all(|c| c.is_ascii_digit()));
+    let below = &tokens[slash + 1..];
+    let length = below
+        .iter()
+        .take_while(|t| is_digit(t) || is_number(t))
+        .count();
+    let start = tokens[..slash]
+        .iter()
+        .rposition(|t| !is_digit(t))
+        .map_or(0, |at| at + 1);
+    let above = &tokens[start..slash];
+    if length == 0 || above.is_empty() {
+        return None;
+    }
+    let (below, rest) = below.split_at(length);
+    let whole = tokens[..start].iter().rposition(is_digit).map(|at| at + 1);
+    let size = value.abs();
+    if size >= 1e9 {
+        return None;
+    }
+    let part = if whole.is_some() { size.fract() } else { size };
+    // A denominator with digits of its own is fixed.
+    let fixed: String = below
+        .iter()
+        .map(|t| match t {
+            Token::Literal(text) => text.as_str(),
+            _ => "0",
+        })
+        .collect();
+    let (mut over, mut under) = match fixed.parse::<u32>() {
+        Ok(under @ 1..=99_999) => ((part * f64::from(under)).round(), under),
+        _ => {
+            let most = 10u32.pow(below.len().min(4) as u32) - 1;
+            let distance = |under: &u32| {
+                let under = f64::from(*under);
+                (part - (part * under).round() / under).abs()
+            };
+            let closest = (1..=most).min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+            ((part * f64::from(closest)).round(), closest)
+        }
+    };
+    let mut integer = size.trunc();
+    if whole.is_some() && over >= f64::from(under) {
+        (integer, over, under) = (integer + 1.0, 0.0, 1);
+    }
+    let needs_part = over != 0.0 || whole.is_none();
+    let mut out = String::new();
+    if value < 0.0 && (over != 0.0 || integer != 0.0) {
+        out.push('-');
+    }
+    let pad = |digits: String, places: &[Token], left: bool| {
+        let missing = places.len().saturating_sub(digits.len());
+        let blank = |t: &&Token| **t == Token::Digit('?');
+        let spaces = " ".repeat(places.iter().filter(blank).count().min(missing));
+        if left {
+            spaces + &digits
+        } else {
+            digits + &spaces
+        }
+    };
+    if let Some(end) = whole {
+        let gap = |t: &Token| matches!(t, Token::Literal(_));
+        out.extend(tokens[..end].iter().filter_map(|t| match t {
+            Token::Literal(text) => Some(text.as_str()),
+            _ => None,
+        }));
+        if integer != 0.0 || !needs_part {
+            out += &format!("{integer:.0}");
+        }
+        for token in tokens[end..start].iter().filter(|t| gap(t)) {
+            if let Token::Literal(text) = token {
+                match integer != 0.0 && needs_part {
+                    true => out += text,
+                    false => out += &" ".repeat(text.len()),
+                }
+            }
+        }
+    }
+    if needs_part {
+        out += &pad(format!("{over:.0}"), above, true);
+        out.push('/');
+        out += &pad(under.to_string(), below, false);
+    } else {
+        out += &" ".repeat(above.len() + 1 + below.len());
+    }
+    for token in rest {
+        if let Token::Literal(text) = token {
+            out += text;
+        }
+    }
+    Some(out)
 }
 
 /// Puts literals between the digits of a whole number, such as `0'000`
@@ -412,7 +657,7 @@ fn grouped(digits: &str) -> String {
 }
 
 /// Year, month and day of a number of days since 1899-12-30.
-pub(super) fn civil(days: i64) -> (i64, u32, u32) {
+pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
     // Howard Hinnant's algorithm for the Gregorian calendar.
     let z = days.saturating_sub(EPOCH).saturating_add(719_468);
     let era = z.div_euclid(146_097);
@@ -431,7 +676,7 @@ pub(super) fn civil(days: i64) -> (i64, u32, u32) {
 }
 
 /// The inverse of [`civil`] for the first day of a month.
-pub(super) fn first_of_month(year: i64, month: u32) -> i64 {
+pub(crate) fn first_of_month(year: i64, month: u32) -> i64 {
     let year = year - i64::from(month <= 2);
     let era = year.div_euclid(400);
     let in_era = year.rem_euclid(400);
@@ -441,7 +686,20 @@ pub(super) fn first_of_month(year: i64, month: u32) -> i64 {
 }
 
 fn date(tokens: &[Token], days: f64) -> String {
-    let seconds = (days * 86_400.0).round() as i64;
+    // Places after the seconds.
+    let point = tokens
+        .windows(2)
+        .position(|pair| matches!(pair, [Token::Date('s', ..), Token::Point]));
+    let places = point.map_or(0, |at| {
+        let digits = tokens[at + 2..].iter();
+        digits
+            .take_while(|t| matches!(t, Token::Digit(_)))
+            .count()
+            .min(3)
+    });
+    let unit = 10i64.pow(places as u32);
+    let parts = (days * 86_400.0 * unit as f64).round() as i64;
+    let (seconds, part) = (parts.div_euclid(unit), parts.rem_euclid(unit));
     let (day_number, time) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
     let (year, month, day) = civil(day_number);
     let weekday = WEEKDAYS[(day_number + 6).rem_euclid(7) as usize];
@@ -494,7 +752,9 @@ fn date(tokens: &[Token], days: f64) -> String {
                 }
             }
             Token::Literal(text) => out += text,
-            // Fractions of seconds are left out with their point.
+            Token::Point if places > 0 && point.is_some_and(|at| at + 1 == index) => {
+                out += &format!(".{part:0>places$}");
+            }
             Token::Point if !matches!(tokens.get(index + 1), Some(Token::Digit(_))) => out += ".",
             _ => {}
         }
@@ -536,6 +796,12 @@ mod tests {
             ("#\\'##0", 1_400_000.0, "1400'000"),
             ("#\\'##0", 0.0, "'0"),
             ("000-00-0000", 123_456_789.0, "123-45-6789"),
+            ("# ?/?", 2.5, "2 1/2"),
+            ("# ??/??", 0.3125, "  5/16"),
+            ("# ?/?", -3.0, "-3    "),
+            ("?/8", 1.25, "10/8"),
+            ("0.0??", 1.5, "1.5  "),
+            ("???", 7.0, "  7"),
         ];
         for (code, value, expected) in cases {
             assert_eq!(format_number(code, value, false), expected, "{code}");
@@ -552,12 +818,29 @@ mod tests {
             ("h:mm AM/PM", 0.5, "12:00 PM"),
             ("hh:mm:ss", 0.25, "06:00:00"),
             ("[h]:mm", 1.5, "36:00"),
+            ("mm:ss.0", 0.000_706, "01:01.0"),
         ];
         for (code, value, expected) in cases {
             assert_eq!(format_number(code, value, false), expected, "{code}");
         }
         assert_eq!(format_number("yyyy", 0.0, true), "1904");
         assert_eq!(civil(first_of_month(2024, 2)), (2024, 2, 1));
+    }
+
+    #[test]
+    fn cells_can_be_filled_and_coloured() {
+        let code = "_(\"$\"* #,##0.00_);[Red]_(* \\(#,##0\\);_(* \"-\"??_);(@)";
+        let shown = show_number(code, 5.0, false);
+        assert_eq!(
+            (shown.text.as_str(), shown.fill),
+            (" $5.00 ", Some((2, ' ')))
+        );
+        assert_eq!(show_number(code, -5.0, false).color, Some(Rgb(255, 0, 0)));
+        assert_eq!(show_number(code, 0.0, false).text, " -   ");
+        assert_eq!(show_text(code, "a").text, "(a)");
+        assert_eq!(show_text("0.00", "a").text, "a");
+        assert_eq!(show_number("", 0.1 + 0.2, false).text, "0.3");
+        assert_eq!(show_number("", 1.0 / 3.0, false).text, "0.333333333333333");
     }
 
     #[test]
@@ -583,10 +866,17 @@ mod tests {
             "??/??",
             "#,'#\"é\"0,-0.0",
             ".0-0E+0'0",
+            "/?",
+            "?/",
+            "#/#/#",
+            "0/0000000000",
+            "*",
+            "s.00000000",
         ];
         for code in codes {
             for value in [0.0, -1.0, 1e308, 5e-324, f64::NAN, f64::INFINITY] {
                 format_number(code, value, true);
+                show_text(code, "é");
             }
         }
     }

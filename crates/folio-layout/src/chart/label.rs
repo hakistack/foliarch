@@ -6,10 +6,10 @@ use folio_core::drawing::Stroke;
 use folio_core::word::Rgb;
 
 use super::MM;
-use super::format::format_number;
 use super::legend::key;
 use super::text::{Block, Painter, Place};
 use crate::display::Area;
+use crate::value_format::format_number;
 
 /// A point that has a label.
 #[derive(Clone, Copy, Debug)]

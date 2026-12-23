@@ -22,7 +22,7 @@ pub(super) const INSETS: [Twips; 4] = [Twips(144), Twips(72), Twips(144), Twips(
 
 /// The place of a box in its chain.
 #[derive(Clone)]
-pub(super) struct Place {
+pub(crate) struct Place {
     /// The box with the text.
     first: NodeId,
     /// Boxes with the start of the text.
@@ -31,13 +31,13 @@ pub(super) struct Place {
 }
 
 /// Address and length of the text of a part, which identify it.
-pub(super) type PartAddress = (usize, usize);
+pub(crate) type PartAddress = (usize, usize);
 
 /// The places of the linked boxes in a part.
-pub(super) type Places = HashMap<NodeId, Place>;
+pub(crate) type Places = HashMap<NodeId, Place>;
 
 /// What a text box shows of a text.
-pub(super) struct SharedText {
+pub(crate) struct SharedText {
     pub blocks: Arc<[Block]>,
     /// Length and number of lines, as distances, of the boxes with its start.
     pub before: Vec<[Twips; 2]>,

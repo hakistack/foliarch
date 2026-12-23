@@ -25,7 +25,7 @@ const MAX_COLUMNS: usize = 64;
 
 /// Defaults of a document for its equations (`m:mathPr`).
 #[derive(Clone, Copy, Debug)]
-pub(super) struct MathSettings {
+pub(crate) struct MathSettings {
     justification: MathJustification,
     wrap_indent: Twips,
     /// Whether limits go below and above integrals.

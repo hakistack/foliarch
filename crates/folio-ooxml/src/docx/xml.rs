@@ -24,7 +24,7 @@ pub(super) fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, '
 }
 
 /// First descendant with this local name in any namespace.
-pub(super) fn find<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+pub(crate) fn find<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     node.descendants().find(|n| n.tag_name().name() == name)
 }
 
@@ -36,7 +36,7 @@ pub(super) fn attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
 }
 
 /// Attribute with this local name in any namespace other than none, such as `r:id`.
-pub(super) fn qualified_attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+pub(crate) fn qualified_attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     node.attributes()
         .find(|a| a.name() == name && a.namespace().is_some())
         .map(|a| a.value())
@@ -85,12 +85,12 @@ pub(super) fn flag(node: Node) -> bool {
     is_on(val(node))
 }
 
-pub(super) fn is_on(value: Option<&str>) -> bool {
+pub(crate) fn is_on(value: Option<&str>) -> bool {
     !matches!(value, Some("0" | "false" | "off"))
 }
 
 /// An integer attribute value. Some producers write a fraction.
-pub(super) fn integer(value: &str) -> Option<i32> {
+pub(crate) fn integer(value: &str) -> Option<i32> {
     let value = value.trim();
     value.parse().ok().or_else(|| {
         let number: f64 = value.parse().ok()?;
@@ -100,12 +100,12 @@ pub(super) fn integer(value: &str) -> Option<i32> {
 
 /// Keeps a length within 91 inches, which is far more than any page has room
 /// for, so that sums of lengths from a hostile document do not overflow.
-pub(super) fn limited(length: Twips) -> Twips {
+pub(crate) fn limited(length: Twips) -> Twips {
     length.clamp(Twips(-0x20000), Twips(0x20000))
 }
 
 /// A length in twips, or with a unit suffix as in Strict documents.
-pub(super) fn measure(value: &str) -> Option<Twips> {
+pub(crate) fn measure(value: &str) -> Option<Twips> {
     const UNITS: [(&str, f64); 6] = [
         ("pt", 20.0),
         ("in", 1440.0),

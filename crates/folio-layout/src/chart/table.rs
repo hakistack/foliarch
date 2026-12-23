@@ -5,11 +5,11 @@ use folio_core::word::Rgb;
 use folio_core::{DiagnosticKind, Result};
 
 use super::axis::{Grid, View};
-use super::format::format_number;
 use super::legend::{Key, key, key_width};
 use super::text::{Block, Painter};
 use super::{MM, name};
 use crate::display::Area;
+use crate::value_format::format_number;
 
 /// Most cells and most columns that are drawn.
 const MAX_CELLS: usize = 5000;

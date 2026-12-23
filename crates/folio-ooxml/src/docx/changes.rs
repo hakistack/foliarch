@@ -10,7 +10,7 @@ use super::xml::{attr, child, children, is_word};
 
 /// Changes around the current position.
 #[derive(Default)]
-pub(super) struct Changes {
+pub(crate) struct Changes {
     /// Number of each author.
     authors: HashMap<String, usize>,
     /// Changes that the content being read belongs to, outermost first.

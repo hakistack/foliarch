@@ -464,7 +464,7 @@ impl Flow<'_, '_> {
     }
 
     /// Draws an object into its own box.
-    fn draw_box(&mut self, drawing: &Drawing, column: &Column) -> Result<Object> {
+    pub(crate) fn draw_box(&mut self, drawing: &Drawing, column: &Column) -> Result<Object> {
         let (site, placement) = (&column.site, drawing.placement.as_ref());
         let part = |size: i32, part: f32| (size as f32 * part) as i32;
         let width = placement

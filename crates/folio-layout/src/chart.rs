@@ -5,7 +5,6 @@
 
 mod axis;
 mod curve;
-mod format;
 mod label;
 mod legend;
 mod plot;
@@ -20,10 +19,10 @@ use folio_core::chart::{Categories, Category, Chart, GroupKind, Side, Title};
 use folio_core::drawing::{Canvas, PathCommand};
 use folio_core::{DiagnosticKind, Result};
 
-use self::format::{format_number, general, needs_translation};
 use self::text::{Block, Painter};
 use crate::display::Area;
 use crate::flow::Flow;
+use crate::value_format::{format_number, general, needs_translation};
 
 /// Twips in 1/100 mm.
 const MM: f32 = 1440.0 / 2540.0;

@@ -8,7 +8,6 @@ use folio_core::drawing::{PathCommand, Stroke};
 use folio_core::word::Rgb;
 
 use super::axis::union;
-use super::format::format_number;
 use super::label::{Spot, nearest};
 use super::plot::{Layer, point_label, range};
 use super::scale::{Request, Scale};
@@ -16,6 +15,7 @@ use super::scene::{Content, Face, Scene};
 use super::text::{Block, Painter, Place};
 use super::{MM, adjusted, arc, category_name, direction, disc, moved, reduced};
 use crate::display::Area;
+use crate::value_format::format_number;
 
 /// Distance of labels from the edge of a sector.
 const LABEL_GAP: f32 = 150.0 * MM;

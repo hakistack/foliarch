@@ -29,12 +29,12 @@ use super::xml::{find, is_on, limited, qualified_attr, unqualified};
 const MAX_GROUPS: usize = 16;
 
 /// First child with this local name in any namespace.
-pub(super) fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+pub(crate) fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     node.children().find(|n| n.tag_name().name() == name)
 }
 
 /// A number in English Metric Units.
-pub(super) fn emu(node: Node, name: &str) -> Option<Twips> {
+pub(crate) fn emu(node: Node, name: &str) -> Option<Twips> {
     let value: i64 = node.attribute(name)?.trim().parse().ok()?;
     Some(limited(Twips::from_emu(value)))
 }
@@ -959,7 +959,7 @@ fn unwrap(insets: &mut [Twips; 4], blocks: &[Block]) {
 }
 
 /// Applies the flips and the rotation of an object, in this order.
-pub(super) fn turn(drawing: &mut Drawing, object: Node) {
+pub(crate) fn turn(drawing: &mut Drawing, object: Node) {
     let transform = ["spPr", "grpSpPr"]
         .iter()
         .find_map(|name| child(child(object, name)?, "xfrm"));

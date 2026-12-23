@@ -19,8 +19,8 @@ use super::xml::{attr, children, find, flag, integer, is_on, length, limited, un
 const WORD_2010: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 
 /// Font families and colours of a document theme.
-#[derive(Debug, Default)]
-pub(super) struct Theme {
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Theme {
     major: ThemeFonts,
     minor: ThemeFonts,
     colors: HashMap<String, Rgb>,
@@ -32,7 +32,7 @@ pub(super) struct Theme {
     pub effects: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct ThemeFonts {
     latin: Option<String>,
     east_asia: Option<String>,
@@ -155,7 +155,7 @@ impl Theme {
 
 /// State every formatting reader needs.
 #[derive(Default)]
-pub(super) struct Context {
+pub(crate) struct Context {
     pub theme: Theme,
     pub diagnostics: Diagnostics,
     pub math: MathSettings,
@@ -175,7 +175,7 @@ pub(super) struct Context {
 }
 
 /// Attributes of `w:framePr` by name.
-pub(super) type FrameAttributes = BTreeMap<String, String>;
+pub(crate) type FrameAttributes = BTreeMap<String, String>;
 
 /// Completes attributes of a frame with inherited ones. A position replaces an
 /// inherited alignment.
@@ -741,7 +741,7 @@ fn shading(n: Node) -> Option<Rgb> {
     Some(mix(color, fill.unwrap_or(Rgb(255, 255, 255)), share))
 }
 
-pub(super) fn hex(value: &str) -> Option<Rgb> {
+pub(crate) fn hex(value: &str) -> Option<Rgb> {
     let value = value.strip_prefix('#').unwrap_or(value);
     if value.len() != 6 {
         return None;

@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use folio_core::sheet::Workbook;
 use folio_core::word::{Metadata, WordDocument};
 use folio_core::{Diagnostics, Error, Limits, Result};
-use folio_layout::{FontLibrary, Layout, layout_word, word_text};
+use folio_layout::{FontLibrary, Layout, layout_word, layout_workbook, word_text, workbook_text};
 
 use crate::Format;
 
@@ -171,14 +172,17 @@ impl Engine {
             });
         }
         let accept_changes = options.accept_changes || to == Format::Txt;
-        let (doc, mut diagnostics) =
-            folio_ooxml::import_docx(input, self.limits(), accept_changes)?;
+        let (doc, mut diagnostics) = self.import(input, from, accept_changes)?;
         let (output, pages) = match to {
-            Format::Txt => (word_text(&doc).into_bytes(), None),
+            Format::Txt => (doc.text().into_bytes(), None),
             _ => {
                 let layout = self.layout(&doc, &mut diagnostics)?;
-                let pdf =
-                    folio_pdf::export_pdf(&layout, &doc.metadata, self.limits(), &mut diagnostics)?;
+                let pdf = folio_pdf::export_pdf(
+                    &layout,
+                    doc.metadata(),
+                    self.limits(),
+                    &mut diagnostics,
+                )?;
                 (pdf, Some(layout.pages.len()))
             }
         };
@@ -242,10 +246,23 @@ impl Engine {
         folio_ooxml::import_docx(input, self.limits(), false)
     }
 
+    /// Reads a workbook into its model.
+    pub fn read_workbook(&self, input: &[u8]) -> Result<(Workbook, Diagnostics)> {
+        let from = Format::detect(input, self.limits())?;
+        if !from.is_sheet_ooxml() {
+            return Err(Error::UnsupportedConversion {
+                from: from.to_string(),
+                to: "a workbook".into(),
+            });
+        }
+        folio_ooxml::import_xlsx(input, self.limits())
+    }
+
     /// Writes a document as PDF, whether it was read or built in code.
     pub fn write_pdf(&self, doc: &WordDocument) -> Result<(Vec<u8>, Diagnostics)> {
         let mut diagnostics = Diagnostics::default();
-        let layout = self.layout(doc, &mut diagnostics)?;
+        let (layout, found) = layout_word(doc, self.fonts()?, self.limits())?;
+        diagnostics.extend(found);
         let pdf = folio_pdf::export_pdf(&layout, &doc.metadata, self.limits(), &mut diagnostics)?;
         Ok((pdf, diagnostics))
     }
@@ -253,20 +270,67 @@ impl Engine {
     /// Reports format, metadata and page count of a document.
     pub fn inspect(&self, input: &[u8]) -> Result<Inspection> {
         let format = Format::detect(input, self.limits())?;
-        let (doc, mut diagnostics) = self.read_word(input)?;
+        let (doc, mut diagnostics) = self.import(input, format, false)?;
         let layout = self.layout(&doc, &mut diagnostics)?;
         Ok(Inspection {
             format,
             pages: layout.pages.len(),
-            metadata: doc.metadata,
+            metadata: doc.metadata().clone(),
             diagnostics,
         })
     }
 
-    fn layout(&self, doc: &WordDocument, diagnostics: &mut Diagnostics) -> Result<Layout<'_>> {
-        let (layout, found) = layout_word(doc, self.fonts()?, self.limits())?;
+    fn import(
+        &self,
+        input: &[u8],
+        from: Format,
+        accept_changes: bool,
+    ) -> Result<(Document, Diagnostics)> {
+        let limits = self.limits();
+        if from.is_word_ooxml() {
+            let (doc, found) = folio_ooxml::import_docx(input, limits, accept_changes)?;
+            Ok((Document::Word(Box::new(doc)), found))
+        } else if from.is_sheet_ooxml() {
+            let (book, found) = folio_ooxml::import_xlsx(input, limits)?;
+            Ok((Document::Workbook(Box::new(book)), found))
+        } else {
+            Err(Error::UnsupportedConversion {
+                from: from.to_string(),
+                to: "pages".into(),
+            })
+        }
+    }
+
+    fn layout(&self, doc: &Document, diagnostics: &mut Diagnostics) -> Result<Layout<'_>> {
+        let (fonts, limits) = (self.fonts()?, self.limits());
+        let (layout, found) = match doc {
+            Document::Word(doc) => layout_word(doc, fonts, limits)?,
+            Document::Workbook(book) => layout_workbook(book, fonts, limits)?,
+        };
         diagnostics.extend(found);
         Ok(layout)
+    }
+}
+
+/// A document in the model of its kind.
+enum Document {
+    Word(Box<WordDocument>),
+    Workbook(Box<Workbook>),
+}
+
+impl Document {
+    fn metadata(&self) -> &Metadata {
+        match self {
+            Self::Word(doc) => &doc.metadata,
+            Self::Workbook(book) => &book.metadata,
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Self::Word(doc) => word_text(doc),
+            Self::Workbook(book) => workbook_text(book),
+        }
     }
 }
 

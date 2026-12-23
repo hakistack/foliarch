@@ -7,11 +7,11 @@ use folio_core::chart::{Axis, AxisKind, Categories, Crossing, DateUnit, LabelPla
 use folio_core::drawing::Stroke;
 
 use super::MM;
-use super::format::{civil, first_of_month, format_number};
 use super::scale::Scale;
 use super::scene::Scene;
 use super::text::{Block, Painter, Place};
 use crate::display::Area;
+use crate::value_format::{civil, first_of_month, format_number};
 
 /// Most ticks of an axis of categories or dates.
 const MAX_TICKS: usize = 500;

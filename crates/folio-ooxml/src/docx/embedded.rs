@@ -25,7 +25,7 @@ pub(super) const MAX_EMBEDDED: usize = 32;
 /// Styles, lists and pictures of embedded documents, for the document around
 /// them.
 #[derive(Default)]
-pub(super) struct Definitions {
+pub(crate) struct Definitions {
     parts: Vec<WordDocument>,
     /// List and picture identifiers that have been given out, from the
     /// largest number downwards. Files count upwards.

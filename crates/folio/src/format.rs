@@ -202,12 +202,16 @@ impl Format {
             (Format::Txt, Fidelity::Text),
         ];
         Self::all()
-            .filter(|format| format.is_word_ooxml())
+            .filter(|format| format.is_word_ooxml() || format.is_sheet_ooxml())
             .flat_map(move |from| targets.map(|(to, fidelity)| Conversion { from, to, fidelity }))
     }
 
     pub(crate) fn is_word_ooxml(self) -> bool {
         matches!(self, Self::Docx | Self::Docm | Self::Dotx | Self::Dotm)
+    }
+
+    pub(crate) fn is_sheet_ooxml(self) -> bool {
+        matches!(self, Self::Xlsx | Self::Xlsm | Self::Xltx | Self::Xltm)
     }
 
     /// Usual file extension, without the dot.

@@ -1,0 +1,171 @@
+//! Reader for the pictures, shapes and charts on a sheet.
+
+use std::sync::Arc;
+
+use folio_core::drawing::Drawing;
+use folio_core::sheet::{
+    Anchored, CellPoint, ColumnWidth, MAX_COLUMNS, MAX_ROWS, ObjectPlace, Sheet,
+};
+use folio_core::{Result, Twips};
+use roxmltree::Node;
+
+use crate::docx::body::BodyReader;
+use crate::docx::damaged_part;
+use crate::docx::drawing::{child, emu, turn};
+use crate::docx::xml::{find, integer, is_on, limited};
+use crate::package::parse_xml;
+
+/// Reads the objects of a sheet from its drawing part. A damaged part is
+/// reported and skipped.
+pub(super) fn read(reader: &mut BodyReader, part: &str, sheet: &mut Sheet) -> Result<()> {
+    match objects(reader, part, sheet) {
+        Err(error) => damaged_part(error, &mut reader.ctx),
+        Ok(()) => Ok(()),
+    }
+}
+
+fn objects(reader: &mut BodyReader, part: &str, sheet: &mut Sheet) -> Result<()> {
+    let Some(xml) = reader.package.read_xml(part)? else {
+        return Ok(());
+    };
+    let doc = parse_xml(part, &xml, reader.limits)?;
+    reader.relationships = reader.package.relationships(part)?;
+    for anchor in doc.root_element().children().filter(Node::is_element) {
+        let printed = child(anchor, "clientData").and_then(|n| n.attribute("fPrintsWithSheet"));
+        if !is_on(printed) {
+            continue;
+        }
+        let Some((object, properties)) = object(anchor) else {
+            continue;
+        };
+        let hidden = properties.and_then(|n| n.attribute("hidden"));
+        if hidden.is_some_and(|v| is_on(Some(v))) {
+            continue;
+        }
+        let Some((place, [width, height])) = place(anchor, object, sheet) else {
+            continue;
+        };
+        let content = reader.graphic(content(object), width, height, 0)?;
+        let mut drawing = Drawing::new(content, width, height);
+        turn(&mut drawing, object);
+        let description = properties.and_then(|n| n.attribute("descr"));
+        drawing.description = description.filter(|d| !d.is_empty()).map(Into::into);
+        sheet.objects.push(Anchored {
+            place,
+            drawing: Arc::new(drawing),
+        });
+    }
+    Ok(())
+}
+
+/// The object in an anchor and its general properties.
+fn object<'a, 'i>(anchor: Node<'a, 'i>) -> Option<(Node<'a, 'i>, Option<Node<'a, 'i>>)> {
+    let is_object = |n: &Node| {
+        let names = ["pic", "sp", "cxnSp", "grpSp", "graphicFrame"];
+        names.contains(&n.tag_name().name())
+    };
+    // The first form is for programs that know the newest features.
+    let nested = child(anchor, "AlternateContent").and_then(|n| child(n, "Choice"));
+    let object = anchor.children().find(is_object);
+    let object = object.or_else(|| nested?.children().find(is_object))?;
+    let mut properties = object.children().filter_map(|n| child(n, "cNvPr"));
+    Some((object, properties.next()))
+}
+
+/// What a frame around a chart contains, or the object itself.
+fn content<'a, 'i>(object: Node<'a, 'i>) -> Node<'a, 'i> {
+    if object.tag_name().name() != "graphicFrame" {
+        return object;
+    }
+    let data = find(object, "graphicData");
+    data.and_then(|n| n.first_element_child()).unwrap_or(object)
+}
+
+fn point(anchor: Node, name: &str) -> Option<CellPoint> {
+    let node = child(anchor, name)?;
+    let text = |name| child(node, name).and_then(|n| n.text());
+    let index = |name, count: u32| {
+        let index = text(name).and_then(integer).unwrap_or(0).max(0) as u32;
+        index.min(count - 1)
+    };
+    let offset = |name| {
+        let emu = text(name).and_then(|v| v.trim().parse().ok());
+        limited(Twips::from_emu(emu.unwrap_or(0)))
+    };
+    Some(CellPoint {
+        row: index("row", MAX_ROWS),
+        column: index("col", MAX_COLUMNS),
+        x: offset("colOff"),
+        y: offset("rowOff"),
+    })
+}
+
+/// Where an object is and how large.
+fn place(anchor: Node, object: Node, sheet: &Sheet) -> Option<(ObjectPlace, [Twips; 2])> {
+    let extent = |node: Option<Node>| {
+        let size = |name| node.and_then(|n| emu(n, name)).unwrap_or_default();
+        [size("cx"), size("cy")].map(|v| v.max(Twips::ZERO))
+    };
+    let own = || {
+        let properties = child(object, "spPr").or_else(|| child(object, "grpSpPr"));
+        extent(child(child(properties?, "xfrm")?, "ext")).into()
+    };
+    Some(match anchor.tag_name().name() {
+        "twoCellAnchor" => {
+            let (from, to) = (point(anchor, "from")?, point(anchor, "to")?);
+            let size: Option<[Twips; 2]> = own();
+            let size = size.filter(|size| *size != [Twips::ZERO; 2]);
+            let size = size.unwrap_or_else(|| usual_size(sheet, from, to));
+            (ObjectPlace::Between(from, to), size)
+        }
+        "oneCellAnchor" => {
+            let from = point(anchor, "from")?;
+            (ObjectPlace::At(from), extent(child(anchor, "ext")))
+        }
+        "absoluteAnchor" => {
+            let position = child(anchor, "pos")?;
+            let side = |name| emu(position, name).unwrap_or_default();
+            let place = ObjectPlace::Fixed(side("x"), side("y"));
+            (place, extent(child(anchor, "ext")))
+        }
+        _ => return None,
+    })
+}
+
+/// About how large the area between two positions is. Only the layout knows
+/// the size exactly, because it depends on fonts, but shapes on top of a chart
+/// need one now.
+fn usual_size(sheet: &Sheet, from: CellPoint, to: CellPoint) -> [Twips; 2] {
+    // A digit of Calibri with 11 points is seven pixels wide.
+    let width = |column| {
+        let span = sheet
+            .columns
+            .iter()
+            .find(|c| (c.first..=c.last).contains(&column));
+        if span.is_some_and(|span| span.hidden) {
+            return 0;
+        }
+        match span
+            .and_then(|span| span.width)
+            .unwrap_or(sheet.default_width)
+        {
+            ColumnWidth::Digits(digits) => (digits * 105.0) as i32,
+            ColumnWidth::Content(digits) => (digits * 105.0) as i32 + 75,
+        }
+    };
+    let height = |row| {
+        let row = sheet.rows.get(&row).unwrap_or(&sheet.default_row);
+        if row.hidden {
+            0
+        } else {
+            row.height.unwrap_or(Twips(300)).0
+        }
+    };
+    // No object is larger than this many cells.
+    let across = (from.column..to.column).take(1000).map(width).sum::<i32>();
+    let down = (from.row..to.row).take(5000).map(height).sum::<i32>();
+    [
+        limited(Twips(across) - from.x + to.x).max(Twips(1)),
+        limited(Twips(down) - from.y + to.y).max(Twips(1)),
+    ]
+}

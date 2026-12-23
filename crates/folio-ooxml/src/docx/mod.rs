@@ -1,11 +1,11 @@
 //! DOCX import.
 
-mod body;
+pub(crate) mod body;
 mod changes;
 mod chart;
 mod color;
 mod diagram;
-mod drawing;
+pub(crate) mod drawing;
 mod effects;
 mod embedded;
 mod geometry;
@@ -15,11 +15,11 @@ mod math;
 mod notes;
 mod paint;
 mod pattern;
-mod props;
+pub(crate) mod props;
 mod ruby;
 mod tables;
 mod vml_path;
-mod xml;
+pub(crate) mod xml;
 
 use folio_core::word::{EmbeddedFont, List, Metadata, WordDocument};
 use folio_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
@@ -170,11 +170,11 @@ fn has_picture(list: &List) -> bool {
     list.levels.iter().any(|level| level.picture.is_some())
 }
 
-type Reader<'r> = &'r mut dyn FnMut(Node, &mut Context);
+pub(crate) type Reader<'r> = &'r mut dyn FnMut(Node, &mut Context);
 
 /// Reads a part the document can do without. A damaged one is reported and
 /// skipped, but an exceeded limit still stops the import.
-fn read_optional(
+pub(crate) fn read_optional(
     package: &mut Package,
     limits: &Limits,
     relationships: &Relationships,
@@ -198,7 +198,7 @@ fn read_optional(
 }
 
 /// Reports a damaged part and goes on without it. Other errors are final.
-fn damaged_part(error: Error, ctx: &mut Context) -> Result<()> {
+pub(crate) fn damaged_part(error: Error, ctx: &mut Context) -> Result<()> {
     let Error::InvalidDocument { .. } = error else {
         return Err(error);
     };
@@ -210,7 +210,7 @@ fn damaged_part(error: Error, ctx: &mut Context) -> Result<()> {
     Ok(())
 }
 
-fn metadata(root: Node) -> Metadata {
+pub(crate) fn metadata(root: Node) -> Metadata {
     let text = |name| {
         let text = xml::find(root, name)?.text()?.trim();
         (!text.is_empty()).then(|| text.to_owned())

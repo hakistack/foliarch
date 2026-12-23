@@ -1,0 +1,994 @@
+//! Lays out the pages of a workbook.
+//!
+//! The order in which things are drawn and their place on the page follow
+//! `ScPrintFunc::PrintPage` and `PrintArea` in LibreOffice's
+//! `sc/source/ui/view/printfun.cxx` (MPL-2.0).
+
+mod cell;
+mod grid;
+mod paging;
+
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use folio_core::drawing::{Drawing, DrawingContent, PathCommand, Stroke};
+use folio_core::sheet::{Anchored, CellPoint, CellRange, HorizontalAlign, ObjectPlace, Workbook};
+use folio_core::sheet::{Cell, MAX_COLUMNS, MAX_ROWS, MarginText, PageMargins, PrintSetup, Sheet};
+use folio_core::word::{Alignment, Border, NumberFormat, Paragraph, Rgb, WordDocument};
+use folio_core::{Diagnostics, Error, Limits, Result, Twips};
+
+use crate::borders::{border_items, stroked};
+use crate::display::{Area, Destination, Group, Heading, Item, Layout, Page};
+use crate::drawing::flatten;
+use crate::flow::{Column, Flow, visible};
+use crate::fonts::{FontLibrary, FontSet};
+use crate::halo::PIXEL_BUDGET;
+use crate::numbering::Counters;
+use crate::shape::FieldValues;
+
+use cell::{Composer, clipped, meet, plain_text};
+use grid::{Axis, Grid};
+use paging::{Box, Frame, HEADINGS, MarginBox, Paging, Part};
+
+/// Width of the lines between cells in twips.
+const GRID_LINE: f32 = 5.0;
+const BLACK: Rgb = Rgb(0, 0, 0);
+
+/// Lays out the visible sheets of a workbook as they are printed.
+///
+/// The diagnostics describe content that is drawn differently from the
+/// source, such as text in a substituted font.
+pub fn layout_workbook<'l>(
+    book: &Workbook,
+    library: &'l FontLibrary,
+    limits: &Limits,
+) -> Result<(Layout<'l>, Diagnostics)> {
+    let started = Instant::now();
+    let check = |pages: usize| {
+        if pages > limits.max_pages {
+            return Err(Error::LimitExceeded {
+                limit: "max_pages",
+                max: limits.max_pages as u64,
+            });
+        }
+        match limits.max_duration {
+            Some(max) if started.elapsed() > max => Err(Error::LimitExceeded {
+                limit: "max_duration (milliseconds)",
+                max: max.as_millis() as u64,
+            }),
+            _ => Ok(()),
+        }
+    };
+    // Text boxes and headers are laid out like text documents.
+    let mut doc = WordDocument::default();
+    doc.settings.no_leading = true;
+    doc.styles.default_run = book.default_font.clone();
+    let mut composer = Composer {
+        flow: Flow {
+            doc: &doc,
+            fonts: FontSet::new(library, book.fonts.clone()),
+            diagnostics: Diagnostics::default(),
+            counters: Counters::default(),
+            shows_page_count: false,
+            notes_before: HashMap::new(),
+            endnotes: Vec::new(),
+            halo_pixels: PIXEL_BUDGET,
+        },
+    };
+    let mut sheets = Vec::new();
+    let mut page_count = 0;
+    for sheet in book.sheets.iter().filter(|sheet| !sheet.hidden) {
+        let grid = Grid::new(&mut composer, book, sheet)?;
+        let boxes = sheet.objects.iter().map(|object| place(&grid, object));
+        let boxes: Vec<_> = boxes.collect();
+        let paging = Paging {
+            grid: &grid,
+            boxes: &boxes,
+        };
+        let parts = paging.parts(&mut composer)?;
+        page_count += parts.len();
+        check(page_count)?;
+        sheets.push((grid, boxes, parts));
+    }
+
+    let mut pages = Vec::new();
+    let mut headings = Vec::new();
+    let mut number = 1;
+    // Pages since the last sheet that starts to count anew.
+    let mut position = 0;
+    for (grid, boxes, parts) in &sheets {
+        let print = &grid.sheet.print;
+        if let Some(first) = print.first_page {
+            (number, position) = (first, 0);
+        }
+        if !parts.is_empty() {
+            headings.push(Heading {
+                level: 0,
+                text: grid.sheet.name.clone(),
+                target: Destination {
+                    page: pages.len(),
+                    y: 0.0,
+                },
+            });
+        }
+        let mut objects = Vec::new();
+        for (object, own) in grid.sheet.objects.iter().zip(boxes) {
+            objects.push(draw_object(&mut composer.flow, &object.drawing, own)?);
+        }
+        for part in parts {
+            check(pages.len())?;
+            let mut painter = Painter {
+                composer: &mut composer,
+                grid,
+                boxes,
+                objects: &objects,
+                items: Vec::new(),
+            };
+            let fields = FieldValues {
+                page: number,
+                page_format: NumberFormat::Decimal,
+                page_count: page_count as u32,
+            };
+            painter.margins(&part.frame, fields, position == 0)?;
+            painter.cells(part)?;
+            let scale = part.frame.zoom as f32 / 100.0;
+            let mut items = painter.items;
+            if part.frame.zoom != 100 {
+                items = vec![Item::Group(Group {
+                    transform: [scale, 0.0, 0.0, scale, 0.0, 0.0],
+                    clip: None,
+                    opacity: 1.0,
+                    items,
+                })];
+            }
+            pages.push(Page {
+                width: print.paper[0],
+                height: print.paper[1],
+                items,
+            });
+            number += 1;
+            position += 1;
+        }
+    }
+    if pages.is_empty() {
+        // A document needs a page.
+        let print = book.sheets.first().map(|sheet| sheet.print.clone());
+        let [width, height] = print.unwrap_or_default().paper;
+        pages.push(Page {
+            width,
+            height,
+            items: Vec::new(),
+        });
+    }
+    let layout = Layout {
+        pages,
+        fonts: composer.flow.fonts,
+        headings,
+        bookmarks: HashMap::new(),
+    };
+    Ok((layout, composer.flow.diagnostics))
+}
+
+/// The cells of all visible sheets, with tabs between columns.
+pub fn workbook_text(book: &Workbook) -> String {
+    let mut out = String::new();
+    for sheet in book.sheets.iter().filter(|sheet| !sheet.hidden) {
+        sheet_text(book, sheet, &mut out);
+    }
+    out
+}
+
+fn sheet_text(book: &Workbook, sheet: &Sheet, out: &mut String) {
+    let cells = sheet
+        .cells
+        .iter()
+        .filter(|(_, cell)| !cell.value.is_empty());
+    let mut last = None;
+    for ((row, column), cell) in cells {
+        // Empty rows and leading empty columns are left out.
+        match last {
+            Some((before, _)) if before != *row => out.push('\n'),
+            Some((_, before)) => {
+                out.extend(std::iter::repeat_n('\t', (column - before) as usize));
+            }
+            None => {}
+        }
+        let text = plain_text(book, cell);
+        out.push_str(&text.replace(['\n', '\t'], " "));
+        last = Some((*row, *column));
+    }
+    if last.is_some() {
+        out.push('\n');
+    }
+}
+
+/// Where an object is on its sheet, from the first cell.
+fn place(grid: &Grid, object: &Anchored) -> Box {
+    let point = |point: &CellPoint| {
+        let inside = |axis: &Axis, index: u32, by: Twips| {
+            axis.offset(index) + i64::from(by.0.clamp(0, axis.size(index).max(0)))
+        };
+        [
+            inside(&grid.columns, point.column, point.x),
+            inside(&grid.rows, point.row, point.y),
+        ]
+    };
+    let drawing = &object.drawing;
+    let size = [drawing.width, drawing.height].map(|v| i64::from(v.0));
+    let [left, top] = match &object.place {
+        ObjectPlace::Between(from, to) => {
+            let ([left, top], [right, bottom]) = (point(from), point(to));
+            return [left, top, right.max(left), bottom.max(top)];
+        }
+        ObjectPlace::At(at) => point(at),
+        ObjectPlace::Fixed(x, y) => [i64::from(x.0), i64::from(y.0)],
+    };
+    [left, top, left + size[0], top + size[1]]
+}
+
+/// Draws an object into its box on the sheet. Positions count from the top
+/// left corner of the box.
+fn draw_object(flow: &mut Flow, drawing: &Drawing, own: &Box) -> Result<Vec<Item>> {
+    let limit = |size: i64| size.clamp(0, 1 << 24) as i32;
+    let (width, height) = (limit(own[2] - own[0]), limit(own[3] - own[1]));
+    // The cells around an object that lies on its side are those of the
+    // turned one.
+    let is_turned = (45.0..135.0).contains(&drawing.rotation.rem_euclid(180.0));
+    let size = match is_turned {
+        true => [height, width],
+        false => [width, height],
+    };
+    let column = Column::new(size[0], FieldValues::default());
+    let old = [drawing.width.0, drawing.height.0];
+    let mut drawing = drawing.clone();
+    drawing.placement = None;
+    drawing.overflow = Default::default();
+    let mut scale = [1.0; 2];
+    if matches!(drawing.content, DrawingContent::Group(_)) {
+        // The objects inside have fixed places and sizes.
+        for (scale, (new, old)) in scale.iter_mut().zip(size.iter().zip(old)) {
+            if old > 0 {
+                *scale = *new as f32 / old as f32;
+            }
+        }
+    } else {
+        [drawing.width, drawing.height] = size.map(Twips);
+    }
+    let object = flow.draw_box(&drawing, &column)?;
+    let left = (width as f32 - object.width as f32 * scale[0]) / 2.0;
+    let top = (height as f32 - object.height as f32 * scale[1]) / 2.0;
+    if scale == [1.0; 2] && left == 0.0 && top == 0.0 {
+        return Ok(object.items);
+    }
+    Ok(vec![Item::Group(Group {
+        transform: [scale[0], 0.0, 0.0, scale[1], left, top],
+        clip: None,
+        opacity: 1.0,
+        items: object.items,
+    })])
+}
+
+/// A visible row or column on a page.
+#[derive(Clone, Copy)]
+struct Slot {
+    index: u32,
+    /// Left or top edge.
+    start: f32,
+    size: f32,
+}
+
+/// Cells that are drawn together, with nothing outside of `area`.
+struct Block {
+    columns: Vec<Slot>,
+    rows: Vec<Slot>,
+    area: Area,
+}
+
+/// Draws one page in twips of the document, before it is scaled.
+struct Painter<'p, 'b, 'd, 'l> {
+    composer: &'p mut Composer<'d, 'l>,
+    grid: &'p Grid<'b>,
+    boxes: &'p [Box],
+    objects: &'p [Vec<Item>],
+    items: Vec<Item>,
+}
+
+impl Painter<'_, '_, '_, '_> {
+    fn margins(&mut self, frame: &Frame, fields: FieldValues, is_first: bool) -> Result<()> {
+        let print = &self.grid.sheet.print;
+        let even = print
+            .even
+            .as_ref()
+            .filter(|_| fields.page.is_multiple_of(2));
+        let first = print.first.as_ref().filter(|_| is_first);
+        let own: &PageMargins = first.or(even).unwrap_or(&print.odd);
+        let [left, top, right, bottom] = frame.body;
+        if let Some(header) = frame.header {
+            let y = top - header.height;
+            self.margin(&own.header, header, [left, y, right], fields)?;
+        }
+        if let Some(footer) = frame.footer {
+            let y = bottom + footer.distance;
+            self.margin(&own.footer, footer, [left, y, right], fields)?;
+        }
+        Ok(())
+    }
+
+    fn margin(
+        &mut self,
+        text: &MarginText,
+        own: MarginBox,
+        [left, top, right]: [i32; 3],
+        fields: FieldValues,
+    ) -> Result<()> {
+        let height = own.height - own.distance;
+        let alignments = [Alignment::Start, Alignment::Center, Alignment::End];
+        for (paragraphs, alignment) in text.parts.iter().zip(alignments) {
+            if paragraphs.is_empty() {
+                continue;
+            }
+            let mut column = Column::new(right - left, fields);
+            column.paragraph.alignment = Some(alignment);
+            let blocks = blocks(paragraphs);
+            let (lines, needed) = self.composer.flow.stack(&blocks, &mut column)?;
+            let y = top + (height - needed).max(0) / 2;
+            let items = flatten(lines, left, y);
+            if needed > height {
+                let area = Area {
+                    x: left as f32,
+                    y: top as f32,
+                    width: (right - left) as f32,
+                    height: height as f32,
+                };
+                self.items.push(clipped(items, area));
+            } else {
+                self.items.extend(items);
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws the cells with the rows and columns that repeat.
+    fn cells(&mut self, part: &Part) -> Result<()> {
+        let grid = self.grid;
+        let print: &PrintSetup = &grid.sheet.print;
+        let mut area = part.area;
+        let repeated = |own: Option<(u32, u32)>, first: &mut u32| {
+            let (from, to) = own?;
+            if *first > from && *first <= to {
+                *first = to + 1;
+            }
+            (*first > to).then_some((from, to))
+        };
+        let repeated_columns = repeated(print.repeated_columns, &mut area.left);
+        let repeated_rows = repeated(print.repeated_rows, &mut area.top);
+        let headings = if print.headings { HEADINGS } else { [0; 2] };
+
+        let [left, top, right, bottom] = part.frame.body.map(|v| v as f32);
+        let length = |axis: &Axis, own: Option<(u32, u32)>, first: u32, last: u32| {
+            let repeated = own.map_or(0, |(from, to)| axis.length(from, to));
+            let own = if first <= last {
+                axis.length(first, last)
+            } else {
+                0
+            };
+            [repeated as f32, own as f32]
+        };
+        let widths = length(&grid.columns, repeated_columns, area.left, area.right);
+        let heights = length(&grid.rows, repeated_rows, area.top, area.bottom);
+        let headings = headings.map(|v| v as f32);
+        let width = headings[0] + widths[0] + widths[1];
+        let height = headings[1] + heights[0] + heights[1];
+        let rtl = grid.sheet.rtl;
+        let mut x = left;
+        let mut y = top;
+        if print.centered[0] {
+            x += (right - left - width) / 2.0;
+        } else if rtl {
+            x += right - left - width;
+        }
+        if print.centered[1] {
+            y += (bottom - top - height) / 2.0;
+        }
+
+        // Start and size of the headings, what repeats and the rest.
+        let across = |i: usize| {
+            let sizes = [headings[0], widths[0], widths[1]];
+            let before: f32 = sizes[..i].iter().sum();
+            match rtl {
+                true => (x + width - before - sizes[i], sizes[i]),
+                false => (x + before, sizes[i]),
+            }
+        };
+        let down = |i: usize| {
+            let sizes = [headings[1], heights[0], heights[1]];
+            (y + sizes[..i].iter().sum::<f32>(), sizes[i])
+        };
+        let columns = [repeated_columns, Some((area.left, area.right))];
+        let rows = [repeated_rows, Some((area.top, area.bottom))];
+        let is_shown = |(first, last): &(u32, u32)| first <= last;
+        let mut parts = Vec::new();
+        for (i, own) in columns.iter().enumerate() {
+            if let Some((first, last)) = own.filter(is_shown) {
+                let (x, width) = across(i + 1);
+                let mirror = rtl.then_some(x + width);
+                let slots = slots(&grid.columns, first, last, x, mirror);
+                parts.push((x, width, slots));
+            }
+        }
+        let mut all_rows = Vec::new();
+        for (i, own) in rows.iter().enumerate() {
+            let Some((first, last)) = own.filter(is_shown) else {
+                continue;
+            };
+            let (y, height) = down(i + 1);
+            let rows = slots(&grid.rows, first, last, y, None);
+            for (x, width, columns) in &parts {
+                let area = Area {
+                    x: *x,
+                    y,
+                    width: *width,
+                    height,
+                };
+                self.block(&Block {
+                    columns: columns.clone(),
+                    rows: rows.clone(),
+                    area,
+                })?;
+            }
+            all_rows.extend(rows);
+        }
+        if print.headings {
+            let all_columns: Vec<_> = parts.into_iter().flat_map(|part| part.2).collect();
+            self.headings(&all_columns, &all_rows, [across(0), down(0)])?;
+        }
+        if print.headings || print.grid_lines {
+            self.frame(Area {
+                x,
+                y,
+                width,
+                height,
+            });
+        }
+        Ok(())
+    }
+
+    fn block(&mut self, block: &Block) -> Result<()> {
+        self.fills(block);
+        self.borders(block);
+        let covered = self.texts(block)?;
+        if self.grid.sheet.print.grid_lines {
+            self.grid_lines(block, &covered);
+        }
+        self.links(block);
+        self.draw_objects(block);
+        Ok(())
+    }
+
+    /// Edges of an area of cells, of which some can be outside of the block.
+    fn area(&self, block: &Block, range: &CellRange) -> Area {
+        let grid = self.grid;
+        let first = |slots: &[Slot]| slots.first().map(|slot| (slot.index, slot.start));
+        let (row, y) = first(&block.rows).unwrap_or((range.top, block.area.y));
+        let height = grid.rows.length(range.top, range.bottom) as f32;
+        let y = y + (grid.rows.offset(range.top) - grid.rows.offset(row)) as f32;
+        let column = block.columns.first().copied().unwrap_or(Slot {
+            index: range.left,
+            start: block.area.x,
+            size: 0.0,
+        });
+        let width = grid.columns.length(range.left, range.right) as f32;
+        let before = grid.columns.offset(range.left) - grid.columns.offset(column.index);
+        let x = match grid.sheet.rtl {
+            true => column.start + column.size - before as f32 - width,
+            false => column.start + before as f32,
+        };
+        Area {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn single(&self, block: &Block, row: u32, column: u32) -> Area {
+        let range = self.grid.merge(row, column).copied().unwrap_or(CellRange {
+            left: column,
+            top: row,
+            right: column,
+            bottom: row,
+        });
+        self.area(block, &range)
+    }
+
+    fn fills(&mut self, block: &Block) {
+        let grid = self.grid;
+        for row in &block.rows {
+            let mut open: Option<(Area, Rgb)> = None;
+            for column in &block.columns {
+                let merge = grid.merge(row.index, column.index);
+                let origin = merge.map_or([row.index, column.index], |m| [m.top, m.left]);
+                let fill = grid.format(origin[0], origin[1]).fill;
+                let own = Area {
+                    x: column.start,
+                    y: row.start,
+                    width: column.size,
+                    height: row.size,
+                };
+                match (&mut open, fill) {
+                    (Some((area, color)), Some(fill)) if *color == fill => {
+                        let end = (area.x + area.width).max(own.x + own.width);
+                        area.x = area.x.min(own.x);
+                        area.width = end - area.x;
+                    }
+                    (_, fill) => {
+                        let done = std::mem::replace(&mut open, fill.map(|fill| (own, fill)));
+                        let done = done.map(|(area, color)| Item::Rect(area, color));
+                        self.items.extend(done);
+                    }
+                }
+            }
+            self.items
+                .extend(open.map(|(area, color)| Item::Rect(area, color)));
+        }
+    }
+
+    /// The line between two cells beside or below each other.
+    fn edge(
+        &self,
+        first: Option<[u32; 2]>,
+        second: Option<[u32; 2]>,
+        down: bool,
+    ) -> Option<Border> {
+        let grid = self.grid;
+        if let (Some(a), Some(b)) = (first, second)
+            && let Some(merge) = grid.merge(a[0], a[1])
+            && merge.contains(b[0], b[1])
+        {
+            return None;
+        }
+        // Left, top, right and bottom; in sheets from right to left the first
+        // column is at the right, but borders keep their side.
+        let (before, after) = match down {
+            true => (3, 1),
+            false => (2, 0),
+        };
+        let side = |cell: Option<[u32; 2]>, side: usize| {
+            let [row, column] = cell?;
+            visible(grid.format(row, column).borders[side])
+        };
+        let (a, b) = (side(first, before), side(second, after));
+        match (a, b) {
+            (Some(a), Some(b)) if a.width.0 > b.width.0 => Some(a),
+            (a, b) => b.or(a),
+        }
+    }
+
+    fn borders(&mut self, block: &Block) {
+        let rtl = self.grid.sheet.rtl;
+        let mut columns = block.columns.clone();
+        if rtl {
+            columns.reverse();
+        }
+        let rows = &block.rows;
+        let (Some(left), Some(right)) = (columns.first(), columns.last()) else {
+            return;
+        };
+        let (Some(top), Some(bottom)) = (rows.first(), rows.last()) else {
+            return;
+        };
+        // The visible neighbour outside of the block, before or after it.
+        let near = |axis: &Axis, from: u32, after: bool, count: u32| {
+            let mut next = from;
+            loop {
+                next = match after {
+                    true => next + 1,
+                    false => next.checked_sub(1)?,
+                };
+                if next >= count {
+                    return None;
+                }
+                let (size, end) = axis.run(next);
+                match size > 0 {
+                    true => return Some(next),
+                    false if after => next = end.min(count),
+                    false => {}
+                }
+            }
+        };
+        let own = |slot: &Slot| Some(slot.index);
+        let axis = &self.grid.columns;
+        let mut across = vec![near(axis, left.index, rtl, MAX_COLUMNS)];
+        across.extend(columns.iter().map(own));
+        across.push(near(axis, right.index, !rtl, MAX_COLUMNS));
+        let axis = &self.grid.rows;
+        let mut down = vec![near(axis, top.index, false, MAX_ROWS)];
+        down.extend(rows.iter().map(own));
+        down.push(near(axis, bottom.index, true, MAX_ROWS));
+
+        let mut xs: Vec<f32> = columns.iter().map(|slot| slot.start).collect();
+        xs.push(right.start + right.size);
+        let mut ys: Vec<f32> = rows.iter().map(|slot| slot.start).collect();
+        ys.push(bottom.start + bottom.size);
+        let cell = |row: usize, column: usize| Some([down[row]?, across[column]?]);
+
+        // Lines from top to bottom, then from left to right, whose ends reach
+        // over the others.
+        let vertical: Vec<Vec<Option<Border>>> = (0..xs.len())
+            .map(|x| {
+                let rows = 1..=rows.len();
+                rows.map(|y| self.edge(cell(y, x), cell(y, x + 1), false))
+                    .collect()
+            })
+            .collect();
+        let horizontal: Vec<Vec<Option<Border>>> = (0..ys.len())
+            .map(|y| {
+                let columns = 1..=columns.len();
+                columns
+                    .map(|x| self.edge(cell(y, x), cell(y + 1, x), true))
+                    .collect()
+            })
+            .collect();
+        let wide = |border: Option<Border>| border.map_or(0, |border| border.width.0);
+        let mut out = Vec::new();
+        for (x, line) in xs.iter().zip(&vertical) {
+            for (from, to, border) in stretches(line) {
+                let width = border.width.0;
+                let start = ys[from].round() as i32;
+                let left = (x - width as f32 / 2.0).round() as i32;
+                let height = ys[to].round() as i32 - start;
+                out.extend(border_items(left, start, width, height, border));
+            }
+        }
+        for (i, (y, line)) in ys.iter().zip(&horizontal).enumerate() {
+            for (from, to, border) in stretches(line) {
+                let crossing = |x: usize| {
+                    let above = i.checked_sub(1).map_or(0, |i| wide(vertical[x][i]));
+                    let below = vertical[x].get(i).map_or(0, |border| wide(*border));
+                    above.max(below) / 2
+                };
+                let start = xs[from].round() as i32 - crossing(from);
+                let end = xs[to].round() as i32 + crossing(to);
+                let height = border.width.0;
+                let top = (y - height as f32 / 2.0).round() as i32;
+                out.extend(border_items(start, top, end - start, height, border));
+            }
+        }
+        self.items.append(&mut out);
+        self.diagonals(block);
+    }
+
+    fn diagonals(&mut self, block: &Block) {
+        let grid = self.grid;
+        if grid.book.formats.iter().all(|f| f.diagonals == [None; 2]) {
+            return;
+        }
+        let mut seen = HashSet::new();
+        for row in &block.rows {
+            for column in &block.columns {
+                let merge = grid.merge(row.index, column.index);
+                let origin = merge.map_or((row.index, column.index), |m| (m.top, m.left));
+                if !seen.insert(origin) {
+                    continue;
+                }
+                let lines = grid.format(origin.0, origin.1).diagonals;
+                let area = self.single(block, origin.0, origin.1);
+                for (border, [from, to]) in lines.into_iter().zip([[0.0, 1.0], [1.0, 0.0]]) {
+                    let Some(border) = visible(border) else {
+                        continue;
+                    };
+                    let path = [PathCommand::Move([0.0, from]), PathCommand::Line([1.0, to])];
+                    let stroke = Stroke::solid(border.color, border.width.0 as f32);
+                    let line = stroked(area, &path, stroke);
+                    self.items.push(clipped(vec![line], meet(area, block.area)));
+                }
+            }
+        }
+    }
+
+    /// Draws the texts and returns the cells whose right edge they cover.
+    fn texts(&mut self, block: &Block) -> Result<HashSet<(u32, u32)>> {
+        let grid = self.grid;
+        let mut covered = HashSet::new();
+        let (Some(first), Some(last)) = (block.columns.first(), block.columns.last()) else {
+            return Ok(covered);
+        };
+        let mut merges = HashSet::new();
+        for row in &block.rows {
+            let mut columns: Vec<u32> = Vec::new();
+            for slot in &block.columns {
+                match grid.merge(row.index, slot.index) {
+                    None => columns.push(slot.index),
+                    Some(merge) => {
+                        if merges.insert((merge.top, merge.left)) {
+                            self.text(block, merge.top, merge.left, &mut covered)?;
+                        }
+                    }
+                }
+            }
+            // Text from cells outside that goes on in this block.
+            let in_row =
+                |from: u32, to: u32| grid.sheet.cells.range((row.index, from)..(row.index, to));
+            let shows = |cell: &(&(u32, u32), &Cell)| !cell.1.value.is_empty();
+            let outside = |at: &(u32, u32)| grid.merge(at.0, at.1).is_none().then_some(at.1);
+            if grid.is_empty(row.index, first.index) {
+                let before = in_row(0, first.index).rev().find(shows);
+                columns.extend(before.and_then(|(at, _)| outside(at)));
+            }
+            if grid.is_empty(row.index, last.index) {
+                let after = in_row(last.index + 1, MAX_COLUMNS).find(shows);
+                columns.extend(after.and_then(|(at, _)| outside(at)));
+            }
+            for column in columns {
+                self.text(block, row.index, column, &mut covered)?;
+            }
+        }
+        Ok(covered)
+    }
+
+    fn text(
+        &mut self,
+        block: &Block,
+        row: u32,
+        column: u32,
+        covered: &mut HashSet<(u32, u32)>,
+    ) -> Result<()> {
+        let grid = self.grid;
+        if grid.is_empty(row, column) {
+            return Ok(());
+        }
+        let mut area = self.single(block, row, column);
+        if area.width <= 0.0 || area.height <= 0.0 {
+            return Ok(());
+        }
+        let format = grid.format(row, column);
+        if format.horizontal == HorizontalAlign::CenterAcross {
+            // The empty cells that follow with the same alignment belong to it.
+            let mut last = column;
+            while last + 1 < MAX_COLUMNS
+                && grid.is_empty(row, last + 1)
+                && grid.format(row, last + 1).horizontal == HorizontalAlign::CenterAcross
+            {
+                last += 1;
+                covered.insert((row, last - 1));
+            }
+            area = self.area(
+                block,
+                &CellRange {
+                    left: column,
+                    top: row,
+                    right: last,
+                    bottom: row,
+                },
+            );
+        }
+        let drawn = self.composer.draw(grid, [row, column], area, block.area)?;
+        self.items.extend(drawn.items);
+        covered.extend(drawn.covered.into_iter().map(|column| (row, column)));
+        Ok(())
+    }
+
+    fn links(&mut self, block: &Block) {
+        for (range, target) in &self.grid.sheet.links {
+            let area = meet(self.area(block, range), block.area);
+            if area.width > 0.0 && area.height > 0.0 {
+                self.items.push(Item::Link(area, target.clone()));
+            }
+        }
+    }
+
+    /// Draws the lines between cells, except inside merged areas and where
+    /// text goes on.
+    fn grid_lines(&mut self, block: &Block, covered: &HashSet<(u32, u32)>) {
+        let grid = self.grid;
+        let same = |a: [u32; 2], b: [u32; 2]| {
+            grid.merge(a[0], a[1])
+                .is_some_and(|merge| merge.contains(b[0], b[1]))
+        };
+        let mut out = Vec::new();
+        let mut line = |x: f32, y: f32, width: f32, height: f32| {
+            let half = GRID_LINE / 2.0;
+            let area = Area {
+                x: x - half,
+                y: y - half,
+                width: width + GRID_LINE,
+                height: height + GRID_LINE,
+            };
+            out.push(Item::Rect(area, BLACK));
+        };
+        for (i, column) in block.columns.iter().enumerate() {
+            let next = block.columns.get(i + 1);
+            let x = match grid.sheet.rtl {
+                true => column.start,
+                false => column.start + column.size,
+            };
+            let mut start = None;
+            for row in &block.rows {
+                let hidden = covered.contains(&(row.index, column.index))
+                    || next.is_some_and(|next| {
+                        same([row.index, column.index], [row.index, next.index])
+                    });
+                match (hidden, start) {
+                    (true, Some(from)) => {
+                        line(x, from, 0.0, row.start - from);
+                        start = None;
+                    }
+                    (false, None) => start = Some(row.start),
+                    _ => {}
+                }
+            }
+            if let Some(from) = start {
+                line(x, from, 0.0, block.area.y + block.area.height - from);
+            }
+        }
+        for (i, row) in block.rows.iter().enumerate() {
+            let next = block.rows.get(i + 1);
+            let y = row.start + row.size;
+            for column in &block.columns {
+                let hidden = next.is_some_and(|next| {
+                    same([row.index, column.index], [next.index, column.index])
+                });
+                if !hidden {
+                    line(column.start, y, column.size, 0.0);
+                }
+            }
+        }
+        self.items.append(&mut out);
+    }
+
+    fn draw_objects(&mut self, block: &Block) {
+        let grid = self.grid;
+        let (Some(column), Some(row)) = (block.columns.first(), block.rows.first()) else {
+            return;
+        };
+        let [left, top] = [
+            grid.columns.offset(column.index),
+            grid.rows.offset(row.index),
+        ];
+        for (own, items) in self.boxes.iter().zip(self.objects) {
+            let width = (own[2] - own[0]) as f32;
+            let x = match grid.sheet.rtl {
+                true => column.start + column.size - (own[0] - left) as f32 - width,
+                false => column.start + (own[0] - left) as f32,
+            };
+            let y = row.start + (own[1] - top) as f32;
+            let height = (own[3] - own[1]) as f32;
+            let page = block.area;
+            if x > page.x + page.width
+                || y > page.y + page.height
+                || x + width < page.x
+                || y + height < page.y
+            {
+                continue;
+            }
+            let items = items.iter().cloned().map(|mut item| {
+                item.translate(x, y);
+                item
+            });
+            let is_inside = x >= page.x
+                && y >= page.y
+                && x + width <= page.x + page.width
+                && y + height <= page.y + page.height;
+            match is_inside {
+                true => self.items.extend(items),
+                false => self.items.push(clipped(items.collect(), page)),
+            }
+        }
+    }
+
+    /// Letters above columns and numbers beside rows.
+    fn headings(
+        &mut self,
+        columns: &[Slot],
+        rows: &[Slot],
+        [(x, width), (y, height)]: [(f32, f32); 2],
+    ) -> Result<()> {
+        let font = self.grid.book.default_font.clone();
+        let mut boxes = Vec::new();
+        for column in columns {
+            let area = Area {
+                x: column.start,
+                y,
+                width: column.size,
+                height,
+            };
+            boxes.push((area, letters(column.index)));
+        }
+        for row in rows {
+            let area = Area {
+                x,
+                y: row.start,
+                width,
+                height: row.size,
+            };
+            boxes.push((area, (row.index + 1).to_string()));
+        }
+        for (area, text) in boxes {
+            self.frame(area);
+            let (items, width, height) = self.composer.simple(&text, &font)?;
+            for mut item in items {
+                let x = area.x + (area.width - width) / 2.0;
+                item.translate(x, area.y + (area.height - height) / 2.0);
+                self.items.push(item);
+            }
+        }
+        Ok(())
+    }
+
+    fn frame(&mut self, area: Area) {
+        let path = [
+            PathCommand::Move([0.0, 0.0]),
+            PathCommand::Line([1.0, 0.0]),
+            PathCommand::Line([1.0, 1.0]),
+            PathCommand::Line([0.0, 1.0]),
+            PathCommand::Close,
+        ];
+        let stroke = Stroke::solid(BLACK, GRID_LINE);
+        self.items.push(stroked(area, &path, stroke));
+    }
+}
+
+impl Composer<'_, '_> {
+    /// Height of one part of a header or footer.
+    fn stacked_height(&mut self, paragraphs: &[Paragraph], width: i32) -> Result<i32> {
+        if paragraphs.is_empty() {
+            return Ok(0);
+        }
+        let mut column = Column::new(width, FieldValues::default());
+        Ok(self.flow.stack(&blocks(paragraphs), &mut column)?.1)
+    }
+}
+
+fn blocks(paragraphs: &[Paragraph]) -> Vec<folio_core::word::Block> {
+    let paragraphs = paragraphs.iter().cloned();
+    paragraphs.map(folio_core::word::Block::Paragraph).collect()
+}
+
+/// The visible rows or columns from one to another. `mirror` is the right end
+/// if the first one is there.
+fn slots(axis: &Axis, first: u32, last: u32, start: f32, mirror: Option<f32>) -> Vec<Slot> {
+    let mut out = Vec::new();
+    let origin = axis.offset(first);
+    let mut index = first;
+    while index <= last {
+        let (size, end) = axis.run(index);
+        if size == 0 {
+            index = end.saturating_add(1);
+            continue;
+        }
+        let before = (axis.offset(index) - origin) as f32;
+        let size = size as f32;
+        let start = match mirror {
+            Some(end) => end - before - size,
+            None => start + before,
+        };
+        out.push(Slot { index, start, size });
+        index += 1;
+    }
+    out
+}
+
+/// Neighbours with the same border: the first, the one after the last and the
+/// border.
+fn stretches(line: &[Option<Border>]) -> Vec<(usize, usize, Border)> {
+    let mut out: Vec<(usize, usize, Border)> = Vec::new();
+    for (i, border) in line.iter().enumerate() {
+        let Some(border) = border else { continue };
+        match out.last_mut() {
+            Some((_, end, last)) if *end == i && last == border => *end = i + 1,
+            _ => out.push((i, i + 1, *border)),
+        }
+    }
+    out
+}
+
+/// Name of a column, such as `AA` for the 27th.
+fn letters(column: u32) -> String {
+    let mut rest = column + 1;
+    let mut out = Vec::new();
+    while rest > 0 {
+        out.push(char::from(b'A' + ((rest - 1) % 26) as u8));
+        rest = (rest - 1) / 26;
+    }
+    out.iter().rev().collect()
+}
