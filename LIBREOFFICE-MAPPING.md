@@ -191,6 +191,20 @@ algorithms. Their results were compared with LibreOffice.
   table. LibreOffice draws a table for each type on top of the others.
 - Numbers in the equation of a trend line have up to 12 digits. LibreOffice
   shows 15, of which the last can be errors of rounding.
+- Of the charts that came with Office 2016, LibreOffice draws only the
+  histogram. Folio draws all but maps (`docx/chart/extended.rs`). Their shape
+  comes from the pictures in Microsoft's help, and their numbers from these
+  sources:
+  - Bins are 3.5 standard deviations by the cube root of the number of values
+    wide, rounded to two digits. The first has both its ends, the others only
+    the upper one. This gives the bins that Excel 16 shows for the data on
+    <https://kire-kara.com/2026/11/06/excel-histogram-how-to/>. LibreOffice
+    does not round them.
+  - Quartiles are those of the functions `QUARTILE.EXC` and `QUARTILE.INC`.
+  - Rectangles of a treemap are within 4 pixels of those in Microsoft's picture.
+  - The schema gives no defaults for some options. Folio then shows no parent
+    names in a treemap, and exclusive quartiles, mean markers and outliers in a
+    box plot.
 
 In workbooks:
 

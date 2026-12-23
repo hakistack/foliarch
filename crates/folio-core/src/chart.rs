@@ -201,7 +201,8 @@ pub enum GroupKind {
         /// How far the bars of a category cover each other: from -1, a gap
         /// as wide as a bar, to 1.
         overlap: f32,
-        /// Lines between the ends of stacked bars.
+        /// Lines between the ends of stacked bars, or from every bar with a
+        /// start of its own to the next one.
         connectors: Option<Stroke>,
         /// Whether series are behind each other in a three-dimensional chart
         /// instead of side by side.
@@ -251,6 +252,35 @@ pub enum GroupKind {
         /// Whether the outlines are filled.
         filled: bool,
     },
+    /// Boxes and lines for [`Series::spreads`].
+    Boxes {
+        /// Space between categories as a fraction of the width of all boxes of
+        /// a category.
+        gap: f32,
+    },
+    /// Rectangles for the points of the first series, inside those for the
+    /// groups of their categories. Points have the formatting of their
+    /// outermost group.
+    Treemap {
+        /// Where the names of the outermost groups are.
+        parents: ParentNames,
+    },
+    /// Rings for the groups of categories, from the outermost groups at the
+    /// centre to the points of the first series. Points have the formatting of
+    /// their outermost group.
+    Sunburst,
+}
+
+/// Where a treemap shows the names of the outermost groups.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ParentNames {
+    /// Nowhere.
+    #[default]
+    None,
+    /// In a strip above the group.
+    Banner(Frame),
+    /// On top of the group, in its corner.
+    Inside,
 }
 
 /// A plot next to a pie that divides one of its sectors.
@@ -306,6 +336,13 @@ pub struct Series {
     pub name: String,
     /// Values. For scatter and bubble charts, the vertical positions.
     pub values: Vec<Option<f64>>,
+    /// Where the bar of each value starts; empty if that depends on the other
+    /// series.
+    pub starts: Vec<f64>,
+    /// How the values of each category are distributed, for boxes.
+    pub spreads: Vec<Option<Spread>>,
+    /// How the means of [`Series::spreads`] are shown.
+    pub means: Means,
     /// Horizontal positions in scatter and bubble charts; without them,
     /// points are counted from 1.
     pub positions: Vec<Option<f64>>,
@@ -344,6 +381,30 @@ impl Series {
             None => self.labels.as_ref(),
         }
     }
+}
+
+/// How some values are distributed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spread {
+    /// The lowest value that is not far from the others.
+    pub low: f64,
+    /// First quartile, median and third quartile.
+    pub quartiles: [f64; 3],
+    /// The highest value that is not far from the others.
+    pub high: f64,
+    /// Mean.
+    pub mean: f64,
+    /// Values that are shown as points.
+    pub points: Vec<f64>,
+}
+
+/// How means are shown in a box plot.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Means {
+    /// Symbol at each one.
+    pub marker: Option<Marker>,
+    /// Line between those of a series.
+    pub line: Option<Stroke>,
 }
 
 /// Formatting of a point.
@@ -586,6 +647,17 @@ pub enum Category {
     Text(String),
     /// Number or date.
     Number(f64),
+    /// All numbers between two others.
+    Range(NumberRange),
+}
+
+/// Numbers between two others.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NumberRange {
+    /// Lower and upper end; `None` if there is none.
+    pub ends: [Option<f64>; 2],
+    /// Whether the ends are part of it.
+    pub closed: [bool; 2],
 }
 
 impl Default for Category {
@@ -635,6 +707,9 @@ pub struct Axis {
     pub text: RunProps,
     /// Turn of labels in degrees, clockwise; `None` if it is up to layout.
     pub rotation: Option<f32>,
+    /// Whether names of categories that are too wide for one line alternate
+    /// between two.
+    pub staggered: bool,
     /// Distance between labels of categories that are shown; 0 if it is up to
     /// layout.
     pub label_step: usize,

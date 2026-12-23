@@ -22,6 +22,15 @@ const MAJOR_TICK: f32 = 150.0 * MM;
 const MINOR_TICK: f32 = 100.0 * MM;
 const LABEL_GAP: f32 = 100.0 * MM;
 
+/// Widest name on two lines, as a share of the width of its category. In
+/// Microsoft's picture one of 1.08 is whole, and another letter that would make
+/// 1.17 is left out.
+const STAGGERED: f32 = 1.15;
+
+/// Narrowest categories with names on two lines, as a share of the size of the
+/// text. Shorter ones would leave little more than dots.
+const LEAST_STAGGERED: f32 = 4.0;
+
 /// Positions along the axis of categories.
 #[derive(Clone, Debug)]
 pub(super) enum Positions {
@@ -322,6 +331,8 @@ struct Label {
     /// Position along the axis.
     at: f64,
     block: Block,
+    /// Distance from the line of labels next to the axis.
+    away: f32,
 }
 
 /// An axis whose labels are arranged.
@@ -409,7 +420,7 @@ impl<'c> View<'c> {
 
     /// The middle of a label.
     fn label_center(&self, grid: &Grid, label: &Label) -> [f32; 2] {
-        let distance = self.outside() + LABEL_GAP;
+        let distance = self.outside() + LABEL_GAP + label.away;
         let point = self.point(grid, label.at, self.label_line, distance);
         label.block.center(point, self.place(), self.degrees)
     }
@@ -693,6 +704,9 @@ impl Painter<'_, '_, '_> {
         room: &Room,
         length: f32,
     ) -> Result<()> {
+        if self.stagger(view, &texts, room, length)? {
+            return Ok(());
+        }
         let axis = view.axis;
         let estimate = room.pass == Pass::Estimate;
         let mut degrees = axis.rotation.unwrap_or(0.0);
@@ -768,10 +782,54 @@ impl Painter<'_, '_, '_> {
                 Some(Label {
                     at: *at,
                     block: block?,
+                    away: 0.0,
                 })
             })
             .collect();
         Ok(())
+    }
+
+    /// Shortens long names, and puts them on two lines in turns if they do not
+    /// fit on one, with the first name on the outer line. This is how a
+    /// waterfall in Microsoft's help has its names. Returns `false` for an axis
+    /// whose labels are to be arranged in another way.
+    fn stagger(
+        &mut self,
+        view: &mut View,
+        texts: &[(f64, String)],
+        room: &Room,
+        length: f32,
+    ) -> Result<bool> {
+        let axis = view.axis;
+        let size = axis.text.size.map_or(200.0, |size| size.0 as f32);
+        if !axis.staggered
+            || !view.is_horizontal
+            || !room.is_category
+            || axis.rotation.is_some_and(|degrees| degrees != 0.0)
+            || room.slot < size * LEAST_STAGGERED
+        {
+            return Ok(false);
+        }
+        let mut blocks = Vec::new();
+        for (at, text) in texts {
+            let limit = room.slot * STAGGERED;
+            blocks.extend(
+                self.shortened(text, &axis.text, limit)?
+                    .map(|block| (*at, block)),
+            );
+        }
+        let fits = blocks.windows(2).all(|pair| {
+            let distance = (pair[1].0 - pair[0].0).abs() as f32 * length;
+            !overlap(&pair[0].1, &pair[1].1, distance, 0.0, true)
+        });
+        let row = blocks.iter().map(|(_, block)| block.height);
+        let row = if fits { 0.0 } else { row.fold(0.0, f32::max) };
+        let labels = blocks.into_iter().enumerate().map(|(index, (at, block))| {
+            let away = if index % 2 == 0 { row } else { 0.0 };
+            Label { at, block, away }
+        });
+        view.labels = labels.collect();
+        Ok(true)
     }
 
     /// Shortens a label that reaches beyond the edge of the chart
@@ -818,7 +876,11 @@ impl Painter<'_, '_, '_> {
         };
         for (at, text) in texts.into_iter().take(most) {
             let block = self.plain(&text, &view.axis.text, limit(1))?;
-            view.labels.push(Label { at, block });
+            view.labels.push(Label {
+                at,
+                block,
+                away: 0.0,
+            });
         }
         for level in &names.levels {
             let mut ends = Vec::new();
@@ -833,7 +895,11 @@ impl Painter<'_, '_, '_> {
                 let width = room.slot * (end - start) as f32 * 0.95;
                 let block = self.plain(text, &view.axis.text, Some(width))?;
                 let at = grid.x.at((start + end) as f64 / 2.0);
-                labels.push(Label { at, block });
+                labels.push(Label {
+                    at,
+                    block,
+                    away: 0.0,
+                });
             }
             ends.push(grid.x.at(count as f64));
             view.levels.push((ends, labels));

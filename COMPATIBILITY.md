@@ -35,7 +35,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ods, ots, pptx,
 |---|---|---|
 | validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 33 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 5 |
-| partial | Works with the listed limitations | 12 |
+| partial | Works with the listed limitations | 13 |
 | experimental | Implemented, but not compared with a reference | 1 |
 | missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 5 |
 
@@ -70,7 +70,8 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ods, ots, pptx,
 | Drawings | SmartArt | partial | Needs the finished drawing that Word stores in the file; 15 of the 17 files with diagrams in the reference corpus have it |
 | Drawings | WordArt | partial | Letters become outlines, so the PDF has no text to search or copy for them; `extract-text` does. Text has the fill and outline of its first run. Vertical text is not bent, and shadows and glows of letters are left out |
 | Drawings | Vertical text in text boxes | supported |  |
-| Drawings | Charts | partial | Bar, line, area, pie, doughnut, scatter, bubble, radar and stock charts, with data tables and shapes on top; bars and pies also in 3D. 3D lines and areas are drawn flat, and values are written in full instead of in display units. Surface charts and the types new in Office 2016 are missing |
+| Drawings | Charts | partial | Bar, line, area, pie, doughnut, scatter, bubble, radar and stock charts, with data tables and shapes on top; bars and pies also in 3D. 3D lines and areas are drawn flat, and values are written in full instead of in display units. Surface charts are missing |
+| Drawings | Charts of Office 2016: histogram, Pareto, waterfall, funnel, box plot, treemap, sunburst | partial | Compared with pictures in Microsoft's help, not with files that Excel printed. Maps have only their title and frame, since the outlines are not in the file. Single parts of a treemap or sunburst have the colour of their group |
 | Drawings | Equations | validated | Without an installed math font, signs are enlarged characters of a text font. Argument sizes (`m:argSz`), arrays spread over the width, and document settings for margins, small fractions and breaks after operators are ignored. Equation 3 and MathType objects show their preview image |
 | Content | Fields | partial | PAGE and NUMPAGES are computed; `EQ` shows ruby, raised, lowered and combined text, but no fractions, roots or integrals; others show the value stored in the file |
 | Content | Tracked changes | validated | Changes of table, section and list properties have no mark; changes inside equations are shown as accepted |
@@ -86,7 +87,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ods, ots, pptx,
 | Workbooks | Conditional formats, data bars, colour scales, icons | partial | Formulas know 53 functions; a condition that needs another one, today's date or an array is left out |
 | Workbooks | Formulas | partial | Cells show the results that the file stores; nothing is calculated again |
 | Workbooks | Pictures and shapes | validated | The background picture of a sheet is left out; Excel does not print it either |
-| Workbooks | Charts and chart sheets | partial | The types of Office 2016 (waterfall, box plot, treemap and others) are not drawn |
+| Workbooks | Charts and chart sheets | partial | Those of the types in text documents |
 | Workbooks | Sparklines | validated |  |
 | Workbooks | Form controls, embedded objects | validated | Controls have a plain style; ActiveX controls and embedded objects show their stored picture |
 | Workbooks | Pivot tables | partial | Shown with the cells that the file stores; the style follows ECMA-376 and was not compared with Excel; a table that does not list its rows and columns has no style |

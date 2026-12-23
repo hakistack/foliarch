@@ -12,10 +12,12 @@ mod polar;
 mod scale;
 mod scene;
 mod solid;
+mod spread;
 mod table;
 mod text;
+mod tree;
 
-use folio_core::chart::{Categories, Category, Chart, GroupKind, Series, Side, Title};
+use folio_core::chart::{Categories, Category, Chart, GroupKind, NumberRange, Series, Side, Title};
 use folio_core::drawing::{Canvas, PathCommand};
 use folio_core::{DiagnosticKind, Result};
 
@@ -245,6 +247,10 @@ impl Painter<'_, '_, '_> {
                 self.radar(chart, room, fixed)?;
                 Ok(room)
             }
+            GroupKind::Treemap { .. } | GroupKind::Sunburst => {
+                self.tree(chart, first, room)?;
+                Ok(room)
+            }
             _ => self.cartesian(chart, room, fixed),
         }
     }
@@ -316,18 +322,35 @@ fn adjusted(area: Area, outer: Area, room: Area) -> Area {
 /// Name of a category, in the format of the axis or else of the source.
 fn name(categories: &Categories, index: usize, format: &str, date_1904: bool) -> String {
     let is_general = format.is_empty() || format.eq_ignore_ascii_case("general");
+    let format = if is_general {
+        &categories.format
+    } else {
+        format
+    };
+    let number = |value| format_number(format, value, date_1904);
     match categories.names.get(index) {
         Some(Category::Text(text)) => text.clone(),
-        Some(Category::Number(value)) => {
-            let format = if is_general {
-                &categories.format
-            } else {
-                format
-            };
-            format_number(format, *value, date_1904)
-        }
+        Some(Category::Number(value)) => number(*value),
+        Some(Category::Range(range)) => range_name(range, number),
         None if categories.names.is_empty() => general(index as f64 + 1.0),
         None => String::new(),
+    }
+}
+
+/// Name of the numbers between two others, as mathematicians write it. A
+/// bracket means that the number next to it is one of them.
+fn range_name(range: &NumberRange, number: impl Fn(f64) -> String) -> String {
+    let [low, high] = range.ends.map(|end| end.map(&number));
+    let sign = |is_closed, signs: [&'static str; 2]| signs[usize::from(is_closed)];
+    let [from, to] = range.closed;
+    match (low, high) {
+        (Some(low), Some(high)) => {
+            let (open, close) = (sign(from, ["(", "["]), sign(to, [")", "]"]));
+            format!("{open}{low}, {high}{close}")
+        }
+        (None, Some(high)) => format!("{} {high}", sign(to, ["<", "≤"])),
+        (Some(low), None) => format!("{} {low}", sign(from, [">", "≥"])),
+        (None, None) => String::new(),
     }
 }
 

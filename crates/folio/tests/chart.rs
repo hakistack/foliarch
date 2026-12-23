@@ -99,6 +99,15 @@ impl Drawn {
 /// top of that chart.
 fn document(object: &str, chart: &str, shapes: &str) -> Vec<u8> {
     let open = "http://schemas.openxmlformats.org";
+    let part = format!(
+        r#"<c:chartSpace xmlns:c="{open}/drawingml/2006/chart" xmlns:a="{open}/drawingml/2006/main"><c:chart><c:autoTitleDeleted val="1"/>{chart}</c:chart><c:userShapes xmlns:r="{open}/officeDocument/2006/relationships" r:id="rId1"/></c:chartSpace>"#
+    );
+    document_with(object, part, shapes)
+}
+
+/// The same with the whole part of the chart.
+fn document_with(object: &str, part: String, shapes: &str) -> Vec<u8> {
+    let open = "http://schemas.openxmlformats.org";
     let office = format!("{open}/officeDocument/2006/relationships");
     let package = format!("{open}/package/2006");
     let kind = "application/vnd.openxmlformats-officedocument";
@@ -119,7 +128,7 @@ fn document(object: &str, chart: &str, shapes: &str) -> Vec<u8> {
         (
             "word/_rels/document.xml.rels".into(),
             format!(
-                r#"<Relationships xmlns="{package}/relationships"><Relationship Id="rId1" Type="{office}/chart" Target="chart.xml"/></Relationships>"#
+                r#"<Relationships xmlns="{package}/relationships"><Relationship Id="rId1" Type="{office}/chart" Target="chart.xml"/><Relationship Id="rId2" Type="{office}/theme" Target="theme.xml"/></Relationships>"#
             ),
         ),
         (
@@ -128,10 +137,11 @@ fn document(object: &str, chart: &str, shapes: &str) -> Vec<u8> {
                 r#"<w:document xmlns:w="{open}/wordprocessingml/2006/main" xmlns:r="{office}" xmlns:wp="{open}/drawingml/2006/wordprocessingDrawing" xmlns:a="{open}/drawingml/2006/main" xmlns:c="{open}/drawingml/2006/chart" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><w:body><w:p><w:r><w:drawing><wp:inline><wp:extent cx="{width}" cy="{height}"/><a:graphic><a:graphicData>{object}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body></w:document>"#
             ),
         ),
+        ("word/chart.xml".into(), part),
         (
-            "word/chart.xml".into(),
+            "word/theme.xml".into(),
             format!(
-                r#"<c:chartSpace xmlns:c="{open}/drawingml/2006/chart" xmlns:a="{open}/drawingml/2006/main"><c:chart><c:autoTitleDeleted val="1"/>{chart}</c:chart><c:userShapes xmlns:r="{office}" r:id="rId1"/></c:chartSpace>"#
+                r#"<a:theme xmlns:a="{open}/drawingml/2006/main"><a:themeElements><a:clrScheme><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="FF0000"/></a:accent1><a:accent2><a:srgbClr val="00FF00"/></a:accent2></a:clrScheme></a:themeElements></a:theme>"#
             ),
         ),
         (
@@ -543,4 +553,169 @@ fn the_number_of_points_is_bounded() {
     assert!(drawn.shapes(RED).len() <= 32_000);
     let mut codes = diagnostics.iter().map(|diagnostic| diagnostic.code);
     assert!(codes.any(|code| code == "docx.chart-data"));
+}
+
+/// A chart of the types that came with Office 2016, given its data and what is
+/// in its plot area.
+fn draw_extended(data: &str, plot: &str) -> Drawn {
+    let object = r#"<x:chart xmlns:x="http://schemas.microsoft.com/office/drawing/2014/chartex" r:id="rId1"/>"#;
+    let part = format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chartData>{data}</c:chartData><c:chart><c:plotArea>{plot}</c:plotArea></c:chart></c:chartSpace>"#
+    );
+    draw_document(&document_with(object, part, "")).0
+}
+
+/// Data with the id 0. Names are in levels, the innermost first.
+fn extended_data(kind: &str, names: &[&[&str]], values: &[&str]) -> String {
+    let level = |values: &[&str]| {
+        let points = values.iter().enumerate().filter(|(_, v)| !v.is_empty());
+        let points = points.map(|(i, v)| format!(r#"<c:pt idx="{i}">{v}</c:pt>"#));
+        let count = values.len();
+        format!(
+            r#"<c:lvl ptCount="{count}">{}</c:lvl>"#,
+            points.collect::<String>()
+        )
+    };
+    let names: String = names.iter().map(|names| level(names)).collect();
+    let values = level(values);
+    format!(
+        r#"<c:data id="0"><c:strDim type="cat">{names}</c:strDim><c:numDim type="{kind}">{values}</c:numDim></c:data>"#
+    )
+}
+
+fn extended_series(kind: &str, layout: &str, colors: &[Rgb]) -> String {
+    let points = colors.iter().enumerate();
+    let points = points.map(|(i, c)| format!(r#"<c:dataPt idx="{i}">{}</c:dataPt>"#, fill(*c)));
+    let points: String = points.collect();
+    format!(
+        r#"<c:plotAreaRegion><c:series layoutId="{kind}">{points}<c:dataId val="0"/><c:layoutPr>{layout}</c:layoutPr></c:series></c:plotAreaRegion>"#
+    )
+}
+
+const EXTENDED_AXES: &str = r#"<c:axis id="0"><c:catScaling gapWidth="0.5"/><c:tickLabels/></c:axis><c:axis id="1"><c:valScaling/><c:tickLabels/></c:axis>"#;
+
+#[test]
+fn a_waterfall_goes_on_where_the_last_bar_ended() {
+    let names = ["Something long at the start", "A loss", "What is left"];
+    let data = extended_data("val", &[&names], &["40", "-10", "30"]);
+    let totals = r#"<c:subtotals><c:idx val="2"/></c:subtotals>"#;
+    let series = extended_series("waterfall", totals, &[RED, GREEN, BLUE]);
+    let drawn = draw_extended(&data, &(series + EXTENDED_AXES));
+    let [start, loss, total] = [RED, GREEN, BLUE].map(|color| drawn.shapes(color)[0]);
+    assert!(close(loss[1], start[1]) && close(loss[3], total[1]));
+    assert!(close(total[3], start[3]));
+    let height = |[_, top, _, bottom]: [f32; 4]| bottom - top;
+    assert!(close(height(start), 4.0 * height(loss)));
+    assert!(start[2] < loss[0] && loss[2] < total[0]);
+}
+
+#[test]
+fn columns_of_a_pareto_chart_are_sorted_sums() {
+    let names = ["ones", "twos", "ones", "fours"];
+    let data = extended_data("val", &[&names], &["1", "3", "1", "4"]);
+    let series = extended_series("clusteredColumn", "<c:aggregation/>", &[]);
+    let line = r#"<c:series layoutId="paretoLine" ownerIdx="0"><c:axisId val="2"/></c:series></c:plotAreaRegion>"#;
+    let series = series.replace("</c:plotAreaRegion>", line);
+    let series = series.replace("</c:layoutPr>", &format!("</c:layoutPr>{}", fill(RED)));
+    let axis = r#"<c:axis id="2"><c:valScaling min="0" max="1"/><c:units unit="percentage"/><c:tickLabels/></c:axis>"#;
+    let drawn = draw_extended(&data, &(series + EXTENDED_AXES + axis));
+    let bars = drawn.shapes(RED);
+    assert_eq!(bars.len(), 3, "{bars:?}");
+    let height = |[_, top, _, bottom]: [f32; 4]| bottom - top;
+    for ((bar, name), sum) in bars
+        .iter()
+        .zip(["fours", "twos", "ones"])
+        .zip([4.0, 3.0, 2.0])
+    {
+        assert!(close(height(*bar), height(bars[0]) * sum / 4.0), "{bars:?}");
+        assert!(close(drawn.text(name)[0], (bar[0] + bar[2]) / 2.0));
+    }
+    assert!(drawn.text("0%")[0] > bars[2][2] && drawn.text("100%")[1] < bars[0][1]);
+}
+
+#[test]
+fn boxes_reach_from_the_first_to_the_third_quartile() {
+    let values = ["7", "1", "6", "2", "5", "3", "4"];
+    let data = extended_data("val", &[&["a"; 7]], &values);
+    // The quartiles of QUARTILE.EXC are 2 and 6, and those of QUARTILE.INC 2.5
+    // and 5.5.
+    let height = |method: &str| {
+        let layout = format!(r#"<c:statistics quartileMethod="{method}"/>"#);
+        let series = extended_series("boxWhisker", &layout, &[]);
+        let series = series.replace("</c:layoutPr>", &format!("</c:layoutPr>{}", fill(RED)));
+        let drawn = draw_extended(&data, &(series + EXTENDED_AXES));
+        let [_, top, _, bottom] = drawn.shapes(RED)[0];
+        let unit = (drawn.text("0")[1] - drawn.text("8")[1]) / 8.0;
+        (bottom - top) / unit
+    };
+    let [exclusive, inclusive] = ["exclusive", "inclusive"].map(height);
+    assert!((exclusive - 4.0).abs() < 0.01, "{exclusive}");
+    assert!((inclusive - 3.0).abs() < 0.01, "{inclusive}");
+}
+
+#[test]
+fn rectangles_of_a_treemap_share_the_colour_of_their_group() {
+    // Only the first row of a group has its name.
+    let leaves: &[&str] = &["p", "q", "r", "s"];
+    let data = extended_data(
+        "size",
+        &[leaves, &["A", "", "B", ""]],
+        &["1", "3", "5", "7"],
+    );
+    let drawn = draw_extended(&data, &extended_series("treemap", "", &[]));
+    let groups = [GREEN, RED].map(|color| drawn.shapes(color));
+    let area = |[left, top, right, bottom]: &[f32; 4]| (right - left) * (bottom - top);
+    let areas = groups.map(|group| group.iter().map(area).collect::<Vec<_>>());
+    let unit = areas.iter().flatten().sum::<f32>() / 16.0;
+    // The largest come first.
+    for (own, values) in areas.iter().zip([[7.0, 5.0], [3.0, 1.0]]) {
+        assert_eq!(own.len(), 2);
+        for (own, value) in own.iter().zip(values) {
+            assert!((own / unit - value).abs() < 0.05, "{areas:?}");
+        }
+    }
+}
+
+#[test]
+fn hostile_data_of_extended_charts_is_drawn_without_failure() {
+    let values = [
+        &["NaN", "inf", "-inf", "1"][..],
+        &["1e308", "-1e308", "1e308", "1e308"],
+        &["5e-324", "0", "-0", "5e-324"],
+        &["", "x", "1e999", "3"],
+        &["-1", "-2", "-3"],
+        &[],
+    ];
+    let layouts = [
+        "",
+        r#"<c:binning underflow="1e308" overflow="-1e308"><c:binSize val="5e-324"/></c:binning><c:subtotals><c:idx val="4294967295"/><c:idx val="-1"/></c:subtotals><c:visibility nonoutliers="1" meanLine="1"/>"#,
+        r#"<c:binning underflow="auto" overflow="auto"><c:binCount val="4294967295"/></c:binning><c:parentLabelLayout val="banner"/><c:statistics quartileMethod="inclusive"/>"#,
+        "<c:aggregation/>",
+    ];
+    let axes = r#"<c:axis id="0"><c:catScaling gapWidth="1e300"/><c:tickLabels/></c:axis><c:axis id="1"><c:valScaling min="1e308" max="-1e308" majorUnit="5e-324"/><c:tickLabels/></c:axis>"#;
+    let labels = r#"<c:dataLabels pos="outEnd"><c:visibility seriesName="1" categoryName="1" value="1"/></c:dataLabels><c:dataId"#;
+    let kinds = [
+        "clusteredColumn",
+        "paretoLine",
+        "waterfall",
+        "funnel",
+        "boxWhisker",
+        "treemap",
+        "sunburst",
+        "regionMap",
+        "other",
+    ];
+    for kind in kinds {
+        for values in values {
+            for layout in layouts {
+                for (axes, size) in [(EXTENDED_AXES, "val"), (axes, "size")] {
+                    let names: &[&str] = &["", "b", "b", ""];
+                    let data = extended_data(size, &[names, names, &[]], values);
+                    let series = extended_series(kind, layout, &[RED]);
+                    let series = series.replace("<c:dataId", labels);
+                    draw_extended(&data, &(series + axes));
+                }
+            }
+        }
+    }
 }

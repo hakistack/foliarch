@@ -39,9 +39,15 @@ pub(super) fn element(n: Node, theme: &Theme) -> Option<(Rgb, f32)> {
             _ => return None,
         }
     };
+    Some(changed(base, n))
+}
+
+/// Applies the changes that an element contains to a colour. Also returns its
+/// opacity.
+pub(super) fn changed(base: Rgb, node: Node) -> (Rgb, f32) {
     let mut color = base;
     let mut opacity = 1.0;
-    for change in n.children().filter(Node::is_element) {
+    for change in node.children().filter(Node::is_element) {
         let Some(amount) = change.attribute("val").and_then(fraction) else {
             continue;
         };
@@ -66,7 +72,7 @@ pub(super) fn element(n: Node, theme: &Theme) -> Option<(Rgb, f32)> {
             }
         };
     }
-    Some((color, opacity.clamp(0.0, 1.0)))
+    (color, opacity.clamp(0.0, 1.0))
 }
 
 /// Keeps `amount` of the colour and fills up with a shade of grey.

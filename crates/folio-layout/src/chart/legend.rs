@@ -63,6 +63,14 @@ fn entries(chart: &Chart, legend: &Legend) -> Vec<Entry> {
                 false => own.push(entry),
             }
         };
+        if matches!(group.kind, GroupKind::Treemap { .. } | GroupKind::Sunburst) {
+            for (name, frame) in super::tree::branches(chart, group) {
+                let key = Key::Area(frame);
+                add(Entry { key, name }, false);
+            }
+            out.append(&mut own);
+            continue;
+        }
         if group.varied {
             let count = group.series.iter().map(|s| s.values.len()).max();
             for point in 0..count.unwrap_or(0).min(MAX_ENTRIES) {

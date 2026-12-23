@@ -22,7 +22,7 @@ use crate::value_format::rounded;
 const MAX_LABELS: usize = 5000;
 
 /// Distance of labels from their points.
-const LABEL_GAP: f32 = 100.0 * MM;
+pub(super) const LABEL_GAP: f32 = 100.0 * MM;
 
 /// Half the width of the end of an error bar.
 const CAP: f32 = 100.0 * MM;
@@ -90,7 +90,7 @@ impl<'c> Layer<'c> {
                         _ => value,
                     };
                     let from = match stacking {
-                        Stacking::None => 0.0,
+                        Stacking::None => series.starts.get(index).copied().unwrap_or(0.0),
                         _ => ends[usize::from(is_bar && size < 0.0)],
                     };
                     let to = from + size;
@@ -111,6 +111,18 @@ impl<'c> Layer<'c> {
 
     /// Lowest and highest value of the points that have a place on the other axis.
     pub fn range(&self, is_placed: impl Fn(usize) -> bool) -> Option<(f64, f64)> {
+        let series = || self.group.series.iter();
+        if series().any(|series| !series.spreads.is_empty()) {
+            let spreads = series().flat_map(|series| series.spreads.iter().flatten());
+            return range(spreads.flat_map(|spread| {
+                let points = spread.points.iter().copied();
+                points.chain([spread.low, spread.high])
+            }));
+        }
+        if series().any(|series| !series.starts.is_empty()) {
+            let points = self.points.iter().flatten().flatten();
+            return range(points.flat_map(|point| [point.from, point.to]));
+        }
         let points = self
             .points
             .iter()
@@ -363,6 +375,7 @@ impl Painter<'_, '_, '_> {
                     Some(scene) => self.solid_bars(grid, scene, layer, &mut own),
                     None => self.bars(grid, layer, &mut own)?,
                 },
+                GroupKind::Boxes { gap } => self.boxes(grid, layer, gap, &mut own),
                 GroupKind::Area { .. } => self.areas(grid, layer, &mut own)?,
                 GroupKind::Bubble { .. } => self.bubbles(grid, layer, largest, &mut own)?,
                 _ => self.lines(chart, grid, layer, &mut own)?,
@@ -465,8 +478,9 @@ impl Painter<'_, '_, '_> {
             let offset = (gap / 2.0 + place as f64 * step + 0.5) * width - slot / 2.0;
             Some(grid.x.point(index)? + offset * direction)
         };
-        let ends = |point: &Point| {
-            let start = match is_clustered {
+        let ends = |series: usize, point: &Point| {
+            let has_starts = !layer.group.series[series].starts.is_empty();
+            let start = match is_clustered && !has_starts {
                 true => grid.y.origin(),
                 false => point.from,
             };
@@ -484,7 +498,7 @@ impl Painter<'_, '_, '_> {
             for (s, (series, points)) in layer.group.series.iter().zip(&layer.points).enumerate() {
                 for (index, point) in points.iter().enumerate() {
                     let Some(point) = point else { continue };
-                    let (Some(x), Some([from, to])) = (middle(s, index), ends(point)) else {
+                    let (Some(x), Some([from, to])) = (middle(s, index), ends(s, point)) else {
                         continue;
                     };
                     let a = grid.at(x - width / 2.0, from);
@@ -508,20 +522,33 @@ impl Painter<'_, '_, '_> {
                         });
                     }
                 }
-                if let Some(stroke) = connectors {
+                if let Some(stroke) = connectors.filter(|_| !is_clustered) {
                     let known: Vec<(usize, f64)> = points
                         .iter()
                         .enumerate()
-                        .filter_map(|(index, point)| Some((index, ends(point.as_ref()?)?[1])))
+                        .filter_map(|(index, point)| Some((index, ends(s, point.as_ref()?)?[1])))
                         .collect();
                     for pair in known.windows(2) {
                         let [(a, from), (b, to)] = [pair[0], pair[1]];
                         if let (Some(x), Some(next)) = (middle(s, a), middle(s, b)) {
                             let half = width / 2.0 * direction;
                             let line = [grid.at(x + half, from), grid.at(next - half, to)];
-                            painter.line(line[0], line[1], Some(*stroke));
+                            painter.line(line[0], line[1], Some(stroke));
                         }
                     }
+                }
+            }
+            if let Some(stroke) = connectors.filter(|_| is_clustered) {
+                let known = (0..layer.count()).filter_map(|index| {
+                    let point = (0..layer.points.len()).find_map(|s| layer.point(s, index))?;
+                    Some((middle(0, index)?, grid.y.inside(point.to)))
+                });
+                let known: Vec<(f64, f64)> = known.collect();
+                for pair in known.windows(2) {
+                    let half = width / 2.0 * direction;
+                    let (from, to) = (pair[0].0 + half, pair[1].0 - half);
+                    let end = pair[0].1;
+                    painter.line(grid.at(from, end), grid.at(to, end), Some(stroke));
                 }
             }
         });
@@ -954,7 +981,7 @@ fn covered(area: Area, views: &[[View; 2]], grids: &[Grid]) -> Area {
 }
 
 /// The rectangle between two corners.
-fn corners(a: [f32; 2], b: [f32; 2]) -> Area {
+pub(super) fn corners(a: [f32; 2], b: [f32; 2]) -> Area {
     Area {
         x: a[0].min(b[0]),
         y: a[1].min(b[1]),

@@ -68,23 +68,7 @@ impl Sector {
     /// `ShapeFactory::createPieSegment2D`
     fn path(&self) -> Vec<PathCommand> {
         let center = moved(self.center, direction(self.middle()), self.shift);
-        let at = |radius, degrees| moved(center, direction(degrees), radius);
-        if self.to - self.from > 359.99 && self.inner > 0.0 {
-            // The other direction leaves the hole empty.
-            let mut path = disc(center, self.outer);
-            path.push(PathCommand::Move(at(self.inner, 360.0)));
-            path.extend(arc(center, self.inner, 360.0, 0.0));
-            path.push(PathCommand::Close);
-            return path;
-        }
-        let mut path = vec![PathCommand::Move(at(self.outer, self.from))];
-        path.extend(arc(center, self.outer, self.from, self.to));
-        path.push(PathCommand::Line(at(self.inner, self.to)));
-        if self.inner > 0.0 {
-            path.extend(arc(center, self.inner, self.to, self.from));
-        }
-        path.push(PathCommand::Close);
-        path
+        ring_part(center, [self.inner, self.outer], [self.from, self.to])
     }
 
     /// The point halfway between the sides at a distance from the edge.
@@ -148,6 +132,31 @@ impl Placed<'_> {
     }
 }
 
+/// The part of a ring between two angles in degrees, clockwise from the top.
+pub(super) fn ring_part(
+    center: [f32; 2],
+    [inner, outer]: [f32; 2],
+    [from, to]: [f64; 2],
+) -> Vec<PathCommand> {
+    let at = |radius, degrees| moved(center, direction(degrees), radius);
+    if to - from > 359.99 && inner > 0.0 {
+        // The other direction leaves the hole empty.
+        let mut path = disc(center, outer);
+        path.push(PathCommand::Move(at(inner, 360.0)));
+        path.extend(arc(center, inner, 360.0, 0.0));
+        path.push(PathCommand::Close);
+        return path;
+    }
+    let mut path = vec![PathCommand::Move(at(outer, from))];
+    path.extend(arc(center, outer, from, to));
+    path.push(PathCommand::Line(at(inner, to)));
+    if inner > 0.0 {
+        path.extend(arc(center, inner, to, from));
+    }
+    path.push(PathCommand::Close);
+    path
+}
+
 /// The largest square in the middle of an area.
 fn square(area: Area) -> Area {
     let side = area.width.min(area.height);
@@ -159,7 +168,7 @@ fn square(area: Area) -> Area {
     }
 }
 
-fn middle(area: Area) -> [f32; 2] {
+pub(super) fn middle(area: Area) -> [f32; 2] {
     [area.x + area.width / 2.0, area.y + area.height / 2.0]
 }
 

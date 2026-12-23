@@ -29,6 +29,7 @@ impl Source {
         let areas = self.areas(formula, 0)?;
         let mut out = CellData {
             points: Vec::new(),
+            width: 0,
             format: None,
         };
         for (index, area) in areas {
@@ -64,6 +65,9 @@ impl Source {
             let columns: Vec<_> = columns
                 .filter(|column| !visible_only || !hidden_column(*column))
                 .collect();
+            if out.width == 0 {
+                out.width = columns.len();
+            }
             for row in area.top..end {
                 let own = sheet.rows.get(&row).unwrap_or(&sheet.default_row);
                 if visible_only && own.hidden {

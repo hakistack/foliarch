@@ -138,6 +138,31 @@ impl Painter<'_, '_, '_> {
         self.block(&[vec![span]], limit)
     }
 
+    /// A line of text without the end that there is no room for, or nothing if
+    /// not even one letter fits.
+    pub fn shortened(&mut self, text: &str, props: &RunProps, room: f32) -> Result<Option<Block>> {
+        let text = text.replace('\n', " ");
+        let block = self.plain(&text, props, None)?;
+        if block.width <= room {
+            return Ok(Some(block));
+        }
+        let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).skip(1).collect();
+        let (mut low, mut high) = (0, ends.len());
+        let mut best = None;
+        while low < high {
+            let half = (low + high) / 2;
+            let start = text.get(..ends[half]).unwrap_or(&text);
+            let block = self.plain(&format!("{}...", start.trim_end()), props, None)?;
+            if block.width <= room {
+                best = Some(block);
+                low = half + 1;
+            } else {
+                high = half;
+            }
+        }
+        Ok(best)
+    }
+
     /// Arranges paragraphs in lines that are no wider than `limit`.
     pub fn block(&mut self, paragraphs: &[Vec<Span>], limit: Option<f32>) -> Result<Block> {
         let limit = limit.map_or(f32::MAX, |limit| limit.max(1.0));

@@ -788,6 +788,34 @@ fn charts_show_the_visible_cells_that_they_refer_to() {
 }
 
 #[test]
+fn a_histogram_counts_the_cells_that_it_refers_to() {
+    const DRAWING: &str = r#"<d:wsDr xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex"><d:oneCellAnchor><d:from><d:col>1</d:col><d:colOff>0</d:colOff><d:row>0</d:row><d:rowOff>0</d:rowOff></d:from><d:ext cx="3000000" cy="1200000"/><mc:AlternateContent><mc:Choice Requires="cx1"><d:graphicFrame><d:nvGraphicFramePr><d:cNvPr id="1" name="c"/></d:nvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"><c:chart xmlns:c="http://schemas.microsoft.com/office/drawing/2014/chartex" r:id="p1"/></a:graphicData></a:graphic></d:graphicFrame></mc:Choice></mc:AlternateContent><d:clientData/></d:oneCellAnchor></d:wsDr>"#;
+    // The copies are old.
+    const CHART: &str = r#"<c:chartSpace xmlns:c="http://schemas.microsoft.com/office/drawing/2014/chartex"><c:chartData><c:data id="0"><c:numDim type="val"><c:f>Sheet1!$A$1:$A$8</c:f><c:lvl ptCount="1"><c:pt idx="0">99</c:pt></c:lvl></c:numDim></c:data></c:chartData><c:chart><c:plotArea><c:plotAreaRegion><c:series layoutId="clusteredColumn"><c:dataLabels pos="outEnd"><c:visibility value="1"/></c:dataLabels><c:dataId val="0"/><c:layoutPr><c:binning intervalClosed="r"><c:binSize val="2"/></c:binning></c:layoutPr></c:series></c:plotAreaRegion><c:axis id="0"><c:catScaling gapWidth="0"/><c:tickLabels/></c:axis><c:axis id="1" hidden="1"><c:valScaling/></c:axis></c:plotArea></c:chart></c:chartSpace>"#;
+    let values = ["5", "1", "3", "9", "2", "5", "3", "5"];
+    let rows = values.map(|value| row(ROW, &number(0, value)));
+    let book = Xlsx {
+        parts: &[("drawing", DRAWING), ("chart", CHART)],
+        ..Xlsx::new(
+            WIDTHS,
+            &rows.concat(),
+            &format!(r#"{SETUP}<drawing r:id="p0"/>"#),
+        )
+    };
+    let words = book.words();
+    let mut beside: Vec<_> = words.iter().filter(|w| w.x > LEFT + 1110.0).collect();
+    let bottom = beside.iter().map(|word| word.y).fold(0.0, f32::max);
+    beside.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let line = |is_name: bool| {
+        let line = beside.iter().filter(|w| close(w.y, bottom) == is_name);
+        line.map(|w| w.text.as_str()).collect::<Vec<_>>()
+    };
+    // An edge belongs to the bin that it ends, and the first one to its own.
+    assert_eq!(line(true).join(" "), "[1, 3] (3, 5] (5, 7] (7, 9]");
+    assert_eq!(line(false), ["4", "3", "0", "1"]);
+}
+
+#[test]
 fn a_chart_can_be_a_whole_sheet() {
     const DRAWING: &str = r#"<d:wsDr xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><d:absoluteAnchor><d:pos x="0" y="0"/><d:ext cx="900000" cy="600000"/><d:graphicFrame><d:nvGraphicFramePr><d:cNvPr id="1" name="c"/></d:nvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="p1"/></a:graphicData></a:graphic></d:graphicFrame><d:clientData/></d:absoluteAnchor></d:wsDr>"#;
     const CHART: &str = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:order val="0"/><c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>west</c:v></c:pt><c:pt idx="1"><c:v>east</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:delete val="1"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;

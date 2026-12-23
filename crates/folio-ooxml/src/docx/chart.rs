@@ -3,7 +3,9 @@
 //! Defaults follow the importer of LibreOffice in
 //! `oox/source/drawingml/chart/`, whose files the comments name.
 
+mod extended;
 mod shapes;
+mod statistics;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -58,7 +60,10 @@ pub(crate) type Cells = dyn Fn(&str, bool) -> Option<CellData>;
 
 /// Content of the cells that a chart refers to.
 pub(crate) struct CellData {
+    /// Cells row by row.
     pub points: Vec<Point>,
+    /// Number of columns of the first area.
+    pub width: usize,
     /// Number format of the first cell with content.
     pub format: Option<String>,
 }
@@ -79,16 +84,8 @@ struct StoredChart {
 }
 
 impl BodyReader<'_, '_, '_> {
-    /// Reads the chart that `c:chart` refers to.
+    /// Reads the chart that `c:chart` or `cx:chart` refers to.
     pub fn chart(&mut self, node: Node, width: Twips, height: Twips) -> Result<DrawingContent> {
-        if node
-            .tag_name()
-            .namespace()
-            .is_some_and(|ns| ns.contains("chartex"))
-        {
-            let message = "a chart of a type new in Office 2016 was dropped";
-            return Ok(self.blank("docx.chart-extended", message));
-        }
         let relationship = qualified_attr(node, "id").and_then(|id| self.relationships.get(id));
         let part = relationship
             .filter(|r| !r.external)
@@ -207,7 +204,27 @@ impl BodyReader<'_, '_, '_> {
             visible_only: true,
             diagnostics: Diagnostics::default(),
         };
-        let chart = reader.chart(root);
+        let is_extended = root
+            .tag_name()
+            .namespace()
+            .is_some_and(|ns| ns.contains("chartex"));
+        let chart = match is_extended {
+            true => {
+                let mut part = |kind| -> Result<Option<String>> {
+                    let part = part_of_kind(&relationships, kind);
+                    let part = part.map(|part| self.package.read_xml(&part));
+                    Ok(part.transpose()?.flatten())
+                };
+                let style = part("chartStyle")?;
+                let style = style.unwrap_or_else(|| extended::usual_style(root));
+                let colors = part("chartColorStyle")?;
+                let colors = colors.unwrap_or_else(|| extended::COLORS.to_owned());
+                let style = parse_xml("style", &style, self.limits)?;
+                let colors = parse_xml("colors", &colors, self.limits)?;
+                reader.extended_chart(root, style.root_element(), colors.root_element())
+            }
+            false => reader.chart(root),
+        };
         self.ctx.diagnostics.extend(reader.diagnostics);
         let shapes = child(root, "userShapes").and_then(|n| {
             let target = relationships.get(qualified_attr(n, "id")?)?;
@@ -325,18 +342,7 @@ impl Reader<'_> {
         self.report_unsupported(root, node, plot);
         self.visible_only = self.is_set(node, "plotVisOnly", !self.office_2007);
 
-        let base = RunProps {
-            font: self.theme.font("minorHAnsi"),
-            font_east_asia: self.theme.font("minorEastAsia"),
-            font_complex: self.theme.font("minorBidi"),
-            size: Some(Twips(200)),
-            size_complex: Some(Twips(200)),
-            color: Some(Color::Rgb(self.scheme(match self.style {
-                ..41 => "tx1",
-                _ => "lt1",
-            }))),
-            ..Default::default()
-        };
+        let base = self.usual_text();
         let text = child(root, "txPr").and_then(default_run);
         self.own_size = text.is_some_and(|n| n.attribute("sz").is_some());
         self.text = self.run_props(text, &base);
@@ -383,6 +389,22 @@ impl Reader<'_> {
         }
         chart.title = self.chart_title(node, &chart, &types);
         Some(chart)
+    }
+
+    /// Formatting of text without any of its own.
+    fn usual_text(&self) -> RunProps {
+        RunProps {
+            font: self.theme.font("minorHAnsi"),
+            font_east_asia: self.theme.font("minorEastAsia"),
+            font_complex: self.theme.font("minorBidi"),
+            size: Some(Twips(200)),
+            size_complex: Some(Twips(200)),
+            color: Some(Color::Rgb(self.scheme(match self.style {
+                ..41 => "tx1",
+                _ => "lt1",
+            }))),
+            ..Default::default()
+        }
     }
 
     /// Reports what is left out of the drawing as a whole.
@@ -1447,6 +1469,7 @@ impl Reader<'_> {
             points,
             labels,
             point_labels,
+            ..Default::default()
         }
     }
 
@@ -1702,18 +1725,9 @@ impl Reader<'_> {
             },
             format,
             text,
-            position: match value(node, "dLblPos") {
-                Some("outEnd") => Some(LabelPosition::OutsideEnd),
-                Some("inEnd") => Some(LabelPosition::InsideEnd),
-                Some("ctr") => Some(LabelPosition::Center),
-                Some("inBase") => Some(LabelPosition::InsideBase),
-                Some("t") => Some(LabelPosition::Above),
-                Some("b") => Some(LabelPosition::Below),
-                Some("l") => Some(LabelPosition::Left),
-                Some("r") => Some(LabelPosition::Right),
-                Some("bestFit") => Some(LabelPosition::BestFit),
-                _ => base.position,
-            },
+            position: value(node, "dLblPos")
+                .and_then(label_position)
+                .or(base.position),
             offset: [shift("x"), shift("y")],
             props,
             rotation: own_text.and_then(|n| turn(n)).unwrap_or(base.rotation),
@@ -1957,6 +1971,7 @@ impl Reader<'_> {
                 .unwrap_or_default()
                 .to_owned(),
             text: self.text_props(node, &self.text),
+            staggered: false,
             rotation: body
                 .and_then(degrees)
                 // Office writes -1000 for automatic.
@@ -1976,6 +1991,21 @@ impl Reader<'_> {
             }),
         }
     }
+}
+
+fn label_position(name: &str) -> Option<LabelPosition> {
+    Some(match name {
+        "outEnd" => LabelPosition::OutsideEnd,
+        "inEnd" => LabelPosition::InsideEnd,
+        "ctr" => LabelPosition::Center,
+        "inBase" => LabelPosition::InsideBase,
+        "t" => LabelPosition::Above,
+        "b" => LabelPosition::Below,
+        "l" => LabelPosition::Left,
+        "r" => LabelPosition::Right,
+        "bestFit" => LabelPosition::BestFit,
+        _ => return None,
+    })
 }
 
 fn is_set_on(node: Node) -> bool {
