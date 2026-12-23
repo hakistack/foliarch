@@ -112,7 +112,9 @@ impl BodyReader<'_, '_, '_> {
         DrawingContent::Shape(Shape::default())
     }
 
-    fn graphic(
+    /// Reads the content of a drawing object; `depth` counts the groups around
+    /// it.
+    pub fn graphic(
         &mut self,
         node: Node,
         width: Twips,
@@ -125,7 +127,7 @@ impl BodyReader<'_, '_, '_> {
             "wgp" | "grpSp" | "wpc" | "lockedCanvas" if depth < MAX_GROUPS => {
                 self.group(node, width, height, depth)
             }
-            "chart" => self.chart(node),
+            "chart" => self.chart(node, width, height),
             "relIds" => Ok(match self.diagram(node, width, height)? {
                 Some(content) => content,
                 None => self.blank("docx.diagram", "a SmartArt diagram was dropped"),

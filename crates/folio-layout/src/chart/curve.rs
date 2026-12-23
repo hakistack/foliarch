@@ -3,6 +3,12 @@
 use folio_core::chart::Trend;
 use folio_core::drawing::PathCommand;
 
+use super::format::rounded;
+
+/// Most digits of the numbers in a formula. LibreOffice shows 15, but the last
+/// ones are only errors of rounding.
+pub(super) const DIGITS: u8 = 12;
+
 /// Steps from every point to the next on a smooth line, a cubic spline
 /// without curvature at its ends (`Splines.cxx`).
 pub(super) fn smooth(points: &[[f32; 2]]) -> Vec<PathCommand> {
@@ -82,6 +88,8 @@ pub(super) struct Fit {
     scale: f64,
     /// Whether exponential curves are upside down.
     negative: bool,
+    /// Share of the variance that the curve explains, called R².
+    pub quality: f64,
 }
 
 impl Fit {
@@ -143,13 +151,94 @@ impl Fit {
         if let Some(constant) = constant {
             terms.insert(0, constant);
         }
-        Some(Self {
+        let mut out = Self {
             kind,
             terms,
             shift,
             scale,
             negative,
-        })
+            quality: 1.0,
+        };
+        // With a fixed value at 0, the variance is around that
+        // (`computeCorrelationCoefficient`).
+        let middle = constant.unwrap_or(points.iter().map(|p| p[1] / count).sum());
+        let all: f64 = points.iter().map(|p| (p[1] - middle).powi(2)).sum();
+        let rest = points.iter().map(|p| (p[1] - out.polynomial(p[0])).powi(2));
+        let rest: f64 = rest.sum();
+        if all > 0.0 {
+            out.quality = (1.0 - rest / all).max(0.0);
+        }
+        Some(out)
+    }
+
+    /// The value before it is raised to a power.
+    fn polynomial(&self, x: f64) -> f64 {
+        let x = (x - self.shift) / self.scale;
+        let terms = self.terms.iter().rev();
+        terms.fold(0.0, |sum, term| sum * x + term)
+    }
+
+    /// Coefficients from the constant one up, for x itself.
+    fn coefficients(&self) -> Vec<f64> {
+        let (factor, shift) = (1.0 / self.scale, -self.shift / self.scale);
+        let mut out = vec![0.0; self.terms.len()];
+        // Sizes of what was added, to tell what is only an error of rounding.
+        let mut sizes = out.clone();
+        for term in self.terms.iter().rev() {
+            for i in (0..out.len()).rev() {
+                let lower = |values: &[f64]| i.checked_sub(1).map_or(0.0, |i| values[i]);
+                let (value, size) = (lower(&out) * factor, lower(&sizes) * factor);
+                out[i] = out[i] * shift + value;
+                sizes[i] = sizes[i] * shift.abs() + size;
+            }
+            out[0] += term;
+            sizes[0] += term.abs();
+        }
+        let exact = |(value, size): (f64, f64)| match value.abs() < size * 1e-13 {
+            true => 0.0,
+            false => value,
+        };
+        out.into_iter().zip(sizes).map(exact).collect()
+    }
+
+    /// The formula of the curve (`ImplGetRepresentation` in
+    /// `*RegressionCurveCalculator.cxx`).
+    pub fn formula(&self) -> String {
+        const POWERS: [&str; 7] = ["", "x", "x²", "x³", "x⁴", "x⁵", "x⁶"];
+        let terms = self.coefficients();
+        let [constant, slope] = [0, 1].map(|i| terms.get(i).copied().unwrap_or(0.0));
+        let factor = match self.negative {
+            true => -constant.exp(),
+            false => constant.exp(),
+        };
+        // Beyond the range of numbers, only the exponent is known.
+        let is_known = factor.is_normal();
+        let formula = match self.kind {
+            Trend::Logarithmic => sum(&[(slope, "ln(x)"), (constant, "")]),
+            Trend::Exponential if is_known => {
+                let power = format!("exp( {} )", sum(&[(slope, "x")]));
+                sum(&[(factor, &power)])
+            }
+            Trend::Exponential => {
+                let power = format!("exp( {} )", sum(&[(constant, ""), (slope, "x")]));
+                sum(&[(factor.signum(), &power)])
+            }
+            Trend::Power => {
+                let power = format!("x^{}", rounded(slope, DIGITS));
+                match is_known {
+                    true => sum(&[(factor, &power)]),
+                    false => {
+                        let power = format!("exp( {} ) {power}", sum(&[(constant, "")]));
+                        sum(&[(factor.signum(), &power)])
+                    }
+                }
+            }
+            _ => {
+                let terms = terms.into_iter().zip(POWERS).rev();
+                sum(&terms.collect::<Vec<_>>())
+            }
+        };
+        format!("f(x) = {formula}")
     }
 
     /// The value of the curve at a position.
@@ -158,12 +247,7 @@ impl Fit {
             Trend::Logarithmic | Trend::Power => x.ln(),
             _ => x,
         };
-        let x = (x - self.shift) / self.scale;
-        let y = self
-            .terms
-            .iter()
-            .rev()
-            .fold(0.0, |sum, term| sum * x + term);
+        let y = self.polynomial(x);
         let y = match self.kind {
             Trend::Exponential | Trend::Power if self.negative => -y.exp(),
             Trend::Exponential | Trend::Power => y.exp(),
@@ -171,6 +255,29 @@ impl Fit {
         };
         y.is_finite().then_some(y)
     }
+}
+
+/// A sum of products of numbers with other factors, such as `2 x² − 1`.
+fn sum(terms: &[(f64, &str)]) -> String {
+    let mut out = String::new();
+    for (value, factor) in terms.iter().filter(|(value, _)| *value != 0.0) {
+        out += match (out.is_empty(), *value < 0.0) {
+            (true, true) => "\u{2212} ",
+            (true, false) => "",
+            (false, true) => " \u{2212} ",
+            (false, false) => " + ",
+        };
+        let number = rounded(value.abs(), DIGITS);
+        match (factor.is_empty(), number == "1") {
+            (true, _) => out += &number,
+            (false, true) => out += factor,
+            (false, false) => out += &format!("{number} {factor}"),
+        }
+    }
+    if out.is_empty() {
+        out.push('0');
+    }
+    out
 }
 
 /// Solves linear equations whose rows end with the right side.
@@ -235,6 +342,32 @@ mod tests {
                 let y = fit.at(x).expect("finite");
                 assert!((y - f(x)).abs() < 1e-6 * f(x).abs().max(1.0), "{kind:?}");
             }
+        }
+    }
+
+    #[test]
+    fn formulas_leave_out_what_has_no_effect() {
+        let formula = |kind, f: fn(f64) -> f64| {
+            let points: Vec<_> = (1..=6).map(|x| [f64::from(x), f(f64::from(x))]).collect();
+            let fit = Fit::new(kind, None, &points).expect("enough points");
+            assert!((fit.quality - 1.0).abs() < 1e-9, "{kind:?}");
+            fit.formula()
+        };
+        type Function = fn(f64) -> f64;
+        let cases: [(Trend, Function, &str); 6] = [
+            (Trend::Linear, |x| 3.0 * x - 2.0, "3 x \u{2212} 2"),
+            (Trend::Linear, |_| 0.0, "0"),
+            (Trend::Polynomial(2), |x| 0.5 - x * x, "\u{2212} x² + 0.5"),
+            (Trend::Logarithmic, |x| x.ln() + 1.0, "ln(x) + 1"),
+            (
+                Trend::Exponential,
+                |x| -2.0 * (-0.5 * x).exp(),
+                "\u{2212} 2 exp( \u{2212} 0.5 x )",
+            ),
+            (Trend::Power, |x| 3.0 * x * x, "3 x^2"),
+        ];
+        for (kind, f, expected) in cases {
+            assert_eq!(formula(kind, f), format!("f(x) = {expected}"));
         }
     }
 

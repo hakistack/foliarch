@@ -127,12 +127,26 @@ impl BodyReader<'_, '_, '_> {
         let level = props.and_then(|n| n.attribute("lvl")).and_then(integer);
         let level = format!("lvl{}pPr", level.unwrap_or(0) + 1);
         let level = styles.and_then(|n| child(n, &level));
+        // LibreOffice has 12 pt for shapes on charts, where files often leave
+        // the size out, and only a style gives them a font of the theme
+        // (`Shape::createAndInsert`).
+        let on_chart = self.charts.in_shapes;
+        let usual_size = if on_chart { 1200.0 } else { 1800.0 };
+        let is_styled = node
+            .ancestors()
+            .nth(2)
+            .is_some_and(|shape| child(shape, "style").is_some());
+        let usual_font = match on_chart && !is_styled {
+            true => "Times New Roman",
+            false => "+mn-lt",
+        };
         let run_props = |n: Option<Node>| {
             let sources = [n, level.and_then(|n| child(n, "defRPr"))];
             let attribute = |name| sources.iter().flatten().find_map(|n| n.attribute(name));
             let element = |name| sources.iter().flatten().find_map(|n| child(*n, name));
             let size: Option<f32> = attribute("sz").and_then(|v| v.parse().ok());
-            let size = limited(Twips((size.unwrap_or(1800.0) / 5.0 * scale) as i32)).max(Twips(2));
+            let size =
+                limited(Twips((size.unwrap_or(usual_size) / 5.0 * scale) as i32)).max(Twips(2));
             let face = |script| element(script)?.attribute("typeface");
             let font = |script, other: &str| {
                 let name = face(script).unwrap_or(other);
@@ -144,7 +158,7 @@ impl BodyReader<'_, '_, '_> {
             let offset = attribute("baseline").and_then(fraction).unwrap_or(0.0);
             let is_set = |name| Some(attribute(name).is_some_and(|v| is_on(Some(v))));
             RunProps {
-                font: font("latin", "+mn-lt"),
+                font: font("latin", usual_font),
                 font_east_asia: font("ea", "+mn-ea"),
                 font_complex: font("cs", "+mn-cs"),
                 size: Some(size),

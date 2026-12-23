@@ -2,15 +2,17 @@
 
 use folio_core::Result;
 use folio_core::chart::{
-    Axes, Chart, DataLabels, GroupKind, LabelPlace, LabelPosition, SeriesGroup,
+    Axes, Chart, DataLabels, GroupKind, LabelPlace, LabelPosition, SecondPlot, SeriesGroup,
 };
-use folio_core::drawing::PathCommand;
+use folio_core::drawing::{PathCommand, Stroke};
+use folio_core::word::Rgb;
 
 use super::axis::union;
 use super::format::format_number;
 use super::label::{Spot, nearest};
 use super::plot::{Layer, point_label, range};
 use super::scale::{Request, Scale};
+use super::scene::{Content, Face, Scene};
 use super::text::{Block, Painter, Place};
 use super::{MM, adjusted, arc, category_name, direction, disc, moved, reduced};
 use crate::display::Area;
@@ -18,8 +20,26 @@ use crate::display::Area;
 /// Distance of labels from the edge of a sector.
 const LABEL_GAP: f32 = 150.0 * MM;
 
+/// Most labels of sectors, and of parts of a bar.
+const MAX_LABELS: usize = 1000;
+
 /// Most labels that are moved apart.
 const MAX_MOVED: usize = 100;
+
+/// Fewest points of a pie with a second plot (`OfPieDataSrc::minPoints`).
+const MIN_DIVIDED: usize = 4;
+
+/// Sizes and places of a pie with a second plot, in multiples of the radius of
+/// a normal one: both radii, the distance of both centres from the middle, and
+/// the sides and half the height of a bar (`PieChart.hxx`).
+const FIRST_RADIUS: f32 = 2.0 / 3.0;
+const SECOND_RADIUS: f32 = 1.0 / 3.0;
+const APART: f32 = 0.75;
+const BAR_SIDES: [f32; 2] = [0.75, 1.25];
+const BAR_HALF: f32 = 0.5;
+
+/// Degrees between the corners that stand for the edge of a solid pie.
+const CORNER: f64 = 4.0;
 
 /// Most spokes of a radar chart.
 const MAX_SPOKES: usize = 1000;
@@ -73,6 +93,42 @@ impl Sector {
     }
 }
 
+/// A part of the bar next to a pie.
+struct Cell {
+    index: usize,
+    area: Area,
+    value: f64,
+    total: f64,
+}
+
+/// All that a pie or doughnut consists of.
+#[derive(Default)]
+struct Plan {
+    sectors: Vec<Sector>,
+    cells: Vec<Cell>,
+    /// Lines from a sector to the plot that divides it.
+    links: Vec<[[f32; 2]; 2]>,
+}
+
+/// Where a pie lies: on the page, or on top of a disc that is seen from the
+/// side. That one has a width of 1 before it is projected.
+#[derive(Clone, Copy)]
+struct Ground<'s>(Option<&'s Scene>);
+
+impl Ground<'_> {
+    /// The place on the page of a point at a height between 0 and 1.
+    fn at(self, [x, y]: [f32; 2], height: f64) -> [f32; 2] {
+        match self.0 {
+            Some(scene) => scene.at(body_point([x, y], height)),
+            None => [x, y],
+        }
+    }
+}
+
+fn body_point([x, y]: [f32; 2], height: f64) -> [f64; 3] {
+    [f64::from(x), 1.0 - f64::from(y), height]
+}
+
 /// A label whose place can still change.
 struct Placed<'c> {
     spot: Spot,
@@ -107,12 +163,12 @@ fn middle(area: Area) -> [f32; 2] {
     [area.x + area.width / 2.0, area.y + area.height / 2.0]
 }
 
-/// Sectors of all rings (`PieChart::createShapes`).
-fn sectors(group: &SeriesGroup, area: Area) -> Vec<Sector> {
+/// Plots of all points (`PieChart::createShapes`).
+fn plan(group: &SeriesGroup, area: Area) -> Plan {
     let (start, is_ring) = match group.kind {
-        GroupKind::Pie { start } => (f64::from(start), false),
+        GroupKind::Pie { start, .. } => (f64::from(start), false),
         GroupKind::Doughnut { start } => (f64::from(start), true),
-        _ => return Vec::new(),
+        _ => return Plan::default(),
     };
     let rings = if is_ring { group.series.len() } else { 1 };
     let shown = || group.series.iter().take(rings);
@@ -124,35 +180,188 @@ fn sectors(group: &SeriesGroup, area: Area) -> Vec<Sector> {
     let most = explosions.fold(0.0, f32::max);
     let hole = usize::from(is_ring);
     let ring = area.width / 2.0 / ((rings + hole) as f32 + most);
-    let mut out = Vec::new();
+    if let GroupKind::Pie {
+        second: Some(second),
+        ..
+    } = group.kind
+        && let Some(plan) = divided(group, second, area, ring)
+    {
+        return plan;
+    }
+    let mut out = Plan::default();
     for (s, series) in shown().enumerate() {
-        let value = |v: &Option<f64>| v.filter(|v| v.is_finite()).map(|v| v.abs().min(1e300));
-        let total: f64 = series.values.iter().filter_map(value).sum();
-        if total <= 0.0 {
-            continue;
+        let circle = Circle {
+            series: s,
+            center: middle(area),
+            inner: ring * (s * hole + hole) as f32 * f32::from(is_ring),
+            outer: ring * (s + 1 + hole) as f32,
+            start,
+        };
+        let values: Vec<_> = series
+            .values
+            .iter()
+            .copied()
+            .map(size)
+            .enumerate()
+            .collect();
+        let total = values.iter().filter_map(|(_, v)| *v).sum();
+        out.sectors
+            .extend(circle.sectors(group, &values, total, ring));
+    }
+    out
+}
+
+/// The size that a value has in a pie.
+fn size(value: Option<f64>) -> Option<f64> {
+    value.filter(|v| v.is_finite()).map(|v| v.abs().min(1e300))
+}
+
+/// A ring before it is divided into sectors.
+struct Circle {
+    series: usize,
+    center: [f32; 2],
+    inner: f32,
+    outer: f32,
+    /// Start in degrees, clockwise from the top.
+    start: f64,
+}
+
+impl Circle {
+    /// Sectors for points with these indexes and values, whose labels show
+    /// shares of `total`.
+    fn sectors(
+        &self,
+        group: &SeriesGroup,
+        values: &[(usize, Option<f64>)],
+        total: f64,
+        ring: f32,
+    ) -> Vec<Sector> {
+        let own: f64 = values.iter().filter_map(|(_, v)| *v).sum();
+        if own <= 0.0 {
+            return Vec::new();
         }
         let mut sum = 0.0;
-        for (index, v) in series.values.iter().enumerate() {
-            let Some(v) = value(v) else { continue };
-            let angle = |sum: f64| start + 360.0 * (sum / total).min(1.0);
+        let sectors = values.iter().filter_map(|(index, v)| {
+            let v = (*v)?;
+            let angle = |sum: f64| self.start + 360.0 * (sum / own).min(1.0);
             let (from, to) = (angle(sum), angle(sum + v));
             sum += v;
-            let explosion = series.point(index).explosion;
-            out.push(Sector {
-                series: s,
-                index,
-                center: middle(area),
+            let explosion = group.series[self.series].point(*index).explosion;
+            Some(Sector {
+                series: self.series,
+                index: *index,
+                center: self.center,
                 shift: ring * explosion,
-                inner: ring * (s * hole + hole) as f32 * f32::from(is_ring),
-                outer: ring * (s + 1 + hole) as f32,
+                inner: self.inner,
+                outer: self.outer,
                 from,
                 to,
                 value: v,
                 total,
+            })
+        });
+        sectors.collect()
+    }
+}
+
+/// A pie whose last points are in a plot of their own, and together one sector
+/// of the first. `None` if there are too few.
+fn divided(group: &SeriesGroup, second: SecondPlot, area: Area, ring: f32) -> Option<Plan> {
+    let values: Vec<_> = group
+        .series
+        .first()?
+        .values
+        .iter()
+        .copied()
+        .map(size)
+        .collect();
+    let count = values.len();
+    if count < MIN_DIVIDED {
+        return None;
+    }
+    let total: f64 = values.iter().flatten().sum();
+    let mut first: Vec<_> = values.into_iter().enumerate().collect();
+    let last = first.split_off(count - second.points.clamp(1, count - 1));
+    let sum: f64 = last.iter().filter_map(|(_, v)| *v).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let share = sum / total;
+    // It has the formatting of a point after the last one, and is at the
+    // right.
+    first.push((count, Some(sum)));
+    let half = area.width / 2.0;
+    let [x, y] = middle(area);
+    let left = Circle {
+        series: 0,
+        center: [x - APART * half, y],
+        inner: 0.0,
+        outer: ring * FIRST_RADIUS,
+        start: 90.0 + share * 180.0,
+    };
+    let mut out = Plan {
+        sectors: left.sectors(group, &first, total, left.outer),
+        ..Default::default()
+    };
+
+    // `PieChart::leftConnEndpoints`: lines start at the corners of the sector
+    // or, if it is large, where they touch the circle.
+    let touching = 1.0 / 3.0_f32;
+    let (sin, cos) = (share as f32 * std::f32::consts::PI).sin_cos();
+    let [dx, dy] = match share < f64::from(touching.acos()) / std::f64::consts::PI {
+        true => [cos, sin],
+        false => [touching, (1.0 - touching * touching).sqrt()],
+    };
+    let from = [left.center[0] + dx * left.outer, dy * left.outer];
+    let to = if second.bar {
+        let [left, right] = BAR_SIDES.map(|side| x + side * half);
+        let mut bottom = y + BAR_HALF * half;
+        for (index, value) in last {
+            let Some(value) = value.filter(|v| *v > 0.0) else {
+                continue;
+            };
+            let height = (value / sum) as f32 * 2.0 * BAR_HALF * half;
+            bottom -= height;
+            let area = Area {
+                x: left,
+                y: bottom,
+                width: right - left,
+                height,
+            };
+            out.cells.push(Cell {
+                index,
+                area,
+                value,
+                total,
             });
         }
+        [left, BAR_HALF * half]
+    } else {
+        let right = Circle {
+            series: 0,
+            center: [x + APART * half, y],
+            inner: 0.0,
+            outer: ring * SECOND_RADIUS,
+            start: 0.0,
+        };
+        out.sectors
+            .extend(right.sectors(group, &last, total, right.outer));
+        // Where the line touches the second circle.
+        let (dx, dy, radius) = (from[0] - right.center[0], from[1], right.outer);
+        let square = dx * dx + dy * dy;
+        let beyond = (square - radius * radius).max(0.0).sqrt();
+        let at = (radius * radius * dx + dy * radius * beyond) / square.max(1e-6);
+        [
+            right.center[0] + at,
+            (radius * radius - at * at).max(0.0).sqrt(),
+        ]
+    };
+    if sum > 0.0 {
+        out.links = [-1.0, 1.0]
+            .map(|side| [[from[0], y + side * from[1]], [to[0], y + side * to[1]]])
+            .into();
     }
-    out
+    Some(out)
 }
 
 /// Which side of a point a label is at, for an angle in degrees
@@ -186,7 +395,6 @@ impl Painter<'_, '_, '_> {
         room: Area,
         fixed: Option<Area>,
     ) -> Result<()> {
-        let mut area = square(fixed.unwrap_or(reduced(room)));
         let page = Area {
             x: 0.0,
             y: 0.0,
@@ -194,20 +402,68 @@ impl Painter<'_, '_, '_> {
             height: self.size[1],
         };
         let around = if fixed.is_some() { page } else { room };
+        let solid = |area| {
+            let view = chart.view.as_ref()?;
+            Some(Scene::new(view, Content::Pie, area))
+        };
+        // A solid pie is measured before it is projected.
+        let unit = Area {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        };
+        let mut area = fixed.unwrap_or(reduced(room));
         if fixed.is_none() {
-            let labels = self.sector_labels(chart, group, &sectors(group, area), around)?;
-            let covered = labels
-                .iter()
-                .fold(area, |sum, label| union(sum, label.bounds()));
-            area = square(adjusted(area, covered, room));
+            let scene = solid(area);
+            let ground = Ground(scene.as_ref());
+            area = scene.as_ref().map_or(square(area), |scene| scene.area);
+            let plan = plan(group, scene.as_ref().map_or(area, |_| unit));
+            let labels = self.sector_labels(chart, group, &plan, ground, around)?;
+            let labels = labels.iter().map(Placed::bounds);
+            let cells = plan.cells.iter().map(|cell| cell.area);
+            let second = plan.links.iter().flatten().map(|[x, _]| Area {
+                x: *x,
+                y: area.y,
+                width: 0.0,
+                height: 0.0,
+            });
+            let first = plan.sectors.iter().filter(|_| !plan.links.is_empty());
+            let first = first.map(|sector| Area {
+                x: sector.center[0] - sector.outer,
+                y: area.y,
+                width: 2.0 * sector.outer,
+                height: 0.0,
+            });
+            let covered = labels.chain(cells).chain(second).chain(first);
+            area = adjusted(area, covered.fold(area, union), room);
         }
-        self.frame(area, &chart.plot);
-        let sectors = sectors(group, area);
-        for sector in &sectors {
-            let style = group.series[sector.series].point(sector.index);
-            self.path(sector.path(), style.frame.fill.clone(), style.frame.stroke);
+        let scene = solid(area);
+        let plan = match scene {
+            Some(_) => plan(group, unit),
+            None => {
+                area = square(area);
+                self.frame(area, &chart.plot);
+                plan(group, area)
+            }
+        };
+        let ground = Ground(scene.as_ref());
+        match &scene {
+            Some(scene) => self.solid_sectors(group, &plan.sectors, scene),
+            None => {
+                for sector in &plan.sectors {
+                    let style = group.series[sector.series].point(sector.index);
+                    self.path(sector.path(), style.frame.fill.clone(), style.frame.stroke);
+                }
+            }
         }
-        let mut labels = self.sector_labels(chart, group, &sectors, around)?;
+        for cell in &plan.cells {
+            self.frame(cell.area, &group.series[0].point(cell.index).frame);
+        }
+        for [from, to] in &plan.links {
+            self.line(*from, *to, Some(Stroke::solid(Rgb(0, 0, 0), 1.0)));
+        }
+        let mut labels = self.sector_labels(chart, group, &plan, ground, around)?;
         for label in &mut labels {
             keep_inside(label, page);
         }
@@ -228,12 +484,13 @@ impl Painter<'_, '_, '_> {
         &mut self,
         chart: &Chart,
         group: &'c SeriesGroup,
-        sectors: &[Sector],
+        plan: &Plan,
+        ground: Ground,
         around: Area,
     ) -> Result<Vec<Placed<'c>>> {
         let is_ring = matches!(group.kind, GroupKind::Doughnut { .. });
         let mut out = Vec::new();
-        for sector in sectors.iter().take(1000) {
+        for sector in plan.sectors.iter().take(MAX_LABELS) {
             let Some(labels) = group.series[sector.series].label(sector.index) else {
                 continue;
             };
@@ -246,9 +503,15 @@ impl Painter<'_, '_, '_> {
                 value: sector.value,
                 total: sector.total,
             };
-            let angle = sector.middle();
-            let toward = direction(angle);
-            let edge = sector.at(sector.outer);
+            let center = ground.at(sector.center, 1.0);
+            let edge = ground.at(sector.at(sector.outer), 1.0);
+            let [x, y] = sector.center;
+            let reach = sector.outer + sector.shift;
+            let radius = ground.at([x + reach, y], 1.0)[0] - center[0];
+            let toward = match ground.0 {
+                Some(_) => unit_vector(center, edge),
+                None => direction(sector.middle()),
+            };
             let position = match labels.position {
                 _ if is_ring => LabelPosition::Center,
                 // Shifts count from the place outside.
@@ -256,7 +519,8 @@ impl Painter<'_, '_, '_> {
                 None => LabelPosition::BestFit,
                 Some(position) => position,
             };
-            let side = alignment(90.0 - angle);
+            let side = alignment(90.0 - sector.middle());
+            let gap = if ground.0.is_some() { 0.0 } else { LABEL_GAP };
             let turn = labels.rotation;
             let outside = |painter: &mut Self| -> Result<Option<(Block, [f32; 2])>> {
                 let most = around.width / 5.0;
@@ -269,7 +533,20 @@ impl Painter<'_, '_, '_> {
                     false => (free * 0.8).min(most),
                 };
                 let block = painter.label_block(chart, group, &spot, labels, limit)?;
-                let at = moved(edge, toward, LABEL_GAP);
+                let mut at = moved(edge, toward, gap);
+                let mut side = side;
+                if ground.0.is_some() {
+                    // Next to the upper or the lower edge, whichever is
+                    // farther out.
+                    let middle = ground.at(sector.center, 0.5);
+                    let lower = ground.at(sector.at(sector.outer), 0.0);
+                    let away = |[x, y]: [f32; 2]| (x - middle[0]).hypot(y - middle[1]);
+                    if away(lower) > away(edge) {
+                        at = lower;
+                    }
+                    let [x, y] = unit_vector(middle, at).map(f64::from);
+                    side = alignment((-y).atan2(x).to_degrees());
+                }
                 Ok(block.map(|block| {
                     let center = beside(&block, turn, at, side);
                     (block, center)
@@ -278,22 +555,22 @@ impl Painter<'_, '_, '_> {
             let placed = if position == LabelPosition::OutsideEnd {
                 outside(self)?
             } else {
-                let limit = (sector.outer + sector.shift) * 0.8;
+                let limit = radius * 0.8;
                 let block = self.label_block(chart, group, &spot, labels, limit)?;
                 let Some(block) = block else { continue };
                 match position {
                     LabelPosition::InsideEnd => {
-                        let at = moved(edge, toward, -LABEL_GAP);
+                        let at = moved(edge, toward, -gap);
                         let center = beside(&block, turn, at, side.map(|v| -v));
                         Some((block, center))
                     }
-                    LabelPosition::BestFit => match best_fit(sector, &block, turn) {
+                    LabelPosition::BestFit => match best_fit(sector, center, edge, &block, turn) {
                         Some(center) => Some((block, center)),
                         None => outside(self)?,
                     },
                     _ => {
                         let radius = (sector.inner + sector.outer) / 2.0;
-                        Some((block, sector.at(radius)))
+                        Some((block, ground.at(sector.at(radius), 1.0)))
                     }
                 }
             };
@@ -311,7 +588,108 @@ impl Painter<'_, '_, '_> {
                 is_moved: false,
             });
         }
+        // Labels are always in the middle of the parts of a bar
+        // (`PieChart::createBarLabelShape`).
+        for cell in plan.cells.iter().take(MAX_LABELS) {
+            let Some(labels) = group.series[0].label(cell.index) else {
+                continue;
+            };
+            let center = middle(cell.area);
+            let spot = Spot {
+                series: 0,
+                index: cell.index,
+                at: center,
+                place: Place::Center,
+                gap: 0.0,
+                value: cell.value,
+                total: cell.total,
+            };
+            let limit = cell.area.width * 0.8;
+            if let Some(block) = self.label_block(chart, group, &spot, labels, limit)? {
+                out.push(Placed {
+                    spot,
+                    labels,
+                    block,
+                    center,
+                    edge: center,
+                    toward: [0.0; 2],
+                    is_free: false,
+                    is_moved: false,
+                });
+            }
+        }
         Ok(out)
+    }
+
+    /// Draws sectors with an edge below them
+    /// (`ShapeFactory::createPieSegment`).
+    fn solid_sectors(&mut self, group: &SeriesGroup, sectors: &[Sector], scene: &Scene) {
+        let style = |sector: &Sector| &group.series[sector.series].point(sector.index).frame;
+        let mut parts: Vec<(&Sector, [f64; 2])> = Vec::new();
+        for sector in sectors.iter().filter(|sector| sector.to > sector.from) {
+            let ends = [sector.from, sector.to];
+            if sector.to - sector.from <= 180.0 {
+                parts.push((sector, ends));
+                continue;
+            }
+            // Only sectors up to a half are convex. The others are cut where
+            // it shows the least, which is the back.
+            let (low, high) = (sector.to - 180.0, sector.from + 180.0);
+            let back = (low / 360.0).ceil() * 360.0;
+            let height = |degrees: &f64| degrees.to_radians().cos();
+            let cut = match back <= high {
+                true => back,
+                false if height(&low) > height(&high) => low,
+                false => high,
+            };
+            parts.push((sector, [sector.from, cut]));
+            parts.push((sector, [cut, sector.to]));
+        }
+        let distance = |(sector, [from, to]): &(&Sector, [f64; 2])| {
+            let [_, y] = moved(sector.center, direction(sector.middle()), sector.shift);
+            y + direction((from + to) / 2.0)[1] * sector.outer / 2.0
+        };
+        parts.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+        for (sector, ends) in parts {
+            let center = moved(sector.center, direction(sector.middle()), sector.shift);
+            let arc = corners(center, sector.outer, ends);
+            let upright = |a: [f32; 2], b: [f32; 2], is_flat| Face {
+                points: vec![
+                    body_point(a, 0.0),
+                    body_point(b, 0.0),
+                    body_point(b, 1.0),
+                    body_point(a, 1.0),
+                ],
+                is_flat,
+            };
+            let mut faces: Vec<Face> = arc
+                .windows(2)
+                .map(|pair| upright(pair[0], pair[1], false))
+                .collect();
+            if let [first, .., last] = arc[..] {
+                faces.push(upright(center, first, true));
+                faces.push(upright(center, last, true));
+            }
+            let inside = moved(
+                center,
+                direction((ends[0] + ends[1]) / 2.0),
+                sector.outer / 2.0,
+            );
+            self.body(scene, &faces, body_point(inside, 0.5), style(sector));
+        }
+        // Nothing is above the upper sides.
+        for sector in sectors {
+            let center = moved(sector.center, direction(sector.middle()), sector.shift);
+            let mut points = corners(center, sector.outer, [sector.from, sector.to]);
+            if sector.to - sector.from < 359.99 {
+                points.push(center);
+            }
+            let face = Face {
+                points: points.into_iter().map(|at| body_point(at, 1.0)).collect(),
+                is_flat: true,
+            };
+            self.body(scene, &[face], body_point(center, 0.5), style(sector));
+        }
     }
 
     /// Joins a label with its sector unless they are close to each other.
@@ -493,6 +871,25 @@ impl Painter<'_, '_, '_> {
     }
 }
 
+/// Corners of a polygon that stands for an arc.
+fn corners(center: [f32; 2], radius: f32, [from, to]: [f64; 2]) -> Vec<[f32; 2]> {
+    let count = ((to - from) / CORNER).ceil().clamp(1.0, 360.0) as usize;
+    (0..=count)
+        .map(|i| from + (to - from) * i as f64 / count as f64)
+        .map(|degrees| moved(center, direction(degrees), radius))
+        .collect()
+}
+
+/// The direction from a point to another one.
+fn unit_vector([x, y]: [f32; 2], to: [f32; 2]) -> [f32; 2] {
+    let (dx, dy) = (to[0] - x, to[1] - y);
+    let length = dx.hypot(dy);
+    match length > 0.0 {
+        true => [dx / length, dy / length],
+        false => [0.0, -1.0],
+    }
+}
+
 /// Scales of a radar chart.
 struct Net<'c> {
     axes: &'c Axes,
@@ -590,11 +987,17 @@ fn move_apart(labels: &mut [Placed], page: Area) {
 
 /// The middle of a label inside a sector, as far out as possible, or `None`
 /// if it does not fit (`PieChart::performLabelBestFitInnerPlacement`).
-fn best_fit(sector: &Sector, block: &Block, turn: f32) -> Option<[f32; 2]> {
+fn best_fit(
+    sector: &Sector,
+    center: [f32; 2],
+    edge: [f32; 2],
+    block: &Block,
+    turn: f32,
+) -> Option<[f32; 2]> {
     // The ray through the middle of the sector meets the nearest edge of the
     // label in P, which divides it. The corner farthest from the centre
     // touches the circle.
-    let radius = f64::from(sector.outer + sector.shift) * (1.0 - 0.025);
+    let radius = f64::from((edge[0] - center[0]).hypot(edge[1] - center[1])) * (1.0 - 0.025);
     let [width, height] = block.turned_size(turn).map(f64::from);
     let half = (sector.to - sector.from) / 2.0;
     let ray = direction(sector.middle()).map(f64::from);
@@ -652,5 +1055,5 @@ fn best_fit(sector: &Sector, block: &Block, turn: f32) -> Option<[f32; 2]> {
     } else {
         [along, away]
     };
-    Some([sector.center[0] + dx as f32, sector.center[1] + dy as f32])
+    Some([center[0] + dx as f32, center[1] + dy as f32])
 }

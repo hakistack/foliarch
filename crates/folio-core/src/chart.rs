@@ -32,6 +32,44 @@ pub struct Chart {
     /// Whether the scales of values can end right at the highest one, as in
     /// three-dimensional charts.
     pub tight: bool,
+    /// How the chart is seen, if bars or sectors are solid bodies.
+    pub view: Option<View>,
+    /// Table with the values below the plot area.
+    pub table: Option<DataTable>,
+}
+
+/// The direction from which a three-dimensional chart is seen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct View {
+    /// Angle in degrees above the horizon.
+    pub elevation: f32,
+    /// Turn in degrees around the vertical axis. Pies have a start angle
+    /// instead.
+    pub turn: f32,
+    /// Whether the front stays a rectangle and only what is behind it shifts.
+    pub oblique: bool,
+    /// Distance of the eye from the middle, in multiples of the longest edge;
+    /// `None` for a parallel projection.
+    pub distance: Option<f32>,
+    /// Floor. The walls look like the plot area.
+    pub floor: Frame,
+}
+
+/// A table with the values of a chart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DataTable {
+    /// Whether there are lines between rows.
+    pub rows: bool,
+    /// Whether there are lines between columns.
+    pub columns: bool,
+    /// Whether there is a line around the values and their headings.
+    pub outline: bool,
+    /// Whether the names of series have the symbols of the legend.
+    pub keys: bool,
+    /// Lines.
+    pub stroke: Option<Stroke>,
+    /// Formatting of the text.
+    pub text: RunProps,
 }
 
 /// Interior and outline of a part of a chart.
@@ -165,6 +203,9 @@ pub enum GroupKind {
         overlap: f32,
         /// Lines between the ends of stacked bars.
         connectors: Option<Stroke>,
+        /// Whether series are behind each other in a three-dimensional chart
+        /// instead of side by side.
+        deep: bool,
     },
     /// Points joined by lines.
     Line {
@@ -188,6 +229,8 @@ pub enum GroupKind {
     Pie {
         /// Start of the first sector in degrees, clockwise from the top.
         start: f32,
+        /// A second plot for the last points.
+        second: Option<SecondPlot>,
     },
     /// Sectors of a ring for every series.
     Doughnut {
@@ -208,6 +251,29 @@ pub enum GroupKind {
         /// Whether the outlines are filled.
         filled: bool,
     },
+}
+
+/// A plot next to a pie that divides one of its sectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SecondPlot {
+    /// Number of points in it.
+    pub points: usize,
+    /// Whether it is a bar instead of a smaller pie.
+    pub bar: bool,
+}
+
+/// Shape of the bars of three-dimensional charts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Solid {
+    /// Block.
+    #[default]
+    Block,
+    /// Cylinder.
+    Cylinder,
+    /// Cone.
+    Cone,
+    /// Pyramid with four sides.
+    Pyramid,
 }
 
 /// How the series of a group are combined.
@@ -253,6 +319,8 @@ pub struct Series {
     pub points: BTreeMap<usize, PointStyle>,
     /// Whether the line is a smooth curve.
     pub smooth: bool,
+    /// Shape of its bars in a three-dimensional chart.
+    pub solid: Solid,
     /// Text at every point.
     pub labels: Option<DataLabels>,
     /// Points with other labels, or none.
@@ -425,6 +493,21 @@ pub struct TrendLine {
     pub backward: f64,
     /// Value at 0 that the curve is forced through.
     pub intercept: Option<f64>,
+    /// Text with its formula.
+    pub equation: Option<Equation>,
+}
+
+/// Text that describes a [`TrendLine`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Equation {
+    /// Whether it shows the formula.
+    pub formula: bool,
+    /// Whether it shows how well the curve fits, as R².
+    pub fit: bool,
+    /// Formatting of the text.
+    pub props: RunProps,
+    /// Background.
+    pub frame: Frame,
 }
 
 /// Kind of a [`TrendLine`].
