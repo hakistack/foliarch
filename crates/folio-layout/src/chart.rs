@@ -351,7 +351,7 @@ fn moved([x, y]: [f32; 2], [dx, dy]: [f32; 2], distance: f32) -> [f32; 2] {
 
 /// Curves along a circle, for angles in degrees clockwise from the top. The
 /// path must be at the start of the arc already.
-fn arc(center: [f32; 2], radius: f32, from: f64, to: f64) -> Vec<PathCommand> {
+pub(crate) fn arc(center: [f32; 2], radius: f32, from: f64, to: f64) -> Vec<PathCommand> {
     let count = ((to - from).abs() / 90.0).ceil().clamp(1.0, 4.0);
     let step = (to - from) / count;
     // Distance of the control points along the tangents.

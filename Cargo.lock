@@ -280,6 +280,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-calc"
+version = "0.1.0"
+dependencies = [
+ "folio-core",
+]
+
+[[package]]
 name = "folio-cli"
 version = "0.1.0"
 dependencies = [
@@ -314,6 +321,7 @@ dependencies = [
 name = "folio-layout"
 version = "0.1.0"
 dependencies = [
+ "folio-calc",
  "folio-core",
  "folio-image",
  "fontdb",

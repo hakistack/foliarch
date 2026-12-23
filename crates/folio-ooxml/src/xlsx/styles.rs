@@ -6,15 +6,17 @@
 //! `numberformatsbuffer.cxx` for English (MPL-2.0).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use folio_core::Twips;
-use folio_core::sheet::{CellFormat, HorizontalAlign, VerticalPlace};
+use folio_core::sheet::{CellFormat, FormatChange, HorizontalAlign, TableStyle, VerticalPlace};
 use folio_core::word::{
     Border, BorderStyle, Color, FontClass, FontInfo, Rgb, RunProps, Underline, UnderlinePattern,
     VerticalAlign,
 };
 use roxmltree::Node;
 
+use super::table;
 use crate::docx::drawing::child;
 use crate::docx::props::{Theme, hex};
 use crate::docx::xml::{integer, is_on};
@@ -99,6 +101,10 @@ pub(super) struct Styles {
     pub formats: Vec<CellFormat>,
     /// What the document says about its fonts.
     pub fonts: HashMap<String, FontInfo>,
+    /// What conditions and table styles can change.
+    pub changes: Vec<FormatChange>,
+    /// Table styles of the document by name.
+    pub tables: Vec<(String, Arc<TableStyle>)>,
 }
 
 impl Styles {
@@ -164,10 +170,49 @@ impl Styles {
         let mut parents = list("cellStyleXfs", "xf");
         let parent = parents.nth(normal.unwrap_or(0) as usize);
         let index = parent.and_then(|n| n.attribute("fontId").and_then(integer));
+        self.changes = list("dxfs", "dxf").map(|n| self.change(n)).collect();
+        self.tables = list("tableStyles", "tableStyle")
+            .filter_map(|n| {
+                let name = n.attribute("name")?.to_owned();
+                Some((name, table::style(n, &self.changes).into()))
+            })
+            .collect();
         self.default_font = fonts
             .get(index.unwrap_or(0) as usize)
             .cloned()
             .unwrap_or_default();
+    }
+
+    /// Reads what a condition or a part of a table style changes.
+    pub fn change(&self, node: Node) -> FormatChange {
+        let colors = &self.colors;
+        let (borders, inner) = match child(node, "border") {
+            Some(n) => {
+                let line = |name| child(n, name).and_then(|n| line(n, colors));
+                (lines(n, colors).0, [line("vertical"), line("horizontal")])
+            }
+            None => Default::default(),
+        };
+        let number = child(node, "numFmt").and_then(|n| n.attribute("formatCode"));
+        FormatChange {
+            font: child(node, "font")
+                .map(|n| font(n, colors))
+                .unwrap_or_default(),
+            number: number.map(str::to_owned),
+            fill: child(node, "fill").and_then(|n| {
+                // Here the second colour is that of the whole cell, unless
+                // there is a pattern.
+                let pattern = child(n, "patternFill");
+                let kind = pattern.and_then(|n| n.attribute("patternType"));
+                let back = pattern.and_then(|n| child(n, "bgColor"));
+                match (kind, back) {
+                    (None | Some("solid"), Some(back)) => colors.read(back),
+                    _ => fill(n, colors),
+                }
+            }),
+            borders,
+            inner,
+        }
     }
 
     /// Gives a workbook without readable styles the format of Excel's.
@@ -318,12 +363,18 @@ fn lines(node: Node, colors: &Colors) -> Lines {
 }
 
 fn line(node: Node, colors: &Colors) -> Option<Border> {
+    let color = child(node, "color").and_then(|n| colors.read(n));
+    line_of(node.attribute("style")?, color.unwrap_or(BLACK))
+}
+
+/// A border with one of the styles that have a name.
+pub(super) fn line_of(style: &str, color: Rgb) -> Option<Border> {
     // In 1/100 mm.
     const HAIR: i32 = 1;
     const THIN: i32 = 15;
     const MEDIUM: i32 = 35;
     const THICK: i32 = 50;
-    let (width, style) = match node.attribute("style")? {
+    let (width, style) = match style {
         "hair" => (HAIR, BorderStyle::Single),
         "thin" => (THIN, BorderStyle::Single),
         "medium" => (MEDIUM, BorderStyle::Single),
@@ -342,9 +393,7 @@ fn line(node: Node, colors: &Colors) -> Option<Border> {
     Some(Border {
         style,
         width: Twips((width * 1440 + 1270) / 2540),
-        color: child(node, "color")
-            .and_then(|n| colors.read(n))
-            .unwrap_or(BLACK),
+        color,
         space: Twips::ZERO,
     })
 }

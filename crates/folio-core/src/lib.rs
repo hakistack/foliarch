@@ -1,6 +1,7 @@
 //! Types shared by every Folio crate: physical units, resource limits,
 //! diagnostics, errors and the semantic document models.
 
+pub mod calendar;
 pub mod chart;
 mod diagnostics;
 pub mod drawing;

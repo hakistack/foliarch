@@ -25,13 +25,12 @@ pub(super) fn element(n: Node, theme: &Theme) -> Option<(Rgb, f32)> {
         match n.tag_name().name() {
             "srgbClr" => hex(value?)?,
             "schemeClr" => theme.color(value?)?,
-            "sysClr" => n
-                .attribute("lastClr")
-                .and_then(hex)
-                .unwrap_or(match value? {
-                    "window" => Rgb(255, 255, 255),
-                    _ => Rgb(0, 0, 0),
-                }),
+            // The last colour counts only where the system does not say it.
+            "sysClr" => match value? {
+                "window" => Rgb(255, 255, 255),
+                "windowText" => Rgb(0, 0, 0),
+                _ => n.attribute("lastClr").and_then(hex).unwrap_or(Rgb(0, 0, 0)),
+            },
             "prstClr" => named(value?)?,
             "scrgbClr" => {
                 let part = |name| Some(byte(gamma(fraction(n.attribute(name)?)?, 1.0 / GAMMA)));

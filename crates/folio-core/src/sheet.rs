@@ -56,6 +56,10 @@ pub struct Sheet {
     pub default_row: Row,
     /// Merged areas, which do not overlap.
     pub merges: Vec<CellRange>,
+    /// Tables whose style shows.
+    pub tables: Vec<Table>,
+    /// Formats that depend on the content of cells, the most important first.
+    pub conditions: Vec<Condition>,
     /// Links by the area that they cover.
     pub links: Vec<(CellRange, Arc<LinkTarget>)>,
     /// Pictures, shapes and charts in drawing order.
@@ -188,6 +192,220 @@ impl CellFormat {
     pub fn has_edges(&self) -> bool {
         self.borders.iter().any(Option::is_some)
     }
+}
+
+/// What a table style or a condition changes in the look of a cell.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FormatChange {
+    /// Properties of the font.
+    pub font: RunProps,
+    /// Number format code.
+    pub number: Option<String>,
+    /// Background.
+    pub fill: Option<Rgb>,
+    /// Left, top, right and bottom border, of the whole area in a table.
+    pub borders: [Option<Border>; 4],
+    /// Lines from top to bottom and from left to right between the cells of an
+    /// area in a table.
+    pub inner: [Option<Border>; 2],
+}
+
+/// An area with a table style.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table {
+    /// The cells, including headers and totals.
+    pub range: CellRange,
+    /// How the parts look.
+    pub style: Arc<TableStyle>,
+    /// Parts that show their own look. [`TablePart::Whole`] always does.
+    pub shown: Vec<TablePart>,
+}
+
+/// How the parts of a table look.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableStyle {
+    /// Changes by part.
+    pub parts: Vec<(TablePart, FormatChange)>,
+    /// Number of rows in the first and second stripe.
+    pub row_stripes: [u32; 2],
+    /// Number of columns in the first and second stripe.
+    pub column_stripes: [u32; 2],
+}
+
+/// A part of a table. Later ones cover earlier ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(missing_docs, reason = "the names say it")]
+pub enum TablePart {
+    Whole,
+    FirstColumnStripe,
+    SecondColumnStripe,
+    FirstRowStripe,
+    SecondRowStripe,
+    LastColumn,
+    FirstColumn,
+    TotalRow,
+    HeaderRow,
+    FirstHeaderCell,
+    LastHeaderCell,
+}
+
+/// A format for the cells whose content meets a condition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Condition {
+    /// The cells. Relative references in formulas count from the top left
+    /// corner of all of them.
+    pub ranges: Arc<[CellRange]>,
+    /// Whether less important conditions do not count where this one is met.
+    pub stops: bool,
+    /// The condition and its effect.
+    pub rule: Rule,
+}
+
+/// A condition and its effect.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rule {
+    /// A format where a test succeeds.
+    Format(Test, Box<FormatChange>),
+    /// A background between the colours of two or more limits.
+    Scale(Vec<(Limit, Rgb)>),
+    /// A bar whose length shows the value.
+    Bar(DataBar),
+    /// A picture that depends on the value.
+    Icons(IconRule),
+}
+
+/// A test of the content of a cell.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Test {
+    /// Compares the content with the results of one formula.
+    Compare(Comparison, String),
+    /// Whether the content is between the results of two formulas, or, with
+    /// `false`, not.
+    Between(bool, [String; 2]),
+    /// Whether the result of a formula is true.
+    Formula(String),
+    /// Whether the content occurs more than once in the cells of the
+    /// condition, or, with `false`, only once.
+    Duplicate(bool),
+    /// Whether the number is among the highest or lowest.
+    Rank {
+        /// How many.
+        count: u32,
+        /// Whether that is a percentage of the numbers.
+        percent: bool,
+        /// Whether the lowest are meant.
+        lowest: bool,
+    },
+    /// How the number compares with the average.
+    Average(Comparison),
+}
+
+/// How two values compare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(missing_docs, reason = "the names say it")]
+pub enum Comparison {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+
+/// A value on the scale of a condition.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Limit {
+    /// The lowest number, or 0 if that is lower where `true`.
+    Lowest(bool),
+    /// The highest number, or 0 if that is higher where `true`.
+    Highest(bool),
+    /// A share of the way from the lowest to the highest number in percent.
+    Percent(f64),
+    /// The number below which this percentage of all numbers is.
+    Percentile(f64),
+    /// The result of a formula.
+    Formula(String),
+}
+
+/// Bars in cells.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DataBar {
+    /// Values of the shortest and the longest bar.
+    pub limits: [Limit; 2],
+    /// Length of those bars in percent of the cell.
+    pub lengths: [f64; 2],
+    /// Colour of bars for positive and negative numbers.
+    pub colors: [Rgb; 2],
+    /// Where the bars start.
+    pub axis: BarAxis,
+    /// Colour of the line there, if there are bars on both sides.
+    pub axis_color: Rgb,
+    /// Whether the colour fades to white.
+    pub fades: bool,
+    /// Whether the number shows, too.
+    pub shows_value: bool,
+}
+
+/// Where the bars in cells start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BarAxis {
+    /// At the edge, for negative numbers too.
+    Edge,
+    /// Where the scale has 0.
+    Zero,
+    /// In the middle of the cell.
+    Middle,
+}
+
+/// Pictures in cells.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IconRule {
+    /// The pictures from the lowest to the highest value: the limit from which
+    /// each counts, whether the limit itself belongs to it, and the picture,
+    /// unless the cell shows none.
+    pub icons: Vec<(Limit, bool, Option<Icon>)>,
+    /// Whether the number shows, too.
+    pub shows_value: bool,
+}
+
+/// A small picture. Numbers from 0 to 4 say how many quarters are filled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(missing_docs, reason = "the names say it")]
+pub enum Icon {
+    /// An arrow turned clockwise by this many degrees from pointing up.
+    Arrow(i16, Tone),
+    Flag(Tone),
+    Disc(Tone),
+    /// A disc in a dark box.
+    TrafficLight(Tone),
+    Triangle(Tone),
+    Diamond(Tone),
+    /// A flat triangle that points up.
+    Increase,
+    /// A dash.
+    NoChange,
+    /// A flat triangle that points down.
+    Decrease,
+    Check,
+    Exclamation,
+    Cross,
+    Star(u8),
+    Pie(u8),
+    Bars(u8),
+    Boxes(u8),
+}
+
+/// Colour of a small picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(missing_docs, reason = "the names say it")]
+pub enum Tone {
+    Green,
+    Yellow,
+    Red,
+    Pink,
+    LightGray,
+    Gray,
+    Black,
 }
 
 /// Horizontal alignment in a cell.

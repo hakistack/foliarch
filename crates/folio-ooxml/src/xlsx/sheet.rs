@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use folio_core::calendar::{EPOCH_1904, first_of_month};
 use folio_core::sheet::{
     Cell, CellRange, CellValue, ColumnSpan, ColumnWidth, MAX_COLUMNS, MAX_ROWS, PageMargins,
     PrintScale, PrintSetup, Row, Sheet,
@@ -10,8 +11,8 @@ use folio_core::word::{LinkTarget, RunProps};
 use folio_core::{DiagnosticKind, Twips};
 use roxmltree::Node;
 
-use super::header;
 use super::styles::{Colors, Styles, font, items};
+use super::{condition, header};
 use crate::docx::drawing::child;
 use crate::docx::props::Context;
 use crate::docx::xml::{integer, is_on, limited, measure, qualified_attr};
@@ -38,7 +39,7 @@ pub(super) fn number(value: &str) -> Option<f64> {
     number.is_finite().then_some(number)
 }
 
-fn flag(node: Node, name: &str) -> bool {
+pub(super) fn flag(node: Node, name: &str) -> bool {
     node.attribute(name).is_some_and(|v| is_on(Some(v)))
 }
 
@@ -135,14 +136,8 @@ fn iso_date(text: &str, date_1904: bool) -> Option<f64> {
     if !(1..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
-    // Days since 1970-01-01 in the Gregorian calendar, by Howard Hinnant's
-    // algorithm.
-    let shifted = year - i64::from(month <= 2);
-    let era = shifted.div_euclid(400);
-    let in_era = shifted.rem_euclid(400);
-    let in_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let days = era * 146_097 + in_era * 365 + in_era / 4 - in_era / 100 + in_year - 719_468;
-    let days = days + 25_569 - if date_1904 { 1462 } else { 0 };
+    let days = first_of_month(year, month as u32) + day - 1;
+    let days = days - if date_1904 { EPOCH_1904 } else { 0 };
     let time = time.trim_end_matches('Z');
     let mut seconds = 0.0;
     for (part, unit) in time.split(':').zip([3600.0, 60.0, 1.0]) {
@@ -194,8 +189,9 @@ pub(super) fn read(
             sheet.links.push((area, Arc::new(LinkTarget::Uri(target))));
         }
     }
+    sheet.conditions = condition::read(root, book.styles, ctx);
     print_setup(root, sheet, book, fit, ctx);
-    report(root, relationships, ctx);
+    report(root, ctx);
 }
 
 /// Removes merged areas that overlap an earlier one, which Excel calls
@@ -531,14 +527,9 @@ fn paper(number: i32) -> Option<[Twips; 2]> {
 }
 
 /// Reports content that is not read.
-fn report(root: Node, relationships: &Relationships, ctx: &mut Context) {
+fn report(root: Node, ctx: &mut Context) {
     let has = |name: &str| root.descendants().any(|n| n.tag_name().name() == name);
     let known = [
-        (
-            "conditionalFormatting",
-            "xlsx.conditional-format",
-            "conditional formatting was left out",
-        ),
         (
             "sparklineGroup",
             "xlsx.sparkline",
@@ -557,12 +548,6 @@ fn report(root: Node, relationships: &Relationships, ctx: &mut Context) {
             ctx.diagnostics
                 .report(DiagnosticKind::Unsupported, code, message);
         }
-    }
-    if relationships.values().any(|r| r.kind == "table") {
-        ctx.approximated(
-            "xlsx.table-style",
-            "tables are shown without the colours and lines of their style",
-        );
     }
 }
 

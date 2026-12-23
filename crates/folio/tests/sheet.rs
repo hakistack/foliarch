@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use common::{Word, find_words, word, zip};
 use folio::layout::{FontLibrary, Item, Layout, layout_workbook};
 use folio::{ConvertOptions, Engine, Error, Format};
+use folio_core::word::Rgb;
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -29,8 +30,12 @@ struct Xlsx {
     borders: &'static str,
     numbers: &'static str,
     formats: &'static str,
+    /// `dxf` elements and what follows them in the styles.
+    changes: &'static str,
     /// What follows the sheets in the workbook.
     names: &'static str,
+    /// Tables of the first sheet, which are its `t0`, `t1` and so on.
+    tables: &'static [&'static str],
 }
 
 impl Xlsx {
@@ -75,9 +80,17 @@ impl Xlsx {
             borders,
             numbers,
             formats,
+            changes,
             names,
             ..
         } = self;
+        let mut tables = String::new();
+        for (i, table) in self.tables.iter().enumerate() {
+            tables += &format!(
+                r#"<Relationship Id="t{i}" Type="{RELATIONSHIPS}/table" Target="t{i}.xml"/>"#
+            );
+            files.push((format!("xl/t{i}.xml"), (*table).into()));
+        }
         files.extend([
             (
                 "[Content_Types].xml".into(),
@@ -97,7 +110,11 @@ impl Xlsx {
             ),
             (
                 "xl/styles.xml".into(),
-                format!(r#"<styleSheet xmlns="{MAIN}"><numFmts>{numbers}</numFmts><fonts><font><sz val="10"/><name val="Liberation Sans"/></font>{fonts}</fonts><fills><fill/>{fills}</fills><borders><border/>{borders}</borders><cellXfs><xf/>{formats}</cellXfs></styleSheet>"#),
+                format!(r#"<styleSheet xmlns="{MAIN}"><numFmts>{numbers}</numFmts><fonts><font><sz val="10"/><name val="Liberation Sans"/></font>{fonts}</fonts><fills><fill/>{fills}</fills><borders><border/>{borders}</borders><cellXfs><xf/>{formats}</cellXfs>{changes}</styleSheet>"#),
+            ),
+            (
+                "xl/_rels/s0.xml.rels".into(),
+                format!(r#"<Relationships xmlns="{package}/relationships">{tables}</Relationships>"#),
             ),
         ]);
         zip(files)
@@ -370,6 +387,143 @@ fn merged_cells_share_their_fill_and_room() {
     assert!(close(word(&words, "both").end, LEFT + 2220.0 - 20.0));
     // The text stands at the bottom of both rows.
     assert!(word(&words, "both").y > word(&words, "side").y + 100.0);
+}
+
+/// Filled areas of the first page: left edge, row counted from 0, width and
+/// colour. Rows are 255 twips high.
+fn fills(layout: &Layout) -> Vec<(f32, i32, f32, Rgb)> {
+    let items = layout.pages[0].items.iter();
+    let fills = items.filter_map(|item| match item {
+        Item::Rect(area, color) => {
+            let middle = area.y + area.height / 2.0 - 1440.0;
+            Some((area.x, (middle / 255.0).floor() as i32, area.width, *color))
+        }
+        _ => None,
+    });
+    fills.collect()
+}
+
+const RED: Rgb = Rgb(255, 0, 0);
+const GREEN: Rgb = Rgb(0, 255, 0);
+const BLUE: Rgb = Rgb(0, 0, 255);
+
+/// Changes with a red, a green and a blue background.
+const CHANGES: &str = r#"<dxfs><dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf><dxf><fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></dxf><dxf><font><color rgb="FFFFFF00"/></font><fill><patternFill><bgColor rgb="FF0000FF"/></patternFill></fill></dxf></dxfs>"#;
+
+const WIDTHS: &str = r#"<cols><col min="1" max="3" width="10"/></cols>"#;
+const ROW: &str = r#"ht="12.75" customHeight="1""#;
+
+#[test]
+fn conditions_change_the_cells_that_meet_them() {
+    let rows: String = [1, 2, 3, 4, 5]
+        .map(|value| row(ROW, &number(0, &value.to_string())))
+        .concat();
+    let color = |rules: &str| {
+        let after = format!(
+            r#"<conditionalFormatting sqref="A1:A5">{rules}</conditionalFormatting>{SETUP}"#
+        );
+        let book = Xlsx {
+            changes: CHANGES,
+            ..Xlsx::new(WIDTHS, &rows, &after)
+        };
+        let fills = fills(&book.pages());
+        let mut out = [None; 5];
+        for (_, row, _, color) in fills {
+            out[row as usize] = Some(color);
+        }
+        out
+    };
+    // The rule with the lowest priority number wins, wherever it stands, and
+    // relative references move with the cell.
+    let above = r#"<cfRule type="cellIs" dxfId="0" priority="2" operator="greaterThan"><formula>2</formula></cfRule>"#;
+    let even = r#"<cfRule type="expression" dxfId="1" priority="1"><formula>MOD(A1,2)=0</formula></cfRule>"#;
+    assert_eq!(
+        color(&format!("{above}{even}")),
+        [None, Some(GREEN), Some(RED), Some(GREEN), Some(RED)]
+    );
+    // A rule without a colour can still end the search.
+    let stop = r#"<cfRule type="cellIs" priority="1" stopIfTrue="1" operator="equal"><formula>4</formula></cfRule>"#;
+    assert_eq!(
+        color(&format!("{above}{stop}")),
+        [None, None, Some(RED), None, Some(RED)]
+    );
+    let rank = r#"<cfRule type="top10" dxfId="2" priority="1" bottom="1" rank="2"/>"#;
+    assert_eq!(color(rank), [Some(BLUE), Some(BLUE), None, None, None]);
+    let scale = r#"<cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="num" val="2"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/><color rgb="FF0000FF"/></colorScale></cfRule>"#;
+    let shown = color(scale);
+    assert_eq!([shown[0], shown[1], shown[4]], [RED, GREEN, BLUE].map(Some));
+    // A third of the way from green to blue.
+    assert_eq!(shown[2], Some(Rgb(0, 170, 85)));
+}
+
+#[test]
+fn data_bars_take_the_limits_that_their_extension_leaves_out() {
+    let rows = [0, 5, 10, 20]
+        .map(|value| row(ROW, &number(0, &value.to_string())))
+        .concat();
+    let after = format!(
+        r#"<conditionalFormatting sqref="A1:A4"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="num" val="0"/><cfvo type="num" val="10"/><color rgb="FF0000FF"/></dataBar><extLst><ext><x:id xmlns:x="urn:x">{{A}}</x:id></ext></extLst></cfRule></conditionalFormatting>{SETUP}<extLst><ext><x:conditionalFormattings xmlns:x="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x:conditionalFormatting><x:cfRule type="dataBar" id="{{A}}"><x:dataBar minLength="0" maxLength="100" gradient="0"><x:cfvo type="num"/><x:cfvo type="num"/></x:dataBar></x:cfRule></x:conditionalFormatting></x:conditionalFormattings></ext></extLst>"#
+    );
+    let bars = fills(&Xlsx::new(WIDTHS, &rows, &after).pages());
+    let width = |row: i32| {
+        let mut bars = bars.iter().filter(|bar| bar.1 == row && bar.2 > 0.0);
+        bars.next().map_or(0.0, |bar| bar.2)
+    };
+    assert_eq!(width(0), 0.0);
+    let whole = width(2);
+    assert!((1000.0..=1110.0).contains(&whole), "{bars:?}");
+    assert!(close(width(1), whole / 2.0), "{bars:?}");
+    // Values past the limit have the longest bar.
+    assert!(close(width(3), whole), "{bars:?}");
+}
+
+#[test]
+fn table_styles_are_behind_the_format_of_the_cells() {
+    let cells = |style: u32| text(style, "x") + &text(0, "y");
+    let rows = [0, 0, 0, 1, 0]
+        .map(|style| row(ROW, &cells(style)))
+        .concat();
+    let after = format!(r#"{SETUP}<tableParts><tablePart r:id="t0"/></tableParts>"#);
+    let book = Xlsx {
+        fills: r#"<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill>"#,
+        formats: r#"<xf fillId="1"/>"#,
+        changes: r#"<dxfs><dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf><dxf><fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></dxf><dxf><font><color rgb="FFFFFF00"/></font><fill><patternFill><bgColor rgb="FF0000FF"/></patternFill></fill></dxf></dxfs><tableStyles><tableStyle name="Own"><tableStyleElement type="wholeTable" dxfId="0"/><tableStyleElement type="headerRow" dxfId="2"/><tableStyleElement type="firstRowStripe" dxfId="1"/></tableStyle></tableStyles>"#,
+        tables: &[
+            r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="A1:B4"><tableStyleInfo name="Own" showRowStripes="1"/></table>"#,
+        ],
+        ..Xlsx::new(WIDTHS, &rows, &after)
+    };
+    let layout = book.pages();
+    let fills = fills(&layout);
+    // The colour of a cell on top of all fills.
+    let color = |row: i32, column: usize| {
+        let x = LEFT + 1110.0 * (column as f32 + 0.5);
+        let mut own = fills
+            .iter()
+            .filter(|(left, own, width, _)| *own == row && *left < x && x < left + width);
+        own.next_back().map(|fill| fill.3)
+    };
+    let shown: Vec<_> = (0..5).map(|row| [color(row, 0), color(row, 1)]).collect();
+    let yellow = Rgb(255, 255, 0);
+    assert_eq!(
+        shown,
+        [
+            [Some(BLUE); 2],
+            [Some(GREEN); 2],
+            [Some(RED); 2],
+            [Some(yellow), Some(GREEN)],
+            [None; 2],
+        ]
+    );
+    // The header changes the colour of its letters. Others are black on any
+    // background.
+    let letters = layout.pages[0].items.iter().filter_map(|item| match item {
+        Item::Text(run) => Some((run.y < 1440.0 + 255.0, run.color)),
+        _ => None,
+    });
+    let (header, others): (Vec<_>, Vec<_>) = letters.partition(|(is_header, _)| *is_header);
+    assert_eq!(header, [(true, yellow); 2]);
+    assert_eq!(others, [(false, Rgb(0, 0, 0)); 8]);
 }
 
 #[test]

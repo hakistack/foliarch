@@ -2,17 +2,12 @@
 
 use std::fmt::Write;
 
+use folio_core::calendar::{self, EPOCH_1904};
 use folio_core::chart::is_date_format;
 use folio_core::word::Rgb;
 
 /// Longest format code that is read.
 const MAX_CODE: usize = 256;
-
-/// Days from 1899-12-30, day 0 of spreadsheets, to 1970-01-01.
-const EPOCH: i64 = 25_569;
-
-/// Days between day 0 and 1904-01-01.
-const EPOCH_1904: f64 = 1462.0;
 
 const MONTHS: [&str; 12] = [
     "January",
@@ -89,7 +84,7 @@ fn show_with(code: &str, value: f64, date_1904: bool, digits: u8) -> Shown {
     let (section, value) = section(code, value);
     let tokens = tokens(&section);
     let text = if tokens.iter().any(|t| matches!(t, Token::Date(..))) {
-        let days = value + if date_1904 { EPOCH_1904 } else { 0.0 };
+        let days = value + if date_1904 { EPOCH_1904 as f64 } else { 0.0 };
         // Office knows the years up to 9999.
         match (0.0..2_958_466.0).contains(&days) {
             true => date(&tokens, days),
@@ -656,35 +651,6 @@ fn grouped(digits: &str) -> String {
     out
 }
 
-/// Year, month and day of a number of days since 1899-12-30.
-pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
-    // Howard Hinnant's algorithm for the Gregorian calendar.
-    let z = days.saturating_sub(EPOCH).saturating_add(719_468);
-    let era = z.div_euclid(146_097);
-    let day = z.rem_euclid(146_097);
-    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
-    let day = day - (365 * year + year / 4 - year / 100);
-    let shifted = (5 * day + 2) / 153;
-    let month = if shifted < 10 {
-        shifted + 3
-    } else {
-        shifted - 9
-    };
-    let year = year + era * 400 + i64::from(month <= 2);
-    let day = day - (153 * shifted + 2) / 5 + 1;
-    (year, month as u32, day as u32)
-}
-
-/// The inverse of [`civil`] for the first day of a month.
-pub(crate) fn first_of_month(year: i64, month: u32) -> i64 {
-    let year = year - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let in_era = year.rem_euclid(400);
-    let shifted = (i64::from(month) + 9) % 12;
-    let day = (153 * shifted + 2) / 5;
-    era * 146_097 + in_era * 365 + in_era / 4 - in_era / 100 + day - 719_468 + EPOCH
-}
-
 fn date(tokens: &[Token], days: f64) -> String {
     // Places after the seconds.
     let point = tokens
@@ -701,7 +667,7 @@ fn date(tokens: &[Token], days: f64) -> String {
     let parts = (days * 86_400.0 * unit as f64).round() as i64;
     let (seconds, part) = (parts.div_euclid(unit), parts.rem_euclid(unit));
     let (day_number, time) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
-    let (year, month, day) = civil(day_number);
+    let (year, month, day) = calendar::date(day_number);
     let weekday = WEEKDAYS[(day_number + 6).rem_euclid(7) as usize];
     let month_name = MONTHS.get(month as usize - 1).copied().unwrap_or_default();
     let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
@@ -824,7 +790,10 @@ mod tests {
             assert_eq!(format_number(code, value, false), expected, "{code}");
         }
         assert_eq!(format_number("yyyy", 0.0, true), "1904");
-        assert_eq!(civil(first_of_month(2024, 2)), (2024, 2, 1));
+        assert_eq!(
+            calendar::date(calendar::first_of_month(2024, 2)),
+            (2024, 2, 1)
+        );
     }
 
     #[test]

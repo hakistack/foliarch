@@ -1,9 +1,11 @@
 //! XLSX import.
 
+mod condition;
 mod drawing;
 mod header;
 mod sheet;
 mod styles;
+mod table;
 
 use folio_core::sheet::{CellRange, CellValue, MAX_COLUMNS, MAX_ROWS, Sheet, Workbook};
 use folio_core::{Diagnostics, Error, Limits, Result};
@@ -124,6 +126,22 @@ fn read_sheet(reader: &mut BodyReader, part: &str, sheet: &mut Sheet, book: &Boo
     let relationships = reader.package.relationships(part)?;
     let root = doc.root_element();
     sheet::read(root, sheet, book, &relationships, &mut reader.ctx);
+    for part in items(child(root, "tableParts"), "tablePart") {
+        let target = qualified_attr(part, "id").and_then(|id| relationships.get(id));
+        let Some(target) = target.filter(|r| !r.external) else {
+            continue;
+        };
+        let name = &target.target;
+        let Some(xml) = reader.package.read_xml(name)? else {
+            continue;
+        };
+        match parse_xml(name, &xml, reader.limits) {
+            Err(error) => damaged_part(error, &mut reader.ctx)?,
+            Ok(doc) => sheet
+                .tables
+                .extend(table::read(doc.root_element(), book.styles)),
+        }
+    }
     let drawing = child(root, "drawing").and_then(|n| qualified_attr(n, "id"));
     let drawing = drawing.and_then(|id| relationships.get(id));
     match drawing.filter(|r| !r.external) {

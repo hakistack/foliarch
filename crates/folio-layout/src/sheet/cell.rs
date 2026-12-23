@@ -9,7 +9,7 @@ use std::sync::Arc;
 use folio_core::drawing::PathCommand;
 use folio_core::sheet::{Cell, CellFormat, CellValue, HorizontalAlign, VerticalPlace, Workbook};
 use folio_core::word::{
-    Alignment, BreakKind, Color, Inline, Rgb, Run, RunProps, TabStops, TextDirection,
+    Alignment, BreakKind, Color, Inline, Run, RunProps, TabStops, TextDirection,
 };
 use folio_core::{Result, Twips};
 
@@ -34,6 +34,15 @@ const MAX_SHRINKS: usize = 7;
 const INDENT: f32 = 3.0;
 /// What numbers show that do not fit into their cell.
 const TOO_WIDE: &str = "###";
+
+/// The outline of a whole area.
+pub(super) const SQUARE: [PathCommand; 5] = [
+    PathCommand::Move([0.0, 0.0]),
+    PathCommand::Line([1.0, 0.0]),
+    PathCommand::Line([1.0, 1.0]),
+    PathCommand::Line([0.0, 1.0]),
+    PathCommand::Close,
+];
 
 /// Lines of text.
 #[derive(Default)]
@@ -67,7 +76,6 @@ struct Shape {
     width: Option<f32>,
     align: Alignment,
     rtl: bool,
-    background: Option<Rgb>,
 }
 
 /// Lays out text for the cells of a workbook.
@@ -82,8 +90,8 @@ impl Composer<'_, '_> {
         for digit in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"] {
             widest = self.flow.text_line(digit, font)?.width.max(widest);
         }
-        // Measured in Calc over 43 pairs of font and size: a width just above
-        // the half, such as the 111.504 of Calibri at 11 points, rounds down.
+        // As measured in Calc, a width just above the half, such as the 111.504
+        // of Calibri at 11 points, rounds down.
         Ok(f64::from((widest - 0.025).round()).max(1.0))
     }
 
@@ -138,7 +146,6 @@ impl Composer<'_, '_> {
         })?;
         let mut format = LineFormat {
             rtl: shape.rtl,
-            background: shape.background,
             alignment: shape.align,
             ..LineFormat::single(&tabs, mark)
         };
@@ -174,7 +181,6 @@ impl Composer<'_, '_> {
             width: None,
             align: Alignment::Start,
             rtl: false,
-            background: None,
         };
         let text = self.text(&[(text.to_owned(), font.clone())], shape)?;
         let (width, height) = (text.width, text.height);
@@ -212,7 +218,6 @@ impl Composer<'_, '_> {
             width: (wraps && !is_turned && !format.stacked).then_some(room),
             align: Alignment::Start,
             rtl: false,
-            background: None,
         };
         let text = self.text(&runs, shape)?;
         if !is_turned || format.stacked {
@@ -263,7 +268,6 @@ impl Composer<'_, '_> {
             width: None,
             align: Alignment::Start,
             rtl: false,
-            background: None,
         };
         let width = self.text(&runs, shape)?.width;
         let indent = self.indent(format, grid.book)?;
@@ -284,20 +288,28 @@ impl Composer<'_, '_> {
             return Ok(out);
         };
         let book = grid.book;
-        let format = &book.formats[cell.format];
+        let shown = grid.format(row, column);
+        let format: &CellFormat = &shown;
+        if shown.look().is_some_and(|look| look.hides_value) {
+            return Ok(out);
+        }
         let is_value = !cell.value.is_text();
         let is_repeated = format.horizontal == HorizontalAlign::Fill && !format.wrap;
         let wraps = format.wraps() && !is_value;
         let shrinks = format.shrink && !wraps && !is_repeated;
         let merge = grid.merge(row, column);
         let (mut runs, fill) = runs(book, cell, format);
+        if let CellValue::Rich(_) = cell.value
+            && let Some(font) = shown.look().and_then(|look| look.font.as_ref())
+        {
+            runs.iter_mut().for_each(|(_, props)| props.overlay(font));
+        }
         let first = runs.iter().flat_map(|(text, _)| text.chars());
         let first = first.map(is_rtl_letter).next().unwrap_or(false);
         let mut shape = Shape {
             width: None,
             align: Alignment::Start,
             rtl: format.rtl.unwrap_or(first),
-            background: format.fill,
         };
         let horizontal = match format.horizontal {
             HorizontalAlign::General => match &cell.value {
@@ -679,14 +691,7 @@ fn shorten(run: &mut crate::display::GlyphRun, clip: Area) {
 
 /// Items of which only the part inside an area shows.
 pub(super) fn clipped(items: Vec<Item>, area: Area) -> Item {
-    let path: Arc<[PathCommand]> = [
-        PathCommand::Move([0.0, 0.0]),
-        PathCommand::Line([1.0, 0.0]),
-        PathCommand::Line([1.0, 1.0]),
-        PathCommand::Line([0.0, 1.0]),
-        PathCommand::Close,
-    ]
-    .into();
+    let path: Arc<[PathCommand]> = SQUARE.into();
     Item::Group(Group {
         transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         clip: Some((area, path)),

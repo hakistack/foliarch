@@ -3,6 +3,7 @@
 //! The arrangement of labels follows `VCartesianAxis.cxx` of LibreOffice.
 
 use folio_core::Result;
+use folio_core::calendar::{EPOCH_1904, date, first_of_month};
 use folio_core::chart::{Axis, AxisKind, Categories, Crossing, DateUnit, LabelPlace};
 use folio_core::drawing::Stroke;
 
@@ -11,7 +12,7 @@ use super::scale::Scale;
 use super::scene::Scene;
 use super::text::{Block, Painter, Place};
 use crate::display::Area;
-use crate::value_format::{civil, first_of_month, format_number};
+use crate::value_format::format_number;
 
 /// Most ticks of an axis of categories or dates.
 const MAX_TICKS: usize = 500;
@@ -188,7 +189,7 @@ impl Positions {
             _ => 0,
         };
         if months > 0 && axis.major.is_some() {
-            let (year, month, day) = civil(*first);
+            let (year, month, day) = date(*first);
             let start = year * 12 + i64::from(month) - 1;
             return (0..MAX_TICKS as i64)
                 .map(|i| {
@@ -212,7 +213,7 @@ impl Positions {
 
 /// Positions of dates, if all names of categories are dates.
 fn dates(axis: &Axis, names: &Categories, between: bool, date_1904: bool) -> Option<Positions> {
-    let shift = if date_1904 { 1462 } else { 0 };
+    let shift = if date_1904 { EPOCH_1904 } else { 0 };
     let days: Option<Vec<i64>> = names
         .names
         .iter()
@@ -226,7 +227,7 @@ fn dates(axis: &Axis, names: &Categories, between: bool, date_1904: bool) -> Opt
     let days = days.filter(|days| !days.is_empty())?;
     let unit = axis.units.base.unwrap_or_else(|| resolution(&days));
     let number = |days: i64| {
-        let (year, month, _) = civil(days);
+        let (year, month, _) = date(days);
         match unit {
             DateUnit::Day => days,
             DateUnit::Month => year * 12 + i64::from(month) - 1,
@@ -653,7 +654,7 @@ impl Painter<'_, '_, '_> {
                     true => &source.names.format,
                     false => &axis.format,
                 };
-                let shift = if source.date_1904 { 1462 } else { 0 };
+                let shift = if source.date_1904 { EPOCH_1904 } else { 0 };
                 let before = grid.x.extent().1;
                 let dates = grid.x.date_steps(axis, axis.major, axis.units.major);
                 let labels = dates.into_iter().map(|date| {

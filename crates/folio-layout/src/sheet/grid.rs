@@ -14,6 +14,7 @@ use folio_core::sheet::{
 use folio_core::Result;
 
 use super::cell::{Composer, MARGIN};
+use super::look::{Looks, Shown};
 
 /// Height of rows without any other in twips (`ScGlobal::nStdRowHeight`).
 const ROW_HEIGHT: i32 = 256;
@@ -166,6 +167,7 @@ pub(super) struct Grid<'b> {
     pub columns: Axis,
     pub rows: Axis,
     merges: Merges<'b>,
+    pub looks: Looks<'b>,
 }
 
 impl<'b> Grid<'b> {
@@ -189,6 +191,7 @@ impl<'b> Grid<'b> {
             columns: Axis::new(usual, columns),
             rows: Axis::new(0, []),
             merges: Merges::new(&sheet.merges),
+            looks: Looks::new(book, sheet),
         };
         out.rows = out.row_sizes(composer)?;
         Ok(out)
@@ -225,8 +228,10 @@ impl<'b> Grid<'b> {
         row.unwrap_or_else(|| self.column_format(column))
     }
 
-    pub fn format(&self, row: u32, column: u32) -> &'b CellFormat {
-        &self.book.formats[self.format_index(row, column)]
+    /// How a cell looks with its table and its conditions.
+    pub fn format(&self, row: u32, column: u32) -> Shown<'b> {
+        let format = &self.book.formats[self.format_index(row, column)];
+        self.looks.show(row, column, format)
     }
 
     /// Whether a row keeps its height whatever it contains.

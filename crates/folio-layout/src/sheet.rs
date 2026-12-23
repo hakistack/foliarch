@@ -6,19 +6,24 @@
 
 mod cell;
 mod grid;
+mod icon;
+mod look;
 mod paging;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use folio_core::drawing::{Drawing, DrawingContent, PathCommand, Stroke};
+use folio_core::drawing::{
+    Drawing, DrawingContent, Fill, Gradient, GradientShape, GradientStop, Paint, PathCommand,
+    Stroke,
+};
 use folio_core::sheet::{Anchored, CellPoint, CellRange, HorizontalAlign, ObjectPlace, Workbook};
 use folio_core::sheet::{Cell, MAX_COLUMNS, MAX_ROWS, MarginText, PageMargins, PrintSetup, Sheet};
 use folio_core::word::{Alignment, Border, NumberFormat, Paragraph, Rgb, WordDocument};
 use folio_core::{Diagnostics, Error, Limits, Result, Twips};
 
 use crate::borders::{border_items, stroked};
-use crate::display::{Area, Destination, Group, Heading, Item, Layout, Page};
+use crate::display::{Area, Destination, Group, Heading, Item, Layout, Outline, Page};
 use crate::drawing::flatten;
 use crate::flow::{Column, Flow, visible};
 use crate::fonts::{FontLibrary, FontSet};
@@ -26,13 +31,17 @@ use crate::halo::PIXEL_BUDGET;
 use crate::numbering::Counters;
 use crate::shape::FieldValues;
 
-use cell::{Composer, clipped, meet, plain_text};
+use cell::{Composer, SQUARE, clipped, meet, plain_text};
 use grid::{Axis, Grid};
+use look::Bar;
 use paging::{Box, Frame, HEADINGS, MarginBox, Paging, Part};
 
 /// Width of the lines between cells in twips.
 const GRID_LINE: f32 = 5.0;
+/// Space between bars or pictures and the edges of their cell.
+const MARK_MARGIN: f32 = 10.0;
 const BLACK: Rgb = Rgb(0, 0, 0);
+const WHITE: Rgb = Rgb(255, 255, 255);
 
 /// Lays out the visible sheets of a workbook as they are printed.
 ///
@@ -149,6 +158,10 @@ pub fn layout_workbook<'l>(
             number += 1;
             position += 1;
         }
+    }
+    for (grid, ..) in &sheets {
+        let found = grid.looks.take_diagnostics();
+        composer.flow.diagnostics.extend(found);
     }
     if pages.is_empty() {
         // A document needs a page.
@@ -455,6 +468,7 @@ impl Painter<'_, '_, '_, '_> {
 
     fn block(&mut self, block: &Block) -> Result<()> {
         self.fills(block);
+        self.marks(block);
         self.borders(block);
         let covered = self.texts(block)?;
         if self.grid.sheet.print.grid_lines {
@@ -530,6 +544,43 @@ impl Painter<'_, '_, '_, '_> {
             }
             self.items
                 .extend(open.map(|(area, color)| Item::Rect(area, color)));
+        }
+    }
+
+    /// Draws bars and pictures that show the values of cells.
+    fn marks(&mut self, block: &Block) {
+        let grid = self.grid;
+        if grid.sheet.conditions.is_empty() {
+            return;
+        }
+        for row in &block.rows {
+            for column in &block.columns {
+                let shown = grid.format(row.index, column.index);
+                let Some(look) = shown.look() else {
+                    continue;
+                };
+                let area = self.single(block, row.index, column.index);
+                let mut items = Vec::new();
+                if let Some(bar) = &look.bar {
+                    items.extend(bar_items(bar, area));
+                }
+                if let Some(icon) = look.icon {
+                    let size = shown.font.size.unwrap_or_default().0 as f32;
+                    let place = Area {
+                        x: area.x + MARK_MARGIN,
+                        y: area.y + area.height - MARK_MARGIN - size,
+                        width: size,
+                        height: size,
+                    };
+                    let icon = icon::draw(icon, place);
+                    let is_inside = size <= area.width.min(area.height);
+                    match is_inside {
+                        true => items.extend(icon),
+                        false => items.push(clipped(icon, area)),
+                    }
+                }
+                self.items.extend(items);
+            }
         }
     }
 
@@ -916,15 +967,8 @@ impl Painter<'_, '_, '_, '_> {
     }
 
     fn frame(&mut self, area: Area) {
-        let path = [
-            PathCommand::Move([0.0, 0.0]),
-            PathCommand::Line([1.0, 0.0]),
-            PathCommand::Line([1.0, 1.0]),
-            PathCommand::Line([0.0, 1.0]),
-            PathCommand::Close,
-        ];
         let stroke = Stroke::solid(BLACK, GRID_LINE);
-        self.items.push(stroked(area, &path, stroke));
+        self.items.push(stroked(area, &SQUARE, stroke));
     }
 }
 
@@ -937,6 +981,76 @@ impl Composer<'_, '_> {
         let mut column = Column::new(width, FieldValues::default());
         Ok(self.flow.stack(&blocks(paragraphs), &mut column)?.1)
     }
+}
+
+/// Draws a bar into the box of its cell.
+fn bar_items(bar: &Bar, area: Area) -> Vec<Item> {
+    let inner = Area {
+        x: area.x + MARK_MARGIN,
+        y: area.y + MARK_MARGIN,
+        width: (area.width - 2.0 * MARK_MARGIN).max(0.0),
+        height: (area.height - 2.0 * MARK_MARGIN).max(0.0),
+    };
+    let zero = inner.x + inner.width * bar.zero;
+    let own = match bar.length < 0.0 {
+        true => {
+            let width = (zero - inner.x) * -bar.length;
+            Area {
+                x: zero - width,
+                width,
+                ..inner
+            }
+        }
+        false => Area {
+            x: zero,
+            width: (inner.x + inner.width - zero) * bar.length,
+            ..inner
+        },
+    };
+    let mut out = Vec::new();
+    if own.width > 0.0 {
+        let stop = |position: f32, color: Rgb| GradientStop {
+            position,
+            color,
+            opacity: 1.0,
+        };
+        let colors = match bar.length < 0.0 {
+            true => [WHITE, bar.color],
+            false => [bar.color, WHITE],
+        };
+        let fill = Paint::Gradient(Gradient {
+            stops: vec![stop(0.0, colors[0]), stop(1.0, colors[1])],
+            shape: GradientShape::Linear(0.0),
+        });
+        out.push(match bar.fades {
+            false => Item::Rect(own, bar.color),
+            true => Item::Path(
+                own,
+                Outline {
+                    path: SQUARE.into(),
+                    fill: Some(Fill {
+                        paint: fill,
+                        opacity: 1.0,
+                        even_odd: false,
+                    }),
+                    stroke: None,
+                },
+            ),
+        });
+    }
+    if bar.zero > 0.0 && bar.zero < 1.0 {
+        let line = Area {
+            x: zero,
+            width: 0.0,
+            ..area
+        };
+        let path = [PathCommand::Move([0.0, 0.0]), PathCommand::Line([0.0, 1.0])];
+        let mut stroke = Stroke::solid(bar.axis_color, GRID_LINE);
+        stroke.dash = &[3.0, 3.0];
+        stroke.dash_unit = Some(MARK_MARGIN);
+        out.push(stroked(line, &path, stroke));
+    }
+    out
 }
 
 fn blocks(paragraphs: &[Paragraph]) -> Vec<folio_core::word::Block> {
