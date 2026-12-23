@@ -1,0 +1,275 @@
+//! Where content ends up on the page.
+#![allow(clippy::unwrap_used, reason = "a failed setup fails the test")]
+
+mod common;
+
+use common::{Docx, SECTION, Word, find_words, p, word, words};
+use folio::Engine;
+use folio::layout::{FontLibrary, layout_word};
+
+/// Left margin, and right edge and bottom of the text area.
+const LEFT: f32 = 1440.0;
+const RIGHT: f32 = 7200.0;
+const BOTTOM: f32 = 4320.0;
+
+fn lay_out(docx: &Docx) -> Vec<Word> {
+    let engine = Engine::builder().build();
+    let (doc, _) = engine.read_word(&docx.build()).unwrap();
+    let library = FontLibrary::new(true, &[""; 0]).unwrap();
+    let (layout, _) = layout_word(&doc, &library, engine.limits()).unwrap();
+    find_words(&layout)
+}
+
+fn cell(props: &str, text: &str) -> String {
+    format!(
+        r#"<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>{}</w:tc>"#,
+        p(props, text)
+    )
+}
+
+fn table(rows: &str) -> String {
+    let grid = r#"<w:gridCol w:w="2400"/>"#.repeat(2);
+    format!("<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>")
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 2.0
+}
+
+#[test]
+fn alignment_and_indents_position_lines() {
+    let body = p("", "start")
+        + &p(r#"<w:jc w:val="right"/>"#, "end")
+        + &p(r#"<w:jc w:val="center"/>"#, "middle")
+        + &p(r#"<w:ind w:left="600" w:hanging="200"/>"#, "hanging")
+        + &p(r#"<w:jc w:val="both"/>"#, &words("j", 60));
+    let words = lay_out(&Docx::new(body));
+    assert!(close(word(&words, "start").x, LEFT));
+    assert!(close(word(&words, "end").end, RIGHT));
+    let middle = word(&words, "middle");
+    assert!(close(middle.x - LEFT, RIGHT - middle.end));
+    assert!(close(word(&words, "hanging").x, LEFT + 400.0));
+    // The last word of a justified line reaches the margin.
+    let first_line = word(&words, "j0").y;
+    let last = words.iter().rfind(|w| w.y == first_line).unwrap();
+    assert!(close(last.end, RIGHT));
+}
+
+#[test]
+fn space_between_paragraphs_is_the_larger_one() {
+    let spacing = |before, after| format!(r#"<w:spacing w:before="{before}" w:after="{after}"/>"#);
+    let body = p(&spacing(0, 0), "a")
+        + &p(&spacing(0, 300), "b")
+        + &p(&spacing(200, 0), "c")
+        + &p(&spacing(0, 0), "d");
+    let words = lay_out(&Docx::new(body));
+    let y = |text| word(&words, text).y;
+    let line = y("b") - y("a");
+    assert!(close(y("c") - y("b"), line + 300.0));
+    assert!(close(y("d") - y("c"), line));
+}
+
+#[test]
+fn table_headers_repeat_and_rows_stay_in_order() {
+    let mut rows = format!(
+        "<w:tr><w:trPr><w:tblHeader/></w:trPr>{}{}</w:tr>",
+        cell("", "Name"),
+        cell("", "Value")
+    );
+    for i in 0..40 {
+        let (name, value) = (cell("", &format!("n{i}")), cell("", &format!("v{i}")));
+        rows += &format!("<w:tr>{name}{value}</w:tr>");
+    }
+    let words = lay_out(&Docx::new(table(&rows)));
+    let pages = words.last().unwrap().page + 1;
+    assert!(pages > 1);
+    let headers: Vec<_> = words.iter().filter(|w| w.text == "Name").collect();
+    assert_eq!(headers.len(), pages);
+    let position = |i| {
+        let (name, value) = (
+            word(&words, &format!("n{i}")),
+            word(&words, &format!("v{i}")),
+        );
+        assert_eq!((name.page, name.y), (value.page, value.y));
+        assert!(close(value.x - name.x, 2400.0));
+        (name.page, name.y)
+    };
+    for i in 1..40 {
+        assert!(position(i - 1) < position(i));
+    }
+}
+
+#[test]
+fn a_decimal_tab_stop_aligns_numbers_in_cells_without_tab_characters() {
+    let tabs = r#"<w:tabs><w:tab w:val="decimal" w:pos="1500"/></w:tabs>"#;
+    let rows: String = ["1,234.5", "9.25", "77"]
+        .map(|number| format!("<w:tr>{}{}</w:tr>", cell(tabs, number), cell("", "x")))
+        .concat();
+    let words = lay_out(&Docx::new(table(&rows)));
+    // Digits have the same width, so positions follow from the digit count.
+    let digit = {
+        let number = word(&words, "77");
+        (number.end - number.x) / 2.0
+    };
+    let stop = word(&words, "77").end;
+    let after_stop = |text: &str| word(&words, text).end - stop;
+    let point = after_stop("1,234.5") - digit;
+    assert!(point > 0.0);
+    assert!(close(after_stop("9.25"), point + 2.0 * digit));
+}
+
+#[test]
+fn a_document_grid_spaces_lines_unless_a_paragraph_opts_out() {
+    let single = r#"<w:spacing w:before="0" w:after="0"/>"#;
+    let off = format!(r#"<w:snapToGrid w:val="0"/>{single}"#);
+    let large = r#"<w:r><w:rPr><w:sz w:val="60"/></w:rPr><w:t>large</w:t></w:r>"#;
+    let body = p(&off, "four")
+        + &p(&off, "five")
+        + &p(single, "one")
+        + &p(single, "two")
+        + &format!("<w:p><w:pPr>{single}</w:pPr>{large}</w:p>")
+        + &p(single, "three");
+    let lines = |grid: &str| {
+        let mut docx = Docx::new(body.clone());
+        docx.section = format!(r#"{SECTION}<w:docGrid {grid} w:linePitch="400"/>"#);
+        let words = lay_out(&docx);
+        move |text| word(&words, text).y
+    };
+    let y = lines(r#"w:type="lines""#);
+    assert!(close(y("two") - y("one"), 400.0));
+    // Text of 30 points does not fit into one grid line of 20.
+    assert!(close(y("three") - y("two"), 1200.0));
+    let natural = y("five") - y("four");
+    assert!(natural < 300.0);
+    // Without a type, the pitch means nothing.
+    let y = lines("");
+    assert!(close(y("two") - y("one"), natural));
+}
+
+#[test]
+fn a_line_can_break_between_a_quotation_mark_and_a_bracket() {
+    let (quoted, bracket) = (
+        format!("{}\"", "a".repeat(10)),
+        format!("({}", "b".repeat(20)),
+    );
+    let text = format!("start {quoted} {bracket}");
+    let words = lay_out(&Docx::new(p(r#"<w:ind w:right="2700"/>"#, &text)));
+    assert_eq!(word(&words, "start").y, word(&words, &quoted).y);
+    assert!(word(&words, &bracket).y > word(&words, &quoted).y);
+}
+
+#[test]
+fn korean_words_stay_whole_unless_the_paragraph_divides_them() {
+    let word_of = |c: char| c.to_string().repeat(8);
+    let text = ['가', '나', '다', '라', '마'].map(word_of).join(" ");
+    let lines = |props: &str| {
+        let words = lay_out(&Docx::new(p(props, &text)));
+        words.into_iter().map(|w| w.text).collect::<Vec<_>>()
+    };
+    assert_eq!(lines("").join(" "), text);
+    // A divided word is found as two.
+    assert!(lines(r#"<w:wordWrap w:val="0"/>"#).len() > 5);
+}
+
+#[test]
+fn footnotes_are_below_the_text_of_the_page_that_refers_to_them() {
+    let reference = r#"<w:p><w:r><w:t xml:space="preserve">referring </w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>"#;
+    let body = p("", "first") + &p("<w:pageBreakBefore/>", "second") + reference;
+    let note = format!(r#"<w:footnote w:id="2">{}</w:footnote>"#, p("", "remark"));
+    let words = lay_out(&Docx::new(body).part("footnotes", note));
+    let (text, note) = (word(&words, "referring"), word(&words, "remark"));
+    assert_eq!((text.page, note.page), (1, 1));
+    assert!(note.y > text.y + 500.0 && note.y < BOTTOM);
+}
+
+#[test]
+fn columns_fill_from_left_to_right() {
+    let mut docx = Docx::new(p("", &words("c", 400)));
+    docx.section = format!(r#"{SECTION}<w:cols w:num="2" w:space="760"/>"#);
+    let words = lay_out(&docx);
+    // Column width: (5760 - 760) / 2.
+    let second = LEFT + 2500.0 + 760.0;
+    let first_page: Vec<_> = words.iter().filter(|w| w.page == 0).collect();
+    let split = first_page.iter().position(|w| w.x >= second - 1.0).unwrap();
+    let (left, right) = first_page.split_at(split);
+    assert!(left.iter().all(|w| w.end <= LEFT + 2502.0));
+    assert!(right.iter().all(|w| w.x >= second - 1.0));
+    assert_eq!(left[0].y, right[0].y);
+}
+
+/// A shape of 2000 by 1500 twips at the left margin.
+fn anchored_shape() -> &'static str {
+    r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" behindDoc="0" relativeHeight="1"><wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="1270000" cy="952500"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="s"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
+}
+
+#[test]
+fn text_flows_around_a_floating_shape() {
+    let text = words("f", 200);
+    let body = format!(
+        "<w:p>{}<w:r><w:t>{text}</w:t></w:r></w:p>",
+        anchored_shape()
+    );
+    let words = lay_out(&Docx::new(body));
+    let top = words[0].y;
+    let (beside, below): (Vec<_>, Vec<_>) = words
+        .iter()
+        .filter(|w| w.page == 0)
+        .partition(|w| w.x >= LEFT + 1999.0 || w.y < top + 1200.0);
+    assert!(beside.iter().all(|w| w.x >= LEFT + 1999.0));
+    assert!(below.iter().any(|w| close(w.x, LEFT)));
+    assert!(below.iter().all(|w| w.y > top + 1200.0));
+}
+
+#[test]
+fn a_clearing_break_continues_below_floating_shapes() {
+    let line = |clear| {
+        let shape = anchored_shape();
+        let body = format!(
+            "<w:p>{shape}<w:r><w:t>one</w:t></w:r><w:r><w:br{clear}/></w:r><w:r><w:t>two</w:t></w:r></w:p>"
+        );
+        let words = lay_out(&Docx::new(body));
+        let (one, two) = (word(&words, "one"), word(&words, "two"));
+        (two.x, two.y - one.y)
+    };
+    let (x, distance) = line("");
+    assert!(x > LEFT + 1900.0 && distance < 600.0);
+    let (x, distance) = line(r#" w:clear="all""#);
+    assert!(close(x, LEFT) && distance >= 1498.0);
+}
+
+#[test]
+fn lists_count_levels_and_restart_below_a_higher_one() {
+    let level = |i: usize, text: &str| {
+        format!(
+            r#"<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="{text}"/></w:lvl>"#
+        )
+    };
+    let numbering = format!(
+        r#"<w:abstractNum w:abstractNumId="0">{}{}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+        level(0, "%1."),
+        level(1, "%1.%2)")
+    );
+    let item = |level: usize| {
+        p(
+            &format!(r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="1"/></w:numPr>"#),
+            "item",
+        )
+    };
+    let body: String = [0, 1, 1, 0, 1].map(item).concat();
+    let words = lay_out(&Docx::new(body).part("numbering", numbering));
+    let labels: Vec<_> = words
+        .iter()
+        .filter(|w| w.text != "item")
+        .map(|w| w.text.as_str())
+        .collect();
+    assert_eq!(labels, ["1.", "1.1)", "1.2)", "2.", "2.1)"]);
+}
+
+#[test]
+fn right_to_left_paragraphs_start_at_the_right() {
+    let body = p("<w:bidi/>", "שלום") + &p(r#"<w:bidi/><w:jc w:val="end"/>"#, "עולם");
+    let words = lay_out(&Docx::new(body));
+    assert!(close(words[0].end, RIGHT));
+    let last = words.last().unwrap();
+    assert!(last.x < RIGHT - 2000.0);
+}

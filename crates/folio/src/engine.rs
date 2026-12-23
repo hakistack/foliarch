@@ -1,0 +1,290 @@
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use folio_core::word::{Metadata, WordDocument};
+use folio_core::{Diagnostics, Error, Limits, Result};
+use folio_layout::{FontLibrary, Layout, layout_word, word_text};
+
+use crate::Format;
+
+/// Configures an [`Engine`].
+#[derive(Clone, Debug)]
+pub struct EngineBuilder {
+    limits: Limits,
+    system_fonts: bool,
+    font_directories: Vec<PathBuf>,
+}
+
+impl EngineBuilder {
+    /// Resource limits for every document.
+    pub fn limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Whether to use the fonts of the operating system; on by default. Turn
+    /// it off and add directories for the same result on every machine.
+    pub fn system_fonts(mut self, enabled: bool) -> Self {
+        self.system_fonts = enabled;
+        self
+    }
+
+    /// Adds a directory with fonts, which is searched recursively.
+    pub fn font_directory(mut self, path: impl Into<PathBuf>) -> Self {
+        self.font_directories.push(path.into());
+        self
+    }
+
+    /// Creates the engine. Fonts are listed when a conversion first needs
+    /// them.
+    pub fn build(self) -> Engine {
+        Engine {
+            config: self,
+            fonts: OnceLock::new(),
+        }
+    }
+}
+
+/// Converts documents. One engine can serve many threads at once and shares
+/// loaded fonts between them.
+pub struct Engine {
+    config: EngineBuilder,
+    fonts: OnceLock<FontLibrary>,
+}
+
+/// What to convert to, and how.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ConvertOptions {
+    /// Output format.
+    pub to: Format,
+    /// Fail with [`Error::Strict`] instead of producing output that differs
+    /// from the source in any way the engine knows of.
+    pub strict: bool,
+    /// Whether [`Engine::convert_file`] may replace an existing file.
+    pub overwrite: bool,
+}
+
+impl ConvertOptions {
+    /// Best-effort conversion that does not replace existing files.
+    pub fn new(to: Format) -> Self {
+        Self {
+            to,
+            strict: false,
+            overwrite: false,
+        }
+    }
+
+    /// Sets [`strict`](Self::strict).
+    pub fn strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    /// Sets [`overwrite`](Self::overwrite).
+    pub fn overwrite(mut self, overwrite: bool) -> Self {
+        self.overwrite = overwrite;
+        self
+    }
+}
+
+/// What a conversion did.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Report {
+    /// Format found in the input.
+    pub from: Format,
+    /// Output format.
+    pub to: Format,
+    /// Size of the input.
+    pub input_bytes: usize,
+    /// Size of the output.
+    pub output_bytes: usize,
+    /// Pages, for paginated output.
+    pub pages: Option<usize>,
+    /// Time taken, without reading or writing files.
+    pub duration: Duration,
+    /// Known differences between input and output.
+    pub diagnostics: Diagnostics,
+}
+
+/// Facts about a document.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Inspection {
+    /// Format.
+    pub format: Format,
+    /// Title, author and so on.
+    pub metadata: Metadata,
+    /// Pages, as laid out by this engine.
+    pub pages: usize,
+    /// Content that a conversion to PDF would drop or approximate.
+    pub diagnostics: Diagnostics,
+}
+
+impl Engine {
+    /// Starts configuring an engine.
+    pub fn builder() -> EngineBuilder {
+        EngineBuilder {
+            limits: Limits::default(),
+            system_fonts: true,
+            font_directories: Vec::new(),
+        }
+    }
+
+    /// Resource limits of the engine.
+    pub fn limits(&self) -> &Limits {
+        &self.config.limits
+    }
+
+    fn fonts(&self) -> Result<&FontLibrary> {
+        if let Some(fonts) = self.fonts.get() {
+            return Ok(fonts);
+        }
+        let config = &self.config;
+        let fonts = FontLibrary::new(config.system_fonts, &config.font_directories)?;
+        // Another thread may have been faster; its fonts are the same.
+        Ok(self.fonts.get_or_init(|| fonts))
+    }
+
+    /// Converts a document in memory.
+    pub fn convert(&self, input: &[u8], options: &ConvertOptions) -> Result<(Vec<u8>, Report)> {
+        let started = Instant::now();
+        let from = Format::detect(input, self.limits())?;
+        let to = options.to;
+        if !Format::conversions().any(|c| c.from == from && c.to == to) {
+            return Err(Error::UnsupportedConversion {
+                from: from.to_string(),
+                to: to.to_string(),
+            });
+        }
+        let (doc, mut diagnostics) = folio_ooxml::import_docx(input, self.limits())?;
+        let (output, pages) = match to {
+            Format::Txt => (word_text(&doc).into_bytes(), None),
+            _ => {
+                let layout = self.layout(&doc, &mut diagnostics)?;
+                let pdf =
+                    folio_pdf::export_pdf(&layout, &doc.metadata, self.limits(), &mut diagnostics)?;
+                (pdf, Some(layout.pages.len()))
+            }
+        };
+        if options.strict && !diagnostics.is_empty() {
+            return Err(Error::Strict(diagnostics));
+        }
+        let report = Report {
+            from,
+            to,
+            input_bytes: input.len(),
+            output_bytes: output.len(),
+            pages,
+            duration: started.elapsed(),
+            diagnostics,
+        };
+        Ok((output, report))
+    }
+
+    /// Converts a file. The output appears only when it is complete, so a
+    /// failed conversion leaves an existing file as it was.
+    pub fn convert_file(
+        &self,
+        input: impl AsRef<Path>,
+        output: impl AsRef<Path>,
+        options: &ConvertOptions,
+    ) -> Result<Report> {
+        let output = output.as_ref();
+        if !options.overwrite && output.exists() {
+            return Err(already_exists(output));
+        }
+        let input = self.read(input)?;
+        let (bytes, report) = self.convert(&input, options)?;
+        write_atomically(output, &bytes, options.overwrite)?;
+        Ok(report)
+    }
+
+    /// Reads a file, up to the input size limit.
+    pub fn read(&self, path: impl AsRef<Path>) -> Result<Vec<u8>> {
+        let max = self.limits().max_input_bytes;
+        let file = std::fs::File::open(path)?;
+        let mut bytes = Vec::new();
+        file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max {
+            return Err(Error::LimitExceeded {
+                limit: "max_input_bytes",
+                max,
+            });
+        }
+        Ok(bytes)
+    }
+
+    /// Reads a document into its model.
+    pub fn read_word(&self, input: &[u8]) -> Result<(WordDocument, Diagnostics)> {
+        let from = Format::detect(input, self.limits())?;
+        if !from.is_word_ooxml() {
+            return Err(Error::UnsupportedConversion {
+                from: from.to_string(),
+                to: "a text document".into(),
+            });
+        }
+        folio_ooxml::import_docx(input, self.limits())
+    }
+
+    /// Writes a document as PDF, whether it was read or built in code.
+    pub fn write_pdf(&self, doc: &WordDocument) -> Result<(Vec<u8>, Diagnostics)> {
+        let mut diagnostics = Diagnostics::default();
+        let layout = self.layout(doc, &mut diagnostics)?;
+        let pdf = folio_pdf::export_pdf(&layout, &doc.metadata, self.limits(), &mut diagnostics)?;
+        Ok((pdf, diagnostics))
+    }
+
+    /// Reports format, metadata and page count of a document.
+    pub fn inspect(&self, input: &[u8]) -> Result<Inspection> {
+        let format = Format::detect(input, self.limits())?;
+        let (doc, mut diagnostics) = self.read_word(input)?;
+        let layout = self.layout(&doc, &mut diagnostics)?;
+        Ok(Inspection {
+            format,
+            pages: layout.pages.len(),
+            metadata: doc.metadata,
+            diagnostics,
+        })
+    }
+
+    fn layout(&self, doc: &WordDocument, diagnostics: &mut Diagnostics) -> Result<Layout<'_>> {
+        let (layout, found) = layout_word(doc, self.fonts()?, self.limits())?;
+        diagnostics.extend(found);
+        Ok(layout)
+    }
+}
+
+fn already_exists(path: &Path) -> Error {
+    let message = format!("{} already exists", path.display());
+    std::io::Error::new(std::io::ErrorKind::AlreadyExists, message).into()
+}
+
+fn write_atomically(path: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
+    let directory = match path.parent() {
+        Some(parent) if parent != Path::new("") => parent,
+        _ => Path::new("."),
+    };
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Like any new file; the process's umask still applies.
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let mut file = builder.prefix(".folio-").tempfile_in(directory)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    let persisted = match overwrite {
+        true => file.persist(path),
+        false => file.persist_noclobber(path),
+    };
+    match persisted {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Err(already_exists(path)),
+        Err(e) => Err(e.error.into()),
+    }
+}
