@@ -14,6 +14,11 @@ Cells with their formats, styles of tables and pivot tables, conditional formats
 charts with the types of Office 2016, sparklines, shapes, pictures and controls, on pages that are divided as
 in Calc.
 
+## Done: CSV and TSV to PDF and text
+
+The separator and the encoding are found on their own. Values stay as written, on
+pages like those of a new sheet in Calc.
+
 ## Next: the rest of XLSX
 
 | Work | Files | Notes |
@@ -21,7 +26,6 @@ in Calc.
 | Maps in charts | 1 | The file has no outlines of the countries, only a cache for Bing without a public description |
 | Shadows and similar effects in charts | 6 | |
 | Date, time and folder in headers; `TODAY` in conditions | 6 | They need the time from outside, so that the same input gives the same output |
-| CSV | | |
 | Cells without a stored result | 5 | This needs calculation. IronCalc is a candidate |
 
 Known differences without a diagnostic:

@@ -1,6 +1,6 @@
 [package]
 name = "folio"
-description = "Native document conversion: DOCX and XLSX to PDF and plain text"
+description = "Native document conversion: DOCX, XLSX and CSV to PDF and plain text"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 cfb.workspace = true
 folio-core.workspace = true
+folio-csv.workspace = true
 folio-layout.workspace = true
 folio-ooxml.workspace = true
 folio-pdf.workspace = true

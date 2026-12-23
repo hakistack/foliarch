@@ -110,7 +110,7 @@ fn main() -> ExitCode {
 }
 
 fn inspect(file: &PathBuf, engine: &Engine, as_json: bool) -> Result<()> {
-    let found = engine.inspect(&engine.read(file)?)?;
+    let found = engine.inspect(&engine.read(file)?, Format::from_path(file))?;
     let metadata = &found.metadata;
     let fields = [
         ("title", &metadata.title),
@@ -146,7 +146,8 @@ fn inspect(file: &PathBuf, engine: &Engine, as_json: bool) -> Result<()> {
 
 fn extract_text(file: &PathBuf, engine: &Engine) -> Result<()> {
     use std::io::Write;
-    let options = folio::ConvertOptions::new(Format::Txt);
+    let mut options = folio::ConvertOptions::new(Format::Txt);
+    options.from = Format::from_path(file);
     let (text, _) = engine.convert(&engine.read(file)?, &options)?;
     std::io::stdout().write_all(&text)?;
     Ok(())

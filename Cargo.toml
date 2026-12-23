@@ -16,6 +16,7 @@ flate2 = "1.1.11"
 gif = "0.14.2"
 folio = { path = "crates/folio" }
 folio-core = { path = "crates/folio-core" }
+folio-csv = { path = "crates/folio-csv" }
 folio-calc = { path = "crates/folio-calc" }
 folio-image = { path = "crates/folio-image" }
 folio-layout = { path = "crates/folio-layout" }

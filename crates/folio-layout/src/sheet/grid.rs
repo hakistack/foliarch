@@ -30,6 +30,16 @@ const WIDTH_PIXEL: f64 = 15.0;
 const SAME_ROWS: u32 = 84;
 /// The same for columns (`SC_COLUMNS_STOP`).
 const SAME_COLUMNS: u32 = 30;
+/// Twips of the pixels in which Calc measures the width that a column needs. It
+/// makes up for the difference between letters on the screen and on paper
+/// (`ScDocShell::CalcOutputFactor`); this is what columns in its default font show.
+const FITTED_PIXEL: f32 = 15.44;
+/// Margins of a cell and space for rounding in these pixels, and what an import
+/// adds in twips (`ScGlobal::nLastColWidthExtra`, 2 mm).
+const FITTED_MARGIN: f32 = 4.0;
+const FITTED_EXTRA: i32 = 113;
+/// Widest column that is as wide as its text.
+const MAX_FITTED: i32 = 0x7FFF + FITTED_EXTRA;
 /// Merged areas with more rows are not listed by row.
 const TALL: u32 = 256;
 
@@ -181,13 +191,18 @@ impl<'b> Grid<'b> {
         let width = |width: ColumnWidth| match width {
             ColumnWidth::Digits(count) => (count * digit).round() as i32,
             ColumnWidth::Content(count) => (count * digit + 5.0 * WIDTH_PIXEL).round() as i32,
+            ColumnWidth::Fitted => 0,
         };
         let usual = width(sheet.default_width);
+        let fitted = fitted_widths(composer, book, sheet)?;
         let columns = |hides: bool| {
             let sizes = sheet.columns.iter().map(|span| {
-                let size = match hides && span.hidden {
-                    true => 0,
-                    false => span.width.map_or(usual, width),
+                let size = match (hides && span.hidden, span.width) {
+                    (true, _) => 0,
+                    (false, Some(ColumnWidth::Fitted)) => {
+                        fitted.get(&span.first).copied().unwrap_or(usual)
+                    }
+                    (false, own) => own.map_or(usual, width),
                 };
                 (span.first, span.last, size)
             });
@@ -512,6 +527,51 @@ impl<'b> Grid<'b> {
             ..*area
         })
     }
+}
+
+/// Widths of the columns that are as wide as their text.
+///
+/// `ScColumn::GetOptimalColWidth` measures the text with the most characters.
+/// Here, columns get wider if another text would not fit.
+fn fitted_widths(
+    composer: &mut Composer,
+    book: &Workbook,
+    sheet: &Sheet,
+) -> Result<HashMap<u32, i32>> {
+    let spans = sheet.columns.iter();
+    let fitted = spans.filter(|span| span.width == Some(ColumnWidth::Fitted));
+    let mut longest: HashMap<u32, (usize, Option<&Cell>)> =
+        fitted.map(|span| (span.first, (0, None))).collect();
+    if longest.is_empty() {
+        return Ok(HashMap::new());
+    }
+    for ((_, column), cell) in &sheet.cells {
+        if let Some(own) = longest.get_mut(column) {
+            let length = Composer::length(book, cell);
+            if length > own.0 {
+                *own = (length, Some(cell));
+            }
+        }
+    }
+    let mut widths = HashMap::new();
+    for (column, (_, cell)) in longest {
+        if let Some(cell) = cell {
+            let pixels = composer.screen_width(book, cell)? + FITTED_MARGIN;
+            let width = pixels * FITTED_PIXEL;
+            widths.insert(column, width as i32 + FITTED_EXTRA);
+        }
+    }
+    for ((_, column), cell) in &sheet.cells {
+        if let Some(width) = widths.get_mut(column) {
+            let room = (*width - 2 * MARGIN) as f32;
+            if composer.may_exceed(book, cell, room) {
+                let needed = composer.text_width(book, cell)?.ceil() as i32 + 2 * MARGIN;
+                *width = (*width).max(needed);
+            }
+            *width = (*width).min(MAX_FITTED);
+        }
+    }
+    Ok(widths)
 }
 
 /// How the cells of one or more equal columns look.

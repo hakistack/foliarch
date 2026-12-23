@@ -530,6 +530,8 @@ pub enum ColumnWidth {
     Digits(f64),
     /// Width in digits of the default font, without that space.
     Content(f64),
+    /// As wide as the text in the column needs. This is for single columns.
+    Fitted,
 }
 
 impl Default for ColumnWidth {

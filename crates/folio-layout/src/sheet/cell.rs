@@ -33,6 +33,8 @@ const MAX_TURNED: f32 = 6.0;
 const MAX_SHRINKS: usize = 7;
 /// Length of the indent of a cell in spaces.
 const INDENT: f32 = 3.0;
+/// Hardly any letter is wider than this share of the size of its font.
+const WIDEST: f32 = 1.2;
 /// What numbers show that do not fit into their cell.
 const TOO_WIDE: &str = "###";
 
@@ -248,6 +250,51 @@ impl Composer<'_, '_> {
         })
     }
 
+    /// Characters in the longest line of a cell.
+    pub fn length(book: &Workbook, cell: &Cell) -> usize {
+        let text = plain_text(book, cell);
+        let lines = text.split('\n').map(|line| line.chars().count());
+        lines.max().unwrap_or(0)
+    }
+
+    /// The text in a cell if lines only end where the text says so.
+    fn unbroken(&mut self, book: &Workbook, cell: &Cell) -> Result<Text> {
+        let (runs, _) = runs(book, cell, &book.formats[cell.format]);
+        let shape = Shape {
+            width: None,
+            align: Alignment::Start,
+            rtl: false,
+        };
+        self.text(&runs, shape)
+    }
+
+    pub fn text_width(&mut self, book: &Workbook, cell: &Cell) -> Result<f32> {
+        Ok(self.unbroken(book, cell)?.width)
+    }
+
+    /// Width of the longest line in pixels on a screen, where the size of fonts
+    /// and the width of every letter are whole numbers.
+    pub fn screen_width(&mut self, book: &Workbook, cell: &Cell) -> Result<f32> {
+        let text = self.unbroken(book, cell)?;
+        let glyphs = |item: &Item| match item {
+            Item::Text(run) => {
+                let size = (run.size / 15.0).round();
+                let widths = run.glyphs.iter().map(|g| (g.advance * size).round());
+                widths.sum()
+            }
+            _ => 0.0,
+        };
+        let lines = text.lines.iter();
+        let widths = lines.map(|line| line.items.iter().map(glyphs).sum());
+        Ok(widths.fold(0.0, f32::max))
+    }
+
+    /// Whether it is worth measuring if a text is wider than its room.
+    pub fn may_exceed(&self, book: &Workbook, cell: &Cell, room: f32) -> bool {
+        let size = book.formats[cell.format].font.size.unwrap_or_default().0;
+        Self::length(book, cell) as f32 * size as f32 * WIDEST > room
+    }
+
     /// How far text reaches to the right of its cell, for the used area.
     pub fn overflow(&mut self, grid: &Grid, row: u32, column: u32) -> Result<f32> {
         let Some(cell) = grid.cell(row, column).filter(|cell| cell.value.is_text()) else {
@@ -273,11 +320,10 @@ impl Composer<'_, '_> {
             Some(width) => *width,
             None => {
                 let (runs, _) = runs(grid.book, cell, format);
-                // Hardly any letter is wider than its height.
                 let size = |props: &RunProps| props.size.unwrap_or_default().0 as f32;
                 let most: f32 = runs
                     .iter()
-                    .map(|(text, props)| text.chars().count() as f32 * size(props) * 1.2)
+                    .map(|(text, props)| text.chars().count() as f32 * size(props) * WIDEST)
                     .sum();
                 if most + 2.0 * MARGIN as f32 <= room {
                     return Ok(0.0);

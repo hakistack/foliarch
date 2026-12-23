@@ -16,7 +16,7 @@ without tests.
 | `editeng` | 84,025 | Text attributes, text in shapes | `folio-core::word` |
 | `sot` | 12,684 | OLE storage | crate `cfb`, for detection |
 | `filter` | 66,210 | Filter registry, assorted filters | `folio::format` |
-| `sc` | 833,612 | Calc: XLSX import, calculation, layout, UI | `folio-ooxml::xlsx`, `folio-core::sheet`, `folio-layout::sheet`; a small part of the calculation in `folio-calc` |
+| `sc` | 833,612 | Calc: XLSX import, calculation, layout, UI | `folio-ooxml::xlsx`, `folio-csv`, `folio-core::sheet`, `folio-layout::sheet`; a small part of the calculation in `folio-calc` |
 | `sd` | 298,060 | Impress and Draw | none yet |
 | `xmloff` | 185,398 | ODF | none yet |
 | `starmath` | | Equations | `folio-core::math`, `folio-ooxml::docx::math`, `folio-layout::math` |
@@ -127,6 +127,10 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Height of rows | `sc/source/core/data/column2.cxx`, `ScColumn::GetOptimalHeight`, `GetNeededSize` | `sheet/grid.rs` |
 | Text in cells: alignment, overflow, shrinking, `###` | `sc/source/ui/view/output2.cxx`, `ScOutputData::LayoutStringsImpl`, `GetOutputArea`, `DrawRotated` | `sheet/cell.rs` |
 | Colour scales, data bars, icons | `sc/source/core/data/colorscale.cxx` | `sheet/look.rs` |
+| Fields and quotes of CSV files | `sc/source/ui/docshell/impex.cxx`, `ScImportExport::ScanNextFieldFromString`, `ReadCsvLine` | `folio-csv`: `fields.rs` |
+| Separator of CSV files | `sfx2/source/doc/objstor.cxx`, `SfxObjectShell::DetectCsvSeparators` | `fields.rs` |
+| Page of a new sheet | `sc/source/core/data/stlpool.cxx`, `ScStyleSheetPool::CreateStandardStyles` | `folio-csv`: `lib.rs` |
+| Width of columns that fit their text | `sc/source/core/data/column2.cxx`, `ScColumn::GetOptimalColWidth`; `sc/source/ui/docshell/docsh.cxx`, `ConvertFrom` | `sheet/grid.rs` |
 | Styles, colours and number formats of workbooks | `sc/source/filter/oox/stylesbuffer.cxx`, `numberformatsbuffer.cxx` | `xlsx/styles.rs` |
 | Table styles that every workbook knows | `sc/source/filter/oox/tablestyle.cxx` and LibreOffice's list, packed by `tools/table_styles.py` | `xlsx/table_styles.txt` |
 | Headers and footers of sheets | `sc/source/filter/oox/pagesettings.cxx`, `HeaderFooterParser` | `xlsx/header.rs` |
@@ -231,5 +235,19 @@ In workbooks:
 - Form controls have a plain style. The lines of sparklines have the width that
   the file asks for, which LibreOffice draws much thinner.
 - A workbook without styles has the font Calibri of 11 points, as in Excel.
+
+In CSV files:
+
+- Values stay as written. Calc and Excel turn them into numbers of one language,
+  so that `1.50` becomes `1.5`, `007` becomes `7` and, in a file from Spain or
+  Germany, `1.000` becomes `1`. Folio only puts them at the right. This
+  includes numbers with a decimal comma or groups of digits, and ISO dates.
+- Formulas are shown as text and reported. Calc calculates them.
+- The separator is searched for. `soffice --convert-to pdf` takes a comma unless
+  options ask for `DETECT`. Unlike `DETECT`, Folio takes one character, never a
+  space, colon or slash, and prefers a semicolon to an equally regular comma.
+- A line `sep=;` is left out, as in Excel.
+- A column gets wider if the text with the most letters is not the widest, and a
+  row with several lines gets higher. In Calc, texts can cover each other.
 
 Display units of chart axes are ignored, as in LibreOffice. Folio reports it.

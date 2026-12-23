@@ -7,6 +7,7 @@ private to the maintainers, not in a public issue.
 
 - It opens only the files you name. Links, external images and templates in a
   document are never followed, and macros are never run.
+- Formulas in a CSV file are shown as text and never run.
 - Parts are read by name from the archive in memory. Nothing is extracted to
   disk, so a path in an archive cannot leave a directory.
 - XML with a DTD is refused, which rules out entity expansion and external
@@ -22,7 +23,7 @@ private to the maintainers, not in a public issue.
 | Limit | Default | Applies to |
 |---|---|---|
 | `max_input_bytes` | 256 MiB | the input file |
-| `max_expanded_bytes` | 1 GiB | all parts read from the archive together |
+| `max_expanded_bytes` | 1 GiB | all parts read from the archive together, or the cells of a CSV file at 100 bytes each plus their text |
 | `max_pages` | 20,000 | pages |
 | `max_duration` | none | page layout, checked before every paragraph, table and page of a sheet |
 | `max_container_entries` | 20,000 | files in the archive |

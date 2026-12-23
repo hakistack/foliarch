@@ -131,7 +131,7 @@ impl Xlsx {
         static LIBRARY: LazyLock<FontLibrary> =
             LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
         let engine = Engine::builder().build();
-        let (book, _) = engine.read_workbook(&self.build()).unwrap();
+        let (book, _) = engine.read_workbook(&self.build(), None).unwrap();
         let (mut layout, _) = layout_workbook(&book, &LIBRARY, engine.limits()).unwrap();
         for page in &mut layout.pages {
             let mut items = Vec::new();
@@ -969,4 +969,45 @@ fn formulas_show_their_last_result_and_say_when_there_is_none() {
     assert_eq!(codes, ["xlsx.uncalculated-formula"]);
     let strict = engine.convert(&input, &options.strict(true));
     assert!(matches!(strict, Err(Error::Strict(_))), "{strict:?}");
+}
+
+/// Words of a table in a text file, without those in the header and footer.
+fn table_words(content: &str) -> Vec<Word> {
+    let engine = Engine::builder().build();
+    let input = content.as_bytes();
+    let (book, _) = engine.read_workbook(input, Some(Format::Csv)).unwrap();
+    let library = FontLibrary::new(true, &[""; 0]).unwrap();
+    let (layout, _) = layout_workbook(&book, &library, engine.limits()).unwrap();
+    let mut words = find_words(&layout);
+    let margins: Vec<_> = words.drain(..3).map(|word| word.text).collect();
+    assert_eq!(margins, ["Sheet1", "Page", "1"]);
+    words
+}
+
+#[test]
+fn values_of_text_tables_stay_as_written_with_numbers_at_the_right() {
+    let words = table_words("Item;Price;Day\npear;1,50;2024-01-05\nfig;007;soon\nyam;1.000;5\n");
+    let shown: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
+    let expected = "Item Price Day pear 1,50 2024-01-05 fig 007 soon yam 1.000 5";
+    assert_eq!(shown.join(" "), expected);
+    let ends = ["1,50", "007", "1.000"].map(|text| word(&words, text).end);
+    assert!(close(ends[0], ends[1]) && close(ends[0], ends[2]));
+    assert!(close(word(&words, "2024-01-05").end, word(&words, "5").end));
+    assert!(close(word(&words, "Day").x, word(&words, "soon").x));
+    // The first column starts at the margin of 2 cm.
+    assert!((1134.0..1160.0).contains(&word(&words, "Item").x));
+}
+
+#[test]
+fn columns_of_text_tables_have_room_for_every_value() {
+    // The text with the most letters is not the widest one.
+    let words = table_words("iiiiiiiiiiii,a\nWWWWWWWWWWW,b\n\"one\ntwo\",c\nend,d\n");
+    let wide = word(&words, "WWWWWWWWWWW");
+    let next = ["a", "b", "c", "d"].map(|text| word(&words, text).x);
+    assert!(next.iter().all(|x| close(*x, next[0]) && *x > wide.end));
+    // Lines in a value make its row higher.
+    let height = |first: &str, second: &str| word(&words, second).y - word(&words, first).y;
+    let line = height("one", "two");
+    assert!(line > 150.0);
+    assert!(close(height("two", "end"), height("a", "b")));
 }

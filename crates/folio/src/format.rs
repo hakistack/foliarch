@@ -29,6 +29,8 @@ pub enum Format {
     Xls,
     Ods,
     Ots,
+    Csv,
+    Tsv,
     Pptx,
     Pptm,
     Potx,
@@ -114,6 +116,8 @@ const FORMATS: &[(Format, &str, &str)] = &[
         "ots",
         "application/vnd.oasis.opendocument.spreadsheet-template",
     ),
+    (Format::Csv, "csv", "text/csv"),
+    (Format::Tsv, "tsv", "text/tab-separated-values"),
     (
         Format::Pptx,
         "pptx",
@@ -202,7 +206,7 @@ impl Format {
             (Format::Txt, Fidelity::Text),
         ];
         Self::all()
-            .filter(|format| format.is_word_ooxml() || format.is_sheet_ooxml())
+            .filter(|format| format.is_word_ooxml() || format.is_sheet_ooxml() || format.is_table())
             .flat_map(move |from| targets.map(|(to, fidelity)| Conversion { from, to, fidelity }))
     }
 
@@ -212,6 +216,12 @@ impl Format {
 
     pub(crate) fn is_sheet_ooxml(self) -> bool {
         matches!(self, Self::Xlsx | Self::Xlsm | Self::Xltx | Self::Xltm)
+    }
+
+    /// Whether the format is a table in a text file, which nothing in the
+    /// content shows for sure.
+    pub(crate) fn is_table(self) -> bool {
+        matches!(self, Self::Csv | Self::Tsv)
     }
 
     /// Usual file extension, without the dot.
@@ -240,12 +250,27 @@ impl Format {
         Self::from_extension(path.as_ref().extension()?.to_str()?)
     }
 
+    /// Recognises a document by its content or, if that says nothing, by the
+    /// format that it is expected to have. This is the only way to recognise
+    /// [`Format::Csv`] and [`Format::Tsv`].
+    pub fn detect_or(bytes: &[u8], expected: Option<Self>, limits: &Limits) -> Result<Self> {
+        match (Self::detect(bytes, limits), expected) {
+            (Err(Error::UnknownFormat(_)), Some(format))
+                if format.is_table() && folio_csv::is_text(bytes) =>
+            {
+                Ok(format)
+            }
+            (found, _) => found,
+        }
+    }
+
     /// Recognises a document by its content.
     pub fn detect(bytes: &[u8], limits: &Limits) -> Result<Self> {
         let unknown = |why: String| Err(Error::UnknownFormat(why));
         // Readers accept a PDF header within the first 1024 bytes.
         let start = &bytes[..bytes.len().min(1024)];
-        if bytes.starts_with(b"PK") {
+        // Text can start with these letters, too.
+        if bytes.starts_with(b"PK") && bytes.get(2).is_none_or(|byte| *byte < b' ') {
             let Some(mime) = folio_ooxml::declared_type(bytes, limits)? else {
                 return unknown("a ZIP archive that is not a document".into());
             };

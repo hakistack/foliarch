@@ -50,5 +50,7 @@ cargo +nightly fuzz run document_xml -- -max_total_time=600
 
 Put `word/document.xml` of a few real files in `fuzz/corpus/document_xml` first.
 The target `sheet_xml` takes the XML of a worksheet, a zero byte and
-`xl/styles.xml`. A table and a pivot table can follow, each after a zero byte. The target `metafile` needs EMF, WMF, BMP and TIFF files in
-`fuzz/corpus/metafile`; LibreOffice has many in `emfio/qa` and `vcl/qa`.
+`xl/styles.xml`. A table, a pivot table and a chart can follow, each after a zero
+byte. The target `table_text` takes CSV files. The target `metafile` needs EMF, WMF,
+BMP and TIFF files in `fuzz/corpus/metafile`; LibreOffice has many in `emfio/qa` and
+`vcl/qa`.

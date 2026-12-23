@@ -14,6 +14,7 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | `folio-core` | Models of documents and workbooks, units, limits, errors, diagnostics | read or write any format |
 | `folio-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
 | `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, DrawingML, VML | know about pages or fonts |
+| `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
 | `folio-calc` | Formulas of conditions, evaluated on stored values | change a workbook or know how it looks |
 | `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
 | `folio-pdf` | PDF output | move anything on the page |
@@ -64,6 +65,10 @@ cells outside the printed area cost nothing.
 Text in cells, shapes and headers uses the same shaping, line breaking and
 drawing code as text documents. Charts and shapes have the same reader and the
 same layout in both.
+
+A CSV file becomes a workbook with one sheet whose columns are `Fitted`: layout
+finds their width, as only it can measure text. `folio-csv` marks what looks like a
+number, but keeps the text, because the file does not say in which language it is.
 
 Cells keep their formula and the result that the file stores. Only conditions
 have no stored result, so `folio-calc` evaluates them. What it does not know is

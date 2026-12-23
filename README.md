@@ -1,11 +1,12 @@
 # Folio
 
-Folio converts Word documents and Excel workbooks to PDF and plain text. It is written in Rust and
-runs in one process: no LibreOffice, Microsoft Office, Java, browser or Node.js.
+Folio converts Word documents, Excel workbooks and CSV files to PDF and plain text.
+It is written in Rust and runs in one process: no LibreOffice, Microsoft Office,
+Java, browser or Node.js.
 
-It is an early version. It reads DOCX, DOCM, DOTX and DOTM, and XLSX, XLSM, XLTX
-and XLTM. Presentations, ODF, RTF and the old binary formats are recognised but
-not converted. [COMPATIBILITY.md](COMPATIBILITY.md) lists what works and what does
+It is an early version. It reads DOCX, DOCM, DOTX and DOTM; XLSX, XLSM, XLTX
+and XLTM; CSV and TSV. Presentations, ODF, RTF and the old binary formats are
+recognised but not converted. [COMPATIBILITY.md](COMPATIBILITY.md) lists what works and what does
 not; [ROADMAP.md](ROADMAP.md) says what comes next.
 
 ## Command line
@@ -31,6 +32,9 @@ output always has the changes applied.
 
 Workbooks are printed with the page setup of each sheet. Cells show the results
 that the file stores: Folio does not calculate formulas again.
+
+CSV and TSV files are recognised by their extension. Folio finds the separator and
+the encoding and shows every value as it is written.
 
 ## Library
 

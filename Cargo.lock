@@ -272,6 +272,7 @@ version = "0.1.0"
 dependencies = [
  "cfb",
  "folio-core",
+ "folio-csv",
  "folio-layout",
  "folio-ooxml",
  "folio-pdf",
@@ -302,6 +303,14 @@ name = "folio-core"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "folio-csv"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "folio-core",
 ]
 
 [[package]]

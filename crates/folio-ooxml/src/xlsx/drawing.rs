@@ -192,6 +192,7 @@ pub(super) fn usual_size(sheet: &Sheet, from: CellPoint, to: CellPoint) -> [Twip
         {
             ColumnWidth::Digits(digits) => (digits * 105.0) as i32,
             ColumnWidth::Content(digits) => (digits * 105.0) as i32 + 75,
+            ColumnWidth::Fitted => 0,
         }
     };
     let height = |row| {

@@ -61,6 +61,10 @@ pub struct Engine {
 pub struct ConvertOptions {
     /// Output format.
     pub to: Format,
+    /// Format of the input if its content does not show it, which is so for
+    /// CSV and TSV. [`Engine::convert_file`] takes it from the name of the file
+    /// without this option.
+    pub from: Option<Format>,
     /// Fail with [`Error::Strict`] instead of producing output that differs
     /// from the source in any way the engine knows of.
     pub strict: bool,
@@ -69,8 +73,8 @@ pub struct ConvertOptions {
     /// Apply tracked changes instead of showing them. Plain text always has
     /// them applied.
     pub accept_changes: bool,
-    /// Name of the input without its folder, which headers of workbooks can
-    /// show. [`Engine::convert_file`] knows it without this option.
+    /// Name of the input without its folder, which headers of workbooks and
+    /// tables can show. [`Engine::convert_file`] knows it without this option.
     pub file_name: Option<String>,
 }
 
@@ -79,11 +83,18 @@ impl ConvertOptions {
     pub fn new(to: Format) -> Self {
         Self {
             to,
+            from: None,
             strict: false,
             overwrite: false,
             accept_changes: false,
             file_name: None,
         }
+    }
+
+    /// Sets [`from`](Self::from).
+    pub fn from(mut self, format: Format) -> Self {
+        self.from = Some(format);
+        self
     }
 
     /// Sets [`strict`](Self::strict).
@@ -173,7 +184,7 @@ impl Engine {
     /// Converts a document in memory.
     pub fn convert(&self, input: &[u8], options: &ConvertOptions) -> Result<(Vec<u8>, Report)> {
         let started = Instant::now();
-        let from = Format::detect(input, self.limits())?;
+        let from = Format::detect_or(input, options.from, self.limits())?;
         let to = options.to;
         if !Format::conversions().any(|c| c.from == from && c.to == to) {
             return Err(Error::UnsupportedConversion {
@@ -226,6 +237,7 @@ impl Engine {
         }
         let input = input.as_ref();
         let mut options = options.clone();
+        options.from = options.from.or_else(|| Format::from_path(input));
         if options.file_name.is_none() {
             let name = input.file_name();
             options.file_name = name.map(|name| name.to_string_lossy().into_owned());
@@ -262,16 +274,21 @@ impl Engine {
         folio_ooxml::import_docx(input, self.limits(), false)
     }
 
-    /// Reads a workbook into its model.
-    pub fn read_workbook(&self, input: &[u8]) -> Result<(Workbook, Diagnostics)> {
-        let from = Format::detect(input, self.limits())?;
-        if !from.is_sheet_ooxml() {
-            return Err(Error::UnsupportedConversion {
+    /// Reads a workbook or a table into the model of workbooks. `expected` is
+    /// the format of an input whose content does not show it.
+    pub fn read_workbook(
+        &self,
+        input: &[u8],
+        expected: Option<Format>,
+    ) -> Result<(Workbook, Diagnostics)> {
+        let from = Format::detect_or(input, expected, self.limits())?;
+        match self.import(input, from, false, None)? {
+            (Document::Workbook(book), found) => Ok((*book, found)),
+            _ => Err(Error::UnsupportedConversion {
                 from: from.to_string(),
                 to: "a workbook".into(),
-            });
+            }),
         }
-        folio_ooxml::import_xlsx(input, None, self.limits())
     }
 
     /// Writes a document as PDF, whether it was read or built in code.
@@ -283,9 +300,10 @@ impl Engine {
         Ok((pdf, diagnostics))
     }
 
-    /// Reports format, metadata and page count of a document.
-    pub fn inspect(&self, input: &[u8]) -> Result<Inspection> {
-        let format = Format::detect(input, self.limits())?;
+    /// Reports format, metadata and page count of a document. `expected` is the
+    /// format of an input whose content does not show it.
+    pub fn inspect(&self, input: &[u8], expected: Option<Format>) -> Result<Inspection> {
+        let format = Format::detect_or(input, expected, self.limits())?;
         let (doc, mut diagnostics) = self.import(input, format, false, None)?;
         let layout = self.layout(&doc, &mut diagnostics)?;
         Ok(Inspection {
@@ -309,6 +327,10 @@ impl Engine {
             Ok((Document::Word(Box::new(doc)), found))
         } else if from.is_sheet_ooxml() {
             let (book, found) = folio_ooxml::import_xlsx(input, file_name, limits)?;
+            Ok((Document::Workbook(Box::new(book)), found))
+        } else if from.is_table() {
+            let separator = (from == Format::Tsv).then_some('\t');
+            let (book, found) = folio_csv::import_csv(input, separator, file_name, limits)?;
             Ok((Document::Workbook(Box::new(book)), found))
         } else {
             Err(Error::UnsupportedConversion {

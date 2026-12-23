@@ -121,6 +121,32 @@ conditions, text in shapes that are too low for it, and one text that thousands
 of cells share. It is therefore no longer independent. Before the first two,
 which move few words, the number of pages was the same.
 
+## Pages of CSV files match unless Folio keeps what Calc rewrites
+
+The corpus is 138 CSV and TSV files: 68 from the tests of LibreOffice, 47 lists of
+interfaces from its `qadevOOo/objdsc`, 7 from the `csv` crate, 3 from rwml, and 13
+written for this purpose. The control set is 48 other lists from `qadevOOo/objdsc`,
+which are simple and were not used to tune Folio.
+LibreOffice was asked to detect the separator and the encoding
+(`--infilter="Text - txt - csv (StarCalc):DETECT,34,DETECT,1,,0,false,false"`).
+
+| Compared with LibreOffice, same fonts | Corpus | Control set |
+|---|---|---|
+| Files with the same number of pages | 135 of 138 (97.8%) | 48 of 48 |
+| Files with at least 95% of the words in place | 106 of 138 (77%) | 48 of 48 |
+| Share of all words in place | 95.6% | 100% |
+| Share of all words found on any page | 98.6% | 100% |
+
+Most differences are deliberate: values stay as written, formulas are not
+calculated, and spaces and colons do not separate fields.
+
+| Table with 8 columns | Pages | | Folio | LibreOffice |
+|---|---|---|---|---|
+| 10,000 rows | 378 | Time | 1.6 s | 3.1 s |
+| | | Memory | 75 MB | 286 MB |
+| 100,000 rows | 3774 | Time | 16.5 s | 32.2 s |
+| | | Memory | 639 MB | 917 MB |
+
 ## Documents that were not used to tune Folio
 
 185 DOCX files from the tests of office2pdf and rwml, none of which is in the

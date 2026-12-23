@@ -26,7 +26,7 @@ parts where Word's or Writer's behaviour matters.
 | skrifa | 0.42.1 | MIT/Apache | 2026-04 | Reads the outlines of letters that are bent; krilla already contains it |
 | subsetter | 0.2.6 | MIT/Apache | 2026 | Checks that fonts inside documents can be copied into a PDF; krilla already contains it |
 | tiny-skia | 0.12.0 | BSD | 2026-02 | Draws the outlines of soft shadows and glows |
-| encoding_rs | 0.8.44 | Apache/MIT, BSD | 2026-10 | Old code pages in metafiles |
+| encoding_rs | 0.8.44 | Apache/MIT, BSD | 2026-10 | Old code pages in metafiles and CSV files |
 | tempfile | 3.27.0 | MIT/Apache | 2026-03 | Atomic output |
 | thiserror, clap, serde_json | | MIT/Apache | 2026 | Errors, arguments, JSON output |
 

@@ -290,3 +290,50 @@ fn damaged_documents_do_not_panic() {
         }
     }
 }
+
+#[test]
+fn tables_in_text_files_are_recognised_by_their_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    // This starts like a ZIP archive.
+    std::fs::write(path("a.csv"), "PK,name\n1,\"x\ty\"\n").unwrap();
+    std::fs::write(path("b.TSV"), "a,b\tc\n").unwrap();
+    std::fs::write(path("c.csv"), Docx::new(p("", "text")).build()).unwrap();
+    std::fs::write(path("d.csv"), [0, 1, 2, 3]).unwrap();
+    let text = |name: &str| {
+        let report = engine().convert_file(
+            path(name),
+            path("out.txt"),
+            &to(Format::Txt).overwrite(true),
+        )?;
+        let text = std::fs::read_to_string(path("out.txt")).unwrap();
+        Ok::<_, Error>((report.from, text.trim().to_owned()))
+    };
+    assert_eq!(
+        text("a.csv").unwrap(),
+        (Format::Csv, "PK\tname\n1\tx y".into())
+    );
+    assert_eq!(text("b.TSV").unwrap(), (Format::Tsv, "a,b\tc".into()));
+    // The content counts more than the name.
+    assert_eq!(text("c.csv").unwrap(), (Format::Docx, "text".into()));
+    assert!(matches!(text("d.csv"), Err(Error::UnknownFormat(_))));
+    // Without a name, somebody has to say what it is.
+    let without = engine().convert(b"a,b", &to(Format::Txt));
+    assert!(matches!(without, Err(Error::UnknownFormat(_))));
+    let options = to(Format::Txt).from(Format::Csv);
+    assert_eq!(engine().convert(b"a,b", &options).unwrap().0, b"a\tb\n");
+}
+
+#[test]
+fn guesses_about_text_tables_are_reported() {
+    let codes = |input: &[u8]| {
+        let options = to(Format::Txt).from(Format::Csv);
+        let (text, report) = engine().convert(input, &options).unwrap();
+        let codes: Vec<_> = report.diagnostics.iter().map(|d| d.code).collect();
+        (String::from_utf8(text).unwrap(), codes)
+    };
+    assert_eq!(codes("ñ,1".as_bytes()), ("ñ\t1\n".into(), vec![]));
+    assert_eq!(codes(b"\xFF\xFE\xF1\0,\x001\0"), ("ñ\t1\n".into(), vec![]));
+    assert_eq!(codes(b"\xF1,1"), ("ñ\t1\n".into(), vec!["csv.encoding"]));
+    assert_eq!(codes(b"=1+1,2"), ("=1+1\t2\n".into(), vec!["csv.formula"]));
+}
