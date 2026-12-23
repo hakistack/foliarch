@@ -1,0 +1,159 @@
+//! DOCX import.
+
+mod body;
+mod color;
+mod drawing;
+mod geometry;
+mod notes;
+mod props;
+mod tables;
+mod xml;
+
+use folio_core::word::{Metadata, WordDocument};
+use folio_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
+use roxmltree::Node;
+
+use self::body::BodyReader;
+use self::notes::{NotePart, NoteRules};
+use self::props::{Context, Theme};
+use crate::package::{Package, Relationships, main_part, parse_xml, part_of_kind};
+
+/// Reads a DOCX file into the document model.
+///
+/// Content that the model or the importer cannot represent is listed in the
+/// returned diagnostics.
+pub fn import_docx(bytes: &[u8], limits: &Limits) -> Result<(WordDocument, Diagnostics)> {
+    let mut package = Package::open(bytes, limits)?;
+    let root = package.relationships("")?;
+    let main = main_part(&root).ok_or_else(|| Error::invalid("_rels/.rels", "no main document"))?;
+    let xml = package
+        .read_xml(&main)?
+        .ok_or_else(|| Error::invalid(&main, "the part is missing"))?;
+    let doc = parse_xml(&main, &xml, limits)?;
+    let body = xml::child(doc.root_element(), "body")
+        .ok_or_else(|| Error::invalid(&main, "not a WordprocessingML document"))?;
+    let relationships = package.relationships(&main)?;
+
+    let mut out = WordDocument::default();
+    out.styles.default_run = tables::word_2007_defaults();
+    let mut ctx = Context::default();
+    let mut note_rules = NoteRules::default();
+    let mut part = |rels: &Relationships, kind, ctx: &mut Context, read: Reader| {
+        read_optional(&mut package, limits, rels, kind, ctx, read)
+    };
+    part(&root, "core-properties", &mut ctx, &mut |n, _| {
+        out.metadata = metadata(n);
+    })?;
+    part(&relationships, "settings", &mut ctx, &mut |n, ctx| {
+        out.settings = tables::settings(n);
+        let is_set = |name| xml::child(n, name).is_some_and(xml::flag);
+        ctx.gutter_at_top = is_set("gutterAtTop");
+        if is_set("mirrorMargins") {
+            ctx.approximated(
+                "docx.mirror-margins",
+                "margins are not mirrored on facing pages",
+            );
+        }
+        if is_set("autoHyphenation") {
+            ctx.approximated("docx.hyphenation", "words are not hyphenated automatically");
+        }
+        note_rules.read(n, ctx);
+    })?;
+    part(&relationships, "fontTable", &mut ctx, &mut |n, _| {
+        out.fonts = tables::fonts(n);
+    })?;
+    // Styles and lists refer to theme fonts, so the theme comes first.
+    part(&relationships, "theme", &mut ctx, &mut |n, ctx| {
+        ctx.theme = Theme::read(n);
+    })?;
+    part(&relationships, "styles", &mut ctx, &mut |n, ctx| {
+        out.styles = tables::styles(n, ctx);
+    })?;
+    part(&relationships, "numbering", &mut ctx, &mut |n, ctx| {
+        out.lists = tables::numbering(n, &mut out.styles, ctx);
+    })?;
+
+    // Notes are read where the text refers to them, so their parts stay open.
+    let mut note_xml = [None, None];
+    let kinds = ["footnotes", "endnotes"];
+    for (xml, kind) in note_xml.iter_mut().zip(kinds) {
+        *xml = notes::read_part(&mut package, &relationships, kind, &mut ctx)?;
+    }
+    let mut note_docs = [None, None];
+    for (doc, xml) in note_docs.iter_mut().zip(&note_xml) {
+        if let Some((part, xml, relationships)) = xml {
+            match parse_xml(part, xml, limits) {
+                Ok(parsed) => *doc = Some((parsed, relationships)),
+                Err(error) => damaged_part(error, &mut ctx)?,
+            }
+        }
+    }
+
+    let mut reader = BodyReader::new(&mut package, limits, ctx);
+    reader.relationships = relationships.clone();
+    reader.note_rules = note_rules;
+    reader.note_parts = note_docs.each_ref().map(|doc| {
+        let (doc, relationships) = doc.as_ref()?;
+        Some(NotePart {
+            root: doc.root_element(),
+            relationships,
+        })
+    });
+    out.sections = reader.sections(body)?;
+    out.notes = reader.notes;
+    Ok((out, reader.ctx.diagnostics))
+}
+
+type Reader<'r> = &'r mut dyn FnMut(Node, &mut Context);
+
+/// Reads a part the document can do without. A damaged one is reported and
+/// skipped, but an exceeded limit still stops the import.
+fn read_optional(
+    package: &mut Package,
+    limits: &Limits,
+    relationships: &Relationships,
+    kind: &str,
+    ctx: &mut Context,
+    read: Reader,
+) -> Result<()> {
+    let Some(part) = part_of_kind(relationships, kind) else {
+        return Ok(());
+    };
+    let mut attempt = || -> Result<()> {
+        if let Some(xml) = package.read_xml(&part)? {
+            read(parse_xml(&part, &xml, limits)?.root_element(), ctx);
+        }
+        Ok(())
+    };
+    match attempt() {
+        Err(error) => damaged_part(error, ctx),
+        Ok(()) => Ok(()),
+    }
+}
+
+/// Reports a damaged part and goes on without it. Other errors are final.
+fn damaged_part(error: Error, ctx: &mut Context) -> Result<()> {
+    let Error::InvalidDocument { .. } = error else {
+        return Err(error);
+    };
+    ctx.diagnostics.report(
+        DiagnosticKind::Malformed,
+        "docx.damaged-part",
+        error.to_string(),
+    );
+    Ok(())
+}
+
+fn metadata(root: Node) -> Metadata {
+    let text = |name| {
+        let text = xml::find(root, name)?.text()?.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    };
+    Metadata {
+        title: text("title"),
+        author: text("creator"),
+        subject: text("subject"),
+        keywords: text("keywords"),
+        language: text("language"),
+    }
+}

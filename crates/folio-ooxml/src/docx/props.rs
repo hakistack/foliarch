@@ -1,0 +1,526 @@
+//! Readers for formatting elements (`rPr`, `pPr`, `tblPr`).
+
+use std::collections::HashMap;
+
+use folio_core::word::{
+    Alignment, Border, BorderStyle, Borders, CellAlign, CellMargins, CellProps, Color, LineSpacing,
+    Numbering, ParagraphProps, ParagraphSpace, Rgb, RunProps, TabAlign, TabStop, TableLook,
+    TableProps, Underline, VerticalAlign, Width,
+};
+use folio_core::{DiagnosticKind, Diagnostics, Twips};
+use roxmltree::Node;
+
+use super::xml::{attr, children, find, flag, integer, is_on, length, val};
+
+/// Font families and colours of a document theme.
+#[derive(Debug, Default)]
+pub(super) struct Theme {
+    major: ThemeFonts,
+    minor: ThemeFonts,
+    colors: HashMap<String, Rgb>,
+}
+
+#[derive(Debug, Default)]
+struct ThemeFonts {
+    latin: Option<String>,
+    east_asia: Option<String>,
+    complex: Option<String>,
+}
+
+impl Theme {
+    pub fn read(root: Node) -> Self {
+        let fonts = |name| {
+            let Some(node) = find(root, name) else {
+                return ThemeFonts::default();
+            };
+            let face = |script| {
+                let face = find(node, script)?.attribute("typeface")?;
+                (!face.is_empty()).then(|| face.to_owned())
+            };
+            ThemeFonts {
+                latin: face("latin"),
+                east_asia: face("ea"),
+                complex: face("cs"),
+            }
+        };
+        Self {
+            major: fonts("majorFont"),
+            minor: fonts("minorFont"),
+            colors: find(root, "clrScheme")
+                .into_iter()
+                .flat_map(|scheme| scheme.children())
+                .filter_map(|n| {
+                    let name = n.tag_name().name().to_owned();
+                    Some((name, super::color::read(n, &Self::default())?))
+                })
+                .collect(),
+        }
+    }
+
+    /// A colour by its name in drawings.
+    pub fn color(&self, name: &str) -> Option<Rgb> {
+        let name = match name {
+            "tx1" => "dk1",
+            "tx2" => "dk2",
+            "bg1" => "lt1",
+            "bg2" => "lt2",
+            name => name,
+        };
+        self.colors.get(name).copied().or(match name {
+            "dk1" => Some(Rgb(0, 0, 0)),
+            "lt1" => Some(Rgb(255, 255, 255)),
+            _ => None,
+        })
+    }
+
+    fn font(&self, reference: &str) -> Option<String> {
+        let fonts = match reference.starts_with("major") {
+            true => &self.major,
+            false => &self.minor,
+        };
+        if reference.ends_with("EastAsia") {
+            fonts.east_asia.clone()
+        } else if reference.ends_with("Bidi") {
+            fonts.complex.clone()
+        } else {
+            fonts.latin.clone()
+        }
+    }
+}
+
+/// State every formatting reader needs.
+#[derive(Default)]
+pub(super) struct Context {
+    pub theme: Theme,
+    pub diagnostics: Diagnostics,
+    /// Whether the binding margin is at the top of pages.
+    pub gutter_at_top: bool,
+}
+
+impl Context {
+    pub fn unsupported(&mut self, code: &'static str, message: impl Into<String>) {
+        self.diagnostics
+            .report(DiagnosticKind::Unsupported, code, message);
+    }
+
+    pub fn approximated(&mut self, code: &'static str, message: impl Into<String>) {
+        self.diagnostics
+            .report(DiagnosticKind::Approximated, code, message);
+    }
+
+    /// Reports a formatting element that is not applied.
+    pub fn ignored(&mut self, node: Node) {
+        let name = node.tag_name().name();
+        self.approximated("docx.property", format!("formatting w:{name} is ignored"));
+    }
+
+    pub fn run_props(&mut self, node: Node) -> RunProps {
+        let mut out = RunProps::default();
+        for n in children(node) {
+            match n.tag_name().name() {
+                "rStyle" => out.style = val(n).map(Into::into),
+                "rFonts" => self.fonts(n, &mut out),
+                "lang" => {
+                    out.language_east_asia = attr(n, "eastAsia").map(Into::into);
+                }
+                "sz" => {
+                    let half_points = val(n).and_then(integer).filter(|v| *v > 0);
+                    out.size = half_points.map(|v| Twips(v.min(3276) * 10));
+                }
+                "szCs" => {
+                    let half_points = val(n).and_then(integer).filter(|v| *v > 0);
+                    out.size_complex = half_points.map(|v| Twips(v.min(3276) * 10));
+                }
+                "b" => out.bold = Some(flag(n)),
+                "bCs" => out.bold_complex = Some(flag(n)),
+                "i" => out.italic = Some(flag(n)),
+                "iCs" => out.italic_complex = Some(flag(n)),
+                "position" => {
+                    let half_points = val(n).and_then(integer);
+                    out.raise = half_points.map(|v| Twips(v.clamp(-3276, 3276) * 10));
+                }
+                "u" => out.underline = val(n).map(|v| self.underline(v)),
+                "strike" => out.strike = Some(flag(n)),
+                "dstrike" => {
+                    out.strike = Some(flag(n));
+                    if flag(n) {
+                        self.ignored(n);
+                    }
+                }
+                "color" => {
+                    out.color = match val(n) {
+                        Some("auto") => Some(Color::Auto),
+                        v => v.and_then(hex).map(Color::Rgb),
+                    }
+                }
+                "highlight" => out.background = val(n).map(highlight),
+                // A highlight wins over shading in either order.
+                "shd" => out.background = out.background.or(Some(shading(n))),
+                "vertAlign" => {
+                    out.vertical_align = Some(match val(n) {
+                        Some("superscript") => VerticalAlign::Superscript,
+                        Some("subscript") => VerticalAlign::Subscript,
+                        _ => VerticalAlign::Baseline,
+                    });
+                }
+                "caps" => out.caps = Some(flag(n)),
+                "smallCaps" => out.small_caps = Some(flag(n)),
+                "vanish" => out.hidden = Some(flag(n)),
+                "spacing" => out.spacing = length(n, "val"),
+                "kern" => out.kerning = val(n).and_then(integer).map(|v| v != 0),
+                "w" | "em" | "bdr" | "emboss" | "imprint" | "outline" | "shadow" | "effect"
+                | "fitText" | "eastAsianLayout"
+                    if is_on(val(n)) && !matches!(val(n), Some("none" | "100" | "100%")) =>
+                {
+                    self.ignored(n);
+                }
+                // No visible effect, or handled by the caller.
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn fonts(&mut self, n: Node, out: &mut RunProps) {
+        let font = |theme: &str, names: &[&str]| {
+            attr(n, theme)
+                .and_then(|reference| self.theme.font(reference))
+                .or_else(|| names.iter().find_map(|name| attr(n, name)).map(Into::into))
+        };
+        out.font = font("asciiTheme", &["ascii", "hAnsi"]);
+        if out.font.is_none() {
+            out.font = font("hAnsiTheme", &[]);
+        }
+        out.font_east_asia = font("eastAsiaTheme", &["eastAsia"]);
+        out.font_complex = font("cstheme", &["cs"]);
+    }
+
+    fn underline(&mut self, value: &str) -> Underline {
+        match value {
+            "none" => Underline::None,
+            "single" => Underline::Single,
+            "double" => Underline::Double,
+            other => {
+                self.approximated(
+                    "docx.underline",
+                    format!("underline style {other} is drawn as a single line"),
+                );
+                Underline::Single
+            }
+        }
+    }
+
+    pub fn paragraph_props(&mut self, node: Node) -> ParagraphProps {
+        let mut out = ParagraphProps::default();
+        for n in children(node) {
+            match n.tag_name().name() {
+                "pStyle" => out.style = val(n).map(Into::into),
+                "jc" => out.alignment = val(n).map(alignment),
+                "ind" => {
+                    out.indent_start = length(n, "start").or_else(|| length(n, "left"));
+                    out.indent_end = length(n, "end").or_else(|| length(n, "right"));
+                    out.first_line = length(n, "hanging")
+                        .map(|v| -v)
+                        .or_else(|| length(n, "firstLine"));
+                }
+                "spacing" => {
+                    let space = |auto, name| match attr(n, auto) {
+                        Some(v) if is_on(Some(v)) => Some(ParagraphSpace::Auto),
+                        _ => length(n, name).map(|v| ParagraphSpace::Fixed(v.max(Twips::ZERO))),
+                    };
+                    out.space_before = space("beforeAutospacing", "before");
+                    out.space_after = space("afterAutospacing", "after");
+                    out.line_spacing = line_spacing(n);
+                }
+                "contextualSpacing" => out.contextual_spacing = Some(flag(n)),
+                "keepNext" => out.keep_next = Some(flag(n)),
+                "keepLines" => out.keep_lines = Some(flag(n)),
+                "pageBreakBefore" => out.page_break_before = Some(flag(n)),
+                "widowControl" => out.widow_control = Some(flag(n)),
+                "snapToGrid" => out.snap_to_grid = Some(flag(n)),
+                "wordWrap" => {
+                    let breaks = !flag(n);
+                    if breaks {
+                        self.approximated(
+                            "docx.word-wrap",
+                            "only Korean words are divided at any character",
+                        );
+                    }
+                    out.break_words = Some(breaks);
+                }
+                "numPr" => {
+                    let number = |name| {
+                        super::xml::child(n, name)
+                            .and_then(val)
+                            .and_then(integer)
+                            .and_then(|v| u32::try_from(v).ok())
+                    };
+                    out.numbering = Numbering {
+                        num_id: number("numId"),
+                        // LibreOffice reads an impossible level as the first.
+                        level: number("ilvl").map(|level| if level > 8 { 0 } else { level as u8 }),
+                    };
+                }
+                "tabs" => children(n).for_each(|tab| {
+                    if let Some(position) = length(tab, "pos") {
+                        out.tabs.set(tab_stop(tab, position));
+                    }
+                }),
+                "outlineLvl" => {
+                    let level = val(n).and_then(integer);
+                    out.outline_level = level.and_then(|v| u8::try_from(v).ok());
+                }
+                "pBdr" => out.borders = self.borders(n),
+                "shd" => out.background = Some(shading(n)),
+                "bidi" => out.rtl = Some(flag(n)),
+                "textDirection" | "textAlignment" | "mirrorIndents"
+                    if !matches!(val(n), Some("auto" | "baseline" | "lrTb")) =>
+                {
+                    self.ignored(n);
+                }
+                // No visible effect, or handled by the caller.
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub fn borders(&mut self, node: Node) -> Borders {
+        let mut out = Borders::default();
+        for n in children(node) {
+            let border = self.border(n);
+            match n.tag_name().name() {
+                "top" => out.top = border,
+                "left" | "start" => out.start = border,
+                "bottom" => out.bottom = border,
+                "right" | "end" => out.end = border,
+                "insideH" | "between" => out.inside_h = border,
+                "insideV" => out.inside_v = border,
+                _ if border.is_some_and(|b| b.width > Twips::ZERO) => self.ignored(n),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn border(&mut self, n: Node) -> Option<Border> {
+        let style = val(n)?;
+        let visible = !matches!(style, "none" | "nil");
+        // Line pattern, and total width per eighth of a point plus a constant,
+        // as in `ConvertBorderWidthFromWord` in LibreOffice's
+        // `editeng/source/items/borderline.cxx` (MPL-2.0).
+        let (kind, exact, factor, extra) = match style {
+            "single" | "none" | "nil" => (BorderStyle::Single, true, 1, 0),
+            "thick" => (BorderStyle::Single, true, 2, 0),
+            "outset" | "inset" => (BorderStyle::Single, false, 2, 15),
+            "threeDEmboss" | "threeDEngrave" => (BorderStyle::Single, false, 2, 0),
+            "double" => (BorderStyle::Double, true, 3, 0),
+            "dashed" | "dashSmallGap" => (BorderStyle::Dashed, true, 1, 0),
+            "dotted" | "dotDash" | "dotDotDash" => (BorderStyle::Dashed, false, 1, 0),
+            "thinThickSmallGap" | "thickThinSmallGap" => (BorderStyle::Double, false, 1, 30),
+            "thinThickMediumGap" | "thickThinMediumGap" | "triple" | "doubleWave" => {
+                (BorderStyle::Double, false, 2, 0)
+            }
+            "thinThickLargeGap" | "thickThinLargeGap" => (BorderStyle::Double, false, 1, 45),
+            _ => (BorderStyle::Single, false, 1, 0),
+        };
+        if !exact {
+            self.approximated(
+                "docx.border",
+                format!("border style {style} is drawn in a simpler style"),
+            );
+        }
+        // Eighths of a point.
+        let size = match attr(n, "sz").and_then(integer).unwrap_or(0) {
+            size if size <= 0 => 6,
+            size => size.min(255),
+        };
+        let points = attr(n, "space").and_then(integer).unwrap_or(0);
+        Some(Border {
+            style: kind,
+            width: match visible {
+                true => Twips(((size * factor * 5 + 1) / 2 + extra).max(1)),
+                false => Twips::ZERO,
+            },
+            color: attr(n, "color").and_then(hex).unwrap_or(Rgb(0, 0, 0)),
+            space: Twips(points.clamp(0, 31) * 20),
+        })
+    }
+
+    /// Reads the formatting in `w:tcPr`.
+    pub fn cell_props(&mut self, node: Node) -> CellProps {
+        let mut out = CellProps::default();
+        for n in children(node) {
+            match n.tag_name().name() {
+                "tcBorders" => out.borders = self.borders(n),
+                "tcMar" => out.margins = cell_margins(n),
+                "shd" => out.background = Some(shading(n)),
+                "vAlign" => {
+                    out.align = Some(match val(n) {
+                        Some("center" | "both") => CellAlign::Center,
+                        Some("bottom") => CellAlign::Bottom,
+                        _ => CellAlign::Top,
+                    })
+                }
+                "textDirection" | "hMerge" | "tcFitText" if val(n) != Some("lrTb") => {
+                    self.ignored(n);
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub fn table_props(&mut self, node: Node) -> TableProps {
+        let mut out = TableProps::default();
+        for n in children(node) {
+            match n.tag_name().name() {
+                "tblStyle" => out.style = val(n).map(Into::into),
+                "tblW" => out.width = width(n),
+                "tblInd" => out.indent = length(n, "w"),
+                "jc" => out.alignment = val(n).map(alignment),
+                "tblBorders" => out.borders = self.borders(n),
+                "tblCellMar" => out.cell_margins = cell_margins(n),
+                "tblLook" => out.look = Some(table_look(n)),
+                "tblStyleRowBandSize" => out.row_band = band_size(n),
+                "tblStyleColBandSize" => out.column_band = band_size(n),
+                "bidiVisual" if flag(n) => self.ignored(n),
+                "tblCellSpacing" | "shd" => self.ignored(n),
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+fn band_size(n: Node) -> Option<usize> {
+    let size = val(n).and_then(integer)?;
+    usize::try_from(size).ok().filter(|size| *size > 0)
+}
+
+fn table_look(n: Node) -> TableLook {
+    let bits = val(n).and_then(|v| u32::from_str_radix(v, 16).ok());
+    let part = |name, bit: u32, default: bool| match attr(n, name) {
+        Some(value) => is_on(Some(value)),
+        None => bits.map_or(default, |bits| bits & bit != 0),
+    };
+    TableLook {
+        first_row: part("firstRow", 0x20, false),
+        last_row: part("lastRow", 0x40, false),
+        first_column: part("firstColumn", 0x80, false),
+        last_column: part("lastColumn", 0x100, false),
+        row_bands: !part("noHBand", 0x200, false),
+        column_bands: !part("noVBand", 0x400, false),
+    }
+}
+
+pub(super) fn alignment(value: &str) -> Alignment {
+    match value {
+        "center" => Alignment::Center,
+        "right" | "end" => Alignment::End,
+        "both" | "lowKashida" | "mediumKashida" | "highKashida" => Alignment::Justify,
+        "distribute" | "thaiDistribute" => Alignment::Distribute,
+        _ => Alignment::Start,
+    }
+}
+
+fn line_spacing(n: Node) -> Option<LineSpacing> {
+    let line = length(n, "line")?;
+    let size = Twips(line.0.saturating_abs());
+    Some(match attr(n, "lineRule") {
+        Some("exact") => LineSpacing::Exact(size),
+        Some("atLeast") if line >= Twips::ZERO => LineSpacing::AtLeast(size),
+        // A negative height means "exact" whatever the rule says.
+        _ if line < Twips::ZERO => LineSpacing::Exact(size),
+        _ => LineSpacing::Multiple(line.0),
+    })
+}
+
+fn tab_stop(tab: Node, position: Twips) -> TabStop {
+    TabStop {
+        position,
+        align: match val(tab) {
+            Some("clear") => TabAlign::Clear,
+            Some("center") => TabAlign::Center,
+            Some("right" | "end") => TabAlign::End,
+            Some("decimal") => TabAlign::Decimal,
+            _ => TabAlign::Start,
+        },
+        leader: match attr(tab, "leader") {
+            Some("dot") => Some('.'),
+            Some("hyphen") => Some('-'),
+            Some("underscore" | "heavy") => Some('_'),
+            Some("middleDot") => Some('\u{B7}'),
+            _ => None,
+        },
+    }
+}
+
+pub(super) fn width(n: Node) -> Option<Width> {
+    let value = attr(n, "w")?;
+    if let Some(percent) = value.trim().strip_suffix('%') {
+        let percent: f32 = percent.parse().ok()?;
+        return Some(Width::Percent50((percent * 50.0).round() as i32));
+    }
+    match attr(n, "type") {
+        Some("pct") => integer(value).map(Width::Percent50),
+        Some("auto" | "nil") => Some(Width::Auto),
+        _ => super::xml::measure(value).map(Width::Fixed),
+    }
+}
+
+fn cell_margins(node: Node) -> CellMargins {
+    let mut out = CellMargins::default();
+    for n in children(node) {
+        let size = length(n, "w").map(|v| v.max(Twips::ZERO));
+        match n.tag_name().name() {
+            "top" => out.top = size,
+            "left" | "start" => out.start = size,
+            "bottom" => out.bottom = size,
+            "right" | "end" => out.end = size,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Background of a `w:shd` element.
+fn shading(n: Node) -> Option<Rgb> {
+    let color = match val(n) {
+        Some("solid") => return attr(n, "color").and_then(hex).or(Some(Rgb(0, 0, 0))),
+        Some("nil") => None,
+        _ => attr(n, "fill"),
+    };
+    color.and_then(hex)
+}
+
+pub(super) fn hex(value: &str) -> Option<Rgb> {
+    let value = value.strip_prefix('#').unwrap_or(value);
+    if value.len() != 6 {
+        return None;
+    }
+    let rgb = u32::from_str_radix(value, 16).ok()?;
+    Some(Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
+}
+
+fn highlight(name: &str) -> Option<Rgb> {
+    Some(match name {
+        "black" => Rgb(0, 0, 0),
+        "blue" => Rgb(0, 0, 255),
+        "cyan" => Rgb(0, 255, 255),
+        "green" => Rgb(0, 255, 0),
+        "magenta" => Rgb(255, 0, 255),
+        "red" => Rgb(255, 0, 0),
+        "yellow" => Rgb(255, 255, 0),
+        "white" => Rgb(255, 255, 255),
+        "darkBlue" => Rgb(0, 0, 128),
+        "darkCyan" => Rgb(0, 128, 128),
+        "darkGreen" => Rgb(0, 128, 0),
+        "darkMagenta" => Rgb(128, 0, 128),
+        "darkRed" => Rgb(128, 0, 0),
+        "darkYellow" => Rgb(128, 128, 0),
+        "darkGray" => Rgb(128, 128, 128),
+        "lightGray" => Rgb(192, 192, 192),
+        _ => return None,
+    })
+}

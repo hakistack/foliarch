@@ -1,0 +1,971 @@
+//! Reader for block and inline content.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use folio_core::drawing::{Offset, Placement, VerticalAnchor, Wrap};
+use folio_core::word::{
+    Block, BorderPages, BreakKind, FieldKind, Frame, HeaderFooter, Inline, LinkTarget, Note,
+    PageBorders, PageGeometry, Paragraph, RowHeight, Run, RunProps, Section, SectionStart, Table,
+    TableCell, TableRow, TextColumn, VerticalMerge,
+};
+use folio_core::{Limits, Result, Twips};
+use roxmltree::Node;
+
+use super::damaged_part;
+use super::drawing::{horizontal_anchor, vertical_anchor};
+use super::notes::{NotePart, NoteRules};
+use super::props::{Context, width};
+use super::tables::number_format;
+use super::xml::{
+    attr, child, children, find, flag, integer, is_on, is_word, length, qualified_attr, val,
+};
+use crate::package::{Package, Relationships, parse_xml};
+
+/// A field whose end has not been reached. Fields can span paragraphs.
+#[derive(Default)]
+struct Field {
+    instruction: String,
+    /// Whether the cached result has started.
+    in_result: bool,
+    /// Set when layout computes the value, which replaces the cached result.
+    computed: Option<FieldKind>,
+    /// Set for fields that only store their result.
+    hidden: bool,
+    emitted: bool,
+    link: Option<Arc<LinkTarget>>,
+    /// State of a check box, which has no cached result.
+    check_box: Option<bool>,
+}
+
+/// What happens to content at the current position in nested fields.
+enum Gate {
+    Keep,
+    Drop,
+    Replace(FieldKind),
+}
+
+pub(super) struct BodyReader<'p, 'a, 'x> {
+    pub package: &'p mut Package<'a>,
+    pub limits: &'a Limits,
+    pub ctx: Context,
+    /// Relationships of the part being read.
+    pub relationships: Relationships,
+    pub images: HashMap<String, Arc<[u8]>>,
+    /// Open footnote and endnote parts.
+    pub note_parts: [Option<NotePart<'x>>; 2],
+    /// Numbering of notes in the document and in the current section.
+    pub note_rules: NoteRules,
+    pub section_note_rules: NoteRules,
+    pub note_counts: [u32; 2],
+    /// Number of the note that is being read.
+    pub note_label: Option<String>,
+    pub notes: Vec<Note>,
+    fields: Vec<Field>,
+    /// Bookmarks found between paragraphs; they belong to the next one.
+    pending_bookmarks: Vec<String>,
+    /// Whether the last paragraph ended with a style separator.
+    join_next: bool,
+    /// Runs of paragraphs whose end was deleted; they continue in the next.
+    unfinished: Vec<Run>,
+    /// Attributes of the frame that the last paragraph belongs to.
+    open_frame: Option<Vec<(String, String)>>,
+    /// Nesting depth of tables.
+    table_depth: usize,
+}
+
+impl<'p, 'a> BodyReader<'p, 'a, '_> {
+    pub fn new(package: &'p mut Package<'a>, limits: &'a Limits, ctx: Context) -> Self {
+        Self {
+            package,
+            limits,
+            ctx,
+            relationships: Relationships::new(),
+            images: HashMap::new(),
+            note_parts: [None, None],
+            note_rules: NoteRules::default(),
+            section_note_rules: NoteRules::default(),
+            note_counts: [0; 2],
+            note_label: None,
+            notes: Vec::new(),
+            fields: Vec::new(),
+            pending_bookmarks: Vec::new(),
+            join_next: false,
+            unfinished: Vec::new(),
+            open_frame: None,
+            table_depth: 0,
+        }
+    }
+
+    /// Reads `w:body`. Each section's properties follow its content.
+    pub fn sections(&mut self, body: Node) -> Result<Vec<Section>> {
+        let mut sections: Vec<Section> = Vec::new();
+        let mut blocks = Vec::new();
+        let mut nodes = Vec::new();
+        self.collect_blocks(body, &mut nodes);
+        // The properties of a section follow its content, but the numbering
+        // of its notes must be known before.
+        let section_node = |node: Node<'_, '_>| match node.tag_name().name() {
+            "sectPr" => true,
+            _ => child(node, "pPr").is_some_and(|n| child(n, "sectPr").is_some()),
+        };
+        let ends: Vec<_> = nodes.iter().copied().filter(|n| section_node(*n)).collect();
+        let mut ends = ends.into_iter().map(|n| match n.tag_name().name() {
+            "sectPr" => Some(n),
+            _ => child(n, "pPr").and_then(|n| child(n, "sectPr")),
+        });
+        self.start_note_section(ends.next().flatten());
+        for node in nodes {
+            let mut properties = None;
+            if node.tag_name().name() == "sectPr" {
+                properties = Some(node);
+            } else {
+                self.push_block(node, &mut blocks)?;
+                if node.tag_name().name() == "p" {
+                    properties = child(node, "pPr").and_then(|n| child(n, "sectPr"));
+                }
+                // A paragraph that only holds the section properties is not
+                // visible, unless it is all there is.
+                if properties.is_some()
+                    && blocks.len() > 1
+                    && children(node).all(|n| n.tag_name().name() != "r")
+                    && let Some(Block::Paragraph(paragraph)) =
+                        blocks.pop_if(|b| matches!(b, Block::Paragraph(p) if p.runs.is_empty()))
+                {
+                    self.pending_bookmarks.extend(paragraph.bookmarks);
+                }
+            }
+            if let Some(node) = properties {
+                let mut section = self.section(node, sections.last())?;
+                section.blocks = std::mem::take(&mut blocks);
+                sections.push(section);
+                self.start_note_section(ends.next().flatten());
+            }
+        }
+        if !self.unfinished.is_empty() {
+            let runs = std::mem::take(&mut self.unfinished);
+            blocks.push(Block::Paragraph(Paragraph {
+                runs,
+                ..Default::default()
+            }));
+        }
+        if !blocks.is_empty() || sections.is_empty() {
+            sections.push(Section {
+                blocks,
+                ..Default::default()
+            });
+        }
+        Ok(sections)
+    }
+
+    /// Reads content that is not part of the text around it, such as a
+    /// header or text box.
+    pub fn separate_blocks(&mut self, parent: Node) -> Result<Vec<Block>> {
+        let fields = std::mem::take(&mut self.fields);
+        let bookmarks = std::mem::take(&mut self.pending_bookmarks);
+        let unfinished = std::mem::take(&mut self.unfinished);
+        let join_next = std::mem::take(&mut self.join_next);
+        let open_frame = self.open_frame.take();
+        let table_depth = std::mem::take(&mut self.table_depth);
+        let blocks = self.blocks(parent);
+        self.fields = fields;
+        self.pending_bookmarks = bookmarks;
+        self.unfinished = unfinished;
+        self.join_next = join_next;
+        self.open_frame = open_frame;
+        self.table_depth = table_depth;
+        blocks
+    }
+
+    fn blocks(&mut self, parent: Node) -> Result<Vec<Block>> {
+        let mut nodes = Vec::new();
+        self.collect_blocks(parent, &mut nodes);
+        let mut blocks = Vec::new();
+        for node in nodes {
+            if node.tag_name().name() != "sectPr" {
+                self.push_block(node, &mut blocks)?;
+            }
+        }
+        Ok(blocks)
+    }
+
+    /// Lists paragraphs, tables and section properties, looking through the
+    /// elements that only wrap them.
+    fn collect_blocks<'x, 'i>(&mut self, parent: Node<'x, 'i>, out: &mut Vec<Node<'x, 'i>>) {
+        for n in parent.children().filter(Node::is_element) {
+            match n.tag_name().name() {
+                "p" | "tbl" | "sectPr" if is_word(&n) => out.push(n),
+                "sdt" => {
+                    if let Some(content) = child(n, "sdtContent") {
+                        self.collect_blocks(content, out);
+                    }
+                }
+                "customXml" | "ins" | "moveTo" => self.collect_blocks(n, out),
+                "AlternateContent" => {
+                    if let Some(choice) = n.children().find(Node::is_element) {
+                        self.collect_blocks(choice, out);
+                    }
+                }
+                "bookmarkStart" => self.pending_bookmarks.extend(bookmark(n)),
+                "altChunk" => self
+                    .ctx
+                    .unsupported("docx.alt-chunk", "an embedded document was dropped"),
+                "oMathPara" | "oMath" => self.equation(),
+                _ => {}
+            }
+        }
+    }
+
+    fn equation(&mut self) {
+        self.ctx
+            .unsupported("docx.equation", "an equation was dropped");
+    }
+
+    fn push_block(&mut self, node: Node, out: &mut Vec<Block>) -> Result<()> {
+        if node.tag_name().name() == "tbl" {
+            self.join_next = false;
+            self.open_frame = None;
+            let table = self.table(node)?;
+            let position = child(node, "tblPr").and_then(|n| child(n, "tblpPr"));
+            out.push(match position.filter(|_| self.table_depth == 0) {
+                Some(position) => Block::Frame(Frame {
+                    placement: table_placement(position),
+                    width: None,
+                    height: None,
+                    blocks: vec![Block::Table(table)],
+                }),
+                None => Block::Table(table),
+            });
+            return Ok(());
+        }
+        let mut paragraph = self.paragraph(node)?;
+        if !self.unfinished.is_empty() {
+            let runs = std::mem::take(&mut self.unfinished);
+            paragraph.runs.splice(0..0, runs);
+        }
+        // With changes accepted, a paragraph whose mark was deleted goes on
+        // in the next one.
+        let mark = child(node, "pPr").and_then(|n| child(n, "rPr"));
+        if mark.is_some_and(|n| child(n, "del").or(child(n, "moveFrom")).is_some()) {
+            self.unfinished = paragraph.runs;
+            self.pending_bookmarks.append(&mut paragraph.bookmarks);
+            return Ok(());
+        }
+        // LibreOffice ignores text frames in tables.
+        let position = child(node, "pPr").and_then(|n| child(n, "framePr"));
+        if let Some(position) = position.filter(|_| self.table_depth == 0) {
+            self.join_next = false;
+            let own = |a: roxmltree::Attribute| (a.name().to_owned(), a.value().to_owned());
+            let key = Some(position.attributes().map(own).collect());
+            if self.open_frame == key
+                && let Some(Block::Frame(frame)) = out.last_mut()
+            {
+                frame.blocks.push(Block::Paragraph(paragraph));
+            } else {
+                out.push(Block::Frame(text_frame(position, paragraph)));
+            }
+            self.open_frame = key;
+            return Ok(());
+        }
+        self.open_frame = None;
+        // A style separator: the next paragraph continues on the same line.
+        let separator = child(node, "pPr")
+            .and_then(|n| child(n, "rPr"))
+            .and_then(|n| child(n, "specVanish"))
+            .is_some_and(flag);
+        let join = std::mem::replace(&mut self.join_next, separator);
+        if join && let Some(Block::Paragraph(first)) = out.last_mut() {
+            for run in &mut paragraph.runs {
+                run.paragraph_style.clone_from(&paragraph.props.style);
+                run.paragraph_style.get_or_insert_default();
+            }
+            first.runs.append(&mut paragraph.runs);
+            first.bookmarks.append(&mut paragraph.bookmarks);
+            first.mark = paragraph.mark;
+        } else {
+            out.push(Block::Paragraph(paragraph));
+        }
+        Ok(())
+    }
+
+    fn paragraph(&mut self, node: Node) -> Result<Paragraph> {
+        let mut out = Paragraph {
+            bookmarks: std::mem::take(&mut self.pending_bookmarks),
+            ..Default::default()
+        };
+        if let Some(props) = child(node, "pPr") {
+            out.props = self.ctx.paragraph_props(props);
+            if let Some(mark) = child(props, "rPr") {
+                out.mark = self.ctx.run_props(mark);
+            }
+        }
+        self.inlines(node, None, &mut out)?;
+        Ok(out)
+    }
+
+    fn inlines(
+        &mut self,
+        parent: Node,
+        link: Option<&Arc<LinkTarget>>,
+        out: &mut Paragraph,
+    ) -> Result<()> {
+        for n in parent.children().filter(Node::is_element) {
+            match n.tag_name().name() {
+                "r" if is_word(&n) => self.run(n, link, out)?,
+                "hyperlink" => {
+                    let target = self.hyperlink(n).map(Arc::new);
+                    self.inlines(n, target.as_ref().or(link), out)?;
+                }
+                "ins" | "moveTo" => {
+                    self.ctx.approximated(
+                        "docx.tracked-change",
+                        "tracked changes are shown as accepted",
+                    );
+                    self.inlines(n, link, out)?;
+                }
+                "del" | "moveFrom" => self.ctx.approximated(
+                    "docx.tracked-change",
+                    "tracked changes are shown as accepted",
+                ),
+                "smartTag" | "customXml" | "dir" | "bdo" => self.inlines(n, link, out)?,
+                "sdt" => {
+                    if let Some(content) = child(n, "sdtContent") {
+                        self.inlines(content, link, out)?;
+                    }
+                }
+                "fldSimple" => {
+                    self.fields.push(Field {
+                        instruction: attr(n, "instr").unwrap_or_default().to_owned(),
+                        ..Default::default()
+                    });
+                    self.start_result();
+                    self.inlines(n, link, out)?;
+                    self.end_field(&RunProps::default(), link, &mut out.runs);
+                }
+                "bookmarkStart" => out.bookmarks.extend(bookmark(n)),
+                "oMathPara" | "oMath" => self.equation(),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn hyperlink(&self, n: Node) -> Option<LinkTarget> {
+        let external = qualified_attr(n, "id")
+            .and_then(|id| self.relationships.get(id))
+            .filter(|r| r.external);
+        match external {
+            Some(relationship) => Some(LinkTarget::Uri(relationship.target.clone())),
+            None => attr(n, "anchor").map(|a| LinkTarget::Bookmark(a.to_owned())),
+        }
+    }
+
+    fn run(
+        &mut self,
+        node: Node,
+        link: Option<&Arc<LinkTarget>>,
+        out: &mut Paragraph,
+    ) -> Result<()> {
+        let props = match child(node, "rPr") {
+            Some(n) => self.ctx.run_props(n),
+            None => RunProps::default(),
+        };
+        self.run_items(node, &props, link, &mut out.runs)
+    }
+
+    fn run_items(
+        &mut self,
+        parent: Node,
+        props: &RunProps,
+        link: Option<&Arc<LinkTarget>>,
+        out: &mut Vec<Run>,
+    ) -> Result<()> {
+        // Items of one run share a `Run`, which starts at the first item.
+        let mut open = false;
+        for n in parent.children().filter(Node::is_element) {
+            let mut items = Vec::new();
+            match n.tag_name().name() {
+                "t" => text(n, &mut items),
+                "tab" | "ptab" => items.push(Inline::Tab),
+                "br" => items.push(Inline::Break(match attr(n, "type") {
+                    Some("page") => BreakKind::Page,
+                    Some("column") => BreakKind::Column,
+                    _ if matches!(attr(n, "clear"), Some("all" | "left" | "right")) => {
+                        BreakKind::Clear
+                    }
+                    _ => BreakKind::Line,
+                })),
+                "cr" => items.push(Inline::Break(BreakKind::Line)),
+                "noBreakHyphen" => items.push(Inline::Text("\u{2011}".into())),
+                "softHyphen" => items.push(Inline::Text("\u{AD}".into())),
+                "sym" => {
+                    let code = attr(n, "char").and_then(|c| u32::from_str_radix(c, 16).ok());
+                    if let Some(c) = code.and_then(char::from_u32)
+                        && matches!(self.gate(), Gate::Keep)
+                    {
+                        let mut props = props.clone();
+                        if let Some(font) = attr(n, "font") {
+                            props.font = Some(font.into());
+                        }
+                        out.push(self.new_run(&props, link, Inline::Text(c.into())));
+                        open = false;
+                    }
+                }
+                "drawing" => items.extend(self.drawing(n)?),
+                "pict" | "object" => items.extend(self.vml(n)?),
+                "AlternateContent" => {
+                    if let Some(choice) = n.children().find(Node::is_element) {
+                        self.run_items(choice, props, link, out)?;
+                        open = false;
+                    }
+                }
+                "footnoteReference" | "endnoteReference" if matches!(self.gate(), Gate::Keep) => {
+                    items.extend(self.note(n)?);
+                }
+                "footnoteRef" | "endnoteRef" => items.extend(self.note_number()),
+                "commentReference" => self
+                    .ctx
+                    .unsupported("docx.comment", "a comment was dropped"),
+                "instrText" => {
+                    if let Some(field) = self.fields.last_mut().filter(|f| !f.in_result) {
+                        field.instruction.push_str(n.text().unwrap_or_default());
+                    }
+                }
+                "fldChar" => {
+                    match attr(n, "fldCharType") {
+                        Some("begin") => self.fields.push(Field {
+                            check_box: find(n, "checkBox").map(is_checked),
+                            ..Default::default()
+                        }),
+                        Some("separate") => self.start_result(),
+                        Some("end") => self.end_field(props, link, out),
+                        _ => {}
+                    }
+                    open = false;
+                }
+                _ => {}
+            }
+            for item in items {
+                let item = match self.gate() {
+                    Gate::Keep => item,
+                    Gate::Drop => continue,
+                    Gate::Replace(kind) => Inline::Field(kind),
+                };
+                match out.last_mut().filter(|_| open) {
+                    Some(run) => run.content.push(item),
+                    None => {
+                        out.push(self.new_run(props, link, item));
+                        open = true;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn new_run(&self, props: &RunProps, link: Option<&Arc<LinkTarget>>, item: Inline) -> Run {
+        let field_link = self.fields.iter().rev().find_map(|f| f.link.as_ref());
+        Run {
+            props: props.clone(),
+            paragraph_style: None,
+            link: field_link.or(link).cloned(),
+            content: vec![item],
+        }
+    }
+
+    fn gate(&mut self) -> Gate {
+        let blocking = |f: &&mut Field| !f.in_result || f.hidden || f.computed.is_some();
+        match self.fields.iter_mut().find(blocking) {
+            None => Gate::Keep,
+            Some(field) => match field.computed {
+                Some(kind) if field.in_result && !field.emitted => {
+                    field.emitted = true;
+                    Gate::Replace(kind)
+                }
+                _ => Gate::Drop,
+            },
+        }
+    }
+
+    fn start_result(&mut self) {
+        let Some(field) = self.fields.last_mut() else {
+            return;
+        };
+        field.in_result = true;
+        let tokens = instruction_tokens(&field.instruction);
+        let mut arguments = tokens.iter().skip(1).map(String::as_str);
+        match tokens.first().map(|t| t.to_ascii_uppercase()).as_deref() {
+            Some("ASK" | "SET" | "TC" | "XE" | "RD" | "TA" | "PRIVATE") => field.hidden = true,
+            Some("PAGE") => field.computed = Some(FieldKind::Page),
+            Some("NUMPAGES") => field.computed = Some(FieldKind::PageCount),
+            Some("HYPERLINK") => {
+                let mut uri = None;
+                let mut bookmark = None;
+                while let Some(argument) = arguments.next() {
+                    match argument {
+                        "\\l" => bookmark = arguments.next(),
+                        "\\o" | "\\t" => _ = arguments.next(),
+                        switch if switch.starts_with('\\') => {}
+                        address => uri = uri.or(Some(address)),
+                    }
+                }
+                let target = match (uri, bookmark) {
+                    (Some(uri), None) => Some(LinkTarget::Uri(uri.into())),
+                    (Some(uri), Some(b)) => Some(LinkTarget::Uri(format!("{uri}#{b}"))),
+                    (None, b) => b.map(|b| LinkTarget::Bookmark(b.into())),
+                };
+                field.link = target.map(Arc::new);
+            }
+            _ => {}
+        }
+        if field.computed.is_some() {
+            let formats = tokens.windows(2).filter(|pair| pair[0] == "\\*");
+            for pair in formats {
+                if !["mergeformat", "arabic", "charformat"]
+                    .contains(&pair[1].to_ascii_lowercase().as_str())
+                {
+                    self.ctx.approximated(
+                        "docx.field-format",
+                        format!("field format {} is written as decimal", pair[1]),
+                    );
+                }
+            }
+        }
+    }
+
+    fn end_field(&mut self, props: &RunProps, link: Option<&Arc<LinkTarget>>, out: &mut Vec<Run>) {
+        if self.fields.last().is_some_and(|f| !f.in_result) {
+            self.start_result();
+        }
+        let Some(field) = self.fields.pop() else {
+            return;
+        };
+        if let Some(checked) = field.check_box
+            && matches!(self.gate(), Gate::Keep)
+        {
+            let symbol = if checked { "\u{2612}" } else { "\u{2610}" };
+            out.push(self.new_run(props, link, Inline::Text(symbol.into())));
+        }
+        // A computed field without a cached result still has a value.
+        if let Some(kind) = field.computed.filter(|_| !field.emitted)
+            && matches!(self.gate(), Gate::Keep)
+        {
+            out.push(self.new_run(props, link, Inline::Field(kind)));
+        }
+    }
+
+    fn table(&mut self, node: Node) -> Result<Table> {
+        let mut out = Table::default();
+        if let Some(props) = child(node, "tblPr") {
+            out.props = self.ctx.table_props(props);
+        }
+        if let Some(grid) = child(node, "tblGrid") {
+            out.grid = children(grid)
+                .filter(|n| n.tag_name().name() == "gridCol")
+                .map(|n| length(n, "w").unwrap_or_default().max(Twips::ZERO))
+                .collect();
+        }
+        let mut rows = Vec::new();
+        unwrapped(node, "tr", &mut rows);
+        self.table_depth += 1;
+        for row in rows {
+            out.rows.push(self.row(row)?);
+        }
+        self.table_depth -= 1;
+        Ok(out)
+    }
+
+    fn row(&mut self, node: Node) -> Result<TableRow> {
+        let mut out = TableRow::default();
+        for n in child(node, "trPr").into_iter().flat_map(children) {
+            match n.tag_name().name() {
+                "gridBefore" => out.grid_before = count(n).unwrap_or(0),
+                "cantSplit" => out.cant_split = flag(n),
+                "tblHeader" => out.header = flag(n),
+                "trHeight" => {
+                    let height = length(n, "val").filter(|v| v.0 > 0);
+                    out.height = height.map(|v| match attr(n, "hRule") {
+                        Some("exact") => RowHeight::Exact(v),
+                        _ => RowHeight::AtLeast(v),
+                    });
+                }
+                _ => {}
+            }
+        }
+        if child(node, "tblPrEx").is_some() {
+            self.ctx.approximated(
+                "docx.row-exception",
+                "table formatting overridden for one row is ignored",
+            );
+        }
+        let mut cells = Vec::new();
+        unwrapped(node, "tc", &mut cells);
+        for cell in cells {
+            out.cells.push(self.cell(cell)?);
+        }
+        Ok(out)
+    }
+
+    fn cell(&mut self, node: Node) -> Result<TableCell> {
+        let mut out = TableCell {
+            grid_span: 1,
+            ..Default::default()
+        };
+        if let Some(props) = child(node, "tcPr") {
+            out.props = self.ctx.cell_props(props);
+            for n in children(props) {
+                match n.tag_name().name() {
+                    "gridSpan" => out.grid_span = count(n).unwrap_or(1).max(1),
+                    "vMerge" => {
+                        out.vertical_merge = match val(n) {
+                            Some("restart") => VerticalMerge::Start,
+                            _ => VerticalMerge::Continue,
+                        }
+                    }
+                    "tcW" => out.width = width(n),
+                    _ => {}
+                }
+            }
+        }
+        out.blocks = self.blocks(node)?;
+        Ok(out)
+    }
+
+    fn section(&mut self, node: Node, previous: Option<&Section>) -> Result<Section> {
+        let mut out = Section {
+            headers: previous.map(|s| s.headers.clone()).unwrap_or_default(),
+            footers: previous.map(|s| s.footers.clone()).unwrap_or_default(),
+            ..Default::default()
+        };
+        for n in children(node) {
+            match n.tag_name().name() {
+                "type" => {
+                    out.start = match val(n) {
+                        Some("continuous") => SectionStart::Continuous,
+                        Some("evenPage") => SectionStart::EvenPage,
+                        Some("oddPage") => SectionStart::OddPage,
+                        _ => SectionStart::NextPage,
+                    }
+                }
+                "pgSz" => {
+                    // Word's own limits: 0.1 to 22 inches.
+                    let size = |name| length(n, name).map(|v| v.clamp(Twips(144), Twips(31680)));
+                    out.page.width = size("w").unwrap_or(out.page.width);
+                    out.page.height = size("h").unwrap_or(out.page.height);
+                }
+                "pgMar" => {
+                    margins(n, &mut out.page);
+                    if self.ctx.gutter_at_top {
+                        out.page.top += std::mem::take(&mut out.page.gutter);
+                    }
+                }
+                "rtlGutter" if flag(n) => {
+                    out.page.right += std::mem::take(&mut out.page.gutter);
+                }
+                "headerReference" => self.header_footer(n, &mut out.headers)?,
+                "footerReference" => self.header_footer(n, &mut out.footers)?,
+                "titlePg" => out.title_page = flag(n),
+                "pgNumType" => {
+                    let start = attr(n, "start").and_then(integer);
+                    out.page_number_start = start.and_then(|v| u32::try_from(v).ok());
+                    if let Some(format) = attr(n, "fmt") {
+                        out.page_number_format = number_format(format, &mut self.ctx);
+                    }
+                }
+                "cols" => {
+                    out.columns = columns(n, &out.page);
+                    out.column_line = attr(n, "sep").is_some_and(|v| is_on(Some(v)));
+                }
+                "docGrid" if !matches!(attr(n, "type"), None | Some("default")) => {
+                    let legal = |pitch: &Twips| (1..=31680).contains(&pitch.0);
+                    out.grid_pitch = length(n, "linePitch").filter(legal);
+                    let spacing = attr(n, "charSpace").and_then(integer);
+                    if attr(n, "type") != Some("lines") && spacing.is_some_and(|v| v != 0) {
+                        self.ctx.approximated(
+                            "docx.grid",
+                            "the document grid positions lines, but not characters",
+                        );
+                    }
+                }
+                "pgBorders" => {
+                    out.borders = PageBorders {
+                        edges: self.ctx.borders(n),
+                        from_page: attr(n, "offsetFrom") == Some("page"),
+                        pages: match attr(n, "display") {
+                            Some("firstPage") => BorderPages::First,
+                            Some("notFirstPage") => BorderPages::NotFirst,
+                            _ => BorderPages::All,
+                        },
+                    }
+                }
+                "lnNumType" | "vAlign" | "textDirection"
+                    if !matches!(val(n), Some("top" | "lrTb")) =>
+                {
+                    self.ctx.approximated(
+                        "docx.property",
+                        format!("section formatting w:{} is ignored", n.tag_name().name()),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    fn header_footer(&mut self, reference: Node, out: &mut HeaderFooter) -> Result<()> {
+        let target = qualified_attr(reference, "id")
+            .and_then(|id| self.relationships.get(id))
+            .filter(|r| !r.external)
+            .map(|r| r.target.clone());
+        let Some(part) = target else {
+            return Ok(());
+        };
+        match self.header_footer_part(&part, attr(reference, "type"), out) {
+            Err(error) => damaged_part(error, &mut self.ctx),
+            Ok(()) => Ok(()),
+        }
+    }
+
+    fn header_footer_part(
+        &mut self,
+        part: &str,
+        variant: Option<&str>,
+        out: &mut HeaderFooter,
+    ) -> Result<()> {
+        let Some(xml) = self.package.read_xml(part)? else {
+            return Ok(());
+        };
+        let doc = parse_xml(part, &xml, self.limits)?;
+        let relationships = self.package.relationships(part)?;
+        let outer = std::mem::replace(&mut self.relationships, relationships);
+        let blocks = self.separate_blocks(doc.root_element());
+        self.relationships = outer;
+
+        let blocks = Some(Arc::new(blocks?));
+        match variant {
+            Some("first") => out.first = blocks,
+            Some("even") => out.even = blocks,
+            _ => out.default = blocks,
+        }
+        Ok(())
+    }
+}
+
+/// Finds rows or cells, looking through content controls and custom XML.
+fn unwrapped<'x, 'i>(parent: Node<'x, 'i>, name: &str, out: &mut Vec<Node<'x, 'i>>) {
+    for n in children(parent) {
+        match n.tag_name().name() {
+            "sdt" | "sdtContent" | "customXml" => unwrapped(n, name, out),
+            own if own == name => out.push(n),
+            _ => {}
+        }
+    }
+}
+
+/// Number of grid columns; Word allows 63.
+fn count(n: Node) -> Option<usize> {
+    let value = usize::try_from(val(n).and_then(integer)?).ok()?;
+    Some(value.min(63))
+}
+
+fn is_checked(check_box: Node) -> bool {
+    let state = child(check_box, "checked").or_else(|| child(check_box, "default"));
+    state.is_some_and(flag)
+}
+
+fn bookmark(n: Node) -> Option<String> {
+    attr(n, "name").map(str::to_owned)
+}
+
+fn margins(n: Node, page: &mut PageGeometry) {
+    for (name, field) in [
+        ("top", &mut page.top),
+        ("bottom", &mut page.bottom),
+        ("left", &mut page.left),
+        ("right", &mut page.right),
+        ("header", &mut page.header),
+        ("footer", &mut page.footer),
+        ("gutter", &mut page.gutter),
+    ] {
+        *field = length(n, name).unwrap_or(*field);
+    }
+}
+
+/// Reads `w:cols`. A single column gives no entry.
+fn columns(n: Node, page: &PageGeometry) -> Vec<TextColumn> {
+    // Word allows 45 columns.
+    let count = attr(n, "num").and_then(integer).unwrap_or(1).clamp(1, 45);
+    let equal = attr(n, "equalWidth").is_none_or(|v| is_on(Some(v)));
+    let gap = length(n, "space").unwrap_or(Twips(720)).max(Twips::ZERO);
+    let available = page.width.0 - page.left.0 - page.gutter.0 - page.right.0;
+    if !equal {
+        let own: Vec<_> = children(n)
+            .filter(|n| n.tag_name().name() == "col")
+            .filter_map(|n| {
+                Some(TextColumn {
+                    width: length(n, "w").filter(|w| w.0 > 0)?,
+                    gap: length(n, "space").unwrap_or_default().max(Twips::ZERO),
+                })
+            })
+            .take(45)
+            .collect();
+        // Writer keeps the proportions, but fills the space between margins.
+        let gaps: i64 = own.iter().rev().skip(1).map(|c| i64::from(c.gap.0)).sum();
+        let widths: i64 = own.iter().map(|c| i64::from(c.width.0)).sum();
+        let free = i64::from(available) - gaps;
+        if own.len() > 1 && free > 0 {
+            let scale = |c: TextColumn| TextColumn {
+                width: Twips((i64::from(c.width.0) * free / widths) as i32),
+                gap: c.gap,
+            };
+            return own.into_iter().map(scale).collect();
+        }
+    }
+    let width = (available - gap.0.saturating_mul(count - 1)) / count;
+    match count > 1 && width > 0 {
+        true => vec![
+            TextColumn {
+                width: Twips(width),
+                gap,
+            };
+            count as usize
+        ],
+        false => Vec::new(),
+    }
+}
+
+/// Position of a floating table.
+fn table_placement(n: Node) -> Placement {
+    let size = |name| length(n, name).unwrap_or_default();
+    let align = |name| match attr(n, name)? {
+        "center" => Some(Offset::Center),
+        "right" | "bottom" | "outside" => Some(Offset::End),
+        "left" | "top" | "inside" => Some(Offset::Start),
+        _ => None,
+    };
+    let x = align("tblpXSpec").unwrap_or(Offset::Fixed(size("tblpX")));
+    let y = align("tblpYSpec").unwrap_or(Offset::Fixed(size("tblpY")));
+    Placement {
+        horizontal: (
+            horizontal_anchor(attr(n, "horzAnchor").unwrap_or("text")),
+            x,
+        ),
+        vertical: (
+            vertical_anchor(attr(n, "vertAnchor").unwrap_or("margin")),
+            y,
+        ),
+        relative_width: None,
+        relative_height: None,
+        wrap: Wrap::Square,
+        distance: [
+            size("leftFromText"),
+            size("topFromText"),
+            size("rightFromText"),
+            size("bottomFromText"),
+        ],
+        behind_text: false,
+        order: 0,
+    }
+}
+
+/// A text frame; the defaults follow `MakeFrameProperties` in LibreOffice's
+/// `DomainMapper_Impl.cxx` (MPL-2.0).
+fn text_frame(n: Node, paragraph: Paragraph) -> Frame {
+    let align = |name| match attr(n, name)? {
+        "center" => Some(Offset::Center),
+        "right" | "bottom" | "outside" => Some(Offset::End),
+        "left" | "top" | "inside" => Some(Offset::Start),
+        _ => None,
+    };
+    let x = align("xAlign").unwrap_or(Offset::Fixed(length(n, "x").unwrap_or_default()));
+    let own_y = length(n, "y");
+    let y = match own_y {
+        Some(y) => Offset::Fixed(y),
+        None => align("yAlign").unwrap_or(Offset::Fixed(Twips::ZERO)),
+    };
+    let vertical = match attr(n, "vAnchor") {
+        Some("text") => (
+            VerticalAnchor::Paragraph,
+            Offset::Fixed(own_y.unwrap_or_default()),
+        ),
+        Some(anchor) => (vertical_anchor(anchor), y),
+        None if y == Offset::Fixed(Twips::ZERO) => (VerticalAnchor::Paragraph, y),
+        None => (VerticalAnchor::Margin, y),
+    };
+    let (dx, dy) = (
+        length(n, "hSpace").unwrap_or_default(),
+        length(n, "vSpace").unwrap_or_default(),
+    );
+    let edge = |distance, at_edge: bool| if at_edge { Twips::ZERO } else { distance };
+    let height = length(n, "h").filter(|h| h.0 > 0);
+    Frame {
+        placement: Placement {
+            horizontal: (horizontal_anchor(attr(n, "hAnchor").unwrap_or("text")), x),
+            vertical,
+            relative_width: None,
+            relative_height: None,
+            wrap: match (attr(n, "wrap"), attr(n, "dropCap")) {
+                (Some("around" | "auto" | "tight" | "through"), _) | (_, Some("drop")) => {
+                    Wrap::Square
+                }
+                _ => Wrap::TopAndBottom,
+            },
+            distance: [
+                edge(dx, x == Offset::Start),
+                edge(dy, vertical.1 == Offset::Start),
+                edge(dx, x == Offset::End),
+                edge(dy, vertical.1 == Offset::End),
+            ],
+            behind_text: false,
+            order: 0,
+        },
+        width: length(n, "w").filter(|w| w.0 > 0),
+        height: height.map(|h| match attr(n, "hRule") {
+            Some("exact") => RowHeight::Exact(h),
+            _ => RowHeight::AtLeast(h),
+        }),
+        blocks: vec![Block::Paragraph(paragraph)],
+    }
+}
+
+/// Splits `w:t` content at tab characters. Without `xml:space="preserve"`,
+/// surrounding white space is markup, not text.
+fn text(n: Node, out: &mut Vec<Inline>) {
+    let preserve = n
+        .attributes()
+        .any(|a| a.name() == "space" && a.value() == "preserve");
+    let mut content: String = n.children().filter_map(|c| c.text()).collect();
+    if !preserve {
+        content = content.trim_matches([' ', '\t', '\r', '\n']).to_owned();
+    }
+    for (i, piece) in content.split('\t').enumerate() {
+        if i > 0 {
+            out.push(Inline::Tab);
+        }
+        if !piece.is_empty() {
+            out.push(Inline::Text(piece.replace(['\r', '\n'], " ")));
+        }
+    }
+}
+
+/// Splits a field instruction at spaces outside quotation marks.
+fn instruction_tokens(instruction: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut token = String::new();
+    let mut quoted = false;
+    for c in instruction.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !token.is_empty() {
+                    tokens.push(std::mem::take(&mut token));
+                }
+            }
+            c => token.push(c),
+        }
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    tokens
+}
