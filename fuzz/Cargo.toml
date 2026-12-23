@@ -1,0 +1,30 @@
+[package]
+name = "folio-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+folio = { path = "../crates/folio" }
+libfuzzer-sys = "0.4"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[[bin]]
+name = "convert"
+path = "fuzz_targets/convert.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "document_xml"
+path = "fuzz_targets/document_xml.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
