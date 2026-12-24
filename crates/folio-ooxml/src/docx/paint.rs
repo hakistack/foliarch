@@ -105,7 +105,8 @@ pub(super) fn gradient(node: Node, theme: &Theme) -> Option<Gradient> {
         None => {
             let angle = child(node, "lin").and_then(|n| n.attribute("ang"));
             let angle: Option<f32> = angle.and_then(|v| v.parse().ok());
-            GradientShape::Linear(angle.unwrap_or(0.0) / 60_000.0)
+            let angle = angle.filter(|v| v.is_finite()).unwrap_or(0.0);
+            GradientShape::Linear(angle / 60_000.0)
         }
     };
     (!stops.is_empty()).then_some(Gradient { stops, shape })

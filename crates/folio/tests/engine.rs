@@ -266,14 +266,31 @@ fn damaged_documents_do_not_panic() {
         r#"<w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr><w:ind w:left="720"/>"#,
         "text",
     ) + table
-        + r#"<w:p><w:pPr><w:spacing w:line="360"/></w:pPr><w:r><w:rPr><w:sz w:val="3276"/></w:rPr><w:t>large text</w:t></w:r></w:p>"#;
+        + r#"<w:p><w:pPr><w:spacing w:line="360"/></w:pPr><w:r><w:rPr><w:sz w:val="3276"/></w:rPr><w:t>large text</w:t></w:r></w:p>"#
+        + r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><wps:wsp><wps:spPr><a:prstGeom prst="rect"/><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        + r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="media/dot.bmp"/><a:srcRect l="10000" t="20000"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    // One red dot.
+    let mut picture = [0; 58];
+    let fields = [
+        (2, 58),
+        (10, 54),
+        (14, 40),
+        (18, 1),
+        (22, 1),
+        (26, 1),
+        (28, 24),
+        (56, 255),
+    ];
+    fields.iter().for_each(|(at, value)| picture[*at] = *value);
+    picture[..2].copy_from_slice(b"BM");
+    let with_picture = |xml: &str| Docx::new(xml).target("image", "word/media/dot.bmp", picture);
     let engine = with_limits(Limits {
         max_pages: 50,
         ..Limits::default()
     });
     let options = to(Format::Pdf);
 
-    let package = Docx::new(&xml).build();
+    let package = with_picture(&xml).build();
     for length in (0..package.len()).step_by(7) {
         assert!(engine.convert(&package[..length], &options).is_err());
     }
@@ -283,7 +300,7 @@ fn damaged_documents_do_not_panic() {
         let end = at + xml[at..].find('"').unwrap();
         for value in ["", "0", "-1", "-2147483648", "99999999999", "NaN", "é"] {
             let damaged = format!("{}{value}{}", &xml[..at], &xml[end..]);
-            let mut docx = Docx::new(damaged);
+            let mut docx = with_picture(&damaged);
             let _ = engine.convert(&docx.build(), &options);
             docx.section += r#"<w:docGrid w:type="lines" w:linePitch="31680"/>"#;
             let _ = engine.convert(&docx.build(), &options);

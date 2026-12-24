@@ -11,10 +11,13 @@ use PathCommand::{Close, Curve, Line, Move};
 
 /// A percentage in thousandths, or with a percent sign in Strict documents.
 pub(super) fn fraction(value: &str) -> Option<f32> {
-    match value.trim().strip_suffix('%') {
-        Some(percent) => Some(percent.parse::<f32>().ok()? / 100.0),
-        None => Some(value.trim().parse::<f32>().ok()? / 100_000.0),
-    }
+    let (number, whole) = match value.trim().strip_suffix('%') {
+        Some(percent) => (percent, 100.0),
+        None => (value.trim(), 100_000.0),
+    };
+    // "NaN" is a number for Rust.
+    let number: f32 = number.parse().ok()?;
+    number.is_finite().then_some(number / whole)
 }
 
 /// The geometry in `spPr` of a shape with this size in twips. `None` means
