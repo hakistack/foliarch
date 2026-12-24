@@ -29,6 +29,9 @@ struct Deck {
     master: String,
     /// What follows `cSld` in the master after its colour map.
     styles: &'static str,
+    /// Parts that every slide refers to: type of the relationship, name and
+    /// content.
+    parts: Vec<(&'static str, &'static str, String)>,
 }
 
 impl Deck {
@@ -122,6 +125,7 @@ impl Deck {
         {
             let mut targets = vec![("slideLayout", "layout.xml")];
             targets.extend(slides.iter().map(|name| ("slide", name.as_str())));
+            targets.extend(self.parts.iter().map(|(kind, name, _)| (*kind, *name)));
             files.push((name.clone(), part("sld", attributes, objects, rest)));
             files.push((format!("_rels/{name}.rels"), related(&targets)));
             list += &format!(r#"<p:sldId id="{}" r:id="s{}"/>"#, 256 + i, i + 1);
@@ -129,19 +133,27 @@ impl Deck {
         let targets: Vec<_> = slides.iter().map(|name| ("slide", name.as_str())).collect();
         files.push(("presentation.xml".into(), format!(r#"<p:presentation {names}><p:sldIdLst>{list}</p:sldIdLst><p:sldSz cx="9144000" cy="4572000"/></p:presentation>"#)));
         files.push(("_rels/presentation.xml.rels".into(), related(&targets)));
+        let parts = self.parts.iter().cloned();
+        files.extend(parts.map(|(_, name, content)| (name.to_owned(), content)));
         zip(files)
     }
 
     /// Pages as printed on 2026-12-23.
     fn pages(&self) -> Layout<'static> {
+        self.lay_out().0
+    }
+
+    /// The pages, and the codes of what was not reproduced exactly.
+    fn lay_out(&self) -> (Layout<'static>, Vec<&'static str>) {
         static LIBRARY: LazyLock<FontLibrary> =
             LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
         let engine = Engine::builder().build();
         let now = Moment::parse("2026-12-23T00:05").unwrap();
         let options = ConvertOptions::new(Format::Pdf).now(now);
-        let (slides, _) = engine.read_presentation(&self.build(), &options).unwrap();
-        let (layout, _) = layout_presentation(&slides, &LIBRARY, engine.limits()).unwrap();
-        layout
+        let (slides, read) = engine.read_presentation(&self.build(), &options).unwrap();
+        let (layout, placed) = layout_presentation(&slides, &LIBRARY, engine.limits()).unwrap();
+        let codes = read.iter().chain(&placed).map(|d| d.code).collect();
+        (layout, codes)
     }
 
     fn words(&self) -> Vec<Word> {
@@ -405,4 +417,184 @@ fn text_output_has_the_slides_without_what_they_share() {
     let engine = Engine::builder().build();
     let (out, _) = engine.convert(&deck.build(), &options).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), "one\ntwo\n\nthree\n");
+}
+
+/// A slide with a diagram of 10 by 5 inches that has no stored drawing. `tree`
+/// has the texts with their depth, `parts` the parts that the layout made: name,
+/// index of the part around it, index of the text that it belongs to, and
+/// whether it shows that. The text 0 is the whole diagram.
+fn diagram(tree: &[(usize, &str)], parts: &[(&str, usize, usize, bool)], layout: &str) -> Deck {
+    let names =
+        format!(r#"xmlns:d="{OPEN}/drawingml/2006/diagram" xmlns:a="{OPEN}/drawingml/2006/main""#);
+    let mut points = r#"<d:pt modelId="0" type="doc"/>"#.to_owned();
+    let mut links = String::new();
+    // The last text of each depth.
+    let mut above = vec![0];
+    for (i, (depth, text)) in tree.iter().enumerate() {
+        let (id, text) = (i + 1, paragraph("", text));
+        points += &format!(r#"<d:pt modelId="{id}"><d:t><a:bodyPr/>{text}</d:t></d:pt>"#);
+        points += &format!(r#"<d:pt modelId="t{id}" type="sibTrans"/>"#);
+        above.truncate(*depth);
+        links += &format!(
+            r#"<d:cxn srcId="{}" destId="{id}" srcOrd="{i}" sibTransId="t{id}"/>"#,
+            above[depth - 1]
+        );
+        above.push(id);
+    }
+    for (i, (name, around, text, shows)) in parts.iter().enumerate() {
+        // Space belongs to the way to the next text.
+        let of = if *name == "space" { "t" } else { "" };
+        points += &format!(
+            r#"<d:pt modelId="p{i}" type="pres"><d:prSet presAssocID="{of}{text}" presName="{name}"/></d:pt>"#
+        );
+        if i > 0 {
+            links += &format!(
+                r#"<d:cxn type="presParOf" srcId="p{around}" destId="p{i}" srcOrd="{i}"/>"#
+            );
+        }
+        if *shows {
+            links += &format!(r#"<d:cxn type="presOf" srcId="{text}" destId="p{i}"/>"#);
+        }
+    }
+    let data = format!(
+        "<d:dataModel {names}><d:ptLst>{points}</d:ptLst><d:cxnLst>{links}</d:cxnLst></d:dataModel>"
+    );
+    let style = r#"<d:styleLbl name="node1"><d:style><a:lnRef idx="0"/><a:fillRef idx="1"/><a:effectRef idx="0"/><a:fontRef idx="minor"/></d:style></d:styleLbl>"#;
+    let colors = r#"<d:styleLbl name="node1"><d:fillClrLst meth="repeat"><a:schemeClr val="accent1"/></d:fillClrLst><d:txFillClrLst><a:schemeClr val="accent2"/></d:txFillClrLst></d:styleLbl>"#;
+    let frame = format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="d"/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="4572000"/></p:xfrm><a:graphic><a:graphicData uri="{OPEN}/drawingml/2006/diagram"><d:relIds {names} r:dm="data" r:lo="rules" r:qs="quick" r:cs="colors"/></a:graphicData></a:graphic></p:graphicFrame>"#
+    );
+    Deck {
+        parts: vec![
+            ("diagramData", "data.xml", data),
+            (
+                "diagramLayout",
+                "rules.xml",
+                format!("<d:layoutDef {names}>{layout}</d:layoutDef>"),
+            ),
+            (
+                "diagramQuickStyle",
+                "quick.xml",
+                format!("<d:styleDef {names}>{style}</d:styleDef>"),
+            ),
+            (
+                "diagramColors",
+                "colors.xml",
+                format!("<d:colorsDef {names}>{colors}</d:colorsDef>"),
+            ),
+        ],
+        ..Deck::new(frame)
+    }
+}
+
+/// Boxes with text, as wide as the diagram and half as high, and gaps half as
+/// wide as a box.
+fn row(algorithm: &str) -> Deck {
+    let layout = format!(
+        r#"<d:layoutNode name="row"><d:alg type="{algorithm}"/><d:constrLst>
+        <d:constr type="w" for="ch" forName="box" refType="w"/>
+        <d:constr type="h" for="ch" forName="box" refType="h" fact="0.5"/>
+        <d:constr type="w" for="ch" forName="space" refType="w" refFor="ch" refForName="box" fact="0.5"/>
+        <d:constr type="primFontSz" for="ch" ptType="node" op="equ" val="65"/>
+        </d:constrLst><d:forEach axis="ch" ptType="node">
+        <d:layoutNode name="box"><d:alg type="tx"/><d:shape type="rect"/><d:presOf axis="self"/></d:layoutNode>
+        <d:forEach axis="followSib" ptType="sibTrans" cnt="1"><d:layoutNode name="space"><d:alg type="sp"/></d:layoutNode></d:forEach>
+        </d:forEach></d:layoutNode>"#
+    );
+    let parts = [
+        ("row", 0, 0, false),
+        ("box", 0, 1, true),
+        ("space", 0, 1, false),
+        ("box", 0, 2, true),
+    ];
+    diagram(&[(1, "short"), (1, "considerably")], &parts, &layout)
+}
+
+#[test]
+fn a_diagram_without_a_drawing_follows_its_layout() {
+    let (layout, codes) = row("lin").lay_out();
+    assert_eq!(codes, ["docx.diagram-layout"]);
+    // Two boxes and the half between them share 14400 twips.
+    let boxes = [[0, 1800, 5760, 3600], [8640, 1800, 5760, 3600]];
+    assert_eq!(fills(&layout, 0), boxes.map(|area| (RED, area)));
+    // The longer text decides the size of both.
+    let words = find_words(&layout);
+    let long = word(&words, "considerably");
+    assert!(long.x > 8640.0 && long.end < 14_400.0, "{long:?}");
+    assert!(long.end - long.x > 0.75 * 5760.0, "{long:?}");
+    let look = look_of(&layout, "considerably");
+    assert_eq!(look.0, GREEN);
+    assert_eq!(look_of(&layout, "short"), look);
+}
+
+#[test]
+fn a_diagram_with_an_unknown_layout_is_reported() {
+    let (layout, codes) = row("spiral").lay_out();
+    assert_eq!(codes, ["docx.diagram"]);
+    assert!(layout.pages[0].items.is_empty());
+}
+
+#[test]
+fn the_branches_of_a_diagram_are_below_the_middle_of_their_root() {
+    let layout = r#"<d:layoutNode name="all"><d:alg type="hierChild"/><d:constrLst>
+        <d:constr type="w" for="des" forName="box" val="40"/>
+        <d:constr type="h" for="des" forName="box" refType="w" refFor="des" refForName="box" fact="0.5"/>
+        <d:constr type="sp" for="des" forName="branch" refType="h" refFor="des" refForName="box"/>
+        <d:constr type="sibSp" for="des" forName="below" refType="w" refFor="des" refForName="box" fact="0.5"/>
+        </d:constrLst><d:forEach name="again" axis="ch" ptType="node">
+        <d:layoutNode name="branch"><d:alg type="hierRoot"/>
+        <d:layoutNode name="box"><d:alg type="tx"/><d:shape type="rect"/><d:presOf axis="self"/></d:layoutNode>
+        <d:layoutNode name="below"><d:alg type="hierChild"/><d:forEach ref="again"/></d:layoutNode>
+        </d:layoutNode></d:forEach></d:layoutNode>"#;
+    let parts = [
+        ("all", 0, 0, false),
+        ("branch", 0, 1, false),
+        ("box", 1, 1, true),
+        ("below", 1, 1, false),
+        ("branch", 3, 2, false),
+        ("box", 4, 2, true),
+        ("branch", 3, 3, false),
+        ("box", 6, 3, true),
+        ("branch", 3, 4, false),
+        ("box", 8, 4, true),
+    ];
+    let tree = [(1, "root"), (2, "a"), (2, "b"), (2, "c")];
+    let layout = diagram(&tree, &parts, layout).pages();
+    let areas: Vec<_> = fills(&layout, 0).iter().map(|(_, area)| *area).collect();
+    let [root, a, b, c] = areas[..] else {
+        panic!("{areas:?}")
+    };
+    let is_near = |a: i32, b: i32| (a - b).abs() <= 2;
+    // The root is above the second of three branches.
+    assert!(is_near(root[0], b[0]), "{areas:?}");
+    assert!(is_near(a[1], root[1] + 2 * root[3]), "{areas:?}");
+    assert!([b, c].iter().all(|area| area[1] == a[1]), "{areas:?}");
+    // A gap of half a box is between them.
+    for [left, right] in [[a, b], [b, c]] {
+        assert!(is_near(2 * (right[0] - left[0]), 3 * a[2]), "{areas:?}");
+    }
+    let words = find_words(&layout);
+    assert!(word(&words, "a").x > a[0] as f32 && word(&words, "a").end < b[0] as f32);
+}
+
+#[test]
+fn diagrams_that_need_endless_work_are_reported() {
+    // The size of each box depends in two ways on that around it.
+    const DEPTH: usize = 60;
+    let names: Vec<_> = (0..=DEPTH).map(|i| format!("box{i}")).collect();
+    let boxes = names[..DEPTH].iter().rev();
+    let text = format!(
+        r#"<d:layoutNode name="box{DEPTH}"><d:alg type="tx"/><d:shape type="rect"/></d:layoutNode>"#
+    );
+    let layout = boxes.fold(text, |inner, name| {
+        format!(
+            r#"<d:layoutNode name="{name}"><d:alg type="composite"><d:param type="ar" val="1.3"/></d:alg>{inner}</d:layoutNode>"#
+        )
+    });
+    let parts = names.iter().enumerate();
+    let parts: Vec<_> = parts
+        .map(|(i, name)| (name.as_str(), i.saturating_sub(1), i.min(1), i == DEPTH))
+        .collect();
+    let (_, codes) = diagram(&[(1, "x")], &parts, &layout).lay_out();
+    assert_eq!(codes, ["docx.diagram"]);
 }

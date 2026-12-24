@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use folio_core::drawing::{
-    Drawing, DrawingContent, Fill, HorizontalAnchor, Offset, PathCommand, Placement, Shape, Stroke,
-    TextBox, VerticalAnchor, Wrap,
+    Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, PathCommand, Placement,
+    Shape, Stroke, TextBox, VerticalAnchor, Wrap,
 };
 use folio_core::word::{
     Block, Border, Borders, CellAlign, Change, Color, Frame, PageGeometry, ParagraphProps,
@@ -503,20 +503,17 @@ impl Flow<'_, '_> {
                 }
             }
             DrawingContent::Shape(shape) => self.shape(shape, &mut object, column)?,
-            DrawingContent::Group(items) => {
-                for item in items {
-                    let mut inner = self.draw_box(&item.drawing, column)?;
-                    for drawn in &mut inner.items {
-                        drawn.translate(item.x.0 as f32, item.y.0 as f32);
-                    }
-                    object.items.append(&mut inner.items);
-                }
-            }
+            DrawingContent::Group(items) => object.items = self.draw_all(items, column)?,
             DrawingContent::Canvas(canvas) => {
                 let items = self.canvas(canvas, object.area())?;
                 object.items.extend(items);
             }
             DrawingContent::Table(table) => self.drawing_table(table, &mut object, column)?,
+            DrawingContent::Diagram(diagram) => {
+                let (width, height) = (Twips(object.width), Twips(object.height));
+                let items = self.diagram(diagram, width, height, column.fields)?;
+                object.items = self.draw_all(&items, column)?;
+            }
             DrawingContent::Chart(chart) => {
                 let area = object.area();
                 let canvas = self.chart(chart, area.width, area.height)?;
@@ -550,6 +547,19 @@ impl Flow<'_, '_> {
             );
         }
         Ok(object)
+    }
+
+    /// Draws the objects of a group.
+    fn draw_all(&mut self, items: &[GroupItem], column: &Column) -> Result<Vec<Item>> {
+        let mut out = Vec::new();
+        for item in items {
+            let mut inner = self.draw_box(&item.drawing, column)?;
+            for drawn in &mut inner.items {
+                drawn.translate(item.x.0 as f32, item.y.0 as f32);
+            }
+            out.append(&mut inner.items);
+        }
+        Ok(out)
     }
 
     /// The text of a turned shape that itself is not turned.

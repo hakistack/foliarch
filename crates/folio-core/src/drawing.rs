@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::Twips;
 use crate::chart::Chart;
+use crate::diagram::Diagram;
 use crate::word::{Block, CellAlign, Rgb, RunProps, TextDirection};
 
 /// An object in a document, either in a line of text or floating.
@@ -44,6 +45,8 @@ pub enum DrawingContent {
     Chart(Arc<Chart>),
     /// Table, whose rows grow with their text.
     Table(Arc<Table>),
+    /// Diagram, whose shapes are arranged for the size of the object.
+    Diagram(Arc<Diagram>),
 }
 
 impl Drawing {

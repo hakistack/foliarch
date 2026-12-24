@@ -183,7 +183,10 @@ impl BodyReader<'_, '_, '_> {
             }
             "relIds" => Ok(match self.diagram(node, width, height)? {
                 Some(content) => content,
-                None => self.blank("docx.diagram", "a SmartArt diagram was dropped"),
+                None => self.blank(
+                    "docx.diagram",
+                    "a SmartArt diagram was dropped because it has no stored drawing and its layout is unknown",
+                ),
             }),
             _ => Ok(self.blank("docx.shape", "a drawing object was dropped")),
         }
@@ -1293,7 +1296,7 @@ fn mirror(drawing: &mut Drawing, axes: [bool; 2], turns_text: bool) {
         DrawingContent::Canvas(canvas) => {
             *canvas = cropped(canvas, [0.0; 4], axes).into();
         }
-        DrawingContent::Chart(_) | DrawingContent::Table(_) => {}
+        DrawingContent::Chart(_) | DrawingContent::Table(_) | DrawingContent::Diagram(_) => {}
     }
 }
 

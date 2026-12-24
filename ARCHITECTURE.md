@@ -97,6 +97,19 @@ styles of the master and the presentation (`docx/plain_text.rs`).
 Lines on slides are 1.2 times as high as their font size, whatever the font says
 (`Settings::fixed_lines`).
 
+## SmartArt is arranged only where Office stored no drawing
+
+Office stores the finished shapes of a diagram next to its data, and those are
+drawn as they are. Where they are missing, `docx/diagram/definition.rs` in
+`folio-ooxml` finds each part that the data name in the layout definition, with the
+algorithm, constraints and rules that apply to it. It drops nothing silently: an
+unknown algorithm makes the whole diagram unsupported.
+
+Sizes depend on the size of text, so `folio-layout` solves them. `diagram/solve.rs`
+arranges all parts for one set of font sizes and searches for the largest that
+fit; `diagram/connect.rs` adds arrows and lines. A result with shapes outside of
+the diagram, or with too much work, is dropped and reported.
+
 ## Backends receive finished pages
 
 `Layout` contains pages of positioned glyphs, rectangles, outlines, images and

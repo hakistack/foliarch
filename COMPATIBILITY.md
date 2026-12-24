@@ -85,7 +85,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ods, ots, ppt, 
 | Drawings | EMF, EMF+ and WMF images, also as previews of OLE objects | validated | Drawn as vectors. Text as glyph numbers, text in paths, OpenGL, masked bitmaps, flood fills and some raster operations are missing or approximated; the diagnostic image.metafile says which |
 | Drawings | Text wrap | validated | An outline without a polygon in the file counts as a box |
 | Drawings | Shapes and text boxes (DrawingML and VML) | validated | Reflections, inner shadows and soft edges are left out. Objects with depth or seen from a side are drawn flat, which is reported. Linked text boxes of different width break their lines for the first one |
-| Drawings | SmartArt | partial | Needs the finished drawing that Word stores in the file; 14 of the 17 files with diagrams in the reference corpus have it |
+| Drawings | SmartArt | partial | Shows the drawing that Office stores in the file. Where it is missing or empty, Folio arranges the diagram by its layout definition and reports that. Curved lists, gears and a few other layouts are left out then |
 | Drawings | WordArt | partial | Letters become outlines, so the PDF has no text to search or copy for them; `extract-text` does. Text has the fill and outline of its first run. Vertical text is not bent, and shadows and glows of letters are left out |
 | Drawings | Vertical text in text boxes | supported |  |
 | Drawings | Charts | partial | Bar, line, area, pie, doughnut, scatter, bubble, radar and stock charts, with data tables and shapes on top; bars and pies also in 3D. Points, titles, labels and backgrounds have shadows and glows; those of axes, grid lines, other text and 3D bodies are missing, as are bevels and inner shadows. 3D lines and areas are drawn flat, and values are written in full instead of in display units. Surface charts are missing |
@@ -115,7 +115,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ods, ots, ppt, 
 | Presentations | Text of slides: levels, bullets, numbers, columns, shrinking | validated | Text shrinks by the share that PowerPoint stored and is not fitted anew, also when a font is replaced |
 | Presentations | Tables on slides | validated | With the 73 styles of Office that a file of the reference corpus defines; Dark Style 1 without an accent is reported. Rows do not grow for vertical text |
 | Presentations | Links and fields on slides | validated | Dates of formats and languages that Folio does not know keep the stored text, which is reported |
-| Presentations | Pictures, charts, SmartArt, embedded objects and controls on slides | partial | As in documents. SmartArt needs the drawing that PowerPoint 2010 and later store: in 38 files of the reference corpus it is missing or empty, and most of them were made for tests. Videos and sounds show their picture. Drawings made with a pen are left out |
+| Presentations | Pictures, charts, SmartArt, embedded objects and controls on slides | partial | As in documents. SmartArt without a stored drawing, which 37 files of the reference corpus have, is arranged anew. Videos and sounds show their picture. Drawings made with a pen are left out |
 | Presentations | Fonts inside presentations | partial | Only fonts that are not compressed; PowerPoint compresses most |
 | PDF | Subset fonts, text extraction, links, outline, metadata | experimental |  |
 | PDF | PDF/A, tagged PDF, encryption, forms | missing |  |

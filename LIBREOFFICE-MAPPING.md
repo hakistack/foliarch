@@ -138,6 +138,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Bullets and sizes of paragraphs on slides | `oox/source/drawingml/textparagraph.cxx`, `TextParagraph::insertAt`; `textparagraphproperties.cxx`, `BulletList` | `plain_text.rs` |
 | Line heights on slides | `editeng/source/editeng/impedit3.cxx`, `RecalcFormatterFontMetrics` | `shape.rs`, `lines.rs` |
 | Distances around text that is higher than its shape, turned text | `oox/source/drawingml/textbodyproperties.cxx`, `pushTextDistances` | `drawing.rs` in both crates |
+| SmartArt without a stored drawing | ECMA-376 Part 1, 21.4, and drawings by Office; compared with `oox/source/drawingml/diagram/diagramlayoutatoms.cxx`, `AlgAtom::layoutShape` | `diagram.rs` and `diagram/` in `folio-ooxml` and `folio-layout` |
 | Table styles that every presentation knows | `oox/source/drawingml/table/predefined-table-styles.cxx`, packed by `tools/drawing_table_styles.py` | `drawing_table_styles.txt` |
 
 Text wrap, column balancing, page breaking and row splitting are Folio's own
@@ -259,8 +260,10 @@ In presentations:
   stores them. LibreOffice builds some of them with other lines and fills.
 - An object with an index for a missing placeholder keeps the bullets of the
   master.
-- SmartArt without a stored drawing is reported. LibreOffice arranges its shapes
-  itself.
+- SmartArt without a stored drawing is arranged as in the drawings that Office
+  stores in other files: all texts of a kind have one size, rows shrink and
+  break as there, and branches of trees move together. LibreOffice shares some of
+  the rules, but takes other sizes and leaves shapes out.
 - Fonts of a symbol run (`a:sym`) apply to its private characters.
 - Form controls show the picture that PowerPoint stored.
 

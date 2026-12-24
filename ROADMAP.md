@@ -22,13 +22,13 @@ pages like those of a new sheet in Calc.
 ## Done: PPTX to PDF and text, first version
 
 Masters and layouts, placeholders, lists, tables with the styles of Office,
-charts, SmartArt with a stored drawing, links and fields, one page for each slide.
+charts, SmartArt, links and fields, one page for each slide.
 
 ## Next: the rest of PPTX
 
 | Work | Files | Notes |
 |---|---|---|
-| SmartArt without a stored drawing, or with an empty one | 38 | Needs the layout rules of diagrams: rows, cycles, trees, pyramids. LibreOffice has them in `oox/source/drawingml/diagram` |
+| Some layouts of SmartArt without a stored drawing | 0 | Curved lists, gears, step down processes and clusters of hexagons are reported and left out, as are results with shapes outside of the diagram |
 | Objects with depth or seen from a side | 27 | Drawn flat. Most are tests of this feature |
 | Reflections, inner shadows and soft edges | 7 | The same as in DOCX |
 | Letters filled with a gradient or pattern | 4 | Drawn in one colour |
@@ -39,6 +39,8 @@ Known differences without a diagnostic:
 
 - Nothing was compared with PowerPoint itself, except the size of shrunk text,
   which follows pictures of PowerPoint in LibreOffice's tests.
+- Shapes of SmartArt that Folio arranges are sometimes a few millimetres from
+  where Office puts them, and one of five font sizes is another one.
 - Text that a camera turns is at another place than in LibreOffice (`tdf128206`).
 - Rows of tables do not grow for vertical text (`tdf100926`).
 - Small bullets stand on the line of the text. LibreOffice puts them higher.

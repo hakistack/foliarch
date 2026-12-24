@@ -41,6 +41,9 @@ The defaults suit a desktop. A service should lower them.
   of conditions as many per sheet, and names can stand for each other 200 times
   deep, before Folio gives up on them. Hostile workbooks of a few megabytes took up
   to ten seconds and less than 2 GB for that.
+- SmartArt without a stored drawing is dropped and reported when it has more than
+  2,000 parts or needs more than 20 million steps. The largest diagram of the
+  reference corpus needs 82,000.
 - `max_duration` does not stop the import, the PDF export or one very long
   paragraph. A service should also run conversions in a process that it can
   stop, with a memory limit.
@@ -53,7 +56,7 @@ The defaults suit a desktop. A service should lower them.
 `cargo test` converts damaged and truncated documents. `fuzz/` has four
 targets for `cargo fuzz`: `convert` takes whole files, `document_xml` the main
 part of a document, `sheet_xml` a worksheet with its styles, a table and a pivot
-table, `slide_xml` a slide with its layout and master, and `metafile` images that
+table, `slide_xml` a slide with its layout, master and SmartArt, and `metafile` images that
 Folio converts. On 2026-12-23 the first two ran for ten minutes,
 `metafile` for five, `sheet_xml` and `slide_xml` for seven, without a crash, time-out or
 memory error.

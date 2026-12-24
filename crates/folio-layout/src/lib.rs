@@ -5,6 +5,7 @@ mod canvas;
 mod changes;
 mod chart;
 mod columns;
+mod diagram;
 mod display;
 mod drawing;
 mod drawing_table;

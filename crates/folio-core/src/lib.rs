@@ -4,6 +4,7 @@
 pub mod calendar;
 pub mod chart;
 mod diagnostics;
+pub mod diagram;
 pub mod drawing;
 mod error;
 pub mod geometry;

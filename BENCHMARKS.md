@@ -157,20 +157,38 @@ converts 84 of them; the other 11 are damaged archives.
 | Compared with LibreOffice, same fonts | Corpus | Control set |
 |---|---|---|
 | Files with the same number of pages | 561 of 561 | 84 of 84 |
-| Files with at least 95% of the words in place | 217 of 366 (59%) | 47 of 71 (66%) |
-| Share of words in place, mean of all files | 70.7% | 85.7% |
-| Share of all words in place | 67.1% | 59.7% |
-| Share of all words found on any page | 93.9% | 89.8% |
+| Files with at least 95% of the words in place | 218 of 366 (60%) | 47 of 71 (66%) |
+| Share of words in place, mean of all files | 71.0% | 85.7% |
+| Share of all words in place | 67.2% | 59.7% |
+| Share of all words found on any page | 97.3% | 89.8% |
 
-The number of pages says little here, because each slide is one page. The words
-that are missing are mostly (302 of 483) in SmartArt without a stored drawing,
-which Folio reports. The others are mostly text that both show, but write or
-divide into words differently.
+The number of pages says little here, because each slide is one page. The 215
+words that are missing are mostly text that both show, but write or divide into
+words differently.
 
 The control set led to four fixes: the style of a shape against that of its
 placeholder, the character properties that a paragraph sets for itself, slides
 without a master, and shades with `a:gamma`. It is therefore no longer
 independent. Before them, 58.8% of all words were in place and the mean was 84.6%.
+
+## SmartArt without a drawing is close to that of Office
+
+Most files store the drawing that Office made of a diagram. Folio arranged the
+diagrams of the presentations in the corpus without looking at it, and the
+result was compared with that drawing. The rules were found with the same
+diagrams, so this shows how well they are described, and not how well unknown
+ones come out.
+
+| Compared with the drawings by Office | |
+|---|---|
+| Shapes at most 1 mm away | 560 of 657 |
+| Texts with the same font size | 86 of 110 |
+| Texts whose font size differs by at most 1 point or 10% | 103 of 110 |
+
+Three diagrams were dropped because the result could not be right, and five
+have a layout that Folio does not know. Both cases are reported. In the 37
+presentations and 2 documents of the corpus that have no such drawing, every
+diagram could be arranged.
 
 ## Calculated cells agree with the results of Excel
 

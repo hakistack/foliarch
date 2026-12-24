@@ -94,6 +94,10 @@ impl<'d> Writer<'d> {
                 let text = shape.text.as_ref().filter(|text| text.before.is_empty());
                 self.boxes.extend(text.map(|text| &text.blocks[..]));
             }
+            DrawingContent::Diagram(diagram) => {
+                let texts = diagram.nodes.iter().filter_map(|node| node.text.as_ref());
+                self.boxes.extend(texts.map(|text| &text.blocks[..]));
+            }
             DrawingContent::Table(table) => {
                 let cells = table.rows.iter().flat_map(|row| &row.cells);
                 self.boxes.extend(cells.map(|cell| &cell.text.blocks[..]));

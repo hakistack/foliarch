@@ -1,5 +1,7 @@
 //! Colours of DrawingML and VML.
 
+use std::cell::Cell;
+
 use folio_core::word::Rgb;
 use roxmltree::Node;
 
@@ -93,6 +95,17 @@ pub(super) fn blend(color: Rgb, grey: u8, amount: f32) -> Rgb {
 pub(super) fn mix(Rgb(r, g, b): Rgb, Rgb(x, y, z): Rgb, amount: f32) -> Rgb {
     let part = |a: u8, b: u8| (f32::from(a) * amount + f32::from(b) * (1.0 - amount)).round();
     Rgb(part(r, x) as u8, part(g, y) as u8, part(b, z) as u8)
+}
+
+/// The colour at a part of the way from one to another, along hue, saturation and
+/// lightness.
+pub(super) fn between(from: Rgb, to: Rgb, share: f32) -> Rgb {
+    let end = Cell::new([0.0; 3]);
+    to.map_hsl(|color| {
+        end.set(color);
+        color
+    });
+    from.map_hsl(|color| [0, 1, 2].map(|i| color[i] + (end.get()[i] - color[i]) * share))
 }
 
 /// The gamma that Office uses for changes of linear colour values.

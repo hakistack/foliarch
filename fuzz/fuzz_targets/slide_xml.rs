@@ -2,7 +2,9 @@
 //! byte. What comes after it is the layout, after a second zero byte the master,
 //! after a third one the presentation itself, after a fourth one the table
 //! styles, and after a fifth one the drawing of a diagram, which the slide shows
-//! with `<dgm:relIds r:dm="rId2"/>`.
+//! with `<dgm:relIds r:dm="rId2" r:lo="rId4" r:qs="rId5" r:cs="rId6"/>`. Its data,
+//! layout, style and colours follow; without data, those that refer to the
+//! drawing are used.
 #![no_main]
 
 use std::io::{Cursor, Write};
@@ -41,24 +43,34 @@ fn related(targets: &[(&str, &str)]) -> String {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let mut parts = data.splitn(6, |byte| *byte == 0);
+    let mut parts = data.splitn(10, |byte| *byte == 0);
     let mut part = || parts.next().unwrap_or_default().to_vec();
     let mut package = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    let slide = [("slideLayout", "l.xml"), ("diagramData", "d.xml"), ("diagramDrawing", "g.xml")];
+    let slide = [
+        ("slideLayout", "l.xml"),
+        ("diagramData", "d.xml"),
+        ("diagramDrawing", "g.xml"),
+        ("diagramLayout", "r.xml"),
+        ("diagramQuickStyle", "q.xml"),
+        ("diagramColors", "c.xml"),
+    ];
     for (name, content) in [
         ("[Content_Types].xml", TYPES.into()),
         ("_rels/.rels", related(&[("officeDocument", "p.xml")]).into_bytes()),
         ("_rels/p.xml.rels", related(&[("slide", "s.xml"), ("tableStyles", "t.xml")]).into_bytes()),
         ("_rels/s.xml.rels", related(&slide).into_bytes()),
         ("_rels/l.xml.rels", related(&[("slideMaster", "m.xml")]).into_bytes()),
-        ("d.xml", DATA.into()),
         ("s.xml", part()),
         ("l.xml", part()),
         ("m.xml", part()),
         ("p.xml", part()),
         ("t.xml", part()),
         ("g.xml", part()),
+        ("d.xml", Some(part()).filter(|data| !data.is_empty()).unwrap_or(DATA.into())),
+        ("r.xml", part()),
+        ("q.xml", part()),
+        ("c.xml", part()),
     ] {
         package.start_file(name, options).expect("writes to memory");
         package.write_all(&content).expect("writes to memory");
