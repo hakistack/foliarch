@@ -309,9 +309,9 @@ fn punctuation_hangs_past_the_end_of_a_line_unless_turned_off() {
 
 #[test]
 fn letters_with_space_between_them_are_not_joined() {
-    let glyphs = |props: &str| {
+    let glyphs = |font: &str, props: &str| {
         let body = format!(
-            r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="DejaVu Sans"/>{props}</w:rPr><w:t>fi</w:t></w:r></w:p>"#
+            r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="{font}"/>{props}</w:rPr><w:t>fi</w:t></w:r></w:p>"#
         );
         let layout = pages(&Docx::new(body));
         let runs = layout.pages[0].items.iter().filter_map(|item| match item {
@@ -320,8 +320,10 @@ fn letters_with_space_between_them_are_not_joined() {
         });
         runs.sum::<usize>()
     };
-    assert_eq!(glyphs(""), 1);
-    assert_eq!(glyphs(r#"<w:spacing w:val="20"/>"#), 2);
+    // Fonts of Linux, Windows and macOS that join these letters.
+    let mut fonts = ["DejaVu Sans", "Calibri", "Cambria", "Helvetica"].into_iter();
+    let font = fonts.find(|font| glyphs(font, "") == 1).unwrap();
+    assert_eq!(glyphs(font, r#"<w:spacing w:val="20"/>"#), 2);
 }
 
 #[test]
@@ -341,7 +343,7 @@ fn justified_lines_grow_between_east_asian_characters_except_korean() {
     let [first, last] = ends("distribute", "ja-JP");
     assert!(close(first, RIGHT) && close(last, RIGHT));
     let [first, _] = ends("both", "ko-KR");
-    assert!(close(first, RIGHT - 240.0));
+    assert!(close(first, ends("left", "ko-KR")[0]) && first < RIGHT - 200.0);
 }
 
 #[test]

@@ -4,6 +4,7 @@
 
 use std::io::{Cursor, Write};
 
+use folio::Diagnostic;
 use folio::layout::{Item, Layout, Page};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -245,4 +246,10 @@ pub fn word<'w>(words: &'w [Word], text: &str) -> &'w Word {
     let found: Vec<_> = words.iter().filter(|word| word.text == text).collect();
     assert_eq!(found.len(), 1, "occurrences of {text:?}");
     found[0]
+}
+
+/// Codes of what was reported, except that the system lacks a font.
+pub fn codes<'d>(diagnostics: impl Iterator<Item = &'d Diagnostic>) -> Vec<&'static str> {
+    let codes = diagnostics.map(|diagnostic| diagnostic.code);
+    codes.filter(|code| *code != "font.substitution").collect()
 }

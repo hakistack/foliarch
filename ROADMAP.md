@@ -135,13 +135,12 @@ Known differences without a diagnostic:
 
 ## Later
 
-1. ODS to PDF, with the same model and layout as XLSX.
-2. ODT and ODP to PDF, with the same models and layout.
-3. RTF and the binary formats DOC, XLS and PPT.
-4. Writing: DOCX and ODT from the model.
-5. Images and SVG as output, from the display list.
-6. PDF/A and tagged PDF. The layout has to keep the structure of the document.
-7. HTTP server and bindings for C, Python and WebAssembly.
+1. ODT and ODP to PDF, with the same models and layout.
+2. RTF and the binary formats DOC, XLS and PPT.
+3. Writing: DOCX and ODT from the model.
+4. Images and SVG as output, from the display list.
+5. PDF/A and tagged PDF. The layout has to keep the structure of the document.
+6. HTTP server and bindings for C, Python and WebAssembly.
 
 ## Technical debt
 
@@ -153,5 +152,3 @@ Known differences without a diagnostic:
 - System fonts are listed on every start.
 - Tests use the fonts of the system, so they compare positions with each other
   and not with fixed values.
-- `.github/workflows/ci.yml` has never run. Windows and macOS builds are
-  type-checked but not tested.

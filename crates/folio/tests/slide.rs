@@ -152,8 +152,7 @@ impl Deck {
         let options = ConvertOptions::new(Format::Pdf).now(now);
         let (slides, read) = engine.read_presentation(&self.build(), &options).unwrap();
         let (layout, placed) = layout_presentation(&slides, &LIBRARY, engine.limits()).unwrap();
-        let codes = read.iter().chain(&placed).map(|d| d.code).collect();
-        (layout, codes)
+        (layout, common::codes(read.iter().chain(&placed)))
     }
 
     fn words(&self) -> Vec<Word> {

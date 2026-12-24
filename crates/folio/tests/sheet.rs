@@ -383,8 +383,7 @@ fn headers_show_where_and_when_the_workbook_is_printed() {
     let input = book.build();
     let codes = |options: &ConvertOptions| {
         let found = Engine::builder().build().inspect(&input, options).unwrap();
-        let codes = found.diagnostics.iter().map(|found| found.code.to_string());
-        codes.collect::<Vec<_>>()
+        common::codes(found.diagnostics.iter())
     };
     let all = [
         "xlsx.header-file-path",
@@ -689,8 +688,7 @@ fn pivot_tables_have_the_styles_that_every_workbook_knows() {
         let options = ConvertOptions::new(Format::Pdf);
         let engine = Engine::builder().build();
         let (_, report) = engine.convert(&pivot(style).build(), &options).unwrap();
-        let codes = report.diagnostics.iter().map(|d| d.code);
-        codes.collect::<Vec<_>>()
+        common::codes(report.diagnostics.iter())
     };
     assert_eq!(codes(r#"name="PivotStyleMedium15""#), [""; 0]);
     assert_eq!(codes(r#"name="Other""#), ["xlsx.pivot-table-style"]);
