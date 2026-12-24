@@ -14,8 +14,28 @@ use crate::raster::Raster;
 /// Bytes per pixel of the largest format: four samples of 16 bits.
 const MAX_PIXEL_BYTES: u64 = 8;
 
+/// Twips per pixel unless the page says something else.
+const PIXEL: f32 = 7.2;
+
 /// Reads the first page.
 pub fn read(data: &[u8], max_pixels: u64) -> Result<Image, String> {
+    match read_page(data, 0, max_pixels)? {
+        Some(page) => Ok(Image::File(page.pixels.to_png()?)),
+        None => Err("it is empty".into()),
+    }
+}
+
+/// A page of a file.
+pub struct Page {
+    pub pixels: Raster,
+    /// Twips per pixel in both directions.
+    pub pixel: [f32; 2],
+    /// Number for the orientation, as in photos.
+    pub orientation: u32,
+}
+
+/// Reads a page, or nothing after the last one.
+pub fn read_page(data: &[u8], index: usize, max_pixels: u64) -> Result<Option<Page>, String> {
     let text = |error: tiff::TiffError| error.to_string();
     let mut limits = Limits::default();
     let max_bytes = max_pixels.saturating_mul(MAX_PIXEL_BYTES);
@@ -25,6 +45,38 @@ pub fn read(data: &[u8], max_pixels: u64) -> Result<Image, String> {
     let data = gray_data.map_or(Cow::Borrowed(data), Cow::Owned);
     let decoder = Decoder::new(Cursor::new(&*data)).map_err(text)?;
     let mut decoder = decoder.with_limits(limits);
+    for _ in 0..index {
+        if !decoder.more_images() {
+            return Ok(None);
+        }
+        decoder.next_image().map_err(text)?;
+    }
+    let orientation = decoder.get_tag_u32(Tag::Orientation).unwrap_or(1);
+    // Two is inches, three is centimetres.
+    let unit = match decoder.get_tag_u32(Tag::ResolutionUnit) {
+        Ok(3) => 1440.0 / 2.54,
+        _ => 1440.0,
+    };
+    let pixel = [Tag::XResolution, Tag::YResolution].map(|tag| {
+        // A fraction.
+        let twips = match decoder.get_tag_u32_vec(tag).as_deref() {
+            Ok([dots, parts]) => unit * *parts as f32 / *dots as f32,
+            _ => PIXEL,
+        };
+        // Less than 30 dots per inch are a mistake.
+        if (0.1..=48.0).contains(&twips) {
+            twips
+        } else {
+            PIXEL
+        }
+    });
+    let done = |pixels| {
+        Ok(Some(Page {
+            pixels,
+            pixel,
+            orientation,
+        }))
+    };
     let (width, height) = decoder.dimensions().map_err(text)?;
     if u64::from(width) * u64::from(height) > max_pixels {
         return Err(format!("it exceeds {max_pixels} pixels"));
@@ -66,7 +118,7 @@ pub fn read(data: &[u8], max_pixels: u64) -> Result<Image, String> {
                 });
             }
         }
-        return Ok(Image::File(raster.to_png()?));
+        return done(raster);
     }
     let count = usize::from(color.num_samples());
     if samples.len() < raster.pixels.len() * count {
@@ -100,7 +152,7 @@ pub fn read(data: &[u8], max_pixels: u64) -> Result<Image, String> {
             _ => return Err(format!("TIFF with colours {color:?} is not supported")),
         };
     }
-    Ok(Image::File(raster.to_png()?))
+    done(raster)
 }
 
 /// A copy of a file with a palette that says that its numbers are shades of

@@ -12,6 +12,8 @@ private to the maintainers, not in a public issue.
   (`ConvertOptions::folder`, `--show-folder`), even if its header asks for it.
 - Parts are read by name from the archive in memory. Nothing is extracted to
   disk, so a path in an archive cannot leave a directory.
+- The models for reading pictures are only loaded from the directory you name, and
+  nothing is ever downloaded.
 - XML with a DTD is refused, which rules out entity expansion and external
   entities.
 - Folio's own crates forbid `unsafe` code. Dependencies may contain some.
@@ -47,6 +49,10 @@ The defaults suit a desktop. A service should lower them.
 - `max_duration` does not stop the import, the PDF export or one very long
   paragraph. A service should also run conversions in a process that it can
   stop, with a memory limit.
+- PDF files are read and drawn by hayro, whose authors warn that hostile files can
+  take long or much memory. `max_duration` is checked before each page that is read.
+- The models for reading pictures are trusted. Do not let strangers write to their
+  directory.
 - There is no cancellation from another thread.
 - Fonts are trusted. Do not add directories that strangers can write to. Fonts
   embedded in documents are checked before they are used.

@@ -158,7 +158,7 @@ pub fn flatten_pages(layout: &mut Layout) {
     }
 }
 
-/// Takes the items out of groups that only scale, move or clip.
+/// Takes the items out of groups. Areas follow only scaling and moving.
 fn flatten(items: Vec<Item>, out: &mut Vec<Item>) {
     for item in items {
         let Item::Group(group) = item else {
@@ -167,12 +167,15 @@ fn flatten(items: Vec<Item>, out: &mut Vec<Item>) {
         };
         let start = out.len();
         flatten(group.items, out);
-        let [scale, _, _, _, left, top] = group.transform;
+        let [scale, b, c, d, left, top] = group.transform;
         for item in &mut out[start..] {
             match item {
                 Item::Text(run) => {
-                    (run.x, run.y, run.size) =
-                        (run.x * scale + left, run.y * scale + top, run.size * scale);
+                    (run.x, run.y) = (
+                        run.x * scale + run.y * c + left,
+                        run.x * b + run.y * d + top,
+                    );
+                    run.size *= scale.hypot(b);
                 }
                 Item::Rect(area, _) => {
                     for side in [&mut area.x, &mut area.y, &mut area.width, &mut area.height] {

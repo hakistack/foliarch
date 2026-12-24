@@ -21,6 +21,7 @@ mod math_symbols;
 mod numbering;
 mod pages;
 mod ruby;
+mod scan;
 mod shape;
 mod sheet;
 mod slide;
@@ -34,6 +35,7 @@ pub use display::{
 };
 pub use fonts::{DocumentFont, Face, FontId, FontLibrary, FontSet};
 pub use pages::layout_word;
+pub use scan::{layout_scan, scan_text};
 pub use sheet::{layout_workbook, workbook_text};
 pub use slide::layout_presentation;
 pub use text::{presentation_text, word_text};

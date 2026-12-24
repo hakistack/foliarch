@@ -29,6 +29,21 @@ formats, shapes, pictures, form controls, comments that are shown, and charts.
 Masters and layouts, placeholders, lists, tables with the styles of Office,
 charts, SmartArt, links and fields, one page for each slide.
 
+## Done: reading scanned PDF files and pictures, first version
+
+PDF, PNG, JPEG, TIFF, BMP and GIF to text and to PDF files that can be searched.
+
+## Next: the rest of reading
+
+| Work | Notes |
+|---|---|
+| Handwriting | Read only in part |
+| Tables as tables | Rows come out with tabs between their cells; lines of cells are not used |
+| Links, forms and bookmarks of PDF files that get text | Left out and reported as `pdf.extras`; an update of the file instead of a copy of its pages would keep them |
+| HEIC and WebP | The formats of many phones |
+| The Spanish `¡` | The networks do not know it |
+| Marks in boxes | Some are read as letters |
+
 ## Next: the rest of PPTX
 
 | Work | Files | Notes |

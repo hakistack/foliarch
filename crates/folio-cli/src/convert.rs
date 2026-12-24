@@ -8,7 +8,7 @@ use clap::Args;
 use folio::{ConvertOptions, Engine, Error, Format, Moment, Report, Result};
 use serde_json::json;
 
-use crate::{EngineArgs, diagnostics_json, local_time, print_diagnostics};
+use crate::{EngineArgs, diagnostics_json, local_time, print_diagnostics, processors};
 
 #[derive(Args)]
 pub(crate) struct Convert {
@@ -87,7 +87,12 @@ impl Convert {
             .overwrite(self.overwrite)
             .accept_changes(self.accept_changes);
         options.now = self.now.or_else(local_time);
-        let engine = self.engine.build();
+        let processors = processors();
+        let threads = self.jobs.or(processors);
+        let threads = threads.map_or(1, NonZeroUsize::get).min(jobs.len());
+        // Conversions share the processors when they read pictures.
+        let share = processors.map_or(1, NonZeroUsize::get) / threads.max(1);
+        let engine = self.engine.build(NonZeroUsize::new(share));
         let next = AtomicUsize::new(0);
         let failed = AtomicBool::new(false);
         let work = || {
@@ -100,11 +105,6 @@ impl Convert {
                 self.print(job, &result);
             }
         };
-        let threads = self
-            .jobs
-            .or_else(|| std::thread::available_parallelism().ok())
-            .map_or(1, NonZeroUsize::get)
-            .min(jobs.len());
         std::thread::scope(|scope| {
             for _ in 1..threads {
                 scope.spawn(work);
@@ -131,7 +131,15 @@ impl Convert {
                 continue;
             }
             let mut files = Vec::new();
-            find_documents(input, self.recursive, to, &mut files)
+            let is_wanted = |format: Format| {
+                // Pictures and PDF files in a directory are often no documents,
+                // or the results of the last time.
+                let is_scan = format == Format::Pdf || format.is_picture();
+                Format::conversions().any(|c| (c.from, c.to) == (format, to))
+                    && (!is_scan || self.engine.ocr_models.is_some())
+                    && (format != to || self.outdir.is_some())
+            };
+            find_documents(input, self.recursive, &is_wanted, &mut files)
                 .map_err(|e| format!("{}: {e}", input.display()))?;
             files.sort();
             if files.is_empty() {
@@ -235,11 +243,11 @@ impl Convert {
     }
 }
 
-/// Finds files whose extension belongs to a convertible format.
+/// Finds files whose extension belongs to a wanted format.
 fn find_documents(
     directory: &Path,
     recursive: bool,
-    to: Format,
+    is_wanted: &dyn Fn(Format) -> bool,
     out: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
     for entry in std::fs::read_dir(directory)? {
@@ -248,14 +256,14 @@ fn find_documents(
         // The entry's own type does not follow links, so cycles are avoided.
         if entry.file_type()?.is_dir() {
             if recursive {
-                find_documents(&path, recursive, to, out)?;
+                find_documents(&path, recursive, is_wanted, out)?;
             }
             continue;
         }
         let format = Format::from_path(&path);
         // Word's lock files look like documents.
         let is_lock = entry.file_name().to_string_lossy().starts_with("~$");
-        if !is_lock && Format::conversions().any(|c| Some(c.from) == format && c.to == to) {
+        if !is_lock && format.is_some_and(is_wanted) {
             out.push(path);
         }
     }

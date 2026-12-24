@@ -56,6 +56,7 @@ fn first_modified(x: f64, order: f64) -> f64 {
 }
 
 /// Polynomials that Excel uses as well, so that only eight digits are right.
+#[allow(clippy::approx_constant, reason = "Excel uses eight digits of it")]
 fn second_modified(x: f64, order: f64) -> f64 {
     let sum = |factors: [f64; 7], y: f64| {
         let factors = factors.iter().rev();

@@ -11,6 +11,7 @@ pub mod geometry;
 mod limits;
 pub mod math;
 mod number_format;
+pub mod scan;
 pub mod sheet;
 pub mod slide;
 mod units;

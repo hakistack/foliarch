@@ -1,19 +1,20 @@
 # Folio
 
 Folio converts Word documents, Excel workbooks, PowerPoint presentations,
-OpenDocument spreadsheets and CSV files to PDF and plain text. It is written in Rust
+OpenDocument spreadsheets and CSV files to PDF and plain text. It also reads the text
+of scanned PDF files and pictures. It is written in Rust
 and runs in one process: no LibreOffice, Microsoft Office, Java, browser or Node.js.
 
 It is an early version. It reads DOCX, DOCM, DOTX and DOTM; XLSX, XLSM, XLTX
 and XLTM; PPTX, PPTM, POTX, POTM, PPSX and PPSM; ODS and OTS, also as a
-single XML file; CSV and TSV. The other OpenDocument formats, RTF and the old binary
+single XML file; CSV and TSV; PDF, PNG, JPEG, TIFF, BMP and GIF. The other OpenDocument formats, RTF and the old binary
 formats are recognised but not converted. [COMPATIBILITY.md](COMPATIBILITY.md) lists what works and what does
 not; [ROADMAP.md](ROADMAP.md) says what comes next.
 
 ## Command line
 
 ```sh
-cargo build --release    # needs Rust 1.92 or later
+cargo build --release    # needs Rust 1.94 or later
 
 target/release/folio convert report.docx --to pdf
 target/release/folio convert documents/ -r --to pdf --outdir out/ --json
@@ -47,6 +48,24 @@ day. The folder of the file is left out and reported unless you pass
 CSV and TSV files are recognised by their extension. Folio finds the separator and
 the encoding and shows every value as it is written.
 
+### Scanned pages and pictures
+
+```sh
+python3 tools/ocr_models.py models/    # once; 27 MB
+
+target/release/folio convert scan.pdf --ocr-models models/ -o searchable.pdf
+target/release/folio extract-text photo.jpg --ocr-models models/
+```
+
+The text comes from neural networks that Folio runs itself, on the processor. They
+are separate files, and Folio never downloads anything on its own. A searchable
+PDF keeps its pages as they are and gets invisible text over them. Text that a PDF
+already has is taken from the file, without the models.
+
+The networks read Latin letters with their accents, Chinese and Japanese, but not
+Cyrillic, Greek, Korean or Arabic. They read print well and handwriting only in part,
+so check names and numbers that were written by hand.
+
 ## Library
 
 ```rust
@@ -59,6 +78,9 @@ for problem in &report.diagnostics {
     eprintln!("{}: {}", problem.code, problem.message);
 }
 ```
+
+`EngineBuilder::reading_models` names the directory of the models for pictures, and
+`Engine::read_scan` returns every word with its place and how sure the reader is.
 
 One `Engine` can serve many threads and shares loaded fonts between them. It never
 reads the clock: pass `ConvertOptions::now` for workbooks and slides that show the date.

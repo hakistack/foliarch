@@ -2,6 +2,7 @@
 
 mod convert;
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -54,6 +55,10 @@ struct EngineArgs {
     /// Use only the fonts in --font-dir.
     #[arg(long, requires = "font_dir")]
     no_system_fonts: bool,
+    /// Directory with the models that read text in pictures and scanned pages;
+    /// tools/ocr_models.py downloads them.
+    #[arg(long, value_name = "DIR")]
+    ocr_models: Option<PathBuf>,
     /// Refuse input files larger than this many bytes.
     #[arg(long, value_name = "BYTES")]
     max_input_bytes: Option<u64>,
@@ -69,7 +74,7 @@ struct EngineArgs {
 }
 
 impl EngineArgs {
-    fn build(&self) -> Engine {
+    fn build(&self, reading_threads: Option<NonZeroUsize>) -> Engine {
         let defaults = Limits::default();
         let limits = Limits {
             max_input_bytes: self.max_input_bytes.unwrap_or(defaults.max_input_bytes),
@@ -80,9 +85,13 @@ impl EngineArgs {
             max_duration: self.timeout.map(|s| Duration::from_secs(s.into())),
             ..defaults
         };
-        let builder = Engine::builder()
+        let mut builder = Engine::builder()
             .limits(limits)
             .system_fonts(!self.no_system_fonts);
+        if let Some(models) = &self.ocr_models {
+            let threads = reading_threads.unwrap_or(NonZeroUsize::MIN);
+            builder = builder.reading_models(models).reading_threads(threads);
+        }
         let directories = self.font_dir.iter();
         directories
             .fold(builder, |builder, dir| builder.font_directory(dir))
@@ -93,8 +102,10 @@ impl EngineArgs {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Convert(convert) => return convert.run(),
-        Command::Inspect { file, engine, json } => inspect(&file, &engine.build(), json),
-        Command::ExtractText { file, engine } => extract_text(&file, &engine.build()),
+        Command::Inspect { file, engine, json } => {
+            inspect(&file, &engine.build(processors()), json)
+        }
+        Command::ExtractText { file, engine } => extract_text(&file, &engine.build(processors())),
         Command::Formats { json } => {
             formats(json);
             Ok(())
@@ -107,6 +118,10 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn processors() -> Option<NonZeroUsize> {
+    std::thread::available_parallelism().ok()
 }
 
 /// What the clock of the system shows, in its time zone.

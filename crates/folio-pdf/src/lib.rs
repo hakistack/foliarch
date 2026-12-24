@@ -16,6 +16,7 @@ use folio_layout::{
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{LinkAnnotation, Target};
 use krilla::color::rgb;
+use krilla::configure::{ConfigurationBuilder, PdfVersion};
 use krilla::destination::XyzDestination;
 use krilla::error::KrillaError;
 use krilla::geom::{PathBuilder, Point, Rect, Size, Transform};
@@ -27,9 +28,10 @@ use krilla::paint::{
     Fill, FillRule, LinearGradient, Paint as Color, Pattern, RadialGradient, SpreadMethod, Stop,
     Stroke, StrokeDash,
 };
+use krilla::pdf::{Pdf, PdfDocument, PdfError};
 use krilla::surface::Surface;
 use krilla::text::{Font, GlyphId, KrillaGlyph};
-use krilla::{Data, Document};
+use krilla::{Data, Document, SerializeSettings};
 
 /// Width of the outline of hollow letters, in points.
 const HOLLOW_STROKE: f32 = 0.25;
@@ -41,7 +43,8 @@ const MAX_TILES: f32 = 100.0;
 const SQUARE: f32 = 0.75;
 
 /// Writes a document's pages as PDF 1.7 with selectable text, links and
-/// outline. The same input always gives the same bytes.
+/// outline, or as PDF 2.0 if they contain pages of such a file. The same input
+/// always gives the same bytes.
 ///
 /// Images that cannot be decoded are left out and reported.
 pub fn export_pdf(
@@ -56,13 +59,19 @@ pub fn export_pdf(
         diagnostics,
         fonts: HashMap::new(),
         images: HashMap::new(),
+        files: HashMap::new(),
         damaged: HashSet::new(),
+        version: PdfVersion::Pdf17,
     };
     match exporter.document(metadata) {
         Err(KrillaError::Image(..)) => {
             // Pixels are decoded only at the end, and the error names just
             // one image, so find every damaged one before trying again.
             exporter.find_damaged_images();
+            exporter.document(metadata)
+        }
+        Err(KrillaError::Pdf(_, PdfError::VersionMismatch(version), _)) => {
+            exporter.version = version;
             exporter.document(metadata)
         }
         result => result,
@@ -80,12 +89,20 @@ struct Exporter<'a, 'l> {
     fonts: HashMap<FontId, Option<Font>>,
     /// Images by the address of their data, which pages share.
     images: HashMap<*const u8, Option<Image>>,
+    /// PDF files by the address of their data.
+    files: HashMap<*const u8, Option<PdfDocument>>,
     damaged: HashSet<*const u8>,
+    version: PdfVersion,
 }
 
 impl Exporter<'_, '_> {
     fn document(&mut self, metadata: &Metadata) -> Result<Vec<u8>, KrillaError> {
-        let mut document = Document::new();
+        let configuration = ConfigurationBuilder::new().with_version(self.version);
+        let mut document = Document::new_with(SerializeSettings {
+            // Only validators can disagree with a version.
+            configuration: configuration.finish().unwrap_or_default(),
+            ..SerializeSettings::default()
+        });
         document.set_metadata(pdf_metadata(metadata));
         for page in &self.layout.pages {
             let (width, height) = (page.width.to_points(), page.height.to_points());
@@ -118,6 +135,7 @@ impl Exporter<'_, '_> {
                 Item::Rect(area, color) => fill(*area, *color, surface),
                 Item::Path(area, shape) => self.shape(*area, shape, surface),
                 Item::Image(area, picture) => self.image(*area, picture, surface),
+                Item::PdfPage(area, file, index) => self.pdf_page(*area, file, *index, surface),
                 Item::Link(..) => {}
                 Item::Group(group) => {
                     let clip = match &group.clip {
@@ -203,12 +221,16 @@ impl Exporter<'_, '_> {
         } else {
             run.color
         };
-        surface.set_fill(Some(solid(inside)));
+        let is_hidden = run.mode == TextMode::Hidden;
+        surface.set_fill(Some(Fill {
+            opacity: share(if is_hidden { 0.0 } else { 1.0 }),
+            ..solid(inside)
+        }));
         let width = match is_hollow {
             true => Some(HOLLOW_STROKE),
-            false => source
-                .synthetic_bold
-                .then_some(size * DocumentFont::BOLD_STROKE),
+            false => {
+                (source.synthetic_bold && !is_hidden).then_some(size * DocumentFont::BOLD_STROKE)
+            }
         };
         surface.set_stroke(width.map(|width| Stroke {
             paint: color(run.color).into(),
@@ -266,6 +288,24 @@ impl Exporter<'_, '_> {
             surface.pop();
         }
         surface.set_stroke(None);
+    }
+
+    fn pdf_page(&mut self, area: Area, file: &Arc<[u8]>, index: usize, surface: &mut Surface) {
+        let document = self.files.entry(file.as_ptr()).or_insert_with(|| {
+            let pdf = Pdf::new(Arc::new(file.clone())).ok()?;
+            Some(PdfDocument::new(Arc::new(pdf)))
+        });
+        let Some(document) = document else {
+            let message = "the pages of a PDF file were left out, because it is damaged";
+            self.diagnostics
+                .report(DiagnosticKind::Unsupported, "pdf.page", message);
+            return;
+        };
+        if let Some(size) = Size::from_wh(area.width / 20.0, area.height / 20.0) {
+            surface.push_transform(&Transform::from_translate(area.x / 20.0, area.y / 20.0));
+            surface.draw_pdf_page(document, size, index);
+            surface.pop();
+        }
     }
 
     fn image(&mut self, area: Area, picture: &Picture, surface: &mut Surface) {
@@ -396,7 +436,12 @@ impl Exporter<'_, '_> {
             if let Some(image) = &image
                 && let Some(size) = Size::from_wh(1.0, 1.0)
             {
-                let mut document = Document::new();
+                let configuration = ConfigurationBuilder::new().with_version(self.version);
+                let mut document = Document::new_with(SerializeSettings {
+                    // Only validators can disagree with a version.
+                    configuration: configuration.finish().unwrap_or_default(),
+                    ..SerializeSettings::default()
+                });
                 let mut page = document.start_page();
                 let mut surface = page.surface();
                 surface.draw_image(image.clone(), size);

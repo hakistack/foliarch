@@ -1,17 +1,21 @@
 use std::io::{Read, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use folio_core::calendar::Moment;
+use folio_core::scan::{PagePicture, Scan, ScanPage};
 use folio_core::sheet::{Surroundings, Workbook};
 use folio_core::slide::Presentation;
 use folio_core::word::{Metadata, WordDocument};
-use folio_core::{Diagnostics, Error, Limits, Result};
+use folio_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use folio_layout::{
-    FontLibrary, Layout, layout_presentation, layout_word, layout_workbook, presentation_text,
-    word_text, workbook_text,
+    FontLibrary, Layout, layout_presentation, layout_scan, layout_word, layout_workbook,
+    presentation_text, scan_text, word_text, workbook_text,
 };
+use folio_ocr::Reader;
+use folio_scan::Reading;
 
 use crate::Format;
 
@@ -21,6 +25,8 @@ pub struct EngineBuilder {
     limits: Limits,
     system_fonts: bool,
     font_directories: Vec<PathBuf>,
+    reading_models: Option<PathBuf>,
+    reading_threads: Option<NonZeroUsize>,
 }
 
 impl EngineBuilder {
@@ -43,12 +49,28 @@ impl EngineBuilder {
         self
     }
 
-    /// Creates the engine. Fonts are listed when a conversion first needs
-    /// them.
+    /// Directory with the models that read text in pictures, as
+    /// `tools/ocr_models.py` writes them. Without it, the text of pictures and of
+    /// scanned pages stays unread, which is reported.
+    pub fn reading_models(mut self, path: impl Into<PathBuf>) -> Self {
+        self.reading_models = Some(path.into());
+        self
+    }
+
+    /// Threads with which one conversion reads pictures; by default as many as
+    /// there are processors.
+    pub fn reading_threads(mut self, threads: NonZeroUsize) -> Self {
+        self.reading_threads = Some(threads);
+        self
+    }
+
+    /// Creates the engine. Fonts are listed and models are loaded when a
+    /// conversion first needs them.
     pub fn build(self) -> Engine {
         Engine {
             config: self,
             fonts: OnceLock::new(),
+            reader: OnceLock::new(),
         }
     }
 }
@@ -58,6 +80,7 @@ impl EngineBuilder {
 pub struct Engine {
     config: EngineBuilder,
     fonts: OnceLock<FontLibrary>,
+    reader: OnceLock<Reader>,
 }
 
 /// What to convert to, and how.
@@ -198,6 +221,8 @@ impl Engine {
             limits: Limits::default(),
             system_fonts: true,
             font_directories: Vec::new(),
+            reading_models: None,
+            reading_threads: None,
         }
     }
 
@@ -216,6 +241,18 @@ impl Engine {
         Ok(self.fonts.get_or_init(|| fonts))
     }
 
+    fn reader(&self) -> Result<Option<&Reader>> {
+        let Some(directory) = &self.config.reading_models else {
+            return Ok(None);
+        };
+        if self.reader.get().is_none() {
+            let reader = Reader::open(directory)?;
+            // Another thread may have been faster.
+            let _ = self.reader.set(reader);
+        }
+        Ok(self.reader.get())
+    }
+
     /// Converts a document in memory.
     pub fn convert(&self, input: &[u8], options: &ConvertOptions) -> Result<(Vec<u8>, Report)> {
         let started = Instant::now();
@@ -231,7 +268,14 @@ impl Engine {
         let around = options.surroundings();
         let (doc, mut diagnostics) = self.import(input, from, accept_changes, &around)?;
         let (output, pages) = match to {
-            Format::Txt => (doc.text().into_bytes(), None),
+            Format::Txt => {
+                if doc.is_unread() {
+                    let message = "the document is a picture, and there are no models to read it";
+                    return Err(Error::Recognition(message.into()));
+                }
+                (doc.text().into_bytes(), None)
+            }
+            _ if let Some(pages) = doc.finished_pages() => (input.to_vec(), Some(pages)),
             _ => {
                 let layout = self.layout(&doc, &mut diagnostics)?;
                 let pdf = folio_pdf::export_pdf(
@@ -343,6 +387,19 @@ impl Engine {
         }
     }
 
+    /// Reads the pages of a picture or a PDF file with the places of all words. Of
+    /// the options, those about the input count.
+    pub fn read_scan(&self, input: &[u8], options: &ConvertOptions) -> Result<(Scan, Diagnostics)> {
+        let from = Format::detect_or(input, options.from, self.limits())?;
+        match self.import(input, from, false, &options.surroundings())? {
+            (Document::Scan(scan), found) => Ok((*scan, found)),
+            _ => Err(Error::UnsupportedConversion {
+                from: from.to_string(),
+                to: "finished pages".into(),
+            }),
+        }
+    }
+
     /// Writes a document as PDF, whether it was read or built in code.
     pub fn write_pdf(&self, doc: &WordDocument) -> Result<(Vec<u8>, Diagnostics)> {
         let mut diagnostics = Diagnostics::default();
@@ -392,6 +449,26 @@ impl Engine {
             let name = around.file_name;
             let (book, found) = folio_csv::import_csv(input, separator, name, limits)?;
             Ok((Document::Workbook(Box::new(book)), found))
+        } else if from == Format::Pdf || from.is_picture() {
+            let threads = self.config.reading_threads;
+            let threads = threads.or_else(|| std::thread::available_parallelism().ok());
+            let reading = self.reader()?.map(|reader| Reading {
+                reader,
+                threads: threads.map_or(1, NonZeroUsize::get),
+            });
+            let scan = match from {
+                Format::Pdf => folio_scan::import_pdf(input, reading, limits)?,
+                _ => folio_scan::import_picture(input, reading, limits)?,
+            };
+            let mut found = Diagnostics::default();
+            for _ in scan.pages.iter().filter(|page| page.is_unread) {
+                found.report(
+                    DiagnosticKind::Unsupported,
+                    "scan.unread",
+                    "the text of a page is only in its picture, and there are no models to read it",
+                );
+            }
+            Ok((Document::Scan(Box::new(scan)), found))
         } else {
             Err(Error::UnsupportedConversion {
                 from: from.to_string(),
@@ -406,6 +483,7 @@ impl Engine {
             Document::Word(doc) => layout_word(doc, fonts, limits)?,
             Document::Workbook(book) => layout_workbook(book, fonts, limits)?,
             Document::Presentation(slides) => layout_presentation(slides, fonts, limits)?,
+            Document::Scan(scan) => layout_scan(scan, fonts)?,
         };
         diagnostics.extend(found);
         Ok(layout)
@@ -417,6 +495,7 @@ enum Document {
     Word(Box<WordDocument>),
     Workbook(Box<Workbook>),
     Presentation(Box<Presentation>),
+    Scan(Box<Scan>),
 }
 
 impl Document {
@@ -425,6 +504,7 @@ impl Document {
             Self::Word(doc) => &doc.metadata,
             Self::Workbook(book) => &book.metadata,
             Self::Presentation(slides) => &slides.metadata,
+            Self::Scan(scan) => &scan.metadata,
         }
     }
 
@@ -433,7 +513,27 @@ impl Document {
             Self::Word(doc) => word_text(doc),
             Self::Workbook(book) => workbook_text(book),
             Self::Presentation(slides) => presentation_text(slides),
+            Self::Scan(scan) => scan_text(scan),
         }
+    }
+
+    /// Whether all text is in pictures that nobody read.
+    fn is_unread(&self) -> bool {
+        let is_unread = |page: &ScanPage| page.is_unread && page.lines.is_empty();
+        matches!(self, Self::Scan(scan) if scan.pages.iter().all(is_unread))
+    }
+
+    /// Pages of a PDF file that need no text besides their own.
+    fn finished_pages(&self) -> Option<usize> {
+        let Self::Scan(scan) = self else { return None };
+        let is_finished = |page: &ScanPage| match page.picture {
+            PagePicture::Pdf { has_text, .. } => has_text || page.is_unread,
+            PagePicture::File(..) => false,
+        };
+        scan.pages
+            .iter()
+            .all(is_finished)
+            .then_some(scan.pages.len())
     }
 }
 

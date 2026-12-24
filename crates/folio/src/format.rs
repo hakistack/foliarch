@@ -43,6 +43,11 @@ pub enum Format {
     Odg,
     Otg,
     Pdf,
+    Png,
+    Jpg,
+    Gif,
+    Bmp,
+    Tif,
 }
 
 /// Extension and MIME type of every format.
@@ -170,6 +175,11 @@ const FORMATS: &[(Format, &str, &str)] = &[
         "application/vnd.oasis.opendocument.graphics-template",
     ),
     (Format::Pdf, "pdf", "application/pdf"),
+    (Format::Png, "png", "image/png"),
+    (Format::Jpg, "jpg", "image/jpeg"),
+    (Format::Gif, "gif", "image/gif"),
+    (Format::Bmp, "bmp", "image/bmp"),
+    (Format::Tif, "tif", "image/tiff"),
 ];
 
 /// What a conversion preserves.
@@ -212,6 +222,8 @@ impl Format {
                     || format.is_slide_ooxml()
                     || format.is_sheet_odf()
                     || format.is_table()
+                    || format.is_picture()
+                    || *format == Self::Pdf
             })
             .flat_map(move |from| targets.map(|(to, fidelity)| Conversion { from, to, fidelity }))
     }
@@ -241,6 +253,14 @@ impl Format {
         matches!(self, Self::Csv | Self::Tsv)
     }
 
+    /// Whether the format is a picture.
+    pub fn is_picture(self) -> bool {
+        matches!(
+            self,
+            Self::Png | Self::Jpg | Self::Gif | Self::Bmp | Self::Tif
+        )
+    }
+
     /// Usual file extension, without the dot.
     pub fn extension(self) -> &'static str {
         self.entry().1
@@ -258,6 +278,11 @@ impl Format {
 
     /// The format with this extension, without the dot, in any case.
     pub fn from_extension(extension: &str) -> Option<Self> {
+        let extension = match extension.to_ascii_lowercase().as_str() {
+            "jpeg" => "jpg",
+            "tiff" => "tif",
+            _ => extension,
+        };
         let is_match = |entry: &&(_, &str, _)| entry.1.eq_ignore_ascii_case(extension);
         FORMATS.iter().find(is_match).map(|(format, ..)| *format)
     }
@@ -279,6 +304,18 @@ impl Format {
             }
             (found, _) => found,
         }
+    }
+
+    fn picture(bytes: &[u8]) -> Option<Self> {
+        Some(match bytes {
+            [0x89, b'P', b'N', b'G', ..] => Self::Png,
+            [0xFF, 0xD8, 0xFF, ..] => Self::Jpg,
+            [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Self::Gif,
+            // Text can start with these letters, too, but not with zeros.
+            [b'B', b'M', _, _, _, _, 0, 0, 0, 0, ..] => Self::Bmp,
+            [b'I', b'I', 0x2A, 0, ..] | [b'M', b'M', 0, 0x2A, ..] => Self::Tif,
+            _ => return None,
+        })
     }
 
     /// Recognises a document by its content.
@@ -320,6 +357,8 @@ impl Format {
             Ok(Self::Rtf)
         } else if start.windows(5).any(|window| window == b"%PDF-") {
             Ok(Self::Pdf)
+        } else if let Some(format) = Self::picture(bytes) {
+            Ok(format)
         } else if let Some(mime) = folio_odf::flat_type(bytes) {
             let known = FORMATS.iter().find(|entry| entry.2 == mime);
             match known {

@@ -43,13 +43,27 @@ LibreOffice is sometimes wrong. Then say so in a comment instead of copying it.
 - `folio-core`, `folio-layout` and `folio-ooxml` do not depend on each other's
   internals; see [ARCHITECTURE.md](ARCHITECTURE.md).
 
+## Reading pictures
+
+The tests of the reader's own steps need no models. This one does:
+
+```sh
+python3 tools/ocr_models.py models/
+FOLIO_OCR_MODELS=$PWD/models cargo test --release -p folio --test scan -- --include-ignored
+```
+
+A change to `folio-ocr` needs a comparison on whole pages whose text is known, because
+the order of reading depends on the page. [BENCHMARKS.md](BENCHMARKS.md) names them.
+
 ## Fuzzing
 
 ```sh
 cargo +nightly fuzz run document_xml -- -max_total_time=600
 ```
 
-Put `word/document.xml` of a few real files in `fuzz/corpus/document_xml` first.
+Put `word/document.xml` of a few real files in `fuzz/corpus/document_xml` first. The
+target `convert` takes whole files of any format; PDF files and pictures are the most
+useful ones there, because they are not packed.
 The target `sheet_xml` takes the XML of a worksheet, a zero byte and
 `xl/styles.xml`. A table, a pivot table and a chart can follow, each after a zero
 byte. The target `slide_xml` takes the parts of a presentation in the same way; the

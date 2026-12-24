@@ -1,5 +1,6 @@
 //! Pixels and their way into a PNG file.
 
+use folio_core::scan::Orientation;
 use png::{BitDepth, ColorType, Compression, Encoder};
 
 /// An image of 8 bits per channel, top row first.
@@ -71,6 +72,40 @@ impl Raster {
         })
     }
 
+    /// The image as it is seen upright.
+    pub fn turned(self, orientation: Orientation) -> Self {
+        let Orientation {
+            quarters,
+            is_mirrored,
+        } = orientation;
+        if quarters % 4 == 0 && !is_mirrored {
+            return self;
+        }
+        let (width, height) = (self.width as usize, self.height as usize);
+        let is_steep = quarters % 2 == 1;
+        let (columns, rows) = if is_steep {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        let places = (0..rows).flat_map(|y| (0..columns).map(move |x| (x, y)));
+        let source = |(x, y): (usize, usize)| {
+            let (x, y) = match quarters % 4 {
+                0 => (x, y),
+                1 => (y, height - 1 - x),
+                2 => (width - 1 - x, height - 1 - y),
+                _ => (width - 1 - y, x),
+            };
+            let x = if is_mirrored { width - 1 - x } else { x };
+            self.pixels[y * width + x]
+        };
+        Self {
+            width: columns as u32,
+            height: rows as u32,
+            pixels: places.map(source).collect(),
+        }
+    }
+
     /// The mean of all colours.
     pub fn average(&self) -> [u8; 3] {
         let mut sum = [0_u64; 3];
@@ -89,11 +124,16 @@ impl Raster {
     /// Fails with an explanation when the file cannot be written.
     pub fn to_png(&self) -> Result<Vec<u8>, String> {
         let opaque = self.pixels.iter().all(|[_, _, _, a]| *a == 255);
+        let gray = opaque && self.pixels.iter().all(|[r, g, b, _]| r == g && g == b);
         let mut out = Vec::new();
         let mut encoder = Encoder::new(&mut out, self.width, self.height);
         encoder.set_depth(BitDepth::Eight);
         encoder.set_compression(Compression::Fast);
         let data: Vec<u8> = match opaque {
+            true if gray => {
+                encoder.set_color(ColorType::Grayscale);
+                self.pixels.iter().map(|[v, ..]| *v).collect()
+            }
             true => {
                 encoder.set_color(ColorType::Rgb);
                 let colors = self.pixels.iter().map(|[r, g, b, _]| [*r, *g, *b]);

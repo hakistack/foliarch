@@ -15,6 +15,11 @@ folio-image = { path = "../crates/folio-image" }
 libfuzzer-sys = "0.4"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+# Its arithmetic takes more than ten minutes to compile otherwise, and no target
+# loads the models that need it.
+[profile.release.package.rten-gemm]
+opt-level = 0
+
 [[bin]]
 name = "convert"
 path = "fuzz_targets/convert.rs"

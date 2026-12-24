@@ -5,8 +5,9 @@ knows the ones after it.
 
 ```text
 bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──► Layout ──► folio-pdf ──► PDF
-          reads parts      Workbook or     breaks lines     pages of     writes with
+          reads parts      Workbook,       breaks lines     pages of     writes with
           and styles       Presentation    and pages        glyphs       krilla
+                           or Scan
 ```
 
 | Crate | Owns | Must not |
@@ -17,6 +18,8 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, PresentationML, DrawingML, VML | know about pages or fonts |
 | `folio-odf` | OpenDocument: styles, spreadsheets, shapes, charts | know about pages or fonts |
 | `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
+| `folio-scan` | Pages that are finished: PDF files and pictures | know about fonts of the output |
+| `folio-ocr` | Text in pictures: finding lines, reading them, their order | know about documents or files |
 | `folio-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
 | `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
 | `folio-pdf` | PDF output | move anything on the page |
@@ -106,6 +109,29 @@ styles of the master and the presentation (`docx/plain_text.rs`).
 
 Lines on slides are 1.2 times as high as their font size, whatever the font says
 (`Settings::fixed_lines`).
+
+## Finished pages keep their picture and get text
+
+A PDF file or a picture has pages already, so nothing is laid out. `Scan` keeps for
+each page its picture, which can be a page of the PDF file itself, and `TextLine`s with
+the place of every word. `scan.rs` in `folio-layout` puts the words over the picture as
+invisible text, each as wide as in the picture, and `folio-pdf` copies the page of the
+PDF file without drawing it anew.
+
+`folio-scan` first collects the letters of a PDF page. If they are the text of the page,
+they become lines and nobody looks at the picture. Otherwise the page is drawn with
+hayro and read. Several pages are read at once, with one thread each.
+
+`folio-ocr` works in three steps:
+
+1. `detect.rs` lets a network mark the pixels of lines and puts a rectangle around
+   each group of them, in any direction. A line that makes no sense and is unusually
+   high, such as one with a signature over it, is divided at the surest pixels.
+2. `read.rs` cuts the lines out and lets a small network read them. A larger one reads
+   those again in which a letter is doubtful. Lines that make little sense are also
+   tried upside down.
+3. `order.rs` finds the order of reading from the rectangles alone: rows of tables,
+   blocks, bands and columns. The text of PDF files goes through the same step.
 
 ## SmartArt is arranged only where Office stored no drawing
 

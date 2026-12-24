@@ -64,6 +64,8 @@ pub enum TextMode {
     Hollow,
     /// Decoration, such as a shadow, that does not count as text.
     Decoration,
+    /// Letters that nobody sees, but that can be found and copied.
+    Hidden,
 }
 
 /// Something drawn on a page.
@@ -77,6 +79,8 @@ pub enum Item {
     Path(Area, Outline),
     /// Image scaled to an area.
     Image(Area, Picture),
+    /// Page of a PDF file, counted from zero, scaled to an area.
+    PdfPage(Area, Arc<[u8]>, usize),
     /// Clickable area.
     Link(Area, Arc<LinkTarget>),
     /// Items that are turned, scaled or cut off together.
@@ -150,6 +154,7 @@ impl Item {
             Item::Rect(area, _)
             | Item::Path(area, _)
             | Item::Image(area, _)
+            | Item::PdfPage(area, ..)
             | Item::Link(area, _) => (&mut area.x, &mut area.y),
             Item::Group(Group { transform, .. }) => {
                 let [_, _, _, _, x, y] = transform;

@@ -32,20 +32,39 @@ The rules for days, accrued interest, prices of securities, `AMORLINC` and
 `finance.rs`, follow this library, which its authors compared with Excel.
 Copyright 2010-2013, Apache License 2.0. Source: <https://github.com/fsprojects/ExcelFinancialFunctions>.
 
+## PP-OCRv6
+
+`tools/ocr_models.py` downloads networks of PaddlePaddle that read pictures. They are
+not part of this repository or of a build. The limits in `crates/folio-ocr/src/detect.rs`
+and the way pictures are prepared for the networks follow the configurations that
+are published with them. Copyright PaddlePaddle Authors, Apache License 2.0. Source:
+<https://huggingface.co/PaddlePaddle>.
+
+## Fonts and tables inside hayro
+
+A build contains what hayro needs to read PDF files that lack it: the 14 Foxit fonts
+of PDFium (Copyright 2014 PDFium Authors, BSD-3-Clause), the character maps of Adobe (Copyright 1990-2023,
+BSD-3-Clause) and a colour profile (CC0). Their licences are in the folders `assets` of the packages
+`hayro-interpret` and `hayro-cmap`.
+
 ## Crates
 
 A build of Folio contains these crates, depending on the platform. Their licence
 texts are in the packages on <https://crates.io>. This list was written with
-`cargo metadata` and `cargo tree` on 2026-12-23.
+`cargo metadata` and `cargo tree` on 2026-12-24.
 
 | Crate | Version | Licence |
 |---|---|---|
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
+| alloc-no-stdlib | 2.0.4 | BSD-3-Clause |
+| alloc-stdlib | 0.2.4 | BSD-3-Clause |
 | anstyle | 1.0.15 | MIT OR Apache-2.0 |
 | arrayref | 0.3.9 | BSD-2-Clause |
 | arrayvec | 0.7.9 | MIT OR Apache-2.0 |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
+| brotli | 8.0.4 | BSD-3-Clause AND MIT |
+| brotli-decompressor | 5.0.3 | BSD-3-Clause/MIT |
 | bumpalo | 3.20.4 | MIT OR Apache-2.0 |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
 | bytemuck_derive | 1.12.1 | Zlib OR Apache-2.0 OR MIT |
@@ -56,17 +75,25 @@ texts are in the packages on <https://crates.io>. This list was written with
 | clap_builder | 4.6.10 | MIT OR Apache-2.0 |
 | clap_derive | 4.6.9 | MIT OR Apache-2.0 |
 | clap_lex | 1.1.2 | MIT OR Apache-2.0 |
+| color | 0.3.3 | Apache-2.0 OR MIT |
 | color_quant | 1.1.0 | MIT |
 | constant_time_eq | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | core_detect | 1.0.0 | MIT/Apache-2.0 |
 | crc32fast | 1.5.6 | MIT OR Apache-2.0 |
+| crossbeam-deque | 0.8.8 | MIT OR Apache-2.0 |
+| crossbeam-epoch | 0.9.21 | MIT OR Apache-2.0 |
+| crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 |
 | crunchy | 0.2.4 | MIT |
+| either | 1.19.0 | MIT OR Apache-2.0 |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT |
 | errno | 0.3.15 | MIT OR Apache-2.0 |
+| euclid | 0.22.14 | MIT OR Apache-2.0 |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | fax | 0.2.7 | MIT |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
+| fearless_simd | 0.4.1 | Apache-2.0 OR MIT |
+| fearless_simd | 1.4.0 | Apache-2.0 OR MIT |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 |
 | float-cmp | 0.9.0 | MIT |
 | fnv | 1.0.7 | Apache-2.0 / MIT |
@@ -80,17 +107,31 @@ texts are in the packages on <https://crates.io>. This list was written with
 | futures-util | 0.3.34 | MIT OR Apache-2.0 |
 | getrandom | 0.4.4 | MIT OR Apache-2.0 |
 | gif | 0.14.2 | MIT OR Apache-2.0 |
+| guillotiere | 0.7.0 | MIT/Apache-2.0 |
 | half | 2.7.1 | MIT OR Apache-2.0 |
 | harfrust | 0.16.2 | MIT |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 |
+| hayro | 0.7.1 | Apache-2.0 OR MIT |
+| hayro-ccitt | 0.3.0 | Apache-2.0 OR MIT |
+| hayro-ccitt | 0.4.0 | Apache-2.0 OR MIT |
+| hayro-cmap | 0.1.2 | Apache-2.0 OR MIT |
+| hayro-interpret | 0.7.0 | Apache-2.0 OR MIT |
+| hayro-jbig2 | 0.3.1 | Apache-2.0 OR MIT |
+| hayro-jpeg2000 | 0.3.5 | Apache-2.0 OR MIT |
+| hayro-postscript | 0.2.0 | Apache-2.0 OR MIT |
+| hayro-syntax | 0.7.2 | Apache-2.0 OR MIT |
+| hayro-write | 0.7.0 | Apache-2.0 OR MIT |
 | heck | 0.5.0 | MIT OR Apache-2.0 |
+| hermit-abi | 0.5.3 | MIT OR Apache-2.0 |
 | hypher | 0.1.8 | MIT OR Apache-2.0 |
+| image | 0.25.10 | MIT OR Apache-2.0 |
 | image-webp | 0.2.5 | MIT OR Apache-2.0 |
 | imagesize | 0.14.0 | MIT |
 | indexmap | 2.15.0 | Apache-2.0 OR MIT |
 | itoa | 1.0.19 | MIT OR Apache-2.0 |
 | jiff | 1.1.1 | Unlicense OR MIT |
 | jiff-core | 1.1.1 | Unlicense OR MIT |
+| jiff-static | 1.1.1 | Unlicense OR MIT |
 | jiff-tzdb | 1.0.0 | Unlicense OR MIT |
 | jiff-tzdb-platform | 1.0.0 | Unlicense OR MIT |
 | js-sys | 0.3.107 | MIT OR Apache-2.0 |
@@ -98,26 +139,49 @@ texts are in the packages on <https://crates.io>. This list was written with
 | kurbo | 0.13.2 | Apache-2.0 OR MIT |
 | libc | 0.2.192 | MIT OR Apache-2.0 |
 | libm | 0.2.16 | MIT |
+| linebender_resource_handle | 0.1.1 | Apache-2.0 OR MIT |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | log | 0.4.35 | MIT OR Apache-2.0 |
 | memchr | 2.8.4 | Unlicense OR MIT |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
+| moxcms | 0.8.2 | BSD-3-Clause OR Apache-2.0 |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
 | nix | 0.32.0 | MIT |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
+| num_cpus | 1.17.0 | MIT OR Apache-2.0 |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
 | pdf-writer | 0.15.0 | MIT OR Apache-2.0 |
+| peniko | 0.6.1 | Apache-2.0 OR MIT |
+| phf | 0.13.1 | MIT |
+| phf_generator | 0.13.1 | MIT |
+| phf_macros | 0.13.1 | MIT |
+| phf_shared | 0.13.1 | MIT |
+| pic-scale | 0.7.18 | BSD-3-Clause OR Apache-2.0 |
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
 | png | 0.18.1 | MIT OR Apache-2.0 |
 | polycool | 0.4.0 | MIT OR Apache-2.0 |
+| portable-atomic | 1.15.0 | Apache-2.0 OR MIT |
+| portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
+| pxfm | 0.2.3 | BSD-3-Clause OR Apache-2.0 |
 | quick-error | 2.0.1 | MIT/Apache-2.0 |
 | quote | 1.0.47 | MIT OR Apache-2.0 |
 | r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
+| rayon | 1.12.0 | MIT OR Apache-2.0 |
+| rayon-core | 1.13.0 | MIT OR Apache-2.0 |
 | read-fonts | 0.39.2 | MIT OR Apache-2.0 |
 | read-fonts | 0.47.0 | MIT OR Apache-2.0 |
 | roxmltree | 0.21.3 | MIT OR Apache-2.0 |
+| rten | 0.28.0 | MIT OR Apache-2.0 |
+| rten-base | 0.28.0 | MIT OR Apache-2.0 |
+| rten-gemm | 0.28.0 | MIT OR Apache-2.0 |
+| rten-onnx | 0.28.0 | MIT OR Apache-2.0 |
+| rten-parallel | 0.28.0 | MIT OR Apache-2.0 |
+| rten-shape-inference | 0.28.0 | MIT OR Apache-2.0 |
+| rten-simd | 0.28.0 | MIT OR Apache-2.0 |
+| rten-tensor | 0.28.0 | MIT OR Apache-2.0 |
+| rten-vecmath | 0.28.0 | MIT OR Apache-2.0 |
 | rustc-hash | 2.1.5 | Apache-2.0 OR MIT |
 | rustix | 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 |
@@ -148,10 +212,13 @@ texts are in the packages on <https://crates.io>. This list was written with
 | tiny-skia-path | 0.12.0 | BSD-3-Clause |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 |
+| typeid | 1.0.3 | MIT OR Apache-2.0 |
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-linebreak | 0.1.5 | Apache-2.0 |
 | uuid | 1.30.0 | Apache-2.0 OR MIT |
+| vello_common | 0.0.8 | Apache-2.0 OR MIT |
+| vello_cpu | 0.0.8 | Apache-2.0 OR MIT |
 | wasm-bindgen | 0.2.130 | MIT OR Apache-2.0 |
 | wasm-bindgen-macro | 0.2.130 | MIT OR Apache-2.0 |
 | wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 |

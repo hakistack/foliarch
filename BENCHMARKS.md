@@ -322,6 +322,58 @@ calculated, and spaces and colons do not separate fields.
 | 100,000 rows | 3774 | Time | 16.5 s | 32.2 s |
 | | | Memory | 639 MB | 917 MB |
 
+## Folio reads clean scans as well as Tesseract and poor photos much better
+
+Measured on 2026-12-24 with the models of `tools/ocr_models.py` and Tesseract 5.5.0
+with its most accurate models (`tessdata_best`). The pages are scans with 300 dpi from
+the tests of UNLV and ISRI: Spanish newspapers, and English letters, magazines and
+newspapers, whose text was typed by hand. What is outside of the zones with
+known text was made white. The pages cannot be published here, because their rights
+are reserved.
+
+A word is found when it is anywhere on the page, exactly as written apart from
+punctuation at its ends. "In order" is the longest common sequence of words.
+
+| Share of words | | Folio | Tesseract |
+|---|---|---|---|
+| 100 pages that were used to tune Folio | Found | 98.93% | 98.74% |
+| | Right, of those that were read | 98.46% | 98.26% |
+| | Found in order | 96.02% | 96.09% |
+| 100 other pages, read once at the end | Found | 98.91% | 98.25% |
+| | Right, of those that were read | 98.50% | 98.14% |
+| | Found in order | 96.43% | 96.18% |
+| 40 pages as poor photos | Found | 98.54% | 35.22% |
+| | Right, of those that were read | 98.01% | 94.04% |
+| | Found in order | 95.03% | 34.26% |
+
+The poor photos are 40 of the first 100 pages, turned by 1 to 3 degrees, with 130 dpi,
+uneven light, blur, noise and strong JPEG compression. They are simulated; no
+real photos were measured. Tesseract does far better when someone prepares them:
+enlarged 2.3 times and with `thresholding_method=2`, it finds 96.52%, of which
+96.43% are right, and 91.30% in order.
+
+Folio is not faster. All processors were in use, with one process for each page for Tesseract:
+
+| Time | Folio | Tesseract, best models | Tesseract, fast models |
+|---|---|---|---|
+| 100 pages, tuned | 186 s | 165 s | 102 s |
+| 100 pages, others | 184 s | 147 s | |
+| 40 poor photos | 79 s | 19 s | |
+| PDF file with 27 noisy pages | 59 s | 29 s | 11 s |
+
+Tesseract is quick with the photos because it overlooks most lines, and it was given
+the pages of the PDF file as pictures. One page alone takes Folio 4.5 s and 342 MB.
+
+Lines of print in Spanish, French, German, Portuguese, Polish, Chinese and Japanese
+were read with one wrong character or none, but that was one clean line each. Of Korean, Russian
+and Greek, little or nothing is read. Handwriting was not measured.
+
+## Text of PDF files is that of pdftotext
+
+150 PDF files that LibreOffice made from the DOCX corpus, chosen at random. Folio
+finds 99.78% of the words that `pdftotext` finds, and 96.34% in the same order. The
+order differs mostly in tables and columns, where neither is always right.
+
 ## Documents that were not used to tune Folio
 
 185 DOCX files from the tests of office2pdf and rwml, none of which is in the

@@ -43,6 +43,9 @@ pub enum Error {
     /// No usable font is available.
     #[error("no usable font: {0}")]
     NoFont(String),
+    /// The text of a picture could not be read.
+    #[error("text recognition: {0}")]
+    Recognition(String),
     /// Writing the output format failed.
     #[error("could not write {format}: {message}")]
     Export {
