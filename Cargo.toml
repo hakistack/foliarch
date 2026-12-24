@@ -21,6 +21,7 @@ folio-calc = { path = "crates/folio-calc" }
 folio-image = { path = "crates/folio-image" }
 folio-layout = { path = "crates/folio-layout" }
 folio-ooxml = { path = "crates/folio-ooxml" }
+folio-package = { path = "crates/folio-package" }
 folio-pdf = { path = "crates/folio-pdf" }
 fontdb = { version = "0.24.0", default-features = false, features = ["fs", "fontconfig"] }
 harfrust = "0.16.2"

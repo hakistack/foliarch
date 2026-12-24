@@ -354,6 +354,16 @@ dependencies = [
  "folio-calc",
  "folio-core",
  "folio-image",
+ "folio-package",
+ "roxmltree",
+ "zip",
+]
+
+[[package]]
+name = "folio-package"
+version = "0.1.0"
+dependencies = [
+ "folio-core",
  "roxmltree",
  "zip",
 ]
