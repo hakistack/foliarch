@@ -10,7 +10,7 @@ use folio_image::Recolor;
 use roxmltree::{Document, Node};
 
 use super::body::BodyReader;
-use super::color::{self, blend};
+use super::color;
 use super::drawing::{child, emu, vml_fraction, vml_length};
 use super::effects::origin;
 use super::geometry::{fraction, vector};
@@ -184,28 +184,6 @@ pub(super) fn tiling(node: Node, size: [f32; 2]) -> Option<Tiling> {
         offset: [offset("tx"), offset("ty")],
         mirror: [flip.contains('x'), flip.contains('y')],
     })
-}
-
-/// The fill with a changed brightness, from -1 for black to 1 for white.
-pub(super) fn shade(fill: &Fill, change: f32) -> Fill {
-    let grey = if change > 0.0 { 255 } else { 0 };
-    let shaded = |color| blend(color, grey, 1.0 - change.abs());
-    let mut fill = fill.clone();
-    match &mut fill.paint {
-        _ if change == 0.0 => {}
-        Paint::Solid(color) => *color = shaded(*color),
-        Paint::Gradient(gradient) => {
-            for stop in &mut gradient.stops {
-                stop.color = shaded(stop.color);
-            }
-        }
-        Paint::Pattern(pattern) => {
-            pattern.front = shaded(pattern.front);
-            pattern.back = shaded(pattern.back);
-        }
-        Paint::Picture(..) => {}
-    }
-    fill
 }
 
 impl BodyReader<'_, '_, '_> {

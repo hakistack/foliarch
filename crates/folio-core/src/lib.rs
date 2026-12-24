@@ -6,6 +6,7 @@ pub mod chart;
 mod diagnostics;
 pub mod drawing;
 mod error;
+pub mod geometry;
 mod limits;
 pub mod math;
 mod number_format;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use folio_core::drawing::{
     Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, Paint, PathCommand,
-    Placement, Shape, ShapeOutline, Stroke, TextBox, VerticalAnchor, Warp, Wrap, WrapSide,
+    Placement, Shape, Stroke, TextBox, VerticalAnchor, Warp, Wrap, WrapSide,
 };
 use folio_core::word::{
     Alignment, Block, CellAlign, Inline, Paragraph, ParagraphProps, Rgb, Run, RunProps,
@@ -21,7 +21,7 @@ use super::effects::vml_shadow;
 use super::geometry::{self, Geometry, flip, vector};
 use super::image::{StoredImage, cropped, vml_effects};
 use super::linked::{INSETS, SharedText};
-use super::paint::{LineStyle, shade, style_reference, vml_line};
+use super::paint::{style_reference, vml_line};
 use super::plain_text::TextLook;
 use super::vml_path;
 use super::xml::{find, integer, is_on, limited, qualified_attr, unqualified};
@@ -231,7 +231,7 @@ impl BodyReader<'_, '_, '_> {
         let geometry = properties.and_then(|n| geometry::read(n, [width.0, height.0]));
         let geometry = geometry.unwrap_or_else(geometry::rectangle);
         let ground = DrawingContent::Shape(Shape {
-            outlines: outlines(geometry, Some(&fill), (None, [None; 2])),
+            outlines: geometry.outlines(Some(&fill), (None, [None; 2])),
             ..Shape::default()
         });
         Ok(layered([ground, picture], width, height))
@@ -284,7 +284,7 @@ impl BodyReader<'_, '_, '_> {
                 );
             }
             let border = DrawingContent::Shape(Shape {
-                outlines: outlines(geometry, None, line),
+                outlines: geometry.outlines(None, line),
                 ..Shape::default()
             });
             return Ok(layered([content, border], width, height));
@@ -295,7 +295,7 @@ impl BodyReader<'_, '_, '_> {
             even_odd: false,
         };
         Ok(DrawingContent::Shape(Shape {
-            outlines: outlines(geometry, Some(&fill), line),
+            outlines: geometry.outlines(Some(&fill), line),
             text: None,
             halos,
         }))
@@ -481,7 +481,7 @@ impl BodyReader<'_, '_, '_> {
         self.flattened(&[properties]);
         let effects = first(before("effectRef"), &|n| child(n, "effectLst").is_some());
         let mut out = Shape {
-            outlines: outlines(geometry, fill.as_ref(), line),
+            outlines: geometry.outlines(fill.as_ref(), line),
             text: None,
             halos: self.halos(effects, style),
         };
@@ -651,7 +651,7 @@ impl BodyReader<'_, '_, '_> {
             None => (None, [None; 2]),
         };
         let background = DrawingContent::Shape(Shape {
-            outlines: outlines(geometry::rectangle(), fill.as_ref(), line),
+            outlines: geometry::rectangle().outlines(fill.as_ref(), line),
             ..Shape::default()
         });
         Ok(GroupItem {
@@ -1022,7 +1022,7 @@ impl BodyReader<'_, '_, '_> {
             };
             let geometry = polyline(&points);
             return Ok(DrawingContent::Shape(Shape {
-                outlines: outlines(geometry, fill.as_ref(), line),
+                outlines: geometry.outlines(fill.as_ref(), line),
                 text: None,
                 halos: vml_shadow(&nodes).into_iter().collect(),
             }));
@@ -1119,7 +1119,7 @@ impl BodyReader<'_, '_, '_> {
             });
         }
         Ok(DrawingContent::Shape(Shape {
-            outlines: outlines(geometry, fill.as_ref(), line),
+            outlines: geometry.outlines(fill.as_ref(), line),
             text,
             halos: vml_shadow(&nodes).into_iter().collect(),
         }))
@@ -1308,27 +1308,6 @@ fn layered(contents: [DrawingContent; 2], width: Twips, height: Twips) -> Drawin
     DrawingContent::Group(items.into())
 }
 
-fn outlines(
-    geometry: Geometry,
-    fill: Option<&Fill>,
-    (stroke, ends): LineStyle,
-) -> Vec<ShapeOutline> {
-    let paths = geometry.paths.into_iter().map(|path| ShapeOutline {
-        fill: fill
-            .zip(path.fill)
-            .map(|(fill, change)| shade(fill, change)),
-        stroke: stroke.filter(|_| path.stroked),
-        // Closed paths have no ends.
-        ends: match path.steps.last() {
-            Some(PathCommand::Close) => [None; 2],
-            _ => ends,
-        },
-        path: path.steps,
-    });
-    let visible = |path: &ShapeOutline| path.fill.is_some() || path.stroke.is_some();
-    paths.filter(visible).collect()
-}
-
 /// Text of VML that is bent to outlines.
 fn word_art(text: &str, node: Node, warp: Warp) -> TextBox {
     let style = css(node.attribute("style").unwrap_or_default());
@@ -1435,7 +1414,7 @@ fn rule(node: Node) -> DrawingContent {
     let color = node.attribute("fillcolor").and_then(color::vml);
     let fill = color.unwrap_or(Rgb(160, 160, 160)).into();
     DrawingContent::Shape(Shape {
-        outlines: outlines(geometry::rectangle(), Some(&fill), (None, [None; 2])),
+        outlines: geometry::rectangle().outlines(Some(&fill), (None, [None; 2])),
         ..Shape::default()
     })
 }

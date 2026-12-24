@@ -199,6 +199,30 @@ impl Fill {
         Some(mix(color, Rgb(255, 255, 255), opacity))
     }
 
+    /// The fill with a changed brightness, from -1 for black to 1 for white.
+    pub fn shaded(&self, change: f32) -> Self {
+        let mut fill = self.clone();
+        if change == 0.0 {
+            return fill;
+        }
+        let (grey, amount) = (if change > 0.0 { 255.0 } else { 0.0 }, 1.0 - change.abs());
+        let part = |v: u8| (f32::from(v) * amount + grey * (1.0 - amount)).round() as u8;
+        let shade = |Rgb(r, g, b): &mut Rgb| [r, g, b].into_iter().for_each(|v| *v = part(*v));
+        match &mut fill.paint {
+            Paint::Solid(color) => shade(color),
+            Paint::Gradient(gradient) => {
+                let stops = gradient.stops.iter_mut();
+                stops.for_each(|stop| shade(&mut stop.color));
+            }
+            Paint::Pattern(pattern) => {
+                shade(&mut pattern.front);
+                shade(&mut pattern.back);
+            }
+            Paint::Picture(..) => {}
+        }
+        fill
+    }
+
     /// The colour, the first of several colours or the mean of a pattern,
     /// whatever the opacity.
     pub fn paint_color(&self) -> Option<Rgb> {
