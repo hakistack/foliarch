@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use folio_core::chart::{
     Axes, Axis, AxisKind, Categories, Category, Chart, Crossing, DataLabels, Frame, GroupKind,
-    LabelPlace, LabelPosition, Legend, Marker, Means, ParentNames, PointStyle, Series, SeriesGroup,
-    Side, Span, Stacking, Symbol, Ticks, Title,
+    LabelFit, LabelPlace, LabelPosition, Legend, Marker, Means, ParentNames, PointStyle, Series,
+    SeriesGroup, Side, Span, Stacking, Symbol, Ticks, Title,
 };
 use folio_core::drawing::{Fill, Stroke};
 use folio_core::word::{Color, Rgb, RunProps};
@@ -971,7 +971,11 @@ impl Reader<'_> {
             },
             format: own_format(node).unwrap_or(usual).to_owned(),
             text: self.own_text(node, &look.text),
-            staggered: is_x,
+            fit: if is_x {
+                LabelFit::Shorten
+            } else {
+                LabelFit::Wrap
+            },
             rotation: child(node, "txPr")
                 .and_then(turn_if_set)
                 .filter(|degrees| (-90.0..=90.0).contains(degrees)),
@@ -998,6 +1002,7 @@ fn group(kind: GroupKind, series: Vec<Series>, axes: usize) -> SeriesGroup {
         axes,
         series,
         varied: false,
+        first_in_front: false,
     }
 }
 

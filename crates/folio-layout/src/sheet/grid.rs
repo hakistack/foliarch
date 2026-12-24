@@ -6,14 +6,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use folio_core::Result;
 use folio_core::sheet::{
     Cell, CellFormat, CellRange, CellValue, ColumnWidth, HorizontalAlign, MAX_COLUMNS, MAX_ROWS,
     Sheet, Workbook,
 };
 
-use folio_core::Result;
+use crate::shape::mixes_scripts;
 
-use super::cell::{Composer, MARGIN};
+use super::cell::{Composer, MARGIN, padding};
 use super::look::{Looks, Shown};
 
 /// Height of rows without any other in twips (`ScGlobal::nStdRowHeight`).
@@ -22,7 +23,11 @@ const ROW_HEIGHT: i32 = 256;
 const MAX_HEIGHT: i32 = 0xFFFF;
 /// Twips in a pixel of a screen, in which Calc measures heights of text. It
 /// rounds pixels per twip to three places.
-pub(super) const PIXEL: f32 = 1.0 / 0.067;
+pub(super) const PIXEL: f32 = 1.0 / PIXELS as f32;
+/// Pixels in a twip.
+const PIXELS: f64 = 0.067;
+/// Twips in a pixel where stored heights are compared with new ones.
+const PIXEL_TWIPS: i32 = 15;
 /// Twips of the pixels in which Excel measures widths.
 const WIDTH_PIXEL: f64 = 15.0;
 /// Rows with the same look below the data that do not count as used any more
@@ -191,6 +196,7 @@ impl<'b> Grid<'b> {
         let width = |width: ColumnWidth| match width {
             ColumnWidth::Digits(count) => (count * digit).round() as i32,
             ColumnWidth::Content(count) => (count * digit + 5.0 * WIDTH_PIXEL).round() as i32,
+            ColumnWidth::Length(length) => length.0,
             ColumnWidth::Fitted => 0,
         };
         let usual = width(sheet.default_width);
@@ -235,7 +241,6 @@ impl<'b> Grid<'b> {
         self.merges.at(row, column)
     }
 
-    /// The format of cells in a column that do not exist.
     /// A cell with those that are merged with it.
     pub fn cells(&self, row: u32, column: u32) -> CellRange {
         self.merge(row, column).copied().unwrap_or(CellRange {
@@ -246,6 +251,7 @@ impl<'b> Grid<'b> {
         })
     }
 
+    /// The format of cells in a column that do not exist.
     fn column_format(&self, column: u32) -> usize {
         let columns = &self.sheet.columns;
         let after = columns.partition_point(|span| span.first <= column);
@@ -283,7 +289,8 @@ impl<'b> Grid<'b> {
         let plain = |format: &CellFormat| {
             let size = format.font.size.unwrap_or_default().0;
             // The margins, and what Calc takes away again.
-            let height = (size as f32 * 1.18) as i32 + 2 * MARGIN - 23;
+            let [_, above, _, below] = padding(format);
+            let height = (size as f32 * 1.18) as i32 + (above + below) as i32 - 23;
             height.max(least)
         };
         let plain: Vec<_> = self.book.formats.iter().map(plain).collect();
@@ -310,6 +317,10 @@ impl<'b> Grid<'b> {
             }
             let mut height = least;
             let mut counts = vec![0; spans.len()];
+            let conditions = sheet.conditions.iter().filter(|_| sheet.keeps_heights);
+            let ranges = conditions.flat_map(|own| own.ranges.iter());
+            let ranges = ranges.filter(|range| (range.top..=range.bottom).contains(index));
+            let conditional: Vec<_> = ranges.map(|range| range.left..=range.right).collect();
             while let Some(((own, column), cell)) = cells.next_if(|((row, _), _)| row <= index) {
                 if own != index {
                     continue;
@@ -322,7 +333,12 @@ impl<'b> Grid<'b> {
                     continue;
                 }
                 height = height.max(usual(cell.format));
-                height = height.max(self.needed_height(composer, *index, *column, cell)?);
+                height = height.max(self.needed_height(
+                    composer,
+                    [*index, *column],
+                    cell,
+                    conditional.iter().any(|range| range.contains(column)),
+                )?);
             }
             match row.format {
                 Some(format) => height = height.max(usual(format)),
@@ -334,6 +350,10 @@ impl<'b> Grid<'b> {
                 }
             }
             needed.insert(*index, height.min(MAX_HEIGHT));
+        }
+
+        if sheet.keeps_heights {
+            self.keep_heights(&mut needed);
         }
 
         let last = self.used_area().map_or(0, |area| area.bottom);
@@ -365,20 +385,48 @@ impl<'b> Grid<'b> {
         Ok(Axis::new(usual, sizes))
     }
 
+    /// Restores the heights in the document where the new ones hardly differ.
+    /// Rows that follow each other with the same new height change together
+    /// (`ScTable::SetRowHeightRange` in `table2.cxx`).
+    fn keep_heights(&self, needed: &mut BTreeMap<u32, i32>) {
+        let pixels = |height: i32| height / PIXEL_TWIPS;
+        let stored = |row: u32| self.sheet.rows.get(&row)?.height.map(|height| height.0);
+        let mut runs: Vec<(u32, u32, i32)> = Vec::new();
+        for (row, height) in &*needed {
+            match runs.last_mut() {
+                Some((_, last, own)) if *last + 1 == *row && own == height => *last = *row,
+                _ => runs.push((*row, *row, *height)),
+            }
+        }
+        for (first, last, height) in runs {
+            let changes = |row: u32| stored(row).is_none_or(|old| pixels(old) != pixels(height));
+            if !(first..=last).any(changes) {
+                for (row, height) in needed.range_mut(first..=last) {
+                    *height = stored(*row).unwrap_or(*height);
+                }
+            }
+        }
+    }
+
     /// Height of a cell whose text does not simply stand in one line, or 0.
     fn needed_height(
         &self,
         composer: &mut Composer,
-        row: u32,
-        column: u32,
+        [row, column]: [u32; 2],
         cell: &Cell,
+        is_conditional: bool,
     ) -> Result<i32> {
         let format = &self.book.formats[cell.format];
         let wraps = format.wraps() && cell.value.is_text();
         let is_rich = matches!(cell.value, CellValue::Rich(_));
         let turned =
             format.horizontal != HorizontalAlign::Fill && (format.rotation != 0 || format.stacked);
-        if cell.value.is_empty() || !(wraps || is_rich || turned) {
+        let has_lines = format.keeps_lines
+            && matches!(&cell.value, CellValue::Text(text) if text.contains('\n'));
+        // `ScColumn::HasEditCells`
+        let is_mixed = matches!(&cell.value, CellValue::Text(text) if mixes_scripts(text));
+        let is_simple = !(wraps || is_rich || has_lines || turned || is_mixed);
+        if cell.value.is_empty() || is_simple && !is_conditional {
             return Ok(0);
         }
         let last = self.merge(row, column).map_or(column, |area| area.right);
@@ -388,7 +436,8 @@ impl<'b> Grid<'b> {
             return Ok(0);
         }
         // Margins are whole pixels, and so is text as a whole.
-        let margins = 2.0 * (MARGIN as f32 / PIXEL).floor();
+        let [_, above, _, below] = padding(format);
+        let margins = (above / PIXEL).floor() + (below / PIXEL).floor();
         Ok((((height / PIXEL).round() + margins) * PIXEL) as i32)
     }
 

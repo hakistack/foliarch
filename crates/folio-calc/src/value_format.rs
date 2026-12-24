@@ -6,8 +6,13 @@ use folio_core::calendar::{self, EPOCH_1904};
 use folio_core::chart::is_date_format;
 use folio_core::word::Rgb;
 
+pub use crate::locale::DateKind;
+use crate::locale::{ENGLISH, Locale};
+
 /// Longest format code that is read.
 const MAX_CODE: usize = 256;
+/// Most decimals that a code can ask for.
+const MAX_DECIMALS: usize = 30;
 
 pub(crate) const MONTHS: [&str; 12] = [
     "January",
@@ -24,16 +29,6 @@ pub(crate) const MONTHS: [&str; 12] = [
     "December",
 ];
 
-const WEEKDAYS: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-
 /// First day of a Japanese era, and its names in three lengths.
 type Era = ((i64, u32, u32), [&'static str; 3]);
 
@@ -48,6 +43,10 @@ const ERAS: [Era; 5] = [
 /// Stands in formatted text before a character that fills the rest of the
 /// cell.
 const FILL: char = '\u{1B}';
+
+/// Start and end of the mark before a code whose signs and names are those of a
+/// language.
+const LOCALIZED: [&str; 2] = ["[$-", ";all]"];
 
 /// Most digits that a cell without a format shows.
 pub const MAX_DIGITS: u8 = 15;
@@ -81,6 +80,37 @@ impl Shown {
     }
 }
 
+/// Makes a code show the signs and names of a language, such as `de-DE`. The
+/// bracket that Excel has for languages only changes names.
+pub fn localized(code: &str, language: &str) -> String {
+    let [start, end] = LOCALIZED;
+    format!("{start}{language}{end}{code}")
+}
+
+/// The code that a language such as `de-DE` has for dates.
+pub fn date_code(language: &str, kind: DateKind) -> Option<&'static str> {
+    Locale::find(language)?.date(kind)
+}
+
+/// Divides a code into its language and the rest.
+fn language(code: &str) -> (&'static Locale, &str) {
+    let [start, end] = LOCALIZED;
+    let own = code.strip_prefix(start).and_then(|rest| {
+        let (tag, rest) = rest.split_once(end)?;
+        (!tag.contains([']', ';'])).then_some((tag, rest))
+    });
+    match own {
+        Some((tag, rest)) => (Locale::find(tag).unwrap_or(ENGLISH), rest),
+        None => (ENGLISH, code),
+    }
+}
+
+/// The word for a truth value in the language of a code.
+pub fn show_truth(code: &str, value: bool) -> String {
+    let (locale, _) = language(code);
+    locale.truth[usize::from(!value)].to_uppercase()
+}
+
 /// Formats a number with a code such as `#,##0.00` or `d-mmm-yy`.
 pub fn format_number(code: &str, value: f64, date_1904: bool) -> String {
     show_with(code, value, date_1904, 10).text
@@ -93,24 +123,25 @@ pub fn show_number(code: &str, value: f64, date_1904: bool) -> Shown {
 
 /// `digits` limits numbers in the general format.
 fn show_with(code: &str, value: f64, date_1904: bool, digits: u8) -> Shown {
+    let (locale, code) = language(code);
     let (section, value) = section(code, value);
     let tokens = tokens(&section);
     let text = if tokens.iter().any(|t| matches!(t, Token::Date(..))) {
         let days = value + if date_1904 { EPOCH_1904 as f64 } else { 0.0 };
         // Office knows the years up to 9999.
         match (0.0..2_958_466.0).contains(&days) {
-            true => date(&tokens, days),
-            false => rounded(value, digits),
+            true => date(&tokens, days, locale),
+            false => localize(rounded(value, digits), locale),
         }
     } else {
-        number(&tokens, value, digits)
+        number(&tokens, value, digits, locale)
     };
     Shown::new(text, &section)
 }
 
 /// Formats the text in a cell, for which a code can have a fourth section.
 pub fn show_text(code: &str, text: &str) -> Shown {
-    let sections = sections(code);
+    let sections = sections(language(code).1);
     let section = match &sections[..] {
         [_, _, _, own, ..] => own,
         [.., last] if last.contains('@') => last,
@@ -134,11 +165,12 @@ pub fn show_text(code: &str, text: &str) -> Shown {
 
 /// Whether a code is that for text, which keeps numbers as they are typed.
 pub fn is_text_format(code: &str) -> bool {
-    code == "@"
+    language(code).1 == "@"
 }
 
 /// Whether a code is the general format.
 pub fn is_general(code: &str) -> bool {
+    let (_, code) = language(code);
     code.is_empty() || code.eq_ignore_ascii_case("general")
 }
 
@@ -208,6 +240,14 @@ pub fn rounded(value: f64, digits: u8) -> String {
     match text.contains('.') {
         true => trim_zeros(&text).to_owned(),
         false => text,
+    }
+}
+
+/// Puts the sign of a language before the decimals.
+fn localize(number: String, locale: &Locale) -> String {
+    match locale.decimal {
+        "." => number,
+        sign => number.replace('.', sign),
     }
 }
 
@@ -309,6 +349,9 @@ enum Token {
     /// Place of a digit: `0`, `#` or `?`.
     Digit(char),
     Point,
+    /// `[.]`, which no program writes: the point after it only shows with
+    /// decimals.
+    SparePoint,
     Comma,
     Percent,
     /// Exponent, and whether positive ones have a sign.
@@ -344,6 +387,8 @@ fn tokens(section: &str) -> Vec<Token> {
                     && text.chars().all(|c| c.eq_ignore_ascii_case(&first))
                 {
                     Token::Date(first, text.len(), true)
+                } else if text == "." {
+                    Token::SparePoint
                 } else {
                     // A colour or a condition.
                     continue;
@@ -388,14 +433,14 @@ fn section_rest(chars: &mut std::iter::Peekable<std::str::Chars>, rest: &str) ->
     matches
 }
 
-fn number(tokens: &[Token], value: f64, digits: u8) -> String {
+fn number(tokens: &[Token], value: f64, digits: u8, locale: &Locale) -> String {
     let is_digit = |t: &Token| matches!(t, Token::Digit(_));
     if !tokens.iter().any(is_digit) {
         let mut out = String::new();
         for token in tokens {
             match token {
                 Token::Literal(text) => out += text,
-                Token::General => out += &rounded(value, digits),
+                Token::General => out += &localize(rounded(value, digits), locale),
                 Token::Percent => out.push('%'),
                 _ => {}
             }
@@ -403,7 +448,7 @@ fn number(tokens: &[Token], value: f64, digits: u8) -> String {
         // An empty code means no format, while an empty literal hides the
         // value.
         return if tokens.is_empty() {
-            rounded(value, digits)
+            localize(rounded(value, digits), locale)
         } else {
             out
         };
@@ -437,8 +482,8 @@ fn number(tokens: &[Token], value: f64, digits: u8) -> String {
     let mut scaled = value.abs() * 100f64.powi(percents.min(4) as i32);
     scaled /= 1000f64.powi(thousands.min(8) as i32);
     let (most, least) = (
-        places(decimals, "0#?").min(15),
-        places(decimals, "0").min(15),
+        places(decimals, "0#?").min(MAX_DECIMALS),
+        places(decimals, "0").min(MAX_DECIMALS),
     );
     let mut power = 0;
     if exponent.is_some() && scaled > 0.0 {
@@ -446,7 +491,7 @@ fn number(tokens: &[Token], value: f64, digits: u8) -> String {
         scaled /= 10f64.powi(power);
     }
     if !scaled.is_finite() || scaled >= 1e18 {
-        return rounded(value, digits);
+        return localize(rounded(value, digits), locale);
     }
     let mut text = decimal(scaled, most);
     if exponent.is_some() && text.starts_with("10") {
@@ -474,7 +519,7 @@ fn number(tokens: &[Token], value: f64, digits: u8) -> String {
         .skip(integer.len());
     let before = " ".repeat(unused.filter(blank).count());
     if groups {
-        integer = grouped(&integer);
+        integer = grouped(&integer, locale.group);
     }
 
     let mut out = String::new();
@@ -504,7 +549,10 @@ fn number(tokens: &[Token], value: f64, digits: u8) -> String {
                     written = true;
                     out += &integer;
                 }
-                out.push('.');
+                let is_spare = index > 0 && tokens[index - 1] == Token::SparePoint;
+                if !(is_spare && fraction.is_empty()) {
+                    out += locale.decimal;
+                }
                 rest = Some(fraction.chars());
             }
             Token::Digit(kind) if !in_exponent => {
@@ -692,19 +740,19 @@ fn divided(digits: &str, places: &[Token]) -> String {
     out.iter().rev().collect()
 }
 
-/// Puts a comma between groups of three digits.
-fn grouped(digits: &str) -> String {
+/// Puts a sign between groups of three digits.
+fn grouped(digits: &str, sign: &str) -> String {
     let mut out = String::new();
     for (index, c) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
+            out += sign;
         }
         out.push(c);
     }
     out
 }
 
-fn date(tokens: &[Token], days: f64) -> String {
+fn date(tokens: &[Token], days: f64, locale: &Locale) -> String {
     // Places after the seconds.
     let point = tokens
         .windows(2)
@@ -721,8 +769,11 @@ fn date(tokens: &[Token], days: f64) -> String {
     let (seconds, part) = (parts.div_euclid(unit), parts.rem_euclid(unit));
     let (day_number, time) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
     let (year, month, day) = calendar::date(day_number);
-    let weekday = WEEKDAYS[(day_number + 6).rem_euclid(7) as usize];
-    let month_name = MONTHS.get(month as usize - 1).copied().unwrap_or_default();
+    let weekday = |is_short| locale.day((day_number + 6).rem_euclid(7) as usize, is_short);
+    let has_day = tokens
+        .iter()
+        .any(|t| matches!(t, Token::Date('d', 1 | 2, _)));
+    let month_name = |is_short| locale.month(month as usize - 1, is_short, has_day);
     let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
     let noon = tokens.iter().any(|t| matches!(t, Token::Noon(_)));
     let shown_hour = match noon {
@@ -759,28 +810,28 @@ fn date(tokens: &[Token], days: f64) -> String {
             }
             Token::Date('m', count, _) => match count {
                 1 | 2 => out += &two(i64::from(month), *count),
-                3 => out += &month_name[..3],
-                5 => out += &month_name[..1],
-                _ => out += month_name,
+                3 => out += month_name(true),
+                5 => out.extend(month_name(false).chars().next()),
+                _ => out += month_name(false),
             },
             Token::Date('d', count, _) => match count {
                 1 | 2 => out += &two(i64::from(day), *count),
-                3 => out += &weekday[..3],
-                _ => out += weekday,
+                3 => out += weekday(true),
+                _ => out += weekday(false),
             },
             Token::Date('h', count, _) => out += &two(shown_hour, *count),
             Token::Date('s', count, _) => out += &two(second, *count),
             Token::Noon(long) => {
                 out += match (hour < 12, long) {
-                    (true, true) => "AM",
-                    (false, true) => "PM",
+                    (true, true) => locale.noon[0],
+                    (false, true) => locale.noon[1],
                     (true, false) => "A",
                     (false, false) => "P",
                 }
             }
             Token::Literal(text) => out += text,
             Token::Point if places > 0 && point.is_some_and(|at| at + 1 == index) => {
-                out += &format!(".{part:0>places$}");
+                let _ = write!(out, "{}{part:0>places$}", locale.decimal);
             }
             Token::Point if !matches!(tokens.get(index + 1), Some(Token::Digit(_))) => out += ".",
             _ => {}
@@ -870,6 +921,27 @@ mod tests {
             calendar::date(calendar::first_of_month(2024, 2)),
             (2024, 2, 1)
         );
+    }
+
+    #[test]
+    fn codes_can_have_the_signs_and_names_of_a_language() {
+        let cases = [
+            ("de-DE", "#,##0.00", 1234.5, "1.234,50"),
+            ("de-AT", "", 0.5, "0,5"),
+            ("de-DE", "d. mmmm yyyy", 45_351.0, "29. Februar 2024"),
+            ("de-DE", "dddd", 45_351.0, "Donnerstag"),
+            ("pl-PL", "d mmmm", 45_351.0, "29 lutego"),
+            ("pl-PL", "mmmm", 45_351.0, "luty"),
+            ("en-XX", "0.0", 0.5, "0.5"),
+            ("xx", "0.0", 0.5, "0.5"),
+        ];
+        for (language, code, value, expected) in cases {
+            let code = localized(code, language);
+            assert_eq!(format_number(&code, value, false), expected, "{code}");
+        }
+        assert!(is_general(&localized("", "de-DE")));
+        assert_eq!(show_truth(&localized("", "de-DE"), true), "WAHR");
+        assert_eq!(show_truth("", false), "FALSE");
     }
 
     #[test]

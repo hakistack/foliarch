@@ -4,7 +4,9 @@
 
 use folio_core::Result;
 use folio_core::calendar::{EPOCH_1904, date, first_of_month};
-use folio_core::chart::{Axis, AxisKind, Categories, Category, Crossing, DateUnit, LabelPlace};
+use folio_core::chart::{
+    Axis, AxisKind, Categories, Category, Crossing, DateUnit, LabelFit, LabelPlace,
+};
 use folio_core::drawing::Stroke;
 
 use super::MM;
@@ -713,12 +715,15 @@ impl Painter<'_, '_, '_> {
         let may_overlap = (axis.rotation == Some(0.0) && room.is_category) || estimate;
         let mut breaks = room.is_category
             && !estimate
+            && axis.fit == LabelFit::Wrap
             && (degrees == 0.0 || (degrees.abs() == 90.0 && !room.fixed));
         // No more labels can be next to each other than there is room for.
         let size = axis.text.size.map_or(200.0, |size| size.0 as f32);
         let most = (length / (size * 0.4)).clamp(1.0, 1000.0) as usize;
         let mut step = axis.label_step.max(texts.len().div_ceil(most)).max(1);
         let mut blocks: Vec<Option<Block>> = vec![None; texts.len()];
+        // Labels on two lines in turns only have to fit beside the next but one.
+        let mut staggered = false;
         'again: loop {
             let wraps = breaks && texts.len() <= 100;
             let limit = match (view.is_horizontal, degrees == 0.0) {
@@ -728,7 +733,7 @@ impl Painter<'_, '_, '_> {
                 (false, true) => Some(room.depth),
                 (false, false) => None,
             };
-            let mut previous: Option<usize> = None;
+            let mut previous: [Option<usize>; 2] = [None; 2];
             for index in (0..texts.len()).step_by(step) {
                 if blocks[index].is_none() {
                     let block = self.plain(&texts[index].1, &axis.text, limit)?;
@@ -751,13 +756,17 @@ impl Painter<'_, '_, '_> {
                 if may_overlap {
                     continue;
                 }
-                if let Some(before) = previous
+                if let Some(before) = previous[usize::from(staggered)]
                     && let (Some(a), Some(b)) = (&blocks[before], &blocks[index])
                 {
                     let distance = (texts[index].0 - texts[before].0).abs() as f32 * length;
                     if overlap(a, b, distance, degrees, view.is_horizontal) {
-                        if degrees == 0.0 && view.is_horizontal && !breaks {
+                        let can_adjust = degrees == 0.0 && view.is_horizontal && !breaks;
+                        if can_adjust && !staggered && axis.fit == LabelFit::Stagger {
+                            staggered = true;
+                        } else if can_adjust {
                             degrees = -45.0;
+                            staggered = false;
                             step = axis.label_step.max(1);
                             blocks.fill(None);
                         } else {
@@ -769,23 +778,22 @@ impl Painter<'_, '_, '_> {
                         continue 'again;
                     }
                 }
-                previous = Some(index);
+                previous = [Some(index), previous[0]];
             }
             break;
         }
         view.degrees = degrees;
-        view.labels = texts
-            .iter()
-            .zip(blocks)
-            .step_by(step)
-            .filter_map(|((at, _), block)| {
-                Some(Label {
-                    at: *at,
-                    block: block?,
-                    away: 0.0,
-                })
+        let row = blocks.iter().step_by(step).flatten();
+        let row = row.map(|block| block.height).fold(0.0, f32::max);
+        let labels = texts.iter().zip(blocks).step_by(step).enumerate();
+        let labels = labels.filter_map(|(turn, ((at, _), block))| {
+            Some(Label {
+                at: *at,
+                block: block?,
+                away: if staggered && turn % 2 == 0 { row } else { 0.0 },
             })
-            .collect();
+        });
+        view.labels = labels.collect();
         Ok(())
     }
 
@@ -802,7 +810,7 @@ impl Painter<'_, '_, '_> {
     ) -> Result<bool> {
         let axis = view.axis;
         let size = axis.text.size.map_or(200.0, |size| size.0 as f32);
-        if !axis.staggered
+        if axis.fit != LabelFit::Shorten
             || !view.is_horizontal
             || !room.is_category
             || axis.rotation.is_some_and(|degrees| degrees != 0.0)

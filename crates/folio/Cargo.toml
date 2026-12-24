@@ -11,6 +11,7 @@ cfb.workspace = true
 folio-core.workspace = true
 folio-csv.workspace = true
 folio-layout.workspace = true
+folio-odf.workspace = true
 folio-ooxml.workspace = true
 folio-pdf.workspace = true
 tempfile.workspace = true

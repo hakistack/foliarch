@@ -174,9 +174,11 @@ pub(super) fn middle(area: Area) -> [f32; 2] {
 
 /// Plots of all points (`PieChart::createShapes`).
 fn plan(group: &SeriesGroup, area: Area) -> Plan {
-    let (start, is_ring) = match group.kind {
-        GroupKind::Pie { start, .. } => (f64::from(start), false),
-        GroupKind::Doughnut { start } => (f64::from(start), true),
+    let (start, leftward, is_ring) = match group.kind {
+        GroupKind::Pie {
+            start, leftward, ..
+        } => (f64::from(start), leftward, false),
+        GroupKind::Doughnut { start, leftward } => (f64::from(start), leftward, true),
         _ => return Plan::default(),
     };
     let rings = if is_ring { group.series.len() } else { 1 };
@@ -199,12 +201,17 @@ fn plan(group: &SeriesGroup, area: Area) -> Plan {
     }
     let mut out = Plan::default();
     for (s, series) in shown().enumerate() {
+        let place = match is_ring && group.first_in_front {
+            true => rings - 1 - s,
+            false => s,
+        };
         let circle = Circle {
             series: s,
             center: middle(area),
-            inner: ring * (s * hole + hole) as f32 * f32::from(is_ring),
-            outer: ring * (s + 1 + hole) as f32,
+            inner: ring * (place * hole + hole) as f32 * f32::from(is_ring),
+            outer: ring * (place + 1 + hole) as f32,
             start,
+            leftward,
         };
         let values: Vec<_> = series
             .values
@@ -233,6 +240,8 @@ struct Circle {
     outer: f32,
     /// Start in degrees, clockwise from the top.
     start: f64,
+    /// Whether the sectors follow each other counterclockwise.
+    leftward: bool,
 }
 
 impl Circle {
@@ -252,8 +261,11 @@ impl Circle {
         let mut sum = 0.0;
         let sectors = values.iter().filter_map(|(index, v)| {
             let v = (*v)?;
-            let angle = |sum: f64| self.start + 360.0 * (sum / own).min(1.0);
-            let (from, to) = (angle(sum), angle(sum + v));
+            let part = |sum: f64| 360.0 * (sum / own).min(1.0);
+            let (from, to) = match self.leftward {
+                true => (self.start - part(sum + v), self.start - part(sum)),
+                false => (self.start + part(sum), self.start + part(sum + v)),
+            };
             sum += v;
             let explosion = group.series[self.series].point(*index).explosion;
             Some(Sector {
@@ -276,6 +288,7 @@ impl Circle {
 /// A pie whose last points are in a plot of their own, and together one sector
 /// of the first. `None` if there are too few.
 fn divided(group: &SeriesGroup, second: SecondPlot, area: Area, ring: f32) -> Option<Plan> {
+    let leftward = matches!(group.kind, GroupKind::Pie { leftward: true, .. });
     let values: Vec<_> = group
         .series
         .first()?
@@ -306,7 +319,11 @@ fn divided(group: &SeriesGroup, second: SecondPlot, area: Area, ring: f32) -> Op
         center: [x - APART * half, y],
         inner: 0.0,
         outer: ring * FIRST_RADIUS,
-        start: 90.0 + share * 180.0,
+        start: match leftward {
+            true => 90.0 - share * 180.0,
+            false => 90.0 + share * 180.0,
+        },
+        leftward,
     };
     let mut out = Plan {
         sectors: left.sectors(group, &first, total, left.outer),
@@ -352,6 +369,7 @@ fn divided(group: &SeriesGroup, second: SecondPlot, area: Area, ring: f32) -> Op
             inner: 0.0,
             outer: ring * SECOND_RADIUS,
             start: 0.0,
+            leftward,
         };
         out.sectors
             .extend(right.sectors(group, &last, total, right.outer));
@@ -743,16 +761,24 @@ impl Painter<'_, '_, '_> {
             max: axes.y.max,
             major: axes.y.major,
             minor: axes.y.minor,
+            minor_parts: axes.y.minor_parts,
             log: axes.y.log,
             reversed: axes.y.reversed,
             to_zero: true,
             intervals: 10,
             ..Default::default()
         };
+        let (leftward, rings) = match layers[0].group.kind {
+            GroupKind::Radar {
+                leftward, rings, ..
+            } => (leftward, rings),
+            _ => (false, None),
+        };
         let mut net = Net {
             axes,
             scale: Scale::new(&request),
             count,
+            leftward,
             area: square(fixed.unwrap_or(reduced(room))),
         };
         let names = self.radar_names(chart, &net, layers[0].group.axes)?;
@@ -769,7 +795,7 @@ impl Painter<'_, '_, '_> {
         let line = axes.y.text.size.map_or(200.0, |size| size.0 as f32) * 1.2;
         let most = (net.area.height / 2.0 / line) as usize;
         net.scale = Scale::new(&Request {
-            intervals: most.clamp(2, 10),
+            intervals: rings.unwrap_or(most).clamp(2, 10),
             ..request
         });
 
@@ -796,8 +822,13 @@ impl Painter<'_, '_, '_> {
                 let text = format_number(&axes.y.format, value, chart.date_1904);
                 let block = self.plain(&text, &axes.y.text, None)?;
                 let at = net.at(0, net.scale.inside(value) as f32);
-                let at = [at[0] - 250.0 * MM, at[1]];
-                self.text(&block, block.center(at, Place::Left, 0.0), 0.0);
+                // Next to the first ray, on the side away from the second.
+                let (shift, side) = match leftward {
+                    true => (250.0, Place::Right),
+                    false => (-250.0, Place::Left),
+                };
+                let at = [at[0] + shift * MM, at[1]];
+                self.text(&block, block.center(at, side, 0.0), 0.0);
             }
         }
         Ok(())
@@ -813,10 +844,10 @@ impl Painter<'_, '_, '_> {
     }
 
     fn net(&mut self, chart: &Chart, net: &Net, layer: &Layer) -> Result<()> {
-        let is_filled = layer.group.kind == GroupKind::Radar { filled: true };
+        let is_filled = matches!(layer.group.kind, GroupKind::Radar { filled: true, .. });
         let start = self.items.len();
         let mut spots = Vec::new();
-        for (s, (series, points)) in layer.group.series.iter().zip(&layer.points).enumerate() {
+        for (s, series, points) in layer.back_to_front() {
             let mut run = Vec::new();
             let mut runs = Vec::new();
             for (index, point) in points.iter().enumerate().take(net.count) {
@@ -908,12 +939,15 @@ struct Net<'c> {
     scale: Scale,
     /// Number of spokes.
     count: usize,
+    /// Whether they follow each other counterclockwise.
+    leftward: bool,
     area: Area,
 }
 
 impl Net<'_> {
     fn angle(&self, index: usize) -> f64 {
-        index as f64 / self.count as f64 * 360.0
+        let angle = index as f64 / self.count as f64 * 360.0;
+        if self.leftward { -angle } else { angle }
     }
 
     /// A point on a spoke at a fraction of its length.

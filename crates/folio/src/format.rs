@@ -210,6 +210,7 @@ impl Format {
                 format.is_word_ooxml()
                     || format.is_sheet_ooxml()
                     || format.is_slide_ooxml()
+                    || format.is_sheet_odf()
                     || format.is_table()
             })
             .flat_map(move |from| targets.map(|(to, fidelity)| Conversion { from, to, fidelity }))
@@ -228,6 +229,10 @@ impl Format {
             self,
             Self::Pptx | Self::Pptm | Self::Potx | Self::Potm | Self::Ppsx | Self::Ppsm
         )
+    }
+
+    pub(crate) fn is_sheet_odf(self) -> bool {
+        matches!(self, Self::Ods | Self::Ots)
     }
 
     /// Whether the format is a table in a text file, which nothing in the
@@ -315,6 +320,12 @@ impl Format {
             Ok(Self::Rtf)
         } else if start.windows(5).any(|window| window == b"%PDF-") {
             Ok(Self::Pdf)
+        } else if let Some(mime) = folio_odf::flat_type(bytes) {
+            let known = FORMATS.iter().find(|entry| entry.2 == mime);
+            match known {
+                Some((format, ..)) => Ok(*format),
+                None => unknown(format!("a document of type {mime:?}")),
+            }
         } else {
             unknown("the content matches no known format".into())
         }

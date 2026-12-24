@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use folio_core::chart::{
     Axes, Axis, AxisKind, Blanks, Categories, Category, Chart, Crossing, DataLabels, DataTable,
-    DateUnit, DateUnits, Equation, ErrorAmount, ErrorBars, Frame, GroupKind, LabelField,
-    LabelPlace, LabelPosition, LabelSpan, Legend, Marker, PlotPosition, PointStyle, Region,
-    SecondPlot, Series, SeriesGroup, Side, Solid, Span, Stacking, Symbol, Ticks, Title, Trend,
-    TrendLine, UpDownBars, View, is_date_format,
+    DateUnit, DateUnits, Equation, ErrorAmount, ErrorBars, Frame, GroupKind, LabelField, LabelFit,
+    LabelPlace, LabelPosition, LabelSpan, Legend, LineShape, Marker, PlotPosition, PointStyle,
+    Region, SecondPlot, Series, SeriesGroup, Side, Solid, Span, Stacking, Symbol, Ticks, Title,
+    Trend, TrendLine, UpDownBars, View, is_date_format,
 };
 use folio_core::drawing::{Drawing, DrawingContent, Fill, GroupItem, Halo, Paint, Picture, Stroke};
 use folio_core::word::{Color, Rgb, RunProps, Underline, UnderlinePattern};
@@ -1109,7 +1109,7 @@ impl Reader<'_> {
             let varied = self.is_set(*node, "varyColors", false)
                 && types.len() == 1
                 && match kind {
-                    GroupKind::Area { .. } | GroupKind::Radar { filled: true } => false,
+                    GroupKind::Area { .. } | GroupKind::Radar { filled: true, .. } => false,
                     _ => is_pie || nodes.len() == 1,
                 };
             let shared = child(*node, "dLbls");
@@ -1122,6 +1122,7 @@ impl Reader<'_> {
                 self.stock(&mut kind);
             }
             chart.groups.push(SeriesGroup {
+                first_in_front: false,
                 kind,
                 axes,
                 series,
@@ -1209,6 +1210,7 @@ impl Reader<'_> {
             },
             "pieChart" => GroupKind::Pie {
                 start,
+                leftward: false,
                 second: None,
             },
             "pie3DChart" => {
@@ -1218,6 +1220,7 @@ impl Reader<'_> {
                     .and_then(|n| number_of(n, "rotY"));
                 GroupKind::Pie {
                     start: (view.unwrap_or(0.0) % 360.0) as f32,
+                    leftward: false,
                     second: None,
                 }
             }
@@ -1232,13 +1235,17 @@ impl Reader<'_> {
                 let points = value(node, "splitPos").and_then(integer).unwrap_or(2);
                 GroupKind::Pie {
                     start: 0.0,
+                    leftward: false,
                     second: Some(SecondPlot {
                         points: usize::try_from(points).unwrap_or(0),
                         bar: value(node, "ofPieType") == Some("bar"),
                     }),
                 }
             }
-            "doughnutChart" => GroupKind::Doughnut { start },
+            "doughnutChart" => GroupKind::Doughnut {
+                start,
+                leftward: false,
+            },
             "scatterChart" => GroupKind::Scatter,
             "bubbleChart" => GroupKind::Bubble {
                 scale: part("bubbleScale", 1.0, 0.0, 3.0),
@@ -1246,6 +1253,8 @@ impl Reader<'_> {
             },
             "radarChart" => GroupKind::Radar {
                 filled: value(node, "radarStyle") == Some("filled"),
+                leftward: false,
+                rings: None,
             },
             name => {
                 let message = format!("the data of a chart of type {name} was dropped");
@@ -1535,8 +1544,14 @@ impl Reader<'_> {
                 GroupKind::Bubble { .. } => self.numbers(source("bubbleSize")).0,
                 _ => Vec::new(),
             },
-            smooth: self.is_set(node, "smooth", false)
-                && matches!(kind, GroupKind::Line { .. } | GroupKind::Scatter),
+            line: match kind {
+                GroupKind::Line { .. } | GroupKind::Scatter
+                    if self.is_set(node, "smooth", false) =>
+                {
+                    LineShape::Smooth
+                }
+                _ => LineShape::Straight,
+            },
             trend_lines: children(node, "trendline")
                 .take(16)
                 .filter_map(|n| self.trend_line(n, &shown_name))
@@ -1568,7 +1583,7 @@ impl Reader<'_> {
         let explosion = explosion.clamp(0.0, 1.0) as f32;
         let is_line = matches!(
             kind,
-            GroupKind::Line { .. } | GroupKind::Scatter | GroupKind::Radar { filled: false }
+            GroupKind::Line { .. } | GroupKind::Scatter | GroupKind::Radar { filled: false, .. }
         );
         if !is_line {
             let default = Frame {
@@ -1661,7 +1676,7 @@ impl Reader<'_> {
         let frame = self.frame(node, base.frame);
         let is_line = matches!(
             kind,
-            GroupKind::Line { .. } | GroupKind::Scatter | GroupKind::Radar { filled: false }
+            GroupKind::Line { .. } | GroupKind::Scatter | GroupKind::Radar { filled: false, .. }
         );
         let marker = match child(node, "marker") {
             Some(n) if is_line => {
@@ -1909,6 +1924,8 @@ impl Reader<'_> {
         Some(Equation {
             formula,
             fit,
+            format: String::new(),
+            position: None,
             props: label.map_or(base.clone(), |n| self.text_props(n, &base)),
             frame: match label {
                 Some(n) => self.frame(n, Frame::default()),
@@ -2042,6 +2059,7 @@ impl Reader<'_> {
             log: limit("logBase").filter(|base| (2.0..=1000.0).contains(base)),
             major: number_of(node, "majorUnit").filter(|v| *v > 0.0),
             minor: number_of(node, "minorUnit").filter(|v| *v > 0.0),
+            minor_parts: None,
             units: DateUnits {
                 base: child(node, "baseTimeUnit").map(|_| unit("baseTimeUnit")),
                 major: unit("majorTimeUnit"),
@@ -2071,7 +2089,7 @@ impl Reader<'_> {
                 .unwrap_or_default()
                 .to_owned(),
             text: self.text_props(node, &self.text),
-            staggered: false,
+            fit: LabelFit::Wrap,
             rotation: body
                 .and_then(degrees)
                 // Office writes -1000 for automatic.

@@ -28,6 +28,10 @@ How close the pages come to those of LibreOffice is in
 | xltx | txt | text |
 | xltm | pdf | visual |
 | xltm | txt | text |
+| ods | pdf | visual |
+| ods | txt | text |
+| ots | pdf | visual |
+| ots | txt | text |
 | csv | pdf | visual |
 | csv | txt | text |
 | tsv | pdf | visual |
@@ -45,15 +49,15 @@ How close the pages come to those of LibreOffice is in
 | ppsm | pdf | visual |
 | ppsm | txt | text |
 
-Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ods, ots, ppt, odp, otp, odg, otg, pdf.
+Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, odg, otg, pdf.
 
 ## Status
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 38 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 41 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 5 |
-| partial | Works with the listed limitations | 15 |
+| partial | Works with the listed limitations | 18 |
 | experimental | Implemented, but not compared with a reference | 1 |
 | missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 4 |
 
@@ -111,6 +115,12 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ods, ots, ppt, 
 | Workbooks | Pivot tables | partial | Shown with the cells that the file stores; the style follows ECMA-376 and was not compared with Excel; a table that does not list its rows and columns has no style |
 | Workbooks | Comments in cells | missing | Reported if the sheet asks to print them |
 | Workbooks | CSV and TSV | validated | Recognised by the name of the file or by an option. Values are shown as written, so formulas have no result. The separator can be a tab, semicolon, bar or comma, or any that a first line `sep=` names. Without a byte order mark, text that is not UTF-8 is read as Windows-1252 |
+| OpenDocument spreadsheets | Cells, styles, rows, columns, merged cells | validated | ODS and OTS as an archive or a single XML file. Encrypted files are refused. Shadows of cells are left out and reported |
+| OpenDocument spreadsheets | Data styles and dates in many languages | validated | Date styles without a language keep the order of their parts |
+| OpenDocument spreadsheets | Page styles, print ranges, breaks, headers, scale | validated | Backgrounds and borders of pages and headers are left out and reported |
+| OpenDocument spreadsheets | Conditional formats and formulas | partial | Formulas as in workbooks. Conditions do not change the alignment of cells |
+| OpenDocument spreadsheets | Shapes, pictures, form controls, shown comments | partial | Hatches are drawn as patterns of squares, and controls have a plain style. Lists of comments are not printed |
+| OpenDocument spreadsheets | Charts | partial | All types that LibreOffice draws; surfaces are reported and left out. Shapes on charts, data tables and some details of 3D charts are left out and reported |
 | Presentations | Slides with their layouts and masters | validated | One page for each slide, with everything that appears during its animations. Hidden slides are not printed but count. Notes, handouts and comments are not printed |
 | Presentations | Text of slides: levels, bullets, numbers, columns, shrinking | validated | Text shrinks by the share that PowerPoint stored and is not fitted anew, also when a font is replaced |
 | Presentations | Tables on slides | validated | With the 73 styles of Office that a file of the reference corpus defines; Dark Style 1 without an accent is reported. Rows do not grow for vertical text |

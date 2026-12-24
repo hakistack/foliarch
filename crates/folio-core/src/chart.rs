@@ -15,6 +15,8 @@ pub struct Chart {
     pub frame: Frame,
     /// Title.
     pub title: Option<Title>,
+    /// Text below the title.
+    pub subtitle: Option<Title>,
     /// Legend.
     pub legend: Option<Legend>,
     /// Background of the plot area, inside the axes.
@@ -189,6 +191,9 @@ pub struct SeriesGroup {
     /// Whether every point has a colour, and an entry in the legend, of its
     /// own.
     pub varied: bool,
+    /// Whether the first series covers the others where areas or lines meet,
+    /// instead of the last one. In doughnuts, it is then the outermost ring.
+    pub first_in_front: bool,
 }
 
 /// Type of a chart.
@@ -234,6 +239,8 @@ pub enum GroupKind {
     Pie {
         /// Start of the first sector in degrees, clockwise from the top.
         start: f32,
+        /// Whether the sectors follow each other counterclockwise.
+        leftward: bool,
         /// A second plot for the last points.
         second: Option<SecondPlot>,
     },
@@ -241,6 +248,8 @@ pub enum GroupKind {
     Doughnut {
         /// Start of the first sector in degrees, clockwise from the top.
         start: f32,
+        /// Whether the sectors follow each other counterclockwise.
+        leftward: bool,
     },
     /// Points at pairs of numbers.
     Scatter,
@@ -255,6 +264,11 @@ pub enum GroupKind {
     Radar {
         /// Whether the outlines are filled.
         filled: bool,
+        /// Whether the rays follow each other counterclockwise.
+        leftward: bool,
+        /// Most rings, if the axis chooses their distance; `None` for as many
+        /// as there is room for.
+        rings: Option<usize>,
     },
     /// Boxes and lines for [`Series::spreads`].
     Boxes {
@@ -358,8 +372,8 @@ pub struct Series {
     pub style: PointStyle,
     /// Points with formatting of their own.
     pub points: BTreeMap<usize, PointStyle>,
-    /// Whether the line is a smooth curve.
-    pub smooth: bool,
+    /// How the line runs from point to point.
+    pub line: LineShape,
     /// Shape of its bars in a three-dimensional chart.
     pub solid: Solid,
     /// Text at every point.
@@ -385,6 +399,24 @@ impl Series {
             None => self.labels.as_ref(),
         }
     }
+}
+
+/// How a line runs from one point to the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LineShape {
+    /// Directly.
+    #[default]
+    Straight,
+    /// As a smooth curve.
+    Smooth,
+    /// Across first, then up or down.
+    StepAcross,
+    /// Up or down first, then across.
+    StepUp,
+    /// Up or down in the middle between the points.
+    StepMiddle,
+    /// Across at the middle between the values.
+    StepHalfway,
 }
 
 /// How some values are distributed.
@@ -552,9 +584,10 @@ pub struct TrendLine {
     pub name: String,
     /// Line.
     pub stroke: Option<Stroke>,
-    /// Distance it extends beyond the last point.
+    /// Distance it extends beyond the last point; negative if it ends before.
     pub forward: f64,
-    /// Distance it extends before the first point.
+    /// Distance it extends before the first point; negative if it starts after
+    /// it.
     pub backward: f64,
     /// Value at 0 that the curve is forced through.
     pub intercept: Option<f64>,
@@ -569,6 +602,11 @@ pub struct Equation {
     pub formula: bool,
     /// Whether it shows how well the curve fits, as R².
     pub fit: bool,
+    /// Code for the format of its numbers; empty to show all their digits.
+    pub format: String,
+    /// Fixed top left corner in fractions of the chart's size. Otherwise, it is
+    /// at the curve.
+    pub position: Option<[f32; 2]>,
     /// Formatting of the text.
     pub props: RunProps,
     /// Background.
@@ -586,7 +624,7 @@ pub enum Trend {
     Exponential,
     /// `b x^a`
     Power,
-    /// Polynomial of this degree.
+    /// Polynomial of this degree. One of degree 0 is the mean.
     Polynomial(u8),
     /// Average of this many points.
     MovingAverage(usize),
@@ -685,6 +723,9 @@ pub struct Axis {
     pub major: Option<f64>,
     /// Distance between minor ticks.
     pub minor: Option<f64>,
+    /// Number of parts into which minor ticks divide the distance between
+    /// major ones, if the file gives that instead of [`Axis::minor`].
+    pub minor_parts: Option<usize>,
     /// Units of these distances on an axis of dates.
     pub units: DateUnits,
     /// Base of a logarithmic scale.
@@ -711,14 +752,29 @@ pub struct Axis {
     pub text: RunProps,
     /// Turn of labels in degrees, clockwise; `None` if it is up to layout.
     pub rotation: Option<f32>,
-    /// Whether names of categories that are too wide for one line alternate
-    /// between two.
-    pub staggered: bool,
+    /// What happens to labels that do not fit beside each other.
+    pub fit: LabelFit,
     /// Distance between labels of categories that are shown; 0 if it is up to
     /// layout.
     pub label_step: usize,
     /// Title.
     pub title: Option<Title>,
+}
+
+/// What happens to horizontal labels that do not fit beside each other, before
+/// they are turned or some of them are left out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LabelFit {
+    /// Names of categories continue on further lines.
+    #[default]
+    Wrap,
+    /// Nothing.
+    Keep,
+    /// They are on two lines in turns.
+    Stagger,
+    /// Long names of categories are cut, and all are on two lines in turns if
+    /// they still do not fit. They are never turned or left out.
+    Shorten,
 }
 
 /// What the positions of an [`Axis`] stand for.

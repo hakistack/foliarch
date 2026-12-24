@@ -1,0 +1,17 @@
+[package]
+name = "folio-odf"
+description = "Reads OpenDocument files for Folio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+folio-calc.workspace = true
+folio-core.workspace = true
+folio-image.workspace = true
+folio-package.workspace = true
+roxmltree.workspace = true
+
+[lints]
+workspace = true

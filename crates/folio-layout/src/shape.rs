@@ -154,6 +154,13 @@ enum Script {
     Complex,
 }
 
+/// Whether a text needs more than one of the three fonts of a run.
+pub(crate) fn mixes_scripts(text: &str) -> bool {
+    let mut scripts = text.chars().filter_map(Script::of);
+    let first = scripts.next();
+    scripts.any(|script| Some(script) != first)
+}
+
 impl Script {
     /// The script of a character, unless several share it.
     fn of(c: char) -> Option<Self> {

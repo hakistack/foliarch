@@ -13,6 +13,8 @@ pub(super) struct Request {
     pub max: Option<f64>,
     pub major: Option<f64>,
     pub minor: Option<f64>,
+    /// Minor intervals in a major one, if they are given.
+    pub minor_parts: Option<usize>,
     /// Base of a logarithmic scale.
     pub log: Option<f64>,
     pub reversed: bool,
@@ -134,6 +136,7 @@ impl Scale {
         let base = if negated { -base } else { base };
         let (low, high) = if negated { (-to, -from) } else { (from, to) };
         let minor = match (request.major, request.minor) {
+            _ if request.minor_parts.is_some() => request.minor_parts.unwrap_or_default(),
             (Some(major), Some(minor)) if !automatic && minor <= major => {
                 (major / minor + 0.5) as usize
             }
@@ -194,7 +197,11 @@ impl Scale {
             high,
             step,
             base: low,
-            minor: if request.minor.is_some() { 9 } else { 5 },
+            minor: match request.minor_parts {
+                Some(parts) => parts.clamp(1, 100),
+                None if request.minor.is_some() => 9,
+                None => 5,
+            },
             log: Some(base),
             reversed: request.reversed,
         }

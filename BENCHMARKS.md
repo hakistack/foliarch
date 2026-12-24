@@ -240,6 +240,62 @@ calculations twice.
 The 28 results differ by less than 0.00000001. Excel searches for these rates and
 stops earlier.
 
+## Spreadsheets of OpenDocument take a quarter of LibreOffice's time
+
+Measured in the same way on 2026-12-24. office2pdf does not read them.
+
+| Spreadsheet | Pages | | Folio | LibreOffice |
+|---|---|---|---|---|
+| `tdf103734` | 5 | Time | 0.08 s | 0.48 s |
+| | | Memory | 38 MB | 172 MB |
+| `tdf119343` | 40 | Time | 0.18 s | 0.70 s |
+| | | Memory | 38 MB | 181 MB |
+| `scMathFunctions3` | 208 | Time | 0.20 s | 0.86 s |
+| | | Memory | 39 MB | 185 MB |
+| `scBigFile` | 1328 | Time | 1.76 s | 8.13 s |
+| | | Memory | 75 MB | 385 MB |
+
+LibreOffice makes 6 pages of the first one. 200 files of the corpus chosen at random:
+
+| Converter | Time | Files per second | Memory |
+|---|---|---|---|
+| Folio, 1 thread | 7.56 s | 26 | 119 MB |
+| Folio, 2 threads | 4.53 s | 44 | 143 MB |
+| Folio, 4 threads | 4.29 s | 46 | 203 MB |
+| LibreOffice, 1 process | 23.67 s | 8 | 418 MB |
+
+One encrypted file is refused by Folio.
+
+## Pages of OpenDocument spreadsheets match in 99 of 100 files
+
+The corpus is 822 files from the tests of LibreOffice, 42 of them in a single XML
+file. Folio refuses 11: 8 are encrypted, and 3 are something else. The control set is 212 files
+from the tests of ODF Toolkit, PhpSpreadsheet, pandas, calamine and odfpy. Folio
+refuses 6 of them, and LibreOffice made no PDF of 3 others. Four more files were left
+out. They fill a sheet to its end, and the machine stopped while LibreOffice
+converted them.
+
+| Compared with LibreOffice, same fonts | Corpus | Control set |
+|---|---|---|
+| Files with the same number of pages | 804 of 811 (99.1%) | 200 of 203 (98.5%) |
+| Files with at least 95% of the words in place | 601 of 805 (75%) | 134 of 201 (67%) |
+| Share of words in place, mean of all files | 91.7% | 88.1% |
+| Share of all words in place | 91.9% | 13.4% |
+| Share of all words found on any page | 98.2% | 99.1% |
+
+A single table in Chinese has 83% of all words in the control set. Folio divides
+it into 1288 pages instead of 1264, which moves its words. Without this file the
+share is 75.8%.
+
+The control set found three mistakes that the corpus, written by LibreOffice, could
+not show: styles without a parent, single rows that shrink, and rows whose cells mix
+scripts. Before the fixes, 197 files had the same number of pages and the mean
+share was 72.1%. The control set is therefore no longer independent. In its
+charts, long names of categories stand on two lines where LibreOffice turns them.
+
+Some files show random numbers or the current date, and LibreOffice calculates
+some formulas again. Their words can never match.
+
 ## Pages of CSV files match unless Folio keeps what Calc rewrites
 
 The corpus is 138 CSV and TSV files: 68 from the tests of LibreOffice, 47 lists of

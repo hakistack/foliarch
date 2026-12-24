@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use folio_core::Twips;
-use folio_core::sheet::{CellFormat, FormatChange, HorizontalAlign, TableStyle, VerticalPlace};
+use folio_core::sheet::{
+    CellFormat, FormatChange, HorizontalAlign, Indent, TableStyle, VerticalPlace,
+};
 use folio_core::word::{
     Border, BorderStyle, Color, FontClass, FontInfo, Rgb, RunProps, Underline, UnderlinePattern,
     VerticalAlign,
@@ -163,6 +165,7 @@ impl Styles {
                 diagonals,
                 ..Default::default()
             };
+            out.leans = out.has_edges();
             if let Some(n) = child(n, "alignment") {
                 align(n, &mut out);
             }
@@ -432,7 +435,7 @@ fn align(node: Node, out: &mut CellFormat) {
     };
     out.wrap = is_set("wrapText") || out.vertical == VerticalPlace::Justify;
     out.shrink = is_set("shrinkToFit");
-    out.indent = number("indent").clamp(0, 250) as u32;
+    out.indent = Indent::Steps(number("indent").clamp(0, 250) as u32);
     match number("textRotation") {
         angle @ 0..=90 => out.rotation = angle,
         angle @ 91..=180 => out.rotation = 90 - angle,

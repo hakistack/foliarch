@@ -3,8 +3,6 @@
 use folio_core::chart::Trend;
 use folio_core::drawing::PathCommand;
 
-use folio_calc::value_format::rounded;
-
 /// Most digits of the numbers in a formula. LibreOffice shows 15, but the last
 /// ones are only errors of rounding.
 pub(super) const DIGITS: u8 = 12;
@@ -111,7 +109,7 @@ impl Fit {
             .filter(|p| p.iter().all(|v| v.is_finite()))
             .collect();
         let degree = match kind {
-            Trend::Polynomial(degree) => usize::from(degree.clamp(1, 6)),
+            Trend::Polynomial(degree) => usize::from(degree.min(6)),
             Trend::MovingAverage(_) => return None,
             _ => 1,
         };
@@ -202,8 +200,9 @@ impl Fit {
     }
 
     /// The formula of the curve (`ImplGetRepresentation` in
-    /// `*RegressionCurveCalculator.cxx`).
-    pub fn formula(&self) -> String {
+    /// `*RegressionCurveCalculator.cxx`), with a function that writes numbers.
+    pub fn formula(&self, number: &dyn Fn(f64) -> String) -> String {
+        let sum = |terms: &[(f64, &str)]| sum(terms, number);
         const POWERS: [&str; 7] = ["", "x", "x²", "x³", "x⁴", "x⁵", "x⁶"];
         let terms = self.coefficients();
         let [constant, slope] = [0, 1].map(|i| terms.get(i).copied().unwrap_or(0.0));
@@ -224,7 +223,7 @@ impl Fit {
                 sum(&[(factor.signum(), &power)])
             }
             Trend::Power => {
-                let power = format!("x^{}", rounded(slope, DIGITS));
+                let power = format!("x^{}", number(slope));
                 match is_known {
                     true => sum(&[(factor, &power)]),
                     false => {
@@ -258,7 +257,7 @@ impl Fit {
 }
 
 /// A sum of products of numbers with other factors, such as `2 x² − 1`.
-fn sum(terms: &[(f64, &str)]) -> String {
+fn sum(terms: &[(f64, &str)], number: &dyn Fn(f64) -> String) -> String {
     let mut out = String::new();
     for (value, factor) in terms.iter().filter(|(value, _)| *value != 0.0) {
         out += match (out.is_empty(), *value < 0.0) {
@@ -267,7 +266,7 @@ fn sum(terms: &[(f64, &str)]) -> String {
             (false, true) => " \u{2212} ",
             (false, false) => " + ",
         };
-        let number = rounded(value.abs(), DIGITS);
+        let number = number(value.abs());
         match (factor.is_empty(), number == "1") {
             (true, _) => out += &number,
             (false, true) => out += factor,
@@ -321,6 +320,8 @@ pub(super) fn moving_average(period: usize, points: &[[f64; 2]]) -> Vec<[f64; 2]
 
 #[cfg(test)]
 mod tests {
+    use folio_calc::value_format::rounded;
+
     use super::*;
 
     #[test]
@@ -351,7 +352,7 @@ mod tests {
             let points: Vec<_> = (1..=6).map(|x| [f64::from(x), f(f64::from(x))]).collect();
             let fit = Fit::new(kind, None, &points).expect("enough points");
             assert!((fit.quality - 1.0).abs() < 1e-9, "{kind:?}");
-            fit.formula()
+            fit.formula(&|v| rounded(v, DIGITS))
         };
         type Function = fn(f64) -> f64;
         let cases: [(Trend, Function, &str); 6] = [

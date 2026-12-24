@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use folio_core::sheet::{
     BarAxis, CellRange, Comparison, Condition, DataBar, FormatChange, Icon, IconRule, Limit, Rule,
-    Test, Tone,
+    Test,
 };
 use folio_core::word::Rgb;
 use roxmltree::Node;
@@ -68,6 +68,7 @@ pub(super) fn read(root: Node, styles: &Styles, ctx: &mut Context) -> Vec<Condit
             };
             let condition = Condition {
                 ranges: ranges.clone(),
+                origin: None,
                 stops: flag(n, "stopIfTrue"),
                 rule,
             };
@@ -258,10 +259,13 @@ fn icons(n: Node) -> Option<Rule> {
                 "NoIcons" => None,
                 set => {
                     let index = own.attribute("iconId").and_then(integer)?;
-                    Some(icon(set, usize::try_from(index).ok()?)?)
+                    Some(Icon::of_set(set, usize::try_from(index).ok()?)?)
                 }
             },
-            None => Some(icon(set, if is_reversed { count - 1 - i } else { i })?),
+            None => Some(Icon::of_set(
+                set,
+                if is_reversed { count - 1 - i } else { i },
+            )?),
         };
         out.push((limit, is_included, icon));
     }
@@ -269,65 +273,4 @@ fn icons(n: Node) -> Option<Rule> {
         icons: out,
         shows_value: n.attribute("showValue").is_none() || flag(n, "showValue"),
     }))
-}
-
-/// A picture of a set, counted from the one for the lowest values.
-fn icon(set: &str, index: usize) -> Option<Icon> {
-    use Tone::*;
-    const LIGHTS: [Tone; 3] = [Red, Yellow, Green];
-    const TURNS: [&[i16]; 3] = [&[180, 90, 0], &[180, 135, 45, 0], &[180, 135, 90, 45, 0]];
-    let light = || LIGHTS.get(index).copied();
-    let filled = |from: usize, most: usize| {
-        let count = from + index;
-        (count <= most).then_some(count as u8)
-    };
-    let arrow = |turns: &[i16], is_gray: bool| {
-        let turn = *turns.get(index)?;
-        let tone = match turn {
-            _ if is_gray => Gray,
-            0 => Green,
-            180 => Red,
-            _ => Yellow,
-        };
-        Some(Icon::Arrow(turn, tone))
-    };
-    match set {
-        "3Arrows" => arrow(TURNS[0], false),
-        "4Arrows" => arrow(TURNS[1], false),
-        "5Arrows" => arrow(TURNS[2], false),
-        "3ArrowsGray" => arrow(TURNS[0], true),
-        "4ArrowsGray" => arrow(TURNS[1], true),
-        "5ArrowsGray" => arrow(TURNS[2], true),
-        "3Flags" => light().map(Icon::Flag),
-        "3TrafficLights1" => light().map(Icon::Disc),
-        "3TrafficLights2" => light().map(Icon::TrafficLight),
-        "4TrafficLights" => {
-            let tones = [Gray, Red, Yellow, Green];
-            tones.get(index).copied().map(Icon::Disc)
-        }
-        "4RedToBlack" => {
-            let tones = [Black, LightGray, Pink, Red];
-            tones.get(index).copied().map(Icon::Disc)
-        }
-        "3Signs" => {
-            let icons = [
-                Icon::Diamond(Red),
-                Icon::Triangle(Yellow),
-                Icon::Disc(Green),
-            ];
-            icons.get(index).copied()
-        }
-        "3Symbols" | "3Symbols2" => [Icon::Cross, Icon::Exclamation, Icon::Check]
-            .get(index)
-            .copied(),
-        "3Triangles" => [Icon::Decrease, Icon::NoChange, Icon::Increase]
-            .get(index)
-            .copied(),
-        "3Stars" => [0, 2, 4].get(index).copied().map(Icon::Star),
-        "4Rating" => filled(1, 4).map(Icon::Bars),
-        "5Rating" => filled(0, 4).map(Icon::Bars),
-        "5Quarters" => filled(0, 4).map(Icon::Pie),
-        "5Boxes" => filled(0, 4).map(Icon::Boxes),
-        _ => None,
-    }
 }

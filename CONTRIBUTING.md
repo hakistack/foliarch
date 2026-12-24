@@ -53,6 +53,7 @@ Put `word/document.xml` of a few real files in `fuzz/corpus/document_xml` first.
 The target `sheet_xml` takes the XML of a worksheet, a zero byte and
 `xl/styles.xml`. A table, a pivot table and a chart can follow, each after a zero
 byte. The target `slide_xml` takes the parts of a presentation in the same way; the
-file says which. The target `table_text` takes CSV files. The target `metafile` needs EMF, WMF,
+file says which. The target `open_xml` takes the content of
+an ODS file, its styles and a chart. The target `table_text` takes CSV files. The target `metafile` needs EMF, WMF,
 BMP and TIFF files in `fuzz/corpus/metafile`; LibreOffice has many in `emfio/qa` and
 `vcl/qa`.

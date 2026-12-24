@@ -9,7 +9,9 @@ use std::sync::Arc;
 use crate::Twips;
 use crate::calendar::Moment;
 use crate::drawing::Drawing;
-use crate::word::{Border, FontInfo, LinkTarget, Metadata, Paragraph, Rgb, RunProps};
+use crate::word::{
+    Border, FieldKind, FontInfo, Inline, LinkTarget, Metadata, Paragraph, Rgb, Run, RunProps,
+};
 
 /// Number of columns in a sheet.
 pub const MAX_COLUMNS: u32 = 16_384;
@@ -39,6 +41,11 @@ pub struct Workbook {
     pub names: HashMap<(Option<usize>, String), String>,
     /// What formulas take for the present, if it is known.
     pub now: Option<Moment>,
+    /// Most decimals of numbers in the general format, unless only the width
+    /// of cells limits them.
+    pub decimals: Option<u8>,
+    /// Whether conditions compare truth values as the numbers 1 and 0.
+    pub truth_is_number: bool,
 }
 
 /// What a workbook can show although it is not in its file.
@@ -73,6 +80,10 @@ pub struct Sheet {
     pub rows: BTreeMap<u32, Row>,
     /// Height and visibility of all other rows.
     pub default_row: Row,
+    /// Whether rows are measured as Calc does when it opens its own files:
+    /// those that are not fixed keep their height while their content needs the
+    /// same number of whole pixels, and cells with conditions count for it.
+    pub keeps_heights: bool,
     /// Merged areas, which do not overlap.
     pub merges: Vec<CellRange>,
     /// Areas with a filter that hides rows. Other hidden rows were hidden by
@@ -82,6 +93,9 @@ pub struct Sheet {
     pub tables: Vec<Table>,
     /// Pivot tables whose style shows.
     pub pivots: Vec<PivotTable>,
+    /// Whether the first cell of a merged area has the borders of all its
+    /// sides, instead of each cell those of its own.
+    pub merges_share_borders: bool,
     /// Formats that depend on the content of cells, the most important first.
     pub conditions: Vec<Condition>,
     /// Small charts in cells.
@@ -92,6 +106,24 @@ pub struct Sheet {
     pub objects: Vec<Anchored>,
     /// How the sheet is printed.
     pub print: PrintSetup,
+}
+
+impl Sheet {
+    /// Removes merged areas with a single cell and those that overlap an earlier
+    /// one, which only damaged documents have.
+    pub fn separate_merges(&mut self) {
+        let mut open: Vec<CellRange> = Vec::new();
+        self.merges.sort_by_key(|area| (area.top, area.left));
+        self.merges.retain(|area| {
+            open.retain(|other| other.bottom >= area.top);
+            let is_single = area.left == area.right && area.top == area.bottom;
+            let is_kept = !is_single && !open.iter().any(|other| other.intersects(area));
+            if is_kept {
+                open.push(*area);
+            }
+            is_kept
+        });
+    }
 }
 
 /// A chart that fills a cell.
@@ -223,10 +255,17 @@ pub struct CellFormat {
     pub wrap: bool,
     /// Whether text that is too wide becomes smaller.
     pub shrink: bool,
-    /// Distance from the edge, in widths of three spaces.
-    pub indent: u32,
+    /// Whether lines end where the text says so even if it does not wrap.
+    pub keeps_lines: bool,
+    /// Distance from the edge that the text is aligned to.
+    pub indent: Indent,
+    /// Space between the text and the edges, left, top, right and bottom, if it
+    /// is not the usual one.
+    pub padding: Option<[Twips; 4]>,
     /// Counterclockwise rotation of the text in degrees, from -90 to 90.
     pub rotation: i32,
+    /// Whether the edges of the cell lean like its text if that is turned.
+    pub leans: bool,
     /// Whether the letters stand below each other.
     pub stacked: bool,
     /// Direction of the text, if it does not depend on the content.
@@ -253,6 +292,21 @@ impl CellFormat {
     /// Whether the cell has lines around it.
     pub fn has_edges(&self) -> bool {
         self.borders.iter().any(Option::is_some)
+    }
+}
+
+/// Distance of a text from the edge of its cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Indent {
+    /// Widths of three spaces of the default font.
+    Steps(u32),
+    /// A length.
+    Length(Twips),
+}
+
+impl Default for Indent {
+    fn default() -> Self {
+        Self::Steps(0)
     }
 }
 
@@ -349,9 +403,11 @@ impl PivotPart {
 /// A format for the cells whose content meets a condition.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Condition {
-    /// The cells. Relative references in formulas count from the top left
-    /// corner of all of them.
+    /// The cells.
     pub ranges: Arc<[CellRange]>,
+    /// Row and column of the cell that relative references in formulas are
+    /// written for, unless it is the top left corner of all cells.
+    pub origin: Option<[u32; 2]>,
     /// Whether less important conditions do not count where this one is met.
     pub stops: bool,
     /// The condition and its effect.
@@ -492,6 +548,70 @@ pub enum Icon {
     Boxes(u8),
 }
 
+impl Icon {
+    /// A picture of a set such as `3Arrows`, counted from the one for the
+    /// lowest values.
+    pub fn of_set(set: &str, index: usize) -> Option<Self> {
+        use Tone::*;
+        const LIGHTS: [Tone; 3] = [Red, Yellow, Green];
+        const TURNS: [&[i16]; 3] = [&[180, 90, 0], &[180, 135, 45, 0], &[180, 135, 90, 45, 0]];
+        let light = || LIGHTS.get(index).copied();
+        let filled = |from: usize, most: usize| {
+            let count = from + index;
+            (count <= most).then_some(count as u8)
+        };
+        let arrow = |turns: &[i16], is_gray: bool| {
+            let turn = *turns.get(index)?;
+            let tone = match turn {
+                _ if is_gray => Gray,
+                0 => Green,
+                180 => Red,
+                _ => Yellow,
+            };
+            Some(Self::Arrow(turn, tone))
+        };
+        match set {
+            "3Arrows" => arrow(TURNS[0], false),
+            "4Arrows" => arrow(TURNS[1], false),
+            "5Arrows" => arrow(TURNS[2], false),
+            "3ArrowsGray" => arrow(TURNS[0], true),
+            "4ArrowsGray" => arrow(TURNS[1], true),
+            "5ArrowsGray" => arrow(TURNS[2], true),
+            "3Flags" => light().map(Self::Flag),
+            "3TrafficLights1" => light().map(Self::Disc),
+            "3TrafficLights2" => light().map(Self::TrafficLight),
+            "4TrafficLights" => {
+                let tones = [Gray, Red, Yellow, Green];
+                tones.get(index).copied().map(Self::Disc)
+            }
+            "4RedToBlack" => {
+                let tones = [Black, LightGray, Pink, Red];
+                tones.get(index).copied().map(Self::Disc)
+            }
+            "3Signs" => {
+                let icons = [
+                    Self::Diamond(Red),
+                    Self::Triangle(Yellow),
+                    Self::Disc(Green),
+                ];
+                icons.get(index).copied()
+            }
+            "3Symbols" | "3Symbols2" => [Self::Cross, Self::Exclamation, Self::Check]
+                .get(index)
+                .copied(),
+            "3Triangles" => [Self::Decrease, Self::NoChange, Self::Increase]
+                .get(index)
+                .copied(),
+            "3Stars" => [0, 2, 4].get(index).copied().map(Self::Star),
+            "4Rating" => filled(1, 4).map(Self::Bars),
+            "5Rating" => filled(0, 4).map(Self::Bars),
+            "5Quarters" => filled(0, 4).map(Self::Pie),
+            "5Boxes" => filled(0, 4).map(Self::Boxes),
+            _ => None,
+        }
+    }
+}
+
 /// Colour of a small picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[expect(missing_docs, reason = "the names say it")]
@@ -548,6 +668,8 @@ pub enum ColumnWidth {
     Digits(f64),
     /// Width in digits of the default font, without that space.
     Content(f64),
+    /// A length.
+    Length(Twips),
     /// As wide as the text in the column needs. This is for single columns.
     Fitted,
 }
@@ -588,6 +710,17 @@ pub struct Row {
     pub format: Option<usize>,
 }
 
+/// Name of a column, such as `AA` for the 27th.
+pub fn column_name(column: u32) -> String {
+    let mut rest = column + 1;
+    let mut out = Vec::new();
+    while rest > 0 {
+        out.push(char::from(b'A' + ((rest - 1) % 26) as u8));
+        rest = (rest - 1) / 26;
+    }
+    out.iter().rev().collect()
+}
+
 /// A position in a sheet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CellPoint {
@@ -621,6 +754,8 @@ pub struct Anchored {
     pub place: ObjectPlace,
     /// What it shows.
     pub drawing: Arc<Drawing>,
+    /// Whether the cells cover it with their backgrounds and texts.
+    pub is_behind: bool,
 }
 
 /// How large a sheet is printed.
@@ -636,6 +771,8 @@ pub enum PrintScale {
         /// Pages down.
         down: u16,
     },
+    /// As large as fits on this many pages, up to its natural size.
+    Pages(u16),
 }
 
 /// How a sheet is printed.
@@ -661,6 +798,10 @@ pub struct PrintSetup {
     pub grid_lines: bool,
     /// Whether the letters of columns and numbers of rows are printed.
     pub headings: bool,
+    /// Whether nothing of the sheet is printed.
+    pub is_off: bool,
+    /// Whether cells with the number 0 stay empty.
+    pub hides_zeros: bool,
     /// Areas to print, each on pages of its own; empty for the whole sheet.
     pub areas: Vec<CellRange>,
     /// Rows that every page starts with, first and last.
@@ -692,6 +833,8 @@ impl Default for PrintSetup {
             centered: [false; 2],
             grid_lines: false,
             headings: false,
+            is_off: false,
+            hides_zeros: false,
             areas: Vec::new(),
             repeated_rows: None,
             repeated_columns: None,
@@ -700,6 +843,50 @@ impl Default for PrintSetup {
             odd: PageMargins::default(),
             even: None,
             first: None,
+        }
+    }
+}
+
+impl PrintSetup {
+    /// The page of a new sheet in LibreOffice, with the name of the sheet above
+    /// and the number of the page below
+    /// (`ScStyleSheetPool::CreateStandardStyles`).
+    pub fn of_new_sheet(name: &str, font: &RunProps) -> Self {
+        // 2 cm, the room for a header or footer, 0.75 cm, and its distance from
+        // the cells, 0.25 cm.
+        const MARGIN: i32 = 1134;
+        const HEADER: i32 = 425;
+        const GAP: i32 = 142;
+        let text = |content| MarginText {
+            parts: [
+                Vec::new(),
+                vec![Paragraph {
+                    runs: vec![Run {
+                        props: font.clone(),
+                        content,
+                        ..Default::default()
+                    }],
+                    mark: font.clone(),
+                    ..Default::default()
+                }],
+                Vec::new(),
+            ],
+            height: Twips(HEADER - GAP),
+            is_fixed: false,
+        };
+        let number = vec![
+            Inline::Text("Page ".to_owned()),
+            Inline::Field(FieldKind::Page(None)),
+        ];
+        let cells = MARGIN + HEADER;
+        Self {
+            margins: [MARGIN, cells, MARGIN, cells].map(Twips),
+            header_margins: [Twips(MARGIN); 2],
+            odd: PageMargins {
+                header: text(vec![Inline::Text(name.to_owned())]),
+                footer: text(number),
+            },
+            ..Default::default()
         }
     }
 }
@@ -720,6 +907,8 @@ pub struct MarginText {
     pub parts: [Vec<Paragraph>; 3],
     /// Height that the program that wrote the document counts for it.
     pub height: Twips,
+    /// Whether it keeps that height whatever the text needs.
+    pub is_fixed: bool,
 }
 
 impl MarginText {

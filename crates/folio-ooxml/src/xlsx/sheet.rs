@@ -215,7 +215,7 @@ pub(super) fn read(
             sheet.merges.push(area);
         }
     }
-    keep_separate(&mut sheet.merges);
+    sheet.separate_merges();
     sheet.filters.extend(filter(root));
     for n in items(child(root, "hyperlinks"), "hyperlink") {
         let Some(area) = n.attribute("ref").and_then(range) else {
@@ -241,22 +241,6 @@ pub(super) fn filter(root: Node) -> Option<CellRange> {
     let filter = child(root, "autoFilter")?;
     let is_used = items(Some(filter), "filterColumn").any(|n| n.children().any(|n| n.is_element()));
     filter.attribute("ref").filter(|_| is_used).and_then(range)
-}
-
-/// Removes merged areas that overlap an earlier one, which Excel calls
-/// damage.
-fn keep_separate(merges: &mut Vec<CellRange>) {
-    let mut ends: Vec<CellRange> = Vec::new();
-    merges.sort_by_key(|area| (area.top, area.left));
-    merges.retain(|area| {
-        ends.retain(|other| other.bottom >= area.top);
-        let is_free = !ends.iter().any(|other| other.intersects(area));
-        let is_single = area.left == area.right && area.top == area.bottom;
-        if is_free && !is_single {
-            ends.push(*area);
-        }
-        is_free && !is_single
-    });
 }
 
 /// A row height in points.

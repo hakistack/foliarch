@@ -148,6 +148,47 @@ pub fn words(prefix: &str, count: usize) -> String {
     words.join(" ")
 }
 
+/// Takes the items out of groups on all pages.
+pub fn flatten_pages(layout: &mut Layout) {
+    for page in &mut layout.pages {
+        let mut items = Vec::new();
+        flatten(std::mem::take(&mut page.items), &mut items);
+        page.items = items;
+    }
+}
+
+/// Takes the items out of groups that only scale, move or clip.
+fn flatten(items: Vec<Item>, out: &mut Vec<Item>) {
+    for item in items {
+        let Item::Group(group) = item else {
+            out.push(item);
+            continue;
+        };
+        let start = out.len();
+        flatten(group.items, out);
+        let [scale, _, _, _, left, top] = group.transform;
+        for item in &mut out[start..] {
+            match item {
+                Item::Text(run) => {
+                    (run.x, run.y, run.size) =
+                        (run.x * scale + left, run.y * scale + top, run.size * scale);
+                }
+                Item::Rect(area, _) => {
+                    for side in [&mut area.x, &mut area.y, &mut area.width, &mut area.height] {
+                        *side *= scale;
+                    }
+                    (area.x, area.y) = (area.x + left, area.y + top);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 2.0
+}
+
 /// A word on a page. Positions are in twips; `y` is the baseline.
 #[derive(Clone, Debug)]
 pub struct Word {

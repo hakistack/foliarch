@@ -3,7 +3,7 @@
 use folio_core::Result;
 use folio_core::chart::{
     Axis, AxisKind, Blanks, Chart, Equation, ErrorAmount, ErrorBars, GroupKind, LabelPosition,
-    Series, SeriesGroup, Stacking, Trend, TrendLine,
+    LineShape, Series, SeriesGroup, Stacking, Trend, TrendLine,
 };
 use folio_core::drawing::{PathCommand, Stroke};
 
@@ -16,7 +16,7 @@ use super::table::TableView;
 use super::text::{Painter, Place};
 use super::{MM, TITLE_PAD, adjusted, disc, reduced};
 use crate::display::Area;
-use folio_calc::value_format::rounded;
+use folio_calc::value_format::{format_number, rounded};
 
 /// Most points with labels; more could not be read.
 const MAX_LABELS: usize = 5000;
@@ -37,6 +37,20 @@ pub(super) struct Point {
     pub total: f64,
 }
 
+/// The way from one point to the next, except for curves
+/// (`create_stepped_line` in `AreaChart.cxx`).
+fn steps(shape: LineShape, from: [f32; 2], to: [f32; 2]) -> Vec<PathCommand> {
+    let middle = [f32::midpoint(from[0], to[0]), f32::midpoint(from[1], to[1])];
+    let points = match shape {
+        LineShape::Straight | LineShape::Smooth => vec![to],
+        LineShape::StepAcross => vec![[to[0], from[1]], to],
+        LineShape::StepUp => vec![[from[0], to[1]], to],
+        LineShape::StepMiddle => vec![[middle[0], from[1]], [middle[0], to[1]], to],
+        LineShape::StepHalfway => vec![[from[0], middle[1]], [to[0], middle[1]], to],
+    };
+    points.into_iter().map(PathCommand::Line).collect()
+}
+
 /// A group whose series are combined.
 pub(super) struct Layer<'c> {
     pub group: &'c SeriesGroup,
@@ -55,6 +69,16 @@ fn stacking(kind: &GroupKind) -> Stacking {
 }
 
 impl<'c> Layer<'c> {
+    /// Index, series and points in the order of drawing.
+    pub fn back_to_front(&self) -> Vec<(usize, &'c Series, &[Option<Point>])> {
+        let all = self.group.series.iter().zip(&self.points).enumerate();
+        let all = all.map(|(s, (series, points))| (s, series, &points[..]));
+        match self.group.first_in_front {
+            true => all.rev().collect(),
+            false => all.collect(),
+        }
+    }
+
     pub fn new(group: &'c SeriesGroup, blanks: Blanks) -> Self {
         let stacking = stacking(&group.kind);
         let is_bar = matches!(group.kind, GroupKind::Bar { .. });
@@ -290,6 +314,7 @@ fn request(axis: &Axis, range: Option<(f64, f64)>, intervals: usize) -> Request 
         max: axis.max,
         major: axis.major,
         minor: axis.minor,
+        minor_parts: axis.minor_parts,
         log: axis.log,
         reversed: axis.reversed,
         intervals,
@@ -581,7 +606,7 @@ impl Painter<'_, '_, '_> {
                 self.up_down_bars(grid, layer, bars);
             }
         }
-        for (s, (series, points)) in layer.group.series.iter().zip(&layer.points).enumerate() {
+        for (s, series, points) in layer.back_to_front() {
             let mut runs: Vec<Run> = vec![Vec::new()];
             let mut marks: Run = Vec::new();
             let mut is_beyond = false;
@@ -644,13 +669,17 @@ impl Painter<'_, '_, '_> {
     /// Draws the line through some points, whose parts can have strokes of
     /// their own.
     fn run(&mut self, series: &Series, run: &[(usize, [f32; 2])]) {
-        let steps = match series.smooth {
-            true => smooth(&run.iter().map(|(_, at)| *at).collect::<Vec<_>>()),
-            false => run
-                .iter()
-                .skip(1)
-                .map(|(_, at)| PathCommand::Line(*at))
-                .collect(),
+        let steps: Vec<Vec<PathCommand>> = match series.line {
+            LineShape::Smooth => {
+                let points: Vec<_> = run.iter().map(|(_, at)| *at).collect();
+                smooth(&points).into_iter().map(|step| vec![step]).collect()
+            }
+            shape => {
+                let pairs = run.windows(2);
+                pairs
+                    .map(|pair| steps(shape, pair[0].1, pair[1].1))
+                    .collect()
+            }
         };
         let mut path: Vec<PathCommand> = Vec::new();
         let mut current: Option<Stroke> = None;
@@ -661,7 +690,7 @@ impl Painter<'_, '_, '_> {
                 path.push(PathCommand::Move(*from));
                 current = stroke;
             }
-            path.push(step);
+            path.extend(step);
         }
         self.path(path, None, current);
     }
@@ -718,7 +747,7 @@ impl Painter<'_, '_, '_> {
     /// `AreaChart::createShapes` for areas
     fn areas(&mut self, grid: &Grid, layer: &Layer, spots: &mut Vec<Spot>) -> Result<()> {
         let is_stacked = stacking(&layer.group.kind) != Stacking::None;
-        for (s, (series, points)) in layer.group.series.iter().zip(&layer.points).enumerate() {
+        for (s, series, points) in layer.back_to_front() {
             let mut top = Vec::new();
             let mut bottom = Vec::new();
             let mut is_beyond = false;
@@ -880,14 +909,18 @@ impl Painter<'_, '_, '_> {
         fit: Option<&Fit>,
         corner: [f32; 2],
     ) -> Result<()> {
+        let number = |v: f64| match equation.format.as_str() {
+            "" => rounded(v, DIGITS),
+            code => format_number(code, v, false),
+        };
         let formula = match (kind, fit) {
             (Trend::MovingAverage(period), _) => {
                 format!("Moving average trend line with period = {period}")
             }
-            (_, Some(fit)) => fit.formula(),
+            (_, Some(fit)) => fit.formula(&number),
             (_, None) => return Ok(()),
         };
-        let quality = fit.map(|fit| format!("R² = {}", rounded(fit.quality, DIGITS)));
+        let quality = fit.map(|fit| format!("R² = {}", number(fit.quality)));
         let lines = [
             equation.formula.then_some(formula),
             quality.filter(|_| equation.fit),
@@ -899,8 +932,12 @@ impl Painter<'_, '_, '_> {
         let [width, height] = self.size;
         let limit = width - 2.0 * TITLE_PAD[0];
         let mut block = self.plain(&lines.join("\n"), &equation.props, Some(limit))?;
+        block.flush = true;
         block.pad(TITLE_PAD[0], TITLE_PAD[1]);
-        let [x, y] = corner.map(|at| if at == f32::MAX { 0.0 } else { at });
+        let [x, y] = match equation.position {
+            Some([x, y]) => [x * width, y * height],
+            None => corner.map(|at| if at == f32::MAX { 0.0 } else { at }),
+        };
         let center = [
             x.min(width - block.width).max(0.0) + block.width / 2.0,
             y.min(height - block.height).max(0.0) + block.height / 2.0,

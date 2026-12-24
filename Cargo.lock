@@ -274,6 +274,7 @@ dependencies = [
  "folio-core",
  "folio-csv",
  "folio-layout",
+ "folio-odf",
  "folio-ooxml",
  "folio-pdf",
  "tempfile",
@@ -345,6 +346,17 @@ dependencies = [
  "tiny-skia",
  "unicode-bidi",
  "unicode-linebreak",
+]
+
+[[package]]
+name = "folio-odf"
+version = "0.1.0"
+dependencies = [
+ "folio-calc",
+ "folio-core",
+ "folio-image",
+ "folio-package",
+ "roxmltree",
 ]
 
 [[package]]

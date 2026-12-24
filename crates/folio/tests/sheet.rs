@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::LazyLock;
 
-use common::{Word, find_words, word, zip};
+use common::{Word, close, find_words, flatten_pages, word, zip};
 use folio::layout::{FontLibrary, Item, Layout, layout_workbook};
 use folio::{ConvertOptions, Engine, Error, Format, Moment};
 use folio_core::word::Rgb;
@@ -139,44 +139,12 @@ impl Xlsx {
         let engine = Engine::builder().build();
         let (book, _) = engine.read_workbook(&self.build(), options).unwrap();
         let (mut layout, _) = layout_workbook(&book, &LIBRARY, engine.limits()).unwrap();
-        for page in &mut layout.pages {
-            let mut items = Vec::new();
-            flatten(std::mem::take(&mut page.items), &mut items);
-            page.items = items;
-        }
+        flatten_pages(&mut layout);
         layout
     }
 
     fn words(&self) -> Vec<Word> {
         find_words(&self.pages())
-    }
-}
-
-/// Takes the items out of groups that only scale, move or clip.
-fn flatten(items: Vec<Item>, out: &mut Vec<Item>) {
-    for item in items {
-        let Item::Group(group) = item else {
-            out.push(item);
-            continue;
-        };
-        let start = out.len();
-        flatten(group.items, out);
-        let [scale, _, _, _, left, top] = group.transform;
-        for item in &mut out[start..] {
-            match item {
-                Item::Text(run) => {
-                    (run.x, run.y, run.size) =
-                        (run.x * scale + left, run.y * scale + top, run.size * scale);
-                }
-                Item::Rect(area, _) => {
-                    for side in [&mut area.x, &mut area.y, &mut area.width, &mut area.height] {
-                        *side *= scale;
-                    }
-                    (area.x, area.y) = (area.x + left, area.y + top);
-                }
-                _ => {}
-            }
-        }
     }
 }
 
@@ -191,10 +159,6 @@ fn text(style: u32, text: &str) -> String {
 
 fn number(style: u32, value: &str) -> String {
     format!(r#"<c s="{style}"><v>{value}</v></c>"#)
-}
-
-fn close(a: f32, b: f32) -> bool {
-    (a - b).abs() < 2.0
 }
 
 fn to_text(book: &Xlsx) -> String {

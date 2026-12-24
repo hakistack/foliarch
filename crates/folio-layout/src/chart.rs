@@ -103,7 +103,7 @@ impl Painter<'_, '_, '_> {
         self.frame(rest, &chart.frame);
         self.has_halos = false;
         let background = self.items.len();
-        if let Some(title) = &chart.title {
+        for title in [&chart.title, &chart.subtitle].into_iter().flatten() {
             let place = TitlePlace {
                 side: Side::Top,
                 gap: 0.0,

@@ -38,7 +38,7 @@ pub(super) fn key(group: &SeriesGroup, series: usize, point: Option<usize>) -> O
     let series = group.series.get(series)?;
     let style = point.map_or(&series.style, |index| series.point(index));
     Some(match group.kind {
-        GroupKind::Line { .. } | GroupKind::Scatter | GroupKind::Radar { filled: false } => {
+        GroupKind::Line { .. } | GroupKind::Scatter | GroupKind::Radar { filled: false, .. } => {
             Key::Line(style.frame.stroke, style.marker.clone())
         }
         GroupKind::Bubble { .. } => Key::Disc(style.frame.clone()),

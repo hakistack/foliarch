@@ -19,7 +19,9 @@ use folio_core::drawing::{
     Stroke,
 };
 use folio_core::sheet::{Anchored, CellPoint, CellRange, HorizontalAlign, ObjectPlace, Workbook};
-use folio_core::sheet::{Cell, MAX_COLUMNS, MarginText, PageMargins, PrintSetup, Sheet};
+use folio_core::sheet::{
+    Cell, MAX_COLUMNS, MarginText, PageMargins, PrintSetup, Sheet, column_name,
+};
 use folio_core::word::{Alignment, Border, NumberFormat, Paragraph, Rgb, WordDocument};
 use folio_core::{Diagnostics, Error, Limits, Result, Twips};
 
@@ -89,7 +91,8 @@ pub fn layout_workbook<'l>(
     };
     let mut sheets = Vec::new();
     let mut page_count = 0;
-    for sheet in book.sheets.iter().filter(|sheet| !sheet.hidden) {
+    let is_printed = |sheet: &&Sheet| !sheet.hidden && !sheet.print.is_off;
+    for sheet in book.sheets.iter().filter(is_printed) {
         let grid = Grid::new(&mut composer, book, sheet)?;
         if sheet.is_chart {
             let part = Part::empty(&mut composer, &sheet.print)?;
@@ -111,6 +114,7 @@ pub fn layout_workbook<'l>(
             grid: &grid,
             boxes: &bounds.collect::<Vec<_>>(),
             ends: Default::default(),
+            check: &check,
         };
         let parts = paging.parts(&mut composer)?;
         page_count += parts.len();
@@ -268,7 +272,10 @@ fn place(grid: &Grid, object: &Anchored) -> Box {
         }
         ObjectPlace::At(at, own) => {
             size = *own;
-            point(at)
+            // What is turned can start before its cell.
+            let [left, top] = point(at);
+            let before = |by: Twips| i64::from(by.0.min(0));
+            [left + before(at.x), top + before(at.y)]
         }
         ObjectPlace::Fixed(x, y) => [i64::from(x.0), i64::from(y.0)],
     };
@@ -518,6 +525,7 @@ impl Painter<'_, '_, '_, '_> {
     }
 
     fn block(&mut self, block: &Block) -> Result<()> {
+        self.draw_objects(block, true);
         self.fills(block);
         self.marks(block);
         self.sparklines(block);
@@ -527,7 +535,7 @@ impl Painter<'_, '_, '_, '_> {
             self.grid_lines(block, &covered);
         }
         self.links(block);
-        self.draw_objects(block);
+        self.draw_objects(block, false);
         Ok(())
     }
 
@@ -671,7 +679,12 @@ impl Painter<'_, '_, '_, '_> {
             false => (2, 0),
         };
         let side = |cell: Option<[u32; 2]>, side: usize| {
-            let [row, column] = cell?;
+            let [mut row, mut column] = cell?;
+            if grid.sheet.merges_share_borders
+                && let Some(merge) = grid.merge(row, column)
+            {
+                [row, column] = [merge.top, merge.left];
+            }
             visible(grid.format(row, column).borders[side])
         };
         let (a, b) = (side(first, before), side(second, after));
@@ -928,7 +941,8 @@ impl Painter<'_, '_, '_, '_> {
         self.items.append(&mut out);
     }
 
-    fn draw_objects(&mut self, block: &Block) {
+    /// Draws the objects that are behind the cells or in front of them.
+    fn draw_objects(&mut self, block: &Block, is_behind: bool) {
         let grid = self.grid;
         let (Some(column), Some(row)) = (block.columns.first(), block.rows.first()) else {
             return;
@@ -939,6 +953,9 @@ impl Painter<'_, '_, '_, '_> {
         ];
         let objects = grid.sheet.objects.iter().zip(self.boxes);
         for ((object, own), items) in objects.zip(self.objects) {
+            if object.is_behind != is_behind {
+                continue;
+            }
             let width = (own[2] - own[0]) as f32;
             let x = match grid.sheet.rtl {
                 true => column.start + column.size - (own[0] - left) as f32 - width,
@@ -988,7 +1005,7 @@ impl Painter<'_, '_, '_, '_> {
                 width: column.size,
                 height,
             };
-            boxes.push((area, letters(column.index)));
+            boxes.push((area, column_name(column.index)));
         }
         for row in rows {
             let area = Area {
@@ -1139,15 +1156,4 @@ fn stretches(line: &[Option<Border>]) -> Vec<(usize, usize, Border)> {
         }
     }
     out
-}
-
-/// Name of a column, such as `AA` for the 27th.
-fn letters(column: u32) -> String {
-    let mut rest = column + 1;
-    let mut out = Vec::new();
-    while rest > 0 {
-        out.push(char::from(b'A' + ((rest - 1) % 26) as u8));
-        rest = (rest - 1) / 26;
-    }
-    out.iter().rev().collect()
 }

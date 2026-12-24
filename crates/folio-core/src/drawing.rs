@@ -385,10 +385,17 @@ pub struct ShapeOutline {
 pub struct LineEnd {
     /// Form.
     pub kind: LineEndKind,
-    /// Size across the line in multiples of the line's width.
+    /// Size across the line in multiples of the line's width, or of
+    /// [`Self::THINNEST`] if that is more.
     pub width: f32,
-    /// Size along the line in multiples of the line's width.
+    /// Size along the line in the same unit.
     pub length: f32,
+}
+
+impl LineEnd {
+    /// Thinnest line, in twips, that marks are in proportion to, as in
+    /// LibreOffice.
+    pub const THINNEST: f32 = 40.0;
 }
 
 /// Form of a [`LineEnd`].

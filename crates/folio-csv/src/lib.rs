@@ -14,9 +14,9 @@ use std::path::Path;
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use folio_core::sheet::{
     Cell, CellFormat, CellValue, ColumnSpan, ColumnWidth, HorizontalAlign, MAX_COLUMNS, MAX_ROWS,
-    MarginText, PageMargins, PrintSetup, Sheet, Workbook,
+    PrintSetup, Sheet, Workbook,
 };
-use folio_core::word::{FieldKind, Inline, Paragraph, Run, RunProps};
+use folio_core::word::RunProps;
 use folio_core::{DiagnosticKind, Diagnostics, Error, Limits, Result, Twips};
 
 use self::fields::{Fields, separator};
@@ -35,16 +35,8 @@ const LINES: usize = 2;
 /// Font of a new sheet in Calc.
 const FONT: &str = "Liberation Sans";
 const FONT_SIZE: Twips = Twips(200);
-/// Width of an empty column of a new sheet in Calc, 1280 twips, in digits of
-/// its font.
-const EMPTY_WIDTH: ColumnWidth = ColumnWidth::Digits(1280.0 / 111.0);
-/// Page margins of a new sheet in Calc, 2 cm, and the room for a header or
-/// footer with the space next to it, 0.75 cm.
-const MARGIN: i32 = 1134;
-const HEADER: i32 = 425;
-/// The space between header and cells, 0.25 cm.
-const HEADER_GAP: i32 = 142;
-
+/// Width of an empty column of a new sheet in Calc.
+const EMPTY_WIDTH: ColumnWidth = ColumnWidth::Length(Twips(1280));
 /// Reads a table in a text file.
 ///
 /// Fields end at the separator, or at the one that fits the content best if
@@ -138,7 +130,7 @@ pub fn import_csv(
         size_complex: Some(FONT_SIZE),
         ..Default::default()
     };
-    sheet.print = page(&sheet.name, &font);
+    sheet.print = PrintSetup::of_new_sheet(&sheet.name, &font);
     let plain = CellFormat {
         font: font.clone(),
         ..Default::default()
@@ -212,40 +204,6 @@ fn cut<'t>(text: &'t str, diagnostics: &mut Diagnostics) -> &'t str {
     let message = format!("text in a cell was cut after {MAX_CHARS} characters");
     diagnostics.report(DiagnosticKind::Unsupported, "csv.text-length", message);
     &text[..end]
-}
-
-/// The page of a new sheet in Calc (`ScStyleSheetPool::CreateStandardStyles`).
-fn page(name: &str, font: &RunProps) -> PrintSetup {
-    let text = |content| MarginText {
-        parts: [
-            Vec::new(),
-            vec![Paragraph {
-                runs: vec![Run {
-                    props: font.clone(),
-                    content,
-                    ..Default::default()
-                }],
-                mark: font.clone(),
-                ..Default::default()
-            }],
-            Vec::new(),
-        ],
-        height: Twips(HEADER - HEADER_GAP),
-    };
-    let number = vec![
-        Inline::Text("Page ".to_owned()),
-        Inline::Field(FieldKind::Page(None)),
-    ];
-    let cells = MARGIN + HEADER;
-    PrintSetup {
-        margins: [MARGIN, cells, MARGIN, cells].map(Twips),
-        header_margins: [Twips(MARGIN); 2],
-        odd: PageMargins {
-            header: text(vec![Inline::Text(name.to_owned())]),
-            footer: text(number),
-        },
-        ..Default::default()
-    }
 }
 
 #[cfg(test)]

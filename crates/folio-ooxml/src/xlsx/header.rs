@@ -269,6 +269,7 @@ pub(super) fn read(text: &str, sheet: &str, book: &Book, ctx: &mut Context) -> M
             part.lines.into_iter().map(paragraph).collect()
         }),
         height: Twips(height.unwrap_or(0)),
+        is_fixed: false,
     }
 }
 

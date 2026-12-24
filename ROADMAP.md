@@ -1,6 +1,6 @@
 # Roadmap
 
-State on 2026-12-23. The numbers come from [BENCHMARKS.md](BENCHMARKS.md), the
+State on 2026-12-24. The numbers come from [BENCHMARKS.md](BENCHMARKS.md), the
 state of each feature from [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Done: DOCX to PDF and text, first version
@@ -18,6 +18,11 @@ in Calc.
 
 The separator and the encoding are found on their own. Values stay as written, on
 pages like those of a new sheet in Calc.
+
+## Done: ODS to PDF and text, first version
+
+Cells, styles and data styles with their languages, page styles, conditional
+formats, shapes, pictures, form controls, comments that are shown, and charts.
 
 ## Done: PPTX to PDF and text, first version
 
@@ -44,6 +49,29 @@ Known differences without a diagnostic:
 - Text that a camera turns is at another place than in LibreOffice (`tdf128206`).
 - Rows of tables do not grow for vertical text (`tdf100926`).
 - Small bullets stand on the line of the text. LibreOffice puts them higher.
+
+## Next: the rest of ODS
+
+| Work | Files | Notes |
+|---|---|---|
+| Hatches | | Drawn as a pattern of squares instead of lines |
+| Shapes on charts, data tables, details of 3D charts | | Reported as `ods.chart` |
+| Backgrounds and borders of pages and headers | 5 | Reported as `ods.page-look` |
+| Sparklines | 2 | |
+| Styles of pivot tables, printed lists of comments | | The cells of a pivot table are shown as stored |
+| ODT and ODP | | The reader of styles, shapes and charts is there |
+
+Known differences without a diagnostic:
+
+- An object that reaches beyond the printed cells ends with them. Calc also shows
+  it in the margin of the page.
+- Long names of categories stand on two lines where Calc turns them, in charts
+  that Excel wrote (`chart_axis_scaling_import_xml_MSO15`).
+- Radio buttons are stretched if the cells below them have another size than
+  when the file was written (`tdf129552`).
+- In a table from right to left, an object can start on another page (`tdf137082`).
+- Numbers below 0.000001 in the general format show fewer digits than in Calc
+  (`tdf129410`).
 
 ## Next: the rest of XLSX
 

@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use folio_core::drawing::PathCommand;
-use folio_core::sheet::{Cell, CellFormat, CellValue, HorizontalAlign, VerticalPlace, Workbook};
+use folio_core::sheet::{
+    Cell, CellFormat, CellValue, HorizontalAlign, Indent, VerticalPlace, Workbook,
+};
 use folio_core::word::{
     Alignment, BreakKind, Color, Inline, Run, RunProps, TabStops, TextDirection,
 };
@@ -19,11 +21,14 @@ use crate::drawing::turned;
 use crate::flow::Flow;
 use crate::lines::{Line, LineFormat, break_lines};
 use crate::shape::{FieldValues, Shaper, TextFlow};
-use folio_calc::value_format::{Shown, is_general, is_text_format, show_number, show_text};
+use folio_calc::value_format::{
+    Shown, is_general, is_text_format, show_number, show_text, show_truth,
+};
 
 use super::grid::{Grid, PIXEL};
 
-/// Space between text and the edges of its cell in twips.
+/// Space between text and the edges of its cell in twips, if the cell has no
+/// other.
 pub(super) const MARGIN: i32 = 20;
 /// Rotated text with line breaks makes rows at most this many times as high as
 /// its font (`SC_ROT_BREAK_FACTOR`).
@@ -194,11 +199,13 @@ impl Composer<'_, '_> {
     }
 
     fn indent(&mut self, format: &CellFormat, book: &Workbook) -> Result<f32> {
-        if format.indent == 0 {
-            return Ok(0.0);
-        }
+        let steps = match format.indent {
+            Indent::Length(length) => return Ok(length.0 as f32),
+            Indent::Steps(0) => return Ok(0.0),
+            Indent::Steps(steps) => steps,
+        };
         let space = self.simple("\u{A0}", &book.default_font)?.1;
-        Ok((format.indent as f32 * INDENT * space).round())
+        Ok((steps as f32 * INDENT * space).round())
     }
 
     /// Height that a cell needs for its text, without margins.
@@ -216,7 +223,8 @@ impl Composer<'_, '_> {
         };
         let is_upright = format.rotation.abs() == 90;
         let is_turned = format.rotation != 0 && format.horizontal != HorizontalAlign::Fill;
-        let room = (width - 2 * MARGIN) as f32 - indent - 1.0;
+        let [left, _, right, _] = padding(format);
+        let room = width as f32 - left - right - indent - 1.0;
         let (runs, _) = runs(book, cell, format);
         let runs = if format.stacked { stacked(&runs) } else { runs };
         let shape = Shape {
@@ -312,6 +320,8 @@ impl Composer<'_, '_> {
             _ => 1.0,
         };
         let room = grid.columns.size(column) as f32;
+        let [left, _, right, _] = padding(format);
+        let margins = left + right;
         let key = match &cell.value {
             CellValue::Text(text) => Some((text.as_ptr(), cell.format)),
             _ => None,
@@ -325,7 +335,7 @@ impl Composer<'_, '_> {
                     .iter()
                     .map(|(text, props)| text.chars().count() as f32 * size(props) * WIDEST)
                     .sum();
-                if most + 2.0 * MARGIN as f32 <= room {
+                if most + margins <= room {
                     return Ok(0.0);
                 }
                 let shape = Shape {
@@ -340,7 +350,7 @@ impl Composer<'_, '_> {
             self.widths.insert(key, width);
         }
         let indent = self.indent(format, grid.book)?;
-        Ok((width + indent + 2.0 * MARGIN as f32 - room).max(0.0) * share)
+        Ok((width + indent + margins - room).max(0.0) * share)
     }
 
     /// Draws the text of a cell. `area` is the box of the cell, and nothing
@@ -360,6 +370,9 @@ impl Composer<'_, '_> {
         let shown = grid.format(row, column);
         let format: &CellFormat = &shown;
         if shown.look().is_some_and(|look| look.hides_value) {
+            return Ok(out);
+        }
+        if grid.sheet.print.hides_zeros && cell.value == CellValue::Number(0.0) {
             return Ok(out);
         }
         let is_value = !cell.value.is_text();
@@ -406,12 +419,12 @@ impl Composer<'_, '_> {
             _ => Alignment::Start,
         };
         let indent = self.indent(format, book)?;
-        let margin = MARGIN as f32;
-        let [left, right] = match horizontal {
-            HorizontalAlign::Left => [margin + indent, margin],
-            HorizontalAlign::Right => [margin, margin + indent],
-            _ => [margin, margin],
-        };
+        let [mut left, above, mut right, below] = padding(format);
+        match horizontal {
+            HorizontalAlign::Left => left += indent,
+            HorizontalAlign::Right => right += indent,
+            _ => {}
+        }
 
         if format.stacked && format.horizontal != HorizontalAlign::Fill {
             let text = self.text(&stacked(&runs), shape)?;
@@ -422,7 +435,7 @@ impl Composer<'_, '_> {
                     _ => left,
                 };
             let y = area.y + top(format, area.height, text.height);
-            let is_cut = text.height + 2.0 * margin > area.height && grid.is_fixed(row);
+            let is_cut = text.height + above + below > area.height && grid.is_fixed(row);
             let clip = if is_cut { meet(area, page) } else { page };
             out.add(text.items(), [x, y], is_cut.then_some(clip));
             return Ok(out);
@@ -553,7 +566,7 @@ impl Composer<'_, '_> {
             );
             is_cut = true;
         }
-        let is_high = text.height + margin > area.height && grid.is_fixed(row);
+        let is_high = text.height + above > area.height && grid.is_fixed(row);
         if is_high {
             clip = meet(
                 clip,
@@ -586,16 +599,15 @@ impl Composer<'_, '_> {
         wraps: bool,
         area: Area,
     ) -> Result<Item> {
-        let margin = MARGIN as f32;
-        let left = match horizontal {
-            HorizontalAlign::Left => margin + indent,
-            _ => margin,
-        };
+        let [mut left, above, right, below] = padding(format);
+        if horizontal == HorizontalAlign::Left {
+            left += indent;
+        }
         let inner = Area {
             x: area.x + left,
-            y: area.y + margin,
-            width: area.width - left - margin,
-            height: area.height - 2.0 * margin,
+            y: area.y + above,
+            width: area.width - left - right,
+            height: area.height - above - below,
         };
         if format.rotation.abs() == 90 {
             if wraps {
@@ -639,8 +651,8 @@ impl Composer<'_, '_> {
             }
         }
         let height = text.height * cos + text.width * across;
-        // Cells with borders lean like their text, which keeps its lower end.
-        let leans = format.has_edges();
+        // Text in a leaning cell keeps its lower end.
+        let leans = format.leans;
         let width = match leans {
             true => text.height / across,
             false => text.width * cos + text.height * across,
@@ -805,8 +817,16 @@ fn share(vertical: VerticalPlace) -> f32 {
 
 /// Distance of the text from the top of its cell.
 fn top(format: &CellFormat, room: f32, height: f32) -> f32 {
-    let margin = MARGIN as f32;
-    margin + share(format.vertical) * (room - height - 2.0 * margin)
+    let [_, above, _, below] = padding(format);
+    above + share(format.vertical) * (room - height - above - below)
+}
+
+/// Space between the text and the left, top, right and bottom edge.
+pub(super) fn padding(format: &CellFormat) -> [f32; 4] {
+    match format.padding {
+        Some(padding) => padding.map(|side| side.0 as f32),
+        None => [MARGIN as f32; 4],
+    }
 }
 
 fn trimmed(number: &str) -> String {
@@ -856,14 +876,15 @@ fn is_rtl_letter(c: char) -> bool {
 /// rest of a cell.
 type Runs = (Vec<(String, RunProps)>, Option<(usize, char)>);
 
-/// What a cell shows.
 /// The text in a cell as it is shown, in which lines only end if the cell
 /// divides text into lines.
 fn runs(book: &Workbook, cell: &Cell, format: &CellFormat) -> Runs {
     let (mut runs, fill) = content(book, cell, format);
     if !format.wraps() && !format.stacked {
-        runs.iter_mut()
-            .for_each(|(text, _)| text.retain(|c| c != '\n'));
+        if !format.keeps_lines {
+            runs.iter_mut()
+                .for_each(|(text, _)| text.retain(|c| c != '\n'));
+        }
         // Spaces at the end are underlined and count for the alignment, unlike
         // those where a line of a paragraph ends.
         if let Some((text, _)) = runs.last_mut() {
@@ -890,8 +911,14 @@ fn content(book: &Workbook, cell: &Cell, format: &CellFormat) -> Runs {
     };
     match &cell.value {
         CellValue::Empty => (Vec::new(), None),
-        CellValue::Number(value) => one(show_number(&format.number, *value, book.date_1904)),
-        CellValue::Bool(value) => one(plain(if *value { "TRUE" } else { "FALSE" })),
+        CellValue::Number(value) => {
+            let value = match book.decimals {
+                Some(count) if is_general(&format.number) => to_decimals(*value, count),
+                _ => *value,
+            };
+            one(show_number(&format.number, value, book.date_1904))
+        }
+        CellValue::Bool(value) => one(plain(&show_truth(&format.number, *value))),
         CellValue::Error(error) => one(plain(error)),
         CellValue::Text(text) => one(show_text(&format.number, text)),
         CellValue::Rich(runs) => {
@@ -903,6 +930,12 @@ fn content(book: &Workbook, cell: &Cell, format: &CellFormat) -> Runs {
             (runs.iter().map(run).collect(), None)
         }
     }
+}
+
+fn to_decimals(value: f64, count: u8) -> f64 {
+    let scale = 10f64.powi(i32::from(count));
+    let rounded = (value * scale).round() / scale;
+    if rounded.is_finite() { rounded } else { value }
 }
 
 /// What a cell shows as plain text.

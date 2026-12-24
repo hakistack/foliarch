@@ -20,6 +20,7 @@ mod database;
 mod distribution;
 mod finance;
 mod functions;
+mod locale;
 mod lookup;
 mod matrix;
 mod parser;

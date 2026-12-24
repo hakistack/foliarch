@@ -25,7 +25,7 @@ private to the maintainers, not in a public issue.
 | Limit | Default | Applies to |
 |---|---|---|
 | `max_input_bytes` | 256 MiB | the input file |
-| `max_expanded_bytes` | 1 GiB | all parts read from the archive together, or the cells of a CSV file at 100 bytes each plus their text |
+| `max_expanded_bytes` | 1 GiB | all parts read from the archive together, or the cells of a CSV file or of an OpenDocument spreadsheet at 100 bytes each plus their text, however short the file says that they repeat |
 | `max_pages` | 20,000 | pages |
 | `max_duration` | none | page layout, checked before every paragraph, table and page of a sheet |
 | `max_container_entries` | 20,000 | files in the archive |
@@ -53,10 +53,11 @@ The defaults suit a desktop. A service should lower them.
 
 ## Tests
 
-`cargo test` converts damaged and truncated documents. `fuzz/` has four
+`cargo test` converts damaged and truncated documents. `fuzz/` has seven
 targets for `cargo fuzz`: `convert` takes whole files, `document_xml` the main
 part of a document, `sheet_xml` a worksheet with its styles, a table and a pivot
-table, `slide_xml` a slide with its layout, master and SmartArt, and `metafile` images that
-Folio converts. On 2026-12-23 the first two ran for ten minutes,
-`metafile` for five, `sheet_xml` and `slide_xml` for seven, without a crash, time-out or
-memory error.
+table, `slide_xml` a slide with its layout, master and SmartArt, `open_xml` an OpenDocument
+spreadsheet with its styles and a chart, `table_text` CSV files, and `metafile` images
+that Folio converts. On 2026-12-23 the first two ran for ten minutes,
+`metafile` for five, `sheet_xml` and `slide_xml` for seven, and on 2026-12-24
+`open_xml` for seven, without a crash, time-out or memory error.

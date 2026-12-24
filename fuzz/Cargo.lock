@@ -253,6 +253,7 @@ dependencies = [
  "folio-core",
  "folio-csv",
  "folio-layout",
+ "folio-odf",
  "folio-ooxml",
  "folio-pdf",
  "tempfile",
@@ -325,12 +326,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-odf"
+version = "0.1.0"
+dependencies = [
+ "folio-calc",
+ "folio-core",
+ "folio-image",
+ "folio-package",
+ "roxmltree",
+]
+
+[[package]]
 name = "folio-ooxml"
 version = "0.1.0"
 dependencies = [
  "folio-calc",
  "folio-core",
  "folio-image",
+ "folio-package",
+ "roxmltree",
+]
+
+[[package]]
+name = "folio-package"
+version = "0.1.0"
+dependencies = [
+ "folio-core",
  "roxmltree",
  "zip",
 ]

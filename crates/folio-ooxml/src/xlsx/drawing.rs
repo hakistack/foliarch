@@ -75,6 +75,7 @@ fn objects(
         out.push(Anchored {
             place,
             drawing: Arc::new(drawing),
+            is_behind: false,
         });
     }
     Ok(())
@@ -192,6 +193,7 @@ pub(super) fn usual_size(sheet: &Sheet, from: CellPoint, to: CellPoint) -> [Twip
         {
             ColumnWidth::Digits(digits) => (digits * 105.0) as i32,
             ColumnWidth::Content(digits) => (digits * 105.0) as i32 + 75,
+            ColumnWidth::Length(length) => length.0,
             ColumnWidth::Fitted => 0,
         }
     };

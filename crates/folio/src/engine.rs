@@ -381,6 +381,9 @@ impl Engine {
         } else if from.is_sheet_ooxml() {
             let (book, found) = folio_ooxml::import_xlsx(input, around, limits)?;
             Ok((Document::Workbook(Box::new(book)), found))
+        } else if from.is_sheet_odf() {
+            let (book, found) = folio_odf::import_ods(input, around, limits)?;
+            Ok((Document::Workbook(Box::new(book)), found))
         } else if from.is_slide_ooxml() {
             let (slides, found) = folio_ooxml::import_pptx(input, around.now, limits)?;
             Ok((Document::Presentation(Box::new(slides)), found))

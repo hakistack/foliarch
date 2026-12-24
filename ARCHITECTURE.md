@@ -15,6 +15,7 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | `folio-package` | ZIP containers and XML with limits for hostile files | know what the parts mean |
 | `folio-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
 | `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, PresentationML, DrawingML, VML | know about pages or fonts |
+| `folio-odf` | OpenDocument: styles, spreadsheets, shapes, charts | know about pages or fonts |
 | `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
 | `folio-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
 | `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
@@ -70,6 +71,14 @@ same layout in both.
 A CSV file becomes a workbook with one sheet whose columns are `Fitted`: layout
 finds their width, as only it can measure text. `folio-csv` marks what looks like a
 number, but keeps the text, because the file does not say in which language it is.
+
+An OpenDocument spreadsheet becomes the same `Workbook`. Where Calc and Excel
+disagree, the model says which rule holds instead of naming the program: whether
+rows keep their stored height (`Sheet::keeps_heights`), who owns the borders of a
+merged area (`Sheet::merges_share_borders`) and whether truth values are numbers in
+conditions (`Workbook::truth_is_number`). `folio-odf` turns data styles into number
+format codes and formulas into the syntax of Excel, so that `folio-calc` needs to
+know one of each.
 
 Cells keep their formula and the result that the file stores. Conditions have no
 stored result, and neither do cells that a program wrote without calculating, so

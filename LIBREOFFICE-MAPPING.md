@@ -18,7 +18,7 @@ without tests.
 | `filter` | 66,210 | Filter registry, assorted filters | `folio::format` |
 | `sc` | 833,612 | Calc: XLSX import, calculation, layout, UI | `folio-ooxml::xlsx`, `folio-csv`, `folio-core::sheet`, `folio-layout::sheet`; about 460 functions in `folio-calc` |
 | `sd` | 298,060 | Impress and Draw | `folio-core::slide`, `folio-layout::slide` |
-| `xmloff` | 185,398 | ODF | none yet |
+| `xmloff` | 185,398 | ODF | `folio-odf`, only spreadsheets with their shapes and charts |
 | `starmath` | | Equations | `folio-core::math`, `folio-ooxml::docx::math`, `folio-layout::math` |
 | `chart2` | | Charts | `folio-core::chart`, `folio-ooxml::docx::chart`, `folio-layout::chart` |
 
@@ -132,6 +132,13 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Page of a new sheet | `sc/source/core/data/stlpool.cxx`, `ScStyleSheetPool::CreateStandardStyles` | `folio-csv`: `lib.rs` |
 | Width of columns that fit their text | `sc/source/core/data/column2.cxx`, `ScColumn::GetOptimalColWidth`; `sc/source/ui/docshell/docsh.cxx`, `ConvertFrom` | `sheet/grid.rs` |
 | Styles, colours and number formats of workbooks | `sc/source/filter/oox/stylesbuffer.cxx`, `numberformatsbuffer.cxx` | `xlsx/styles.rs` |
+| Cells, rows and columns of OpenDocument | `sc/source/filter/xml/xmlcelli.cxx`, `ScXMLTableRowCellContext`; `xmlrowi.cxx`, `xmlcoli.cxx` | `folio-odf`: `sheet.rs` |
+| Rows that keep their stored height | `sc/source/core/data/table2.cxx`, `ScTable::SetRowHeightRange`, `lcl_pixelSizeChanged` | `sheet/grid.rs` |
+| Styles of cells without a parent | `sc/source/core/data/stlsheet.cxx`, `ScStyleSheet::SetParent` | `folio-odf`: `style.rs` |
+| Data styles | `xmloff/source/style/xmlnumfi.cxx`; names and orders of dates by `tools/locales.py` | `number.rs`; `folio-calc`: `locales.txt` |
+| Shapes on sheets, place by their cells | `sc/source/filter/xml/XMLTableShapeImportHelper.cxx`; `sc/source/core/data/drwlayer.cxx`, `ScDrawLayer::RecalcPos` | `object.rs` |
+| Outlines of shapes and their formulas | OpenDocument 1.3 Part 3, 19.145 and 19.171; `svx/source/customshapes/EnhancedCustomShape2d.cxx` | `geometry.rs` |
+| Charts of OpenDocument, their defaults | `xmloff/source/chart/SchXMLPlotAreaContext.cxx`, `SchXMLSeries2Context.cxx`, `SchXMLChartContext.cxx`; `chart2/source/model/main` | `chart.rs`, `chart/series.rs` |
 | Table styles that every workbook knows | `sc/source/filter/oox/tablestyle.cxx` and LibreOffice's list, packed by `tools/table_styles.py` | `xlsx/table_styles.txt` |
 | Headers and footers of sheets | `sc/source/filter/oox/pagesettings.cxx`, `HeaderFooterParser` | `xlsx/header.rs` |
 | Which placeholder an object follows | `oox/source/ppt/pptshapecontext.cxx`; `pptshape.cxx`, `PPTShape::findPlaceholder`, `addShape` | `pptx/mod.rs` |
@@ -249,6 +256,17 @@ In workbooks:
 - Form controls have a plain style. The lines of sparklines have the width that
   the file asks for, which LibreOffice draws much thinner.
 - A workbook without styles has the font Calibri of 11 points, as in Excel.
+
+In OpenDocument spreadsheets:
+
+- LibreOffice is the reference, as most of these files come from it. Rules that
+  XLSX files take from Excel, such as centred errors, do not apply.
+- Cells show the results that the file stores. LibreOffice calculates some formulas
+  again, such as references to other files that it cannot find.
+- Form controls have the plain style of those in workbooks.
+- Date styles without a language keep the order of their parts.
+- A formula that `folio-calc` does not know leaves a cell without a stored result
+  empty, which is reported.
 
 In presentations:
 

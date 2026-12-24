@@ -7,10 +7,6 @@ use PathCommand::{Close, Curve, Line, Move};
 use crate::canvas::UNIT;
 use crate::display::{Area, Item, Outline};
 
-/// Thinnest line, in twips, that marks are in proportion to, as in
-/// LibreOffice.
-const MIN_WIDTH: f32 = 40.0;
-
 /// Control point distance that makes a cubic curve a quarter circle.
 const QUARTER: f32 = 0.552_284_8;
 
@@ -64,7 +60,7 @@ fn mark(
     let distance = away(before);
     let back = [0, 1].map(|i| (before[i] - tip[i]) / distance);
 
-    let unit = stroke.width.max(MIN_WIDTH);
+    let unit = stroke.width.max(LineEnd::THINNEST);
     let (width, length) = (end.width * unit, end.length * unit);
     // Across the line and backwards from the tip, in parts of the mark.
     let at = |x: f32, y: f32| {

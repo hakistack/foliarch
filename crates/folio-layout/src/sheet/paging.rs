@@ -70,6 +70,8 @@ pub(super) struct Paging<'g, 'b> {
     pub boxes: &'g [Box],
     /// The last columns that the texts of cells reach, once they are known.
     pub ends: RefCell<HashMap<(u32, u32), u32>>,
+    /// Refuses a number of pages above the limit.
+    pub check: &'g dyn Fn(usize) -> Result<()>,
 }
 
 impl Paging<'_, '_> {
@@ -103,8 +105,8 @@ impl Paging<'_, '_> {
         };
         let (frame, pages) = self.scaled_pages(composer, area)?;
         let [columns, rows] = pages;
-        let mut parts = Vec::new();
-        // Rows of pages without any content do not count.
+        let start = out.len();
+        // Pages without any content do not count.
         for (top, bottom) in rows {
             let part = |(left, right)| CellRange {
                 left,
@@ -113,21 +115,18 @@ impl Paging<'_, '_> {
                 bottom,
             };
             let mut left_is_empty = false;
-            let mut row = Vec::new();
             for columns in &columns {
                 let area = part(*columns);
                 let is_empty = self.is_blank(composer, &area, left_is_empty)?;
                 left_is_empty = is_empty;
-                row.push((!is_empty).then_some(Part { area, frame }));
+                if !is_empty {
+                    out.push(Part { area, frame });
+                    (self.check)(out.len())?;
+                }
             }
-            parts.push(row);
         }
-        if self.grid.sheet.print.across_first {
-            out.extend(parts.into_iter().flatten().flatten());
-        } else {
-            for column in 0..columns.len() {
-                out.extend(parts.iter().filter_map(|row| row[column]));
-            }
+        if !self.grid.sheet.print.across_first {
+            out[start..].sort_by_key(|part| part.area.left);
         }
         Ok(())
     }
@@ -254,7 +253,12 @@ impl Paging<'_, '_> {
         let formats = &grid.book.formats;
         let sheet = grid.sheet;
         let mut has_lines = false;
-        for ((_, column), cell) in sheet.cells.range((area.top, 0)..(area.bottom + 1, 0)) {
+        // Cells without a format of their own, which show that of their row or
+        // column, are those that are left.
+        let mut in_rows: HashMap<u32, u32> = HashMap::new();
+        let mut in_columns: HashMap<u32, u32> = HashMap::new();
+        let row_format = |row: &u32| sheet.rows.get(row).and_then(|row| row.format);
+        for ((row, column), cell) in sheet.cells.range((area.top, 0)..(area.bottom + 1, 0)) {
             if !(area.left..=area.right).contains(column) {
                 continue;
             }
@@ -262,12 +266,25 @@ impl Paging<'_, '_> {
                 return Ok(false);
             }
             has_lines |= formats[cell.format].has_lines();
+            *in_rows.entry(*row).or_default() += 1;
+            if row_format(row).is_none() {
+                *in_columns.entry(*column).or_default() += 1;
+            }
         }
-        let mut rows = sheet.rows.range(area.top..=area.bottom);
-        has_lines |= rows.any(|(_, row)| row.format.is_some_and(|i| formats[i].has_lines()));
+        let width = area.right - area.left + 1;
+        let mut height = area.bottom - area.top + 1;
+        for (index, row) in sheet.rows.range(area.top..=area.bottom) {
+            if let Some(format) = row.format {
+                height -= 1;
+                let is_covered = in_rows.get(index) == Some(&width);
+                has_lines |= formats[format].has_lines() && !is_covered;
+            }
+        }
+        let is_covered = |column: u32| in_columns.get(&column).copied().unwrap_or(0) == height;
         let mut columns = sheet.columns.iter();
         has_lines |= columns.any(|span| {
-            span.first <= area.right && span.last >= area.left && formats[span.format].has_lines()
+            let mut shown = span.first.max(area.left)..=span.last.min(area.right);
+            formats[span.format].has_lines() && shown.any(|column| !is_covered(column))
         });
         if has_lines {
             return Ok(false);
@@ -310,7 +327,7 @@ impl Paging<'_, '_> {
         let mut pages = |zoom| -> Result<_> {
             let frame = frame(composer, print, zoom)?;
             let [columns, mut rows] = self.pages(&frame, area);
-            if let PrintScale::Fit { .. } = print.scale {
+            if !matches!(print.scale, PrintScale::Percent(_)) {
                 // Pages that are not printed do not make the others smaller.
                 let mut shown = Vec::new();
                 for (top, bottom) in rows {
@@ -330,8 +347,12 @@ impl Paging<'_, '_> {
         let (across, down) = match print.scale {
             PrintScale::Percent(percent) => return pages(i32::from(percent).max(MIN_ZOOM)),
             PrintScale::Fit { across, down } => (usize::from(across), usize::from(down)),
+            PrintScale::Pages(_) => (0, 0),
         };
         let fits = |[columns, rows]: &[Vec<(u32, u32)>; 2]| {
+            if let PrintScale::Pages(count) = print.scale {
+                return columns.len() * rows.len() <= usize::from(count);
+            }
             (across == 0 || columns.len() <= across) && (down == 0 || rows.len() <= down)
         };
         let mut zoom = 100;
@@ -376,6 +397,7 @@ impl Paging<'_, '_> {
         let is_fit = |down: bool| match print.scale {
             PrintScale::Fit { across, .. } if !down => across > 0,
             PrintScale::Fit { down, .. } => down > 0,
+            PrintScale::Pages(_) => true,
             PrintScale::Percent(_) => false,
         };
         let manual = |breaks: &'_ [u32], down| match is_fit(down) {
@@ -477,6 +499,12 @@ fn frame(composer: &mut Composer, print: &PrintSetup, zoom: i32) -> Result<Frame
         let least = page_margin - own;
         let expected = texts.iter().map(|text| text.height.0).max();
         let distance = least - expected.unwrap_or(0);
+        if texts.iter().any(|text| text.is_fixed) {
+            return Ok(Some(MarginBox {
+                height: least,
+                distance: distance.clamp(0, least.max(0)),
+            }));
+        }
         if distance < 0 {
             // The text is cut off so that the cells stay in their place.
             let height = least.max(0);

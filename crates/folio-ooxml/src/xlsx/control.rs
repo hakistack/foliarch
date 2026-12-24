@@ -111,6 +111,7 @@ fn controls(
         out.push(Anchored {
             place,
             drawing: Arc::new(Drawing::new(content, width, height)),
+            is_behind: false,
         });
     }
     Ok(())

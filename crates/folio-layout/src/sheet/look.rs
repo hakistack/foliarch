@@ -432,7 +432,7 @@ impl<'b> Tested<'_, 'b> {
                 return Ok(true);
             }
         };
-        let value = Value::of(cell)?;
+        let value = self.compared(Value::of(cell)?);
         if !self.is_met(state, test, &value)? {
             return Ok(false);
         }
@@ -447,6 +447,16 @@ impl<'b> Tested<'_, 'b> {
         Ok(true)
     }
 
+    /// A value as conditions of the workbook compare it.
+    fn compared(&self, value: Value) -> Value {
+        match value {
+            Value::Bool(value) if self.looks.book.truth_is_number => {
+                Value::Number(f64::from(u8::from(value)))
+            }
+            value => value,
+        }
+    }
+
     fn evaluate(&self, state: &mut State<'b>, text: &'b str) -> Result<Value, Unsupported> {
         let formula = state
             .formulas
@@ -455,13 +465,14 @@ impl<'b> Tested<'_, 'b> {
         let formula = formula.clone()?;
         let ranges = &self.condition.ranges;
         let place = Place {
-            origin: [
+            origin: self.condition.origin.unwrap_or([
                 ranges.iter().map(|range| range.top).min().unwrap_or(0),
                 ranges.iter().map(|range| range.left).min().unwrap_or(0),
-            ],
+            ]),
             at: self.at,
         };
-        state.calculator.evaluate(&formula, place)
+        let value = state.calculator.evaluate(&formula, place)?;
+        Ok(self.compared(value))
     }
 
     fn is_met(
