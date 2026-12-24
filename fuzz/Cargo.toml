@@ -20,6 +20,9 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate-flate
 [profile.release.package.rten-gemm]
 opt-level = 0
 
+[lints.rust]
+unsafe_code = "forbid"
+
 [[bin]]
 name = "convert"
 path = "fuzz_targets/convert.rs"

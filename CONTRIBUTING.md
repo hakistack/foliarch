@@ -43,6 +43,23 @@ LibreOffice is sometimes wrong. Then say so in a comment instead of copying it.
 - `folio-core`, `folio-layout` and `folio-ooxml` do not depend on each other's
   internals; see [ARCHITECTURE.md](ARCHITECTURE.md).
 
+## Unsafe code
+
+Folio has no `unsafe` code, and the compiler refuses it in every crate
+(`unsafe_code = "forbid"` in `Cargo.toml`). Convenience is no reason to change that.
+If something cannot be done without it, or measurements show that safe code is too
+slow:
+
+- Allow it in that one crate, and say in the change why safe code and existing crates
+  do not do.
+- Keep the block as small as possible, behind a function that is safe to call with
+  any argument.
+- Write a `// SAFETY:` comment above the block that names each condition and why it
+  holds.
+
+Prefer dependencies without `unsafe` code, too, and name it in
+[DEPENDENCY-EVALUATION.md](DEPENDENCY-EVALUATION.md) if a new one has much.
+
 ## Reading pictures
 
 The tests of the reader's own steps need no models. This one does:

@@ -16,7 +16,8 @@ private to the maintainers, not in a public issue.
   nothing is ever downloaded.
 - XML with a DTD is refused, which rules out entity expansion and external
   entities.
-- Folio's own crates forbid `unsafe` code. Dependencies may contain some.
+- Folio's own crates forbid `unsafe` code ([CONTRIBUTING.md](CONTRIBUTING.md) has the
+  rule). Dependencies contain some, mostly for the vector instructions of processors.
 - Output goes to a temporary file in the target directory and is renamed when it
   is complete.
 
