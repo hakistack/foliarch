@@ -2,15 +2,18 @@
 //!
 //! It knows the operators of the networks of PP-OCRv6 and of others that are
 //! built alike. A network with another operator is refused when it is loaded.
+//!
+//! [`Matrix`] and [`math`] are for networks that other crates write out in code.
 
 mod filter;
-mod math;
+pub mod math;
 mod onnx;
 mod plan;
 mod tensor;
 
 use std::fmt;
 
+use crate::filter::Filter;
 use crate::plan::Step;
 use crate::tensor::{Buffers, Tensor};
 
@@ -34,6 +37,35 @@ pub struct Network {
     values: Vec<Option<Tensor>>,
     input: usize,
     output: usize,
+}
+
+/// Turns rows of numbers into rows of sums over them.
+#[derive(Debug)]
+pub struct Matrix(Filter);
+
+impl Matrix {
+    /// `weight` says how much an input, the second number, counts for an output, the
+    /// first one.
+    pub fn new(outputs: usize, inputs: usize, weight: impl Fn(usize, usize) -> f32) -> Self {
+        Self(Filter::points(outputs, inputs, weight))
+    }
+
+    /// Multiplies rows that follow each other, on several threads if that pays off.
+    ///
+    /// # Panics
+    ///
+    /// When the rows do not have as many numbers as the matrix has inputs.
+    pub fn apply(&self, rows: &[f32]) -> Vec<f32> {
+        let count = rows.len() / self.0.inputs.max(1);
+        assert_eq!(
+            rows.len(),
+            count * self.0.inputs,
+            "rows have another length"
+        );
+        let mut out = vec![0.0; count * self.0.outputs];
+        self.0.run_points(rows, &mut out, |_| {});
+        out
+    }
 }
 
 /// The result of a network.

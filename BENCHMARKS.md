@@ -490,6 +490,42 @@ asked for words that the true text has on one page only, up to 20 for each page:
 Some of the words that were not found are two words that the reader joined, or that the
 true text joins.
 
+## Questions find passages that words miss
+
+Measured on 2026-12-25 with multilingual-e5-small on 8 processors. The questions are
+those of Belebele and XQuAD, which people wrote for a given text. Each text is a document
+of its own, and the numbers say how often the right one comes first, and how often it is
+among the first ten:
+
+| Questions | Texts | Words only | With `--ask` |
+|---|---|---|---|
+| 900 in Spanish | 488 in Spanish | 44.0%, 65.8% | 90.6%, 97.8% |
+| 900 in Spanish | 488 in English | 14.4%, 38.8% | 79.0%, 93.8% |
+| 900 in English | 488 in Spanish | 26.6%, 50.4% | 84.4%, 96.4% |
+| 1190 in Spanish | 240 in Spanish | 80.3%, 93.6% | 95.6%, 99.9% |
+| The same | The same, with up to 30% of the words misread | 75.5%, 90.9% | 94.4%, 99.9% |
+
+The words were misread by a script that exchanges letters as OCR does, not by a scan.
+In documents of eight texts each, the first group finds the right document for 87.3% of
+the questions, and the right place in it for 75.4%. These questions are longer than most
+queries, for which nothing was measured. The share of the words in the score was chosen
+with XQuAD, the last two rows, and MIRACL. Belebele was looked at as well, so no row is
+an independent test of that share.
+
+| Work | Time |
+|---|---|
+| Reading 310 scanned pages into an index | 195 s and 202 s in two runs |
+| The same with vectors | 219 s |
+| The vectors of these pages alone, 65,000 words | 14 s |
+| Vectors of the texts above | about 9,000 words in a second |
+| Loading the model | 0.3 s |
+| The vector of a question | 12 to 15 ms |
+| Comparing it with 1,000 passages | below 1 ms |
+| Comparing it with 100,000 passages | 43 ms |
+
+`search --ask` needs 0.6 s and 365 MB of memory in all, most of it for the model. A vector
+takes 384 bytes, so that 100,000 passages need 38 MB more.
+
 ## Handwriting is read only in part
 
 Measured on 2026-12-25 on pictures of single lines, with and without `hand.onnx` of the

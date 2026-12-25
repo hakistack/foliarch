@@ -94,6 +94,26 @@ changed, not dates in their text.
 
 A document that was deleted stays in the index; make the index anew to leave it out.
 
+### Asking questions
+
+```sh
+python3 tools/meaning_model.py meaning.model
+target/release/folio index archive.idx documents/ -r --ocr-models models/ --meaning-model meaning.model
+target/release/folio search archive.idx --ask '¿quién paga las reparaciones?' --meaning-model meaning.model
+```
+
+With a model, the index also keeps what each passage is about. `--ask` then finds the
+passages that fit a question best, also when they use other words or another language.
+It shows one passage of each document and does not write answers of its own. There is
+always a best passage, even if none answers the question.
+
+The script needs Python with NumPy and downloads 490 MB, from which it writes a file of
+128 MB. The model is multilingual-e5-small, under the MIT License, and Folio runs it on
+the processor.
+
+An index needs the model from the start: one that was made without it has to be made
+anew.
+
 ## Library
 
 ```rust

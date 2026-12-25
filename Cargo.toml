@@ -20,6 +20,7 @@ folio-core = { path = "crates/folio-core" }
 folio-doc = { path = "crates/folio-doc" }
 folio-csv = { path = "crates/folio-csv" }
 folio-calc = { path = "crates/folio-calc" }
+folio-embed = { path = "crates/folio-embed" }
 folio-image = { path = "crates/folio-image" }
 folio-layout = { path = "crates/folio-layout" }
 folio-ooxml = { path = "crates/folio-ooxml" }

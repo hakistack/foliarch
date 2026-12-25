@@ -58,6 +58,20 @@ and the way pictures are prepared for the networks follow the configurations tha
 are published with them. Copyright PaddlePaddle Authors, Apache License 2.0. Source:
 <https://huggingface.co/PaddlePaddle>.
 
+## multilingual-e5-small
+
+`tools/meaning_model.py` downloads multilingual-e5-small, a network that turns texts into
+vectors, with its list of tokens. They are not part of this repository or of a build. The
+file that the script writes has the numbers of the network with 8 bits. Liang Wang, Nan
+Yang, Xiaolong Huang, Linjun Yang, Rangan Majumder and Furu Wei, MIT License. Source:
+<https://huggingface.co/intfloat/multilingual-e5-small>.
+
+By its card, it was made from
+[Multilingual MiniLM](https://huggingface.co/microsoft/Multilingual-MiniLM-L12-H384) of
+Microsoft, which has the tokens of
+[XLM-RoBERTa](https://huggingface.co/FacebookAI/xlm-roberta-large) of Facebook AI. Both
+are under the MIT License, too.
+
 ## Training material of the reader for handwriting
 
 `hand.onnx`, in the release `ocr-hand-1`, is the small reader of PP-OCRv6 (Apache License

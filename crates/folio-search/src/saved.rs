@@ -8,9 +8,10 @@
 //! time is 0 or 1:
 //!
 //! ```text
-//! MAGIC, version, fields [name], labels [name, value], documents [
+//! MAGIC, version, model, dimensions, fields [name], labels [name, value], documents [
 //!     id, time [seconds], labels [number], sections [
-//!         place, scale, text, areas [left, top, right, bottom]]], checksum
+//!         place, scale, text, areas [left, top, right, bottom],
+//!         passages [start], vectors: passages x dimensions]], checksum
 //! ```
 
 use folio_core::{Error, Result};
@@ -19,7 +20,7 @@ use crate::index::{Index, MAX_FIELDS, Place, breaks};
 
 const MAGIC: &[u8] = b"folio-search";
 /// Changes with the format.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Set in the number of a page and not in that of a field.
 const PAGE: u32 = 1 << 31;
 
@@ -29,6 +30,8 @@ impl Index {
         let mut out = Vec::with_capacity(self.text.len() + 8 * self.areas.len());
         out.extend(MAGIC);
         put(&mut out, VERSION);
+        put_text(&mut out, &self.meaning.model);
+        put(&mut out, self.meaning.dimensions as u32);
         put(&mut out, self.fields.len() as u32);
         for name in &self.fields {
             put_text(&mut out, name);
@@ -65,6 +68,7 @@ impl Index {
             put(&mut out, sections.len() as u32);
             for section in sections {
                 let (text, areas) = self.content(section);
+                let passages = self.passages_in(section);
                 let section = &self.sections[section];
                 put(
                     &mut out,
@@ -77,6 +81,12 @@ impl Index {
                 put_text(&mut out, text);
                 put(&mut out, areas.len() as u32);
                 out.extend(areas.iter().flatten().flat_map(|edge| edge.to_le_bytes()));
+                put(&mut out, passages.len() as u32);
+                for passage in passages.clone() {
+                    put(&mut out, self.meaning.passages[passage].text);
+                }
+                let vectors = passages.flat_map(|passage| self.meaning.vector(passage));
+                out.extend(vectors.map(|&value| value as u8));
             }
         }
         let checksum = checksum(&out);
@@ -108,6 +118,8 @@ impl Index {
         input.0 = rest;
 
         let mut index = Self::default();
+        index.meaning.model = input.text()?.into();
+        index.meaning.dimensions = input.number()? as usize;
         for _ in 0..input.number()? {
             index.fields.push(input.text()?.into());
         }
@@ -161,6 +173,19 @@ impl Index {
                     return Err(invalid("a page has more words than areas, or fewer"));
                 }
                 index.push(place, text, &areas, scale);
+                let count = input.number()? as usize;
+                let mut starts = Vec::new();
+                for _ in 0..count {
+                    let start = input.number()? as usize;
+                    let is_after = starts.last().is_none_or(|&last| last < start);
+                    if !is_after || start >= text.len() || !text.is_char_boundary(start) {
+                        return Err(invalid("a passage starts at a wrong place"));
+                    }
+                    starts.push(start);
+                }
+                let length = count.checked_mul(index.meaning.dimensions);
+                let vectors = input.take(length.ok_or_else(cut_off)?)?;
+                index.push_passages(&starts, vectors.iter().map(|&value| value as i8));
             }
         }
         index.finish();
@@ -238,7 +263,7 @@ mod tests {
     use crate::{Document, Filter, Page, Word};
 
     fn saved() -> Vec<u8> {
-        let mut index = Index::new(&["title", "body"]);
+        let mut index = Index::with_vectors(&["title", "body"], "model", 2);
         for (id, title) in [("a", "Señal"), ("b", "gone"), ("c", "")] {
             let word = |text, area, is_divided| Word {
                 text,
@@ -252,10 +277,11 @@ mod tests {
             ];
             let document = Document {
                 id,
-                fields: vec![("title", title), ("body", "una casa más")],
+                fields: vec![("title", title), ("body", "una casa más con jardín")],
                 pages: vec![Page::default(), Page { words }],
                 labels: vec![("kind", "pdf"), ("folder", id)],
                 time: (id != "c").then_some(-5),
+                vectors: vec![vec![0.5, -1.0]],
             };
             index.add(&document).unwrap();
         }
@@ -279,6 +305,12 @@ mod tests {
         };
         let results = index.search_filtered("casa", &filter, 10, 0);
         assert_eq!((results.total, &*results.hits[0].id), (1, "a"));
+        let answers = index
+            .answers("jardín", &[0.5, -1.0], &filter, 10, 0)
+            .unwrap();
+        assert_eq!(answers.len(), 1);
+        // The same direction, and the word.
+        assert!(answers[0].score > 1.01, "{answers:?}");
     }
 
     #[test]
@@ -295,7 +327,7 @@ mod tests {
         let mut next = bytes.clone();
         next[MAGIC.len()] += 1;
         let error = Index::load(&next).err().map(|error| error.to_string());
-        assert!(error.unwrap_or_default().contains("version 3"));
+        assert!(error.unwrap_or_default().contains("version 4"));
     }
 
     #[test]
@@ -314,6 +346,7 @@ mod tests {
                 loaded += 1;
                 for query in ["casa", "una cas", "\"una casa", "senal -mas"] {
                     index.search(query, 10, 0);
+                    let _ = index.answers(query, &[1.0, 0.0], &Filter::default(), 10, 0);
                 }
                 Index::load(&index.save()).unwrap();
             }

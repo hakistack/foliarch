@@ -69,7 +69,7 @@ Recognised but not readable: odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, odg, 
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 51 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 52 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 4 |
 | partial | Works with the listed limitations | 20 |
 | experimental | Implemented, but not compared with a reference | 1 |
@@ -155,6 +155,7 @@ Recognised but not readable: odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, odg, 
 | Search | Words with typing and reading errors, phrases, excluded words | validated | Every word of a query counts the same. Chinese and Japanese text is not divided into words |
 | Search | Places of the words on scanned pages | validated | Other documents have no pages in the index |
 | Search | Filters by folder, kind and day | validated | The day is that of the last change of the file |
+| Search | Passages that fit a question, by their meaning and words | validated | With the model that tools/meaning_model.py downloads. One passage of each document, and no sign of whether it really answers the question. Text without spaces, such as Chinese and Japanese, has no passages |
 | Engine | Detection by content | validated |  |
 | Engine | Limits on size, pages and time | validated | The time limit covers page layout only |
 | Engine | Strict mode, atomic output | validated |  |

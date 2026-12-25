@@ -211,6 +211,123 @@ fn filters_need_a_value_of_every_label_and_a_time() {
     }
 }
 
+/// A direction in the plane, by its angle.
+fn vector(degrees: f32) -> Vec<f32> {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    vec![cos, sin]
+}
+
+/// Ids of the documents that answer a question.
+fn answers(index: &Index, question: &str, degrees: f32) -> Vec<String> {
+    let answers = index.answers(question, &vector(degrees), &Filter::default(), 9, 0);
+    answers
+        .unwrap()
+        .into_iter()
+        .map(|answer| answer.id)
+        .collect()
+}
+
+#[test]
+fn answers_have_the_direction_of_the_question_and_then_its_words() {
+    let mut index = Index::with_vectors(&["name", "text"], "model", 2);
+    let rent = "El inquilino paga cada mes al dueño.";
+    let mut put = |id: &str, name: &str, text: &str, degrees: &[f32]| {
+        let document = Document {
+            id,
+            fields: vec![("name", name), ("text", text)],
+            labels: vec![("kind", id)],
+            vectors: degrees.iter().map(|&degrees| vector(degrees)).collect(),
+            ..Default::default()
+        };
+        index.add(&document)
+    };
+    // Two passages, of which the second one is nearer.
+    let long = format!("{}fin. {}", "uno ".repeat(99), "dos ".repeat(60));
+    put("old", "", rent, &[0.0]).unwrap();
+    put("old", "", rent, &[90.0]).unwrap();
+    put("near", "", rent, &[20.0]).unwrap();
+    put("long", "", &long, &[80.0, 10.0]).unwrap();
+    put("named", "Acta 4711", rent, &[15.0]).unwrap();
+    put("without", "", rent, &[]).unwrap();
+    assert!(put("long", "", &long, &[1.0]).is_err());
+
+    let index = Index::load(&index.save()).unwrap();
+    assert_eq!(index.model(), Some("model"));
+    assert_eq!(answers(&index, "", 0.0), ["long", "named", "near", "old"]);
+    assert_eq!(answers(&index, "", 88.0), ["old", "long", "near", "named"]);
+    // A rare word outweighs a small difference and not a large one.
+    assert_eq!(answers(&index, "el acta 4711", 0.0)[0], "named");
+    assert_eq!(answers(&index, "acta 4711", 100.0)[0], "old");
+    // Quotation marks and minus signs are only punctuation.
+    let expected = ["named", "near", "long", "old"];
+    assert_eq!(answers(&index, "«mes cada» -mes", 0.0), expected);
+
+    let filter = Filter {
+        labels: vec![("kind", vec!["near", "long"])],
+        times: None,
+    };
+    let found = index.answers("¿dos meses?", &vector(5.0), &filter, 1, 0);
+    let answer = &found.unwrap()[0];
+    assert_eq!(answer.id, "long");
+    assert!(answer.text.starts_with("dos dos") && answer.text.ends_with("dos"));
+    assert_eq!(answer.highlights[1], 4..7);
+    let next = index.answers("¿dos meses?", &vector(5.0), &filter, 9, 1);
+    assert_eq!(next.unwrap().len(), 1);
+    assert!(index.answers("", &[1.0], &filter, 9, 0).is_err());
+}
+
+#[test]
+fn an_answer_on_a_scan_has_the_places_of_its_lines() {
+    let words = [
+        "La", "renta", "se", "paga", "por", "ade-", "lantado", "en", "enero",
+    ];
+    let words = words.iter().enumerate().map(|(at, text)| {
+        let (row, column) = (at / 3, at % 3);
+        let [x, y] = [column as f32 * 100.0, row as f32 * 50.0];
+        Word {
+            text: text.trim_end_matches('-'),
+            area: Some([x, y + at as f32 % 2.0, x + 90.0, y + 40.0]),
+            is_divided: text.ends_with('-'),
+        }
+    });
+    let page = Page {
+        words: words.collect(),
+    };
+    let mut document = Document {
+        id: "scan",
+        pages: vec![Page::from("Página 1"), page],
+        ..Default::default()
+    };
+    assert_eq!(
+        document.passages(),
+        ["La renta se paga por adelantado en enero"]
+    );
+    document.vectors = vec![vector(0.0)];
+    let mut index = Index::with_vectors(&[], "model", 2);
+    // Often enough that the index is built again in between.
+    for _ in 0..9 {
+        index.add(&document).unwrap();
+    }
+    let found = index.answers("adelantado", &vector(0.0), &Filter::default(), 9, 0);
+    let [answer] = &found.unwrap()[..] else {
+        panic!("one document has one answer");
+    };
+    assert_eq!(answer.source, Source::Page(1));
+    assert_eq!(answer.highlights.len(), 1);
+    assert_eq!(
+        &answer.text[answer.highlights[0].clone()],
+        "ade\u{ad}lantado"
+    );
+    assert_eq!(
+        answer.areas,
+        [
+            [0.0, 0.0, 290.0, 40.0],
+            [0.0, 50.0, 290.0, 90.0],
+            [0.0, 100.0, 290.0, 140.0]
+        ]
+    );
+}
+
 fn line(start: [f32; 2], angle: f32, words: &[(&str, [f32; 2])]) -> TextLine {
     let words = words.iter().map(|&(text, span)| TextWord {
         text: text.into(),

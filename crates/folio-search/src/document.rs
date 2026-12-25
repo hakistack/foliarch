@@ -18,6 +18,9 @@ pub struct Document<'a> {
     /// When the document was written, for a filter. Any count that grows with time will
     /// do, such as the seconds since 1970.
     pub time: Option<i64>,
+    /// For an index [with vectors](crate::Index::with_vectors), one for each of the
+    /// [passages](Self::passages). Without any, only the words are found.
+    pub vectors: Vec<Vec<f32>>,
 }
 
 /// Text of a page.

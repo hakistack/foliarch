@@ -115,6 +115,7 @@ pub fn erf(x: f32) -> f32 {
     (1.0 - sum * exp(-size * size)).copysign(x)
 }
 
+/// A number between 0 and 1 that grows with x.
 #[inline(always)]
 pub fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + exp(-x))

@@ -341,6 +341,7 @@ dependencies = [
  "folio-core",
  "folio-csv",
  "folio-doc",
+ "folio-embed",
  "folio-layout",
  "folio-ocr",
  "folio-odf",
@@ -383,6 +384,15 @@ dependencies = [
  "flate2",
  "folio-core",
  "folio-image",
+]
+
+[[package]]
+name = "folio-embed"
+version = "0.1.0"
+dependencies = [
+ "folio-core",
+ "folio-net",
+ "rayon",
 ]
 
 [[package]]

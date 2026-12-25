@@ -8,6 +8,7 @@ use folio_core::{Error, Result};
 
 use crate::document::{Document, Page};
 use crate::filter::Labels;
+use crate::meaning::{Meaning, divide, scaled};
 use crate::text::{SOFT_HYPHEN, lower, words};
 use crate::vocabulary::Vocabulary;
 
@@ -53,6 +54,7 @@ pub struct Index {
     pub(crate) vocabulary: Vocabulary,
     /// For each word of the vocabulary the documents that have it, in order.
     pub(crate) postings: Vec<Postings>,
+    pub(crate) meaning: Meaning,
     /// Documents that were removed or replaced.
     pub(crate) removed: Vec<u32>,
     removed_text: usize,
@@ -101,6 +103,8 @@ pub(crate) struct Stored {
     section: u32,
     /// The same for its labels.
     label: u32,
+    /// The same for its passages.
+    passage: u32,
 }
 
 /// Text of a field or page.
@@ -164,9 +168,9 @@ impl Index {
     ///
     /// # Errors
     ///
-    /// Fails when the document has a field that the index does not have, and when
-    /// there would be more than 4 GiB of text or 500 million documents. Then the
-    /// index stays as it was.
+    /// Fails when the document has a field that the index does not have or vectors that
+    /// do not fit, and when there would be more than 4 GiB of text or 500 million
+    /// documents. Then the index stays as it was.
     pub fn add(&mut self, document: &Document) -> Result<()> {
         let mut fields = Vec::with_capacity(document.fields.len());
         for (name, text) in &document.fields {
@@ -176,10 +180,33 @@ impl Index {
             })?;
             fields.push((index as u8, *text));
         }
+        let mut pages = Vec::with_capacity(document.pages.len());
+        for page in &document.pages {
+            let (mut text, mut areas) = (String::new(), Vec::new());
+            let scale = write_page(page, &mut text, &mut areas);
+            pages.push((text, areas, scale));
+        }
+        // Where passages start, and the number of the first one.
+        let mut count = 0;
+        let mut passages = |text: &str| {
+            let starts = match document.vectors.is_empty() {
+                true => Vec::new(),
+                false => divide(text),
+            };
+            count += starts.len();
+            (count - starts.len(), starts)
+        };
+        let of_fields = fields.iter().map(|field| passages(field.1));
+        let mut fields: Vec<_> = fields.iter().zip(of_fields.collect::<Vec<_>>()).collect();
+        let of_pages: Vec<_> = pages.iter().map(|page| passages(&page.0)).collect();
+        self.meaning.check(document, count)?;
         // The most important first, so that postings get the lowest weight.
-        fields.sort_by_key(|field| field.0);
+        fields.sort_by_key(|(field, _)| field.0);
         let words = document.pages.iter().flat_map(|page| &page.words);
-        let length = fields.iter().map(|field| field.1.len() + 1).sum::<usize>()
+        let length = fields
+            .iter()
+            .map(|(field, _)| field.1.len() + 1)
+            .sum::<usize>()
             + words.map(|word| word.text.len() + 2).sum::<usize>()
             + document.pages.len()
             + document.labels.len();
@@ -188,14 +215,17 @@ impl Index {
         for (name, value) in &document.labels {
             self.label(name, value);
         }
-        for (index, text) in fields {
-            self.push(Place::Field(index), text, &[], 1.0);
+        let vectors = |(first, starts): &(usize, Vec<usize>)| {
+            let vectors = document.vectors.iter().skip(*first).take(starts.len());
+            vectors.flat_map(|vector| scaled(vector))
+        };
+        for ((index, text), passages) in &fields {
+            self.push(Place::Field(*index), text, &[], 1.0);
+            self.push_passages(&passages.1, vectors(passages));
         }
-        let mut text = String::new();
-        let mut areas = Vec::new();
-        for (number, page) in document.pages.iter().enumerate() {
-            let scale = write_page(page, &mut text, &mut areas);
-            self.push(Place::Page(number as u32), &text, &areas, scale);
+        for (number, ((text, areas, scale), passages)) in pages.iter().zip(&of_pages).enumerate() {
+            self.push(Place::Page(number as u32), text, areas, *scale);
+            self.push_passages(&passages.1, vectors(passages));
         }
         self.vocabulary.settle();
         self.tidy();
@@ -236,6 +266,7 @@ impl Index {
             time,
             section: self.sections.len() as u32,
             label: self.label_list.len() as u32,
+            passage: self.meaning.passages.len() as u32,
         });
     }
 
@@ -328,6 +359,8 @@ impl Index {
             fields: std::mem::take(&mut self.fields),
             ..Default::default()
         };
+        index.meaning.model = std::mem::take(&mut self.meaning.model);
+        index.meaning.dimensions = self.meaning.dimensions;
         for (number, document) in self.documents.iter().enumerate() {
             if !self.is_current(number as u32) {
                 continue;
@@ -341,6 +374,12 @@ impl Index {
                 let (text, areas) = self.content(section);
                 let Section { place, scale, .. } = self.sections[section];
                 index.push(place, text, areas, scale);
+                let passages = self.passages_in(section);
+                let starts = passages
+                    .clone()
+                    .map(|p| self.meaning.passages[p].text as usize);
+                let vectors = passages.clone().flat_map(|p| self.meaning.vector(p));
+                index.push_passages(&starts.collect::<Vec<_>>(), vectors.copied());
             }
         }
         index.finish();
@@ -353,6 +392,7 @@ impl Index {
         self.text.shrink_to_fit();
         self.tokens.shrink_to_fit();
         self.areas.shrink_to_fit();
+        self.meaning.vectors.shrink_to_fit();
     }
 
     /// Whether a document was neither removed nor replaced.
@@ -373,6 +413,28 @@ impl Index {
         let next = self.documents.get(document as usize + 1);
         let end = next.map_or(self.label_list.len(), |next| next.label as usize);
         &self.label_list[self.documents[document as usize].label as usize..end]
+    }
+
+    /// Indices of the passages of a document.
+    pub(crate) fn passages_of(&self, document: u32) -> Range<usize> {
+        let next = self.documents.get(document as usize + 1);
+        let end = next.map_or(self.meaning.passages.len(), |next| next.passage as usize);
+        self.documents[document as usize].passage as usize..end
+    }
+
+    /// Indices of the passages of a section.
+    pub(crate) fn passages_in(&self, section: usize) -> Range<usize> {
+        let passages = &self.meaning.passages;
+        let start = passages.partition_point(|passage| (passage.section as usize) < section);
+        let count = passages[start..].iter();
+        let count = count.take_while(|passage| passage.section as usize == section);
+        start..start + count.count()
+    }
+
+    /// The end of the tokens of a section.
+    pub(crate) fn section_end(&self, section: usize) -> usize {
+        let next = self.sections.get(section + 1);
+        next.map_or(self.tokens.len(), |next| next.token as usize)
     }
 
     /// Words and boundaries of a document, and the number of the first one.
@@ -433,7 +495,7 @@ pub(crate) fn breaks(text: &str) -> usize {
 
 /// Writes the words of a page with a space after each, or a soft hyphen where one
 /// is divided, and their areas. Returns the unit of the areas.
-fn write_page(page: &Page, text: &mut String, areas: &mut Vec<[u16; 4]>) -> f32 {
+pub(crate) fn write_page(page: &Page, text: &mut String, areas: &mut Vec<[u16; 4]>) -> f32 {
     text.clear();
     areas.clear();
     let edges = page.words.iter().filter_map(|word| word.area);

@@ -41,7 +41,8 @@ PDF, PNG, JPEG, TIFF, BMP and GIF to text and to PDF files that can be searched.
 ## Done: searching in many documents, first version
 
 An index in one file, words with errors, phrases, excluded words, places on scanned
-pages, and filters by folder, kind of document and day of the last change.
+pages, and filters by folder, kind of document and day of the last change. With a model,
+questions find passages that say the same in other words or another language.
 
 ## Next: the rest of searching
 
@@ -50,9 +51,11 @@ pages, and filters by folder, kind of document and day of the last change.
 | Counts by folder, date or kind of document | The index has the labels for it |
 | Dates of documents | Filters use the day on which the file was changed. Folio does not read when a document was written |
 | Words that OCR joined or divided | Not found as one word |
-| Rare words before common ones | All words of a query count the same |
+| Rare words before common ones | All words of a query count the same, except in questions |
+| Several answers from one document | A question finds the best passage of each document only |
+| Hundreds of thousands of passages | A question is compared with every passage |
 | Pages of documents that are not scans | Their text is one field without pages |
-| Chinese and Japanese | The text is not divided into words |
+| Chinese and Japanese | The text is not divided into words or passages |
 | Removing documents on the command line | The library can do it |
 
 ## Next: the rest of reading

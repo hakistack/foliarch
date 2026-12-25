@@ -171,7 +171,7 @@ impl Index {
     }
 
     /// Words of the vocabulary for each word of a part.
-    fn matches(&self, part: &Part) -> Vec<Vec<Match>> {
+    pub(crate) fn matches(&self, part: &Part) -> Vec<Vec<Match>> {
         let words = part.words.iter().map(|word| {
             let pattern = Pattern::new(word.letters.clone(), word.is_prefix, !part.is_phrase);
             let mut found = Vec::new();
@@ -179,6 +179,13 @@ impl Index {
             found
         });
         words.collect()
+    }
+
+    pub(crate) fn source(&self, place: Place) -> Source {
+        match place {
+            Place::Field(field) => Source::Field(self.fields[usize::from(field)].to_string()),
+            Place::Page(page) => Source::Page(page as usize),
+        }
     }
 
     /// Calls a function with each document that has a part of a query, the price of
@@ -435,7 +442,7 @@ impl Board {
 }
 
 /// Finds the words of a query in single documents.
-struct Finder<'a> {
+pub(crate) struct Finder<'a> {
     index: &'a Index,
     /// For 64 words of the vocabulary each: which were found, and how many before
     /// them. That is the place in `found`.
@@ -460,7 +467,7 @@ struct Found {
 }
 
 impl<'a> Finder<'a> {
-    fn new(index: &'a Index, parts: &[Part], matches: &[Vec<Vec<Match>>]) -> Self {
+    pub(crate) fn new(index: &'a Index, parts: &[Part], matches: &[Vec<Vec<Match>>]) -> Self {
         let mut finder = Self {
             index,
             bits: vec![(0, 0); index.vocabulary.len() / 64 + 1],
@@ -503,6 +510,32 @@ impl<'a> Finder<'a> {
         let (bits, before) = self.bits[number as usize / 64];
         let bit = 1_u64 << (number % 64);
         (bits & bit != 0).then(|| (before + (bits & (bit - 1)).count_ones()) as usize)
+    }
+
+    /// Bits of the words of the query that a token stands for, and four bits for the
+    /// errors of each.
+    #[inline]
+    pub(crate) fn look_up(&self, token: u32) -> (u16, u64) {
+        let place = self.place(token);
+        place.map_or((0, 0), |place| {
+            (self.found[place].words, self.found[place].errors)
+        })
+    }
+
+    /// Adds the words of the query in some tokens to `all`, with the fewest errors.
+    pub(crate) fn collect(&self, tokens: &[u32], all: &mut (u16, u64)) {
+        for &token in tokens {
+            let (mut words, errors) = self.look_up(token);
+            while words != 0 {
+                let word = words.trailing_zeros();
+                words &= words - 1;
+                let (own, before) = (errors >> (4 * word) & 15, all.1 >> (4 * word) & 15);
+                if all.0 >> word & 1 == 0 || own < before {
+                    all.0 |= 1 << word;
+                    all.1 = all.1 & !(15 << (4 * word)) | own << (4 * word);
+                }
+            }
+        }
     }
 
     /// Finds all words and phrases of the query in a document, in the order of
@@ -719,12 +752,7 @@ impl<'a> Finder<'a> {
             id: self.index.documents[document as usize].id.to_string(),
             found: best.iter().flatten().count(),
             errors: errors.sum(),
-            source: match self.index.sections[focus.section].place {
-                Place::Field(field) => {
-                    Source::Field(self.index.fields[usize::from(field)].to_string())
-                }
-                Place::Page(page) => Source::Page(page as usize),
-            },
+            source: self.index.source(self.index.sections[focus.section].place),
             snippet: text[shown].to_owned(),
             highlights,
             pages: pages.collect(),

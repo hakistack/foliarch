@@ -125,15 +125,20 @@ impl Filter {
     /// Multiplies rows of numbers with a matrix, given by its rows.
     pub fn matrix(b: &[f32], columns: usize) -> Self {
         let inputs = b.len() / columns.max(1);
+        Self::points(columns, inputs, |column, row| b[row * columns + column])
+    }
+
+    /// Works on each pixel alone. `weight` gives that of an output and an input.
+    pub fn points(outputs: usize, inputs: usize, weight: impl Fn(usize, usize) -> f32) -> Self {
         Self {
             kernel: [1, 1],
             strides: [1, 1],
             pads: [0; 4],
             inputs,
-            outputs: columns,
+            outputs,
             is_deep: false,
-            weights: pack(columns, inputs, |column, row| b[row * columns + column]),
-            bias: vec![0.0; columns.next_multiple_of(Arch::new().dispatch(Lanes))],
+            weights: pack(outputs, inputs, weight),
+            bias: vec![0.0; outputs.next_multiple_of(Arch::new().dispatch(Lanes))],
         }
     }
 
@@ -448,7 +453,10 @@ impl<S: Simd> Panel<'_, S> {
             for (p, sums) in sums.iter_mut().enumerate() {
                 let out = &line[(x + p) * filter.outputs + self.from..][..count];
                 for (sum, out) in sums.iter_mut().zip(out.chunks(S::F32_LANES)) {
-                    *sum = simd.partial_load_f32s(out);
+                    *sum = match S::as_simd_f32s(out).0 {
+                        [sum] => *sum,
+                        _ => simd.partial_load_f32s(out),
+                    };
                 }
             }
         }

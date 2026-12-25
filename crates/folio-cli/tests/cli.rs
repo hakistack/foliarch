@@ -106,6 +106,14 @@ fn an_index_finds_words_with_errors_and_keeps_one_version_of_a_file() {
     assert_eq!(search("arrendamiento")["total"], 0);
     assert_eq!(search("anulado")["total"], 1);
 
+    // Questions need a model, and an index that was made with it.
+    let ask = ["search", "all.idx", "sobre", "--ask"];
+    assert_eq!(folio(root, &ask).status.code(), Some(2));
+    let with_model = [&ask[..], &["--meaning-model", "all.idx"]].concat();
+    let output = folio(root, &with_model);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("model"));
+
     let output = folio(root, &["search", "all.idx", "sobre"]);
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(

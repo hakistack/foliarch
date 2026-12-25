@@ -21,8 +21,9 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
 | `folio-scan` | Pages that are finished: PDF files and pictures | know about fonts of the output |
 | `folio-ocr` | Text in pictures: finding lines, reading them, their order | know about documents or files |
-| `folio-net` | Neural networks for pictures, from ONNX files | know what a network is for |
-| `folio-search` | Finding words in many documents, with errors | read files |
+| `folio-net` | Neural networks for pictures, from ONNX files; products of matrices | know what a network is for |
+| `folio-embed` | What texts are about, as vectors: tokens, the network, its file | know about documents |
+| `folio-search` | Finding words in many documents, with errors, and passages by their vectors | read files, run networks |
 | `folio-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
 | `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
 | `folio-pdf` | PDF output | move anything on the page |
@@ -144,6 +145,18 @@ hayro and read. Several pages are read at once, and all share the threads of the
    reading stays. Lines that make little sense are also tried upside down.
 3. `order.rs` finds the order of reading from the rectangles alone: rows of tables,
    blocks, bands and columns. The text of PDF files goes through the same step.
+
+## Questions compare vectors
+
+`folio-search` divides documents into passages of about 100 words, and `folio-embed`
+turns each into a vector of 384 numbers. The caller connects the two, so the index works
+with any model and only remembers its name. A question becomes a vector as well, and its
+score for a passage is the cosine between them, plus up to 0.07 for the words that both
+have. Rare words count more there. That share fits the narrow range of the cosines of
+this model. All passages are compared, one after the other.
+
+`folio-embed` has the network, a BERT, written out in code, and divides words into tokens
+as SentencePiece does.
 
 ## SmartArt is arranged only where Office stored no drawing
 

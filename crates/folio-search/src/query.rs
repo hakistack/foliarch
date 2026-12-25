@@ -100,13 +100,29 @@ impl Query {
         {
             word.is_prefix = true;
         }
-        // Twice the same word asks for no more than once.
-        for index in (1..query.wanted.len()).rev() {
-            if query.wanted[..index].contains(&query.wanted[index]) {
-                query.wanted.remove(index);
-            }
-        }
+        remove_repeated(&mut query.wanted);
         query
+    }
+
+    /// The words of a question in plain language. In it, quotation marks and hyphens are
+    /// only punctuation, and the last word is finished.
+    pub fn words_of(question: &str) -> Vec<Part> {
+        let mark = |c: char| is_quote(c) || c == '-';
+        let mut words = Self::read(&question.replace(mark, " ")).wanted;
+        for word in words.iter_mut().flat_map(|part| &mut part.words) {
+            word.is_prefix = false;
+        }
+        remove_repeated(&mut words);
+        words
+    }
+}
+
+/// Twice the same word asks for no more than once.
+fn remove_repeated(parts: &mut Vec<Part>) {
+    for index in (1..parts.len()).rev() {
+        if parts[..index].contains(&parts[index]) {
+            parts.remove(index);
+        }
     }
 }
 

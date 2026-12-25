@@ -50,6 +50,14 @@
 //! of them. They are 0/O, 1/l, 1/I, l/I, I/J, 2/Z, 5/S, 6/G, 6/b, 7/t, f/t, 8/B, h/b, 9/g,
 //! 9/q, g/q, c/e and u/v, and the pairs rn/m, nn/m, in/m, cl/d, ii/u, li/h, ri/n and vv/w.
 //!
+//! # Questions
+//!
+//! An index [with vectors](Index::with_vectors) also finds the passages that say what a
+//! question asks for, in other words or another language. The caller gets the vectors of
+//! [`Document::passages`] and of the question from a network, such as that of
+//! `folio-embed`, and [`Index::answers`] compares them. The rules above and below are for
+//! [`Index::search`] only.
+//!
 //! # Order
 //!
 //! Each rule decides only between documents that are equal by the ones before:
@@ -80,6 +88,7 @@
 mod document;
 mod filter;
 mod index;
+mod meaning;
 mod query;
 mod saved;
 mod search;
@@ -89,4 +98,5 @@ mod vocabulary;
 pub use document::{Document, Page, Word};
 pub use filter::Filter;
 pub use index::Index;
+pub use meaning::Answer;
 pub use search::{Hit, PageHit, Results, Source};
