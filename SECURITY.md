@@ -54,6 +54,8 @@ The defaults suit a desktop. A service should lower them.
   take long or much memory. `max_duration` is checked before each page that is read.
 - The models for reading pictures are trusted. Do not let strangers write to their
   directory.
+- The checksum of a search index finds damage, not intent. A crafted index can hold
+  strange documents, but no more than its size.
 - There is no cancellation from another thread.
 - Fonts are trusted. Do not add directories that strangers can write to. Fonts
   embedded in documents are checked before they are used.

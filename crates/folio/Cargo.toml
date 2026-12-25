@@ -17,6 +17,7 @@ folio-odf.workspace = true
 folio-ooxml.workspace = true
 folio-pdf.workspace = true
 folio-scan.workspace = true
+folio-search.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]

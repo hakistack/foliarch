@@ -29,6 +29,7 @@ folio-odf = { path = "crates/folio-odf" }
 folio-package = { path = "crates/folio-package" }
 folio-pdf = { path = "crates/folio-pdf" }
 folio-scan = { path = "crates/folio-scan" }
+folio-search = { path = "crates/folio-search" }
 fontdb = { version = "0.24.0", default-features = false, features = ["fs", "fontconfig"] }
 harfrust = "0.16.2"
 read-fonts = "0.47.0"

@@ -22,6 +22,7 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | `folio-scan` | Pages that are finished: PDF files and pictures | know about fonts of the output |
 | `folio-ocr` | Text in pictures: finding lines, reading them, their order | know about documents or files |
 | `folio-net` | Neural networks for pictures, from ONNX files | know what a network is for |
+| `folio-search` | Finding words in many documents, with errors | read files |
 | `folio-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
 | `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
 | `folio-pdf` | PDF output | move anything on the page |

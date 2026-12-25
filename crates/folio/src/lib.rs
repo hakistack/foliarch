@@ -18,10 +18,11 @@
 mod engine;
 mod format;
 
-pub use engine::{ConvertOptions, Engine, EngineBuilder, Inspection, Report};
+pub use engine::{ConvertOptions, Engine, EngineBuilder, Inspection, Report, write_atomically};
 pub use folio_core::calendar::Moment;
 pub use folio_core::{
     Diagnostic, DiagnosticKind, Diagnostics, Error, Limits, Result, Twips, scan, sheet, word,
 };
 pub use folio_layout as layout;
+pub use folio_search as search;
 pub use format::{Conversion, Fidelity, Format};

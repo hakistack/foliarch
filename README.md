@@ -71,6 +71,23 @@ Cyrillic, Greek, Korean or Arabic. They read print well and handwriting badly: e
 tidy lines, about one letter in seven is wrong, and slanted notes and signatures seldom come
 out. Check names and numbers that were written by hand.
 
+### Searching many documents
+
+```sh
+target/release/folio index archive.idx documents/ -r --ocr-models models/
+target/release/folio search archive.idx 'contrato arendamiento'
+target/release/folio search archive.idx '"lease of land" -draft' --json
+```
+
+`index` reads documents, scans and pictures into one file, and replaces those that are
+in it already. `search` finds words in spite of typing errors, missing accents and
+letters that look alike in a scan, such as `rn` for `m`. The last word may be unfinished.
+Documents with more of the words come first. For scanned pages, `--json` also says where
+on the page each word is, in points. The rules are in the documentation of
+`folio-search`.
+
+A document that was deleted stays in the index; make the index anew to leave it out.
+
 ## Library
 
 ```rust

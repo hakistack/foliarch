@@ -1,6 +1,7 @@
 //! The `folio` command.
 
 mod convert;
+mod search;
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -38,6 +39,10 @@ enum Command {
         #[command(flatten)]
         engine: EngineArgs,
     },
+    /// Read documents into an index for `search`.
+    Index(search::AddToIndex),
+    /// Find words in an index, in spite of typing and reading errors.
+    Search(search::Search),
     /// List the implemented conversions and the formats that are recognised.
     #[command(visible_alias = "capabilities")]
     Formats {
@@ -103,6 +108,11 @@ fn main() -> ExitCode {
         Command::Convert(convert) => return convert.run(),
         Command::Inspect { file, engine, json } => inspect(&file, &engine.build(), json),
         Command::ExtractText { file, engine } => extract_text(&file, &engine.build()),
+        Command::Index(add) => match add.run() {
+            Ok(code) => return code,
+            Err(error) => Err(error),
+        },
+        Command::Search(search) => search.run(),
         Command::Formats { json } => {
             formats(json);
             Ok(())

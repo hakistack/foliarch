@@ -368,6 +368,7 @@ dependencies = [
  "folio-ooxml",
  "folio-pdf",
  "folio-scan",
+ "folio-search",
  "tempfile",
  "zip",
 ]
@@ -517,6 +518,13 @@ dependencies = [
  "folio-image",
  "folio-ocr",
  "hayro",
+]
+
+[[package]]
+name = "folio-search"
+version = "0.1.0"
+dependencies = [
+ "folio-core",
 ]
 
 [[package]]

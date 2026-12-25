@@ -241,7 +241,7 @@ impl Convert {
 }
 
 /// Finds files whose extension belongs to a wanted format.
-fn find_documents(
+pub(crate) fn find_documents(
     directory: &Path,
     recursive: bool,
     is_wanted: &dyn Fn(Format) -> bool,

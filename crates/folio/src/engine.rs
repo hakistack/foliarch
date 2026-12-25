@@ -551,7 +551,9 @@ fn already_exists(path: &Path) -> Error {
     std::io::Error::new(std::io::ErrorKind::AlreadyExists, message).into()
 }
 
-fn write_atomically(path: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
+/// Writes a file that appears only when it is complete. Without `overwrite`, an
+/// existing one stays and this fails.
+pub fn write_atomically(path: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
     let directory = match path.parent() {
         Some(parent) if parent != Path::new("") => parent,
         _ => Path::new("."),

@@ -80,6 +80,8 @@
     { "area": "Scans", "name": "PNG, JPEG, TIFF, BMP and GIF as pages", "status": "validated", "tests": ["scan::every_page_of_a_picture_becomes_a_page_of_its_size", "folio_image::page::tests::pictures_are_turned_as_exif_says"], "limits": "All pages of a TIFF file, the first picture of a GIF file. Photos are turned as their Exif data say" },
     { "area": "PDF", "name": "Subset fonts, text extraction, links, outline, metadata", "status": "experimental" },
     { "area": "PDF", "name": "PDF/A, tagged PDF, encryption, forms", "status": "missing" },
+    { "area": "Search", "name": "Words with typing and reading errors, phrases, excluded words", "status": "validated", "tests": ["cli::an_index_finds_words_with_errors_and_keeps_one_version_of_a_file"], "limits": "Every word of a query counts the same. Chinese and Japanese text is not divided into words" },
+    { "area": "Search", "name": "Places of the words on scanned pages", "status": "validated", "tests": ["search::a_hit_shows_where_the_words_are_on_a_scan"], "limits": "Other documents have no pages in the index" },
     { "area": "Engine", "name": "Detection by content", "status": "validated", "tests": ["engine::formats_are_detected_by_content"] },
     { "area": "Engine", "name": "Limits on size, pages and time", "status": "validated", "tests": ["engine::limits_stop_conversions", "folio_package::tests::expansion_budget_is_shared_between_parts"], "limits": "The time limit covers page layout only" },
     { "area": "Engine", "name": "Strict mode, atomic output", "status": "validated", "tests": ["engine::strict_mode_refuses_known_differences", "engine::files_are_replaced_only_on_request_and_only_by_complete_output"] },

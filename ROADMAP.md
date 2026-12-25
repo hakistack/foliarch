@@ -38,6 +38,22 @@ charts, SmartArt, links and fields, one page for each slide.
 
 PDF, PNG, JPEG, TIFF, BMP and GIF to text and to PDF files that can be searched.
 
+## Done: searching in many documents, first version
+
+An index in one file, words with errors, phrases, excluded words, and places on scanned
+pages.
+
+## Next: the rest of searching
+
+| Work | Notes |
+|---|---|
+| Filters and counts by folder, date or kind of document | The search can already refuse single documents |
+| Words that OCR joined or divided | Not found as one word |
+| Rare words before common ones | All words of a query count the same |
+| Pages of documents that are not scans | Their text is one field without pages |
+| Chinese and Japanese | The text is not divided into words |
+| Removing documents on the command line | The library can do it |
+
 ## Next: the rest of reading
 
 | Work | Notes |

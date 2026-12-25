@@ -69,7 +69,7 @@ Recognised but not readable: odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, odg, 
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 48 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 50 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 4 |
 | partial | Works with the listed limitations | 20 |
 | experimental | Implemented, but not compared with a reference | 1 |
@@ -152,6 +152,8 @@ Recognised but not readable: odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, odg, 
 | Scans | PNG, JPEG, TIFF, BMP and GIF as pages | validated | All pages of a TIFF file, the first picture of a GIF file. Photos are turned as their Exif data say |
 | PDF | Subset fonts, text extraction, links, outline, metadata | experimental |  |
 | PDF | PDF/A, tagged PDF, encryption, forms | missing |  |
+| Search | Words with typing and reading errors, phrases, excluded words | validated | Every word of a query counts the same. Chinese and Japanese text is not divided into words |
+| Search | Places of the words on scanned pages | validated | Other documents have no pages in the index |
 | Engine | Detection by content | validated |  |
 | Engine | Limits on size, pages and time | validated | The time limit covers page layout only |
 | Engine | Strict mode, atomic output | validated |  |

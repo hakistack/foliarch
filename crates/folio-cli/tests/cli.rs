@@ -76,6 +76,43 @@ fn text_goes_to_standard_output() {
 }
 
 #[test]
+fn an_index_finds_words_with_errors_and_keeps_one_version_of_a_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "in/lease.docx", "Contrato de arrendamiento en Madrid");
+    write(root, "in/deep/memo.docx", "Nota \u{9b}31m sobre Madrid");
+    let index = |inputs: &[&str]| folio(root, &[&["index", "all.idx"], inputs].concat());
+    assert!(index(&["in", "-r"]).status.success());
+    let search = |query: &str| -> Value {
+        let output = folio(root, &["search", "all.idx", query, "--json"]);
+        assert!(output.status.success());
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let found = search("arendamiento madrid");
+    assert_eq!(
+        (&found["total"], &found["complete"]),
+        (&2.into(), &1.into())
+    );
+    assert_eq!(found["hits"][0]["file"], "in/lease.docx");
+    assert_eq!(search("-contrato madrid")["total"], 1);
+
+    write(root, "in/lease.docx", "Anulado");
+    std::fs::write(root.join("in/broken.docx"), "not a document").unwrap();
+    // The other files are read in spite of the broken one.
+    let output = index(&["in/broken.docx", "in/lease.docx"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(search("arrendamiento")["total"], 0);
+    assert_eq!(search("anulado")["total"], 1);
+
+    let output = folio(root, &["search", "all.idx", "sobre"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("sobre Madrid") && !text.contains('\u{9b}'),
+        "{text}"
+    );
+}
+
+#[test]
 fn headers_know_the_time_but_the_folder_only_on_request() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
