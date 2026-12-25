@@ -346,6 +346,56 @@ empty line the size of the title in some files, although the file states another
 No PDF files that Word made of such documents were available, so how close Folio comes to
 Word is not known.
 
+## Workbooks of Excel 97 to 2003 take a fifth to seven tenths of LibreOffice's time
+
+Measured in the same way on 2026-12-25 on the machine with 8 processors, best of 5 runs.
+office2pdf does not read these workbooks.
+
+| Workbook | Pages | | Folio | LibreOffice |
+|---|---|---|---|---|
+| `general` | 20 | Time | 0.08 s | 0.34 s |
+| | | Memory | 53 MB | 186 MB |
+| `49423` | 80 | Time | 0.10 s | 0.52 s |
+| | | Memory | 55 MB | 180 MB |
+| `xor` | 70 | Time | 0.45 s | 0.65 s |
+| | | Memory | 58 MB | 201 MB |
+| `florida_data.ashx` | 261 | Time | 0.74 s | 1.40 s |
+| | | Memory | 60 MB | 226 MB |
+
+The 175 workbooks among 200 files of the corpus chosen at random:
+
+| Converter | Time | Files per second | Memory |
+|---|---|---|---|
+| Folio, 1 thread | 4.73 s | 37 | 159 MB |
+| Folio, 2 threads | 2.75 s | 64 | 236 MB |
+| Folio, 8 threads | 1.74 s | 101 | 362 MB |
+| LibreOffice, 1 process | 21.11 s | 8 | 450 MB |
+
+The other 25 are damaged on purpose or no workbooks, and Folio refuses them.
+
+## Pages of old Excel workbooks match in 99 of 100 files of the corpus and 93 of the others
+
+The corpus is 348 files with the extension `.xls` from the tests of LibreOffice. Folio
+converts 308. Of the others, 30 are no workbooks, 3 are older than Excel 97, and 7 are
+damaged. The second set is 419 files from the tests of Apache POI (`ae74620`). Folio
+converts 393 and refuses 5 encrypted ones, 5 older than Excel 97 and 16 that are damaged
+or something else.
+
+| Compared with LibreOffice, same fonts | Corpus | Apache POI |
+|---|---|---|
+| Files with the same number of pages | 305 of 308 (99.0%) | 365 of 393 (92.9%) |
+| Files with at least 95% of the words in place | 127 of 295 (43%) | 80 of 355 (23%) |
+| Share of words in place, mean of all files | 63.5% | 49.3% |
+| Share of all words in place | 88.1% | 50.8% |
+| Share of all words found on any page | 97.3% | 93.6% |
+
+Most differences in place have one cause. Excel gives columns without a width whole
+pixels in multiples of 8 (Microsoft KB 214123), and Folio does the same. LibreOffice gives
+them another width, and it leaves other margins in cells. When Folio copied both for a
+test, 92.9% of the words of the corpus were in place instead of 87.2%. No PDF files that
+Excel made of such workbooks were available, so how close Folio comes to Excel is not
+known. The files of Apache POI led to some fixes, so that they are no independent control.
+
 ## Pages of OpenDocument spreadsheets match in 99 of 100 files
 
 The corpus is 822 files from the tests of LibreOffice, 42 of them in a single XML

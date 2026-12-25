@@ -19,6 +19,12 @@ Cells with their formats, styles of tables and pivot tables, conditional formats
 charts with the types of Office 2016, sparklines, shapes, pictures and controls, on pages that are divided as
 in Calc.
 
+## Done: XLS to PDF and text, first version
+
+Workbooks of Excel 97 to 2003: cells with their formats, formulas, conditional formats,
+page setup, headers, links, filters, pictures, shapes, form controls, charts and chart
+sheets.
+
 ## Done: CSV and TSV to PDF and text
 
 The separator and the encoding are found on their own. Values stay as written, on
@@ -195,10 +201,34 @@ Known differences without a diagnostic:
 - An `IF` field without a stored result shows nothing (`tdf43569`).
 - Tables inside headers that lie in other tables can need another page (`fdo66692-2`).
 
+## Next: the rest of XLS
+
+The number is that of files in both sets of test files.
+
+| Work | Files | Notes |
+|---|---|---|
+| Encrypted workbooks | 5 | Refused, also those with the password that Excel uses for protected ones |
+| Excel 5 and 95 | 8 | Refused. They have shorter records, and their text has the code page of the language |
+| Comments | 5 | Reported as `xls.comments` if the sheet asks to print them |
+| Shapes on charts, surface charts, charts without stored cells | | Reported as `xls.chart-shapes`, `xls.chart-type` and `xls.chart-data` |
+| Objects of Excel 95 in newer files | | Reported as `xls.object` |
+
+Known differences without a diagnostic:
+
+- Widths in the file count digits of the default font. Folio takes its exact width, as
+  Calc does, while Excel rounds it to whole pixels. That makes columns up to a few percent
+  wider than in Excel. The width that Excel gives to columns without one is exact.
+- LibreOffice gives rows without a height twice the usual one in one file (`45322`), and
+  repeats areas in two others (`35564`, `35565`). Folio does not.
+- Text that is thousands of letters long goes on over empty cells and pages. LibreOffice
+  cuts it (`46368`).
+- If the default font is a Chinese one that is missing, columns are about a tenth narrower
+  than in LibreOffice, which takes another substitute (`Mina`).
+
 ## Later
 
 1. ODT and ODP to PDF, with the same models and layout.
-2. RTF and the binary formats XLS and PPT.
+2. RTF and PPT.
 3. Writing: DOCX and ODT from the model.
 4. Images and SVG as output, from the display list.
 5. PDF/A and tagged PDF. The layout has to keep the structure of the document.

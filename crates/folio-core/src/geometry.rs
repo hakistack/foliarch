@@ -478,9 +478,15 @@ impl Pen {
                     self.at[0] - radius[0] * from.cos(),
                     self.at[1] - radius[1] * from.sin(),
                 ];
+                // An ellipse is closed even if the shape does not say so.
+                let is_ellipse = sweep.abs() >= TAU && matches!(self.steps.last(), Some(Move(_)));
                 self.at = arc(center, *radius, from, sweep, self.size, &mut self.steps);
+                if is_ellipse {
+                    self.steps.push(Close);
+                }
                 return;
             }
+            ("Z", _) if self.steps.last() == Some(&Close) => {}
             ("Z", _) => self.steps.push(Close),
             _ => {}
         }

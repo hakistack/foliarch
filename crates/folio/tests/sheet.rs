@@ -242,6 +242,16 @@ fn numbers_follow_their_format_and_never_lose_digits() {
     .words();
     let shown: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
     assert_eq!(shown, ["###", "3.1416", "1.235E+11"]);
+
+    // Spaces fill the cell between two others at its end.
+    let book = Xlsx {
+        numbers: r#"<numFmt numFmtId="170" formatCode="0_-* _-"/>"#,
+        formats: r#"<xf numFmtId="170"/>"#,
+        ..Xlsx::new("", &row("", &number(1, "5")), SETUP)
+    };
+    // What is left at its start is narrower than one of them.
+    let start = word(&book.words(), "5").x - LEFT - 20.0;
+    assert!((0.0..56.0).contains(&start), "{start}");
 }
 
 #[test]
@@ -356,6 +366,12 @@ fn headers_and_footers_count_the_pages_of_the_workbook() {
     }
     let top = words.iter().filter(|word| word.text == "top");
     assert!(top.clone().count() == 2 && top.clone().all(|word| close(word.end, right)));
+
+    // Before Excel 2007 headers kept their distance from the sides.
+    let old = margins.replace("<headerFooter>", r#"<headerFooter alignWithMargins="0">"#);
+    let words = Xlsx::new("", &row("", &text(0, "a")), &format!("{SETUP}{old}")).words();
+    assert!(close(word(&words, "Sheet1").x, 1080.0));
+    assert!(close(word(&words, "top").end, 8640.0 - 1080.0));
 }
 
 #[test]
@@ -386,9 +402,9 @@ fn headers_show_where_and_when_the_workbook_is_printed() {
         common::codes(found.diagnostics.iter())
     };
     let all = [
-        "xlsx.header-file-path",
-        "xlsx.header-file-name",
-        "xlsx.header-date",
+        "excel.header-file-path",
+        "excel.header-file-name",
+        "excel.header-date",
     ];
     assert_eq!(codes(&ConvertOptions::new(Format::Pdf)), all);
     assert_eq!(codes(&options), all[2..]);

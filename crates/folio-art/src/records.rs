@@ -1,7 +1,7 @@
 //! Records of drawings (MS-ODRAW): shapes with their properties, and the store
 //! of pictures.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::io::Read;
 
 use folio_core::word::Rgb;
@@ -22,7 +22,10 @@ const PICTURE_ENTRY: u16 = 0xF007;
 const GROUP_SPACE: u16 = 0xF009;
 const SHAPE_HEADER: u16 = 0xF00A;
 const PROPERTIES: [u16; 3] = [0xF00B, 0xF121, 0xF122];
+const TEXT: u16 = 0xF00D;
 const PLACE_IN_GROUP: u16 = 0xF00F;
+const ANCHOR: u16 = 0xF010;
+const DATA: u16 = 0xF011;
 
 /// A record: its kind, a number whose meaning depends on it, and its content.
 #[derive(Clone, Copy)]
@@ -65,9 +68,25 @@ fn records<'a>(mut bytes: &'a [u8], budget: &mut usize) -> Vec<Record<'a>> {
 
 /// Properties of a shape by their number.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Properties<'a>(BTreeMap<u16, (u32, &'a [u8])>);
+pub struct Properties<'a> {
+    values: BTreeMap<u16, (u32, &'a [u8])>,
+    /// Colours that others refer to by number.
+    palette: &'a [Rgb],
+}
 
 impl<'a> Properties<'a> {
+    /// Reads a record of properties that is not part of a shape.
+    pub fn of_record(bytes: &'a [u8], palette: &'a [Rgb]) -> Self {
+        let mut out = Self {
+            palette,
+            ..Default::default()
+        };
+        if let Some((record, _)) = record(bytes) {
+            out.read(record.body, record.instance);
+        }
+        out
+    }
+
     /// Adds the properties of a table: entries, then the data of those that
     /// have more than a number.
     fn read(&mut self, table: &'a [u8], count: u16) {
@@ -88,14 +107,16 @@ impl<'a> Properties<'a> {
                 }
                 (own, data) = data.split_at(len.min(data.len()));
             }
-            self.0.insert(number, (value, own));
+            self.values.insert(number, (value, own));
         }
     }
 
+    /// The number of a property.
     pub fn get(&self, number: u16) -> Option<u32> {
-        self.0.get(&number).map(|(value, _)| *value)
+        self.values.get(&number).map(|(value, _)| *value)
     }
 
+    /// The same with a sign.
     pub fn signed(&self, number: u16) -> Option<i32> {
         self.get(number).map(u32::cast_signed)
     }
@@ -111,8 +132,9 @@ impl<'a> Properties<'a> {
         (value >> (bit + 16) & 1 != 0).then_some(value >> bit & 1 != 0)
     }
 
+    /// The data of a property that has more than a number.
     pub fn data(&self, number: u16) -> Option<&'a [u8]> {
-        let (_, data) = self.0.get(&number)?;
+        let (_, data) = self.values.get(&number)?;
         (!data.is_empty()).then_some(*data)
     }
 
@@ -152,11 +174,15 @@ impl<'a> Properties<'a> {
         self.resolve(self.get(number)?, 0)
     }
 
+    /// The colour that a number stands for. `depth` counts the references so far.
     pub fn resolve(&self, value: u32, depth: usize) -> Option<Rgb> {
         let [red, green, blue, flags] = value.to_le_bytes();
-        // Numbers of the colours in a palette or scheme, which Word has not.
-        if flags & 9 != 0 || depth > 2 {
+        if depth > 2 {
             return None;
+        }
+        // Numbers of the colours in a palette or scheme, which Word has not.
+        if flags & 9 != 0 {
+            return self.palette.get(usize::from(red)).copied();
         }
         if flags & 0x10 == 0 {
             return Some(Rgb(red, green, blue));
@@ -205,7 +231,8 @@ impl<'a> Properties<'a> {
 }
 
 /// Numbers of properties that several readers need.
-pub(crate) const FILL_COLOR: u16 = 0x181;
+/// Number of the property with the colour of the interior.
+pub const FILL_COLOR: u16 = 0x181;
 pub(crate) const FILL_BACK_COLOR: u16 = 0x183;
 pub(crate) const LINE_COLOR: u16 = 0x1C0;
 pub(crate) const LINE_SWITCHES: u16 = 0x1FF;
@@ -245,20 +272,30 @@ fn system_color(number: u8) -> Rgb {
 
 /// A shape, or a group of shapes.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Shape<'a> {
+pub struct Shape<'a> {
+    /// Its number in the document.
     pub id: u32,
     /// Number of its geometry.
     pub kind: u16,
     flags: u32,
+    /// How it looks.
     pub properties: Properties<'a>,
     /// Left, top, right and bottom edge in the units of the group around it.
     pub place: Option<[i32; 4]>,
     /// The edges of a group in the units of its members.
     pub space: Option<[i32; 4]>,
+    /// Where the program puts it.
+    pub anchor: Option<&'a [u8]>,
+    /// What the program knows about it.
+    pub data: Option<&'a [u8]>,
+    /// Its text in the format of the program.
+    pub text: Option<&'a [u8]>,
+    /// The shapes of a group.
     pub members: Vec<Shape<'a>>,
 }
 
 impl Shape<'_> {
+    /// Whether it is a group.
     pub fn is_group(&self) -> bool {
         self.flags & 1 != 0
     }
@@ -267,73 +304,94 @@ impl Shape<'_> {
         self.flags & 8 != 0
     }
 
+    /// Whether it is flipped horizontally and vertically.
     pub fn mirror(&self) -> [bool; 2] {
         [self.flags & 0x40 != 0, self.flags & 0x80 != 0]
     }
 }
 
-/// The drawings of a document.
-#[derive(Default)]
-pub(crate) struct Art<'a> {
-    /// Entries of the store of pictures.
-    pub store: Vec<&'a [u8]>,
-    /// Shapes of the body and of the headers by their number, with their order
-    /// from the lowest.
-    pub shapes: [HashMap<u32, (usize, Shape<'a>)>; 2],
+/// The shapes of a page, sheet or story.
+#[derive(Clone, Debug, Default)]
+pub struct Page<'a> {
+    /// The shapes from the lowest to the highest.
+    pub shapes: Vec<Shape<'a>>,
+    /// The shape behind all others that fills the page.
+    pub background: Option<Shape<'a>>,
 }
 
-impl<'a> Art<'a> {
-    /// Reads the drawings of a document (`OfficeArtContent` in MS-DOC 2.9.172).
-    pub fn read(bytes: &'a [u8]) -> Self {
-        let mut out = Self::default();
-        let mut budget = MAX_RECORDS;
-        let Some((all, mut rest)) = record(bytes) else {
-            return out;
+/// What all drawings of a document share.
+pub struct Store<'a> {
+    /// Entries for the pictures of the document.
+    pub pictures: Vec<&'a [u8]>,
+    defaults: Properties<'a>,
+    budget: usize,
+}
+
+impl<'a> Store<'a> {
+    /// Reads the record that all drawings share and returns what follows it.
+    /// `palette` has the colours that shapes refer to by number.
+    pub fn read(bytes: &'a [u8], palette: &'a [Rgb]) -> (Self, &'a [u8]) {
+        let mut out = Self {
+            pictures: Vec::new(),
+            defaults: Properties {
+                palette,
+                ..Default::default()
+            },
+            budget: MAX_RECORDS,
         };
-        let mut defaults = Properties::default();
-        if all.kind == ALL_DRAWINGS {
-            for part in records(all.body, &mut budget) {
-                if part.kind == PICTURE_STORE {
-                    let entries = records(part.body, &mut budget).into_iter();
-                    let entries = entries.filter(|entry| entry.kind == PICTURE_ENTRY);
-                    out.store = entries.map(|entry| entry.body).collect();
-                } else if PROPERTIES.contains(&part.kind) {
-                    defaults.read(part.body, part.instance);
-                }
+        let Some((all, rest)) = record(bytes) else {
+            return (out, &[]);
+        };
+        if all.kind != ALL_DRAWINGS {
+            return (out, rest);
+        }
+        for part in records(all.body, &mut out.budget) {
+            if part.kind == PICTURE_STORE {
+                let entries = records(part.body, &mut out.budget).into_iter();
+                let entries = entries.filter(|entry| entry.kind == PICTURE_ENTRY);
+                out.pictures = entries.map(|entry| entry.body).collect();
+            } else if PROPERTIES.contains(&part.kind) {
+                out.defaults.read(part.body, part.instance);
             }
         }
-        // Each drawing follows a byte that tells where it belongs.
-        while let Some((story, next)) = rest.split_first()
-            && let Some((drawing, next)) = record(next)
-        {
-            rest = next;
-            if drawing.kind != DRAWING {
-                break;
-            }
-            let shapes = &mut out.shapes[usize::from(*story != 0)];
-            for part in records(drawing.body, &mut budget) {
-                // One group has all shapes.
-                if part.kind == GROUP {
-                    let group = group(part.body, &defaults, 0, &mut budget);
-                    for shape in group.into_iter().flat_map(|group| group.members) {
-                        let order = shapes.len();
-                        shapes.entry(shape.id).or_insert((order, shape));
-                    }
-                }
-            }
-        }
-        out
+        (out, rest)
     }
 
-    /// Reads a shape in the text with the pictures that follow it.
-    pub fn inline(bytes: &'a [u8]) -> Option<(Shape<'a>, Vec<&'a [u8]>)> {
-        let mut budget = MAX_RECORDS / 100;
-        let parts = records(bytes, &mut budget);
-        let first = parts.iter().find(|part| part.kind == SHAPE)?;
-        let shape = shape(first.body, &Properties::default(), &mut budget);
-        let entries = parts.iter().filter(|part| part.kind == PICTURE_ENTRY);
-        Some((shape, entries.map(|entry| entry.body).collect()))
+    /// Changes the colours that the next shapes refer to by number.
+    pub fn set_palette(&mut self, palette: &'a [Rgb]) {
+        self.defaults.palette = palette;
     }
+
+    /// Reads a drawing and returns what follows it; `None` if there is none.
+    pub fn page(&mut self, bytes: &'a [u8]) -> Option<(Page<'a>, &'a [u8])> {
+        let (drawing, rest) = record(bytes)?;
+        if drawing.kind != DRAWING {
+            return None;
+        }
+        let mut out = Page::default();
+        for part in records(drawing.body, &mut self.budget) {
+            // One group has all shapes.
+            if part.kind == GROUP {
+                let group = group(part.body, &self.defaults, 0, &mut self.budget);
+                out.shapes
+                    .extend(group.into_iter().flat_map(|group| group.members));
+            } else if part.kind == SHAPE {
+                let shape = shape(part.body, &self.defaults, &mut self.budget);
+                out.background = Some(shape);
+            }
+        }
+        Some((out, rest))
+    }
+}
+
+/// Reads a shape in the text of a document with the pictures that follow it.
+pub fn inline(bytes: &[u8]) -> Option<(Shape<'_>, Vec<&[u8]>)> {
+    let mut budget = MAX_RECORDS / 100;
+    let parts = records(bytes, &mut budget);
+    let first = parts.iter().find(|part| part.kind == SHAPE)?;
+    let shape = shape(first.body, &Properties::default(), &mut budget);
+    let entries = parts.iter().filter(|part| part.kind == PICTURE_ENTRY);
+    Some((shape, entries.map(|entry| entry.body).collect()))
 }
 
 fn shape<'a>(bytes: &'a [u8], defaults: &Properties<'a>, budget: &mut usize) -> Shape<'a> {
@@ -354,6 +412,9 @@ fn shape<'a>(bytes: &'a [u8], defaults: &Properties<'a>, budget: &mut usize) -> 
             }
             GROUP_SPACE => out.space = edges(),
             PLACE_IN_GROUP => out.place = edges(),
+            ANCHOR => out.anchor = Some(part.body),
+            DATA => out.data = Some(part.body),
+            TEXT => out.text = Some(part.body),
             kind if PROPERTIES.contains(&kind) => out.properties.read(part.body, part.instance),
             _ => {}
         }
@@ -385,7 +446,7 @@ fn group<'a>(
 
 /// The record with the picture of a store's entry, which `outside` has if it
 /// does not follow the entry (`OfficeArtFBSE` in MS-ODRAW 2.2.32).
-pub(crate) fn stored_picture<'a>(entry: &'a [u8], outside: &'a [u8]) -> Option<&'a [u8]> {
+pub fn stored_picture<'a>(entry: &'a [u8], outside: &'a [u8]) -> Option<&'a [u8]> {
     let name = usize::from(u8_at(entry, 33)?);
     let inside = entry.get(36 + name..).filter(|rest| rest.len() > 8);
     inside.or_else(|| outside.get(u32_at(entry, 28)? as usize..))
@@ -393,7 +454,7 @@ pub(crate) fn stored_picture<'a>(entry: &'a [u8], outside: &'a [u8]) -> Option<&
 
 /// Reads the file in a picture's record (MS-ODRAW 2.2.23). `budget` is what
 /// all pictures together can take when they are unpacked.
-pub(crate) fn picture_file(bytes: &[u8], budget: &mut u64) -> Result<Vec<u8>, String> {
+pub fn picture_file(bytes: &[u8], budget: &mut u64) -> Result<Vec<u8>, String> {
     const BITMAP: u16 = 0xF01F;
     let (record, _) = record(bytes).ok_or("it is missing")?;
     // Some numbers tell that a second identifier precedes the picture.

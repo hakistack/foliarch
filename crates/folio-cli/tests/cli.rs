@@ -209,11 +209,11 @@ fn headers_know_the_time_but_the_folder_only_on_request() {
         // Fonts depend on the system.
         Some(
             codes
-                .filter(|code| code.starts_with("xlsx"))
+                .filter(|code| code.starts_with("excel"))
                 .collect::<Vec<_>>(),
         )
     };
-    assert_eq!(convert(&[]).unwrap(), ["xlsx.header-file-path"]);
+    assert_eq!(convert(&[]).unwrap(), ["excel.header-file-path"]);
     assert!(convert(&["--show-folder"]).unwrap().is_empty());
     let pdf = |time| {
         convert(&["--now", time]).unwrap();

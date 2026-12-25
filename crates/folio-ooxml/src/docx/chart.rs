@@ -18,6 +18,7 @@ use folio_core::chart::{
     Trend, TrendLine, UpDownBars, View, is_date_format,
 };
 use folio_core::drawing::{Drawing, DrawingContent, Fill, GroupItem, Halo, Paint, Picture, Stroke};
+use folio_core::excel::{CellData, Cells, Point};
 use folio_core::word::{Color, Rgb, RunProps, Underline, UnderlinePattern};
 use folio_core::{DiagnosticKind, Diagnostics, Result, Twips};
 use roxmltree::{Document, Node};
@@ -53,28 +54,6 @@ pub(crate) struct Charts {
     pub in_shapes: bool,
     /// The cells that charts of a workbook refer to.
     pub cells: Option<Box<Cells>>,
-}
-
-/// Finds the cells of a reference, only visible ones if asked to. There are
-/// none if the reference is of a kind that is not known.
-pub(crate) type Cells = dyn Fn(&str, bool) -> Option<CellData>;
-
-/// Content of the cells that a chart refers to.
-pub(crate) struct CellData {
-    /// Cells row by row.
-    pub points: Vec<Point>,
-    /// Number of columns of the first area.
-    pub width: usize,
-    /// Number format of the first cell with content.
-    pub format: Option<String>,
-}
-
-/// Content of a cell.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Point {
-    Empty,
-    Number(f64),
-    Text(String),
 }
 
 #[derive(Clone)]

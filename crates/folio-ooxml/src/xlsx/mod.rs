@@ -3,10 +3,8 @@
 mod condition;
 mod control;
 mod drawing;
-mod header;
 mod pivot;
 mod sheet;
-mod source;
 mod sparkline;
 mod styles;
 mod table;
@@ -15,13 +13,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use folio_calc::Missing;
-use folio_core::sheet::{
-    CellRange, CellValue, MAX_COLUMNS, MAX_ROWS, Sheet, Surroundings, Workbook,
-};
+use folio_core::excel::{Source, apply_name};
+use folio_core::sheet::{CellValue, Sheet, Surroundings, Workbook};
 use folio_core::{Diagnostics, Error, Limits, Result};
 
-use self::sheet::{Book, range};
-use self::source::Source;
+use self::sheet::Book;
 use self::styles::{Styles, items};
 use crate::docx::body::BodyReader;
 use crate::docx::drawing::child;
@@ -131,7 +127,7 @@ pub fn import_xlsx(
         let position = n.attribute("localSheetId").and_then(integer);
         let index = positions.iter().position(|p| Some(*p) == position);
         if let (Some(index), Some(text)) = (index, n.text()) {
-            define(n.attribute("name"), text, &mut out.sheets[index]);
+            apply_name(n.attribute("name"), text, &mut out.sheets[index]);
         }
         if let (Some(name), Some(text)) = (n.attribute("name"), n.text()) {
             names.insert((index, name.to_lowercase()), text.to_owned());
@@ -267,52 +263,4 @@ fn read_sheet(reader: &mut BodyReader, part: &str, sheet: &mut Sheet, book: &Boo
         sparklines: sparkline::read(root, &book.styles.colors),
         missing,
     })
-}
-
-/// Applies the names that say what is printed.
-fn define(name: Option<&str>, text: &str, sheet: &mut Sheet) {
-    let areas = areas(text);
-    let print = &mut sheet.print;
-    match name {
-        Some("_xlnm.Print_Area") => print.areas = areas,
-        Some("_xlnm.Print_Titles") => {
-            for area in areas {
-                if area.right == MAX_COLUMNS - 1 {
-                    print.repeated_rows = Some((area.top, area.bottom));
-                } else if area.bottom == MAX_ROWS - 1 {
-                    print.repeated_columns = Some((area.left, area.right));
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Reads areas such as `'A, B'!$A$1:$C$5,Sheet2!$A:$B`.
-fn areas(text: &str) -> Vec<CellRange> {
-    list(text)
-        .filter_map(|area| range(area.rsplit('!').next()?))
-        .collect()
-}
-
-/// Divides a list at its commas, except those in quoted names.
-fn list(text: &str) -> impl Iterator<Item = &str> {
-    let mut quoted = false;
-    text.split(move |c: char| {
-        quoted ^= c == '\'';
-        c == ',' && !quoted
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_of_sheets_can_contain_commas() {
-        let found = areas("'A, B!'!$A$1:$C$5,Sheet2!$B:$B,#REF!");
-        assert_eq!(found.len(), 2);
-        assert_eq!((found[0].right, found[0].bottom), (2, 4));
-        assert_eq!((found[1].left, found[1].top), (1, 0));
-    }
 }

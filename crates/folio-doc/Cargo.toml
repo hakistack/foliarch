@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 cfb.workspace = true
 encoding_rs.workspace = true
-flate2.workspace = true
+folio-art.workspace = true
 folio-core.workspace = true
 folio-image.workspace = true
 

@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use folio_core::excel::range;
 use folio_core::sheet::{
     BarAxis, CellRange, Comparison, Condition, DataBar, FormatChange, Icon, IconRule, Limit, Rule,
     Test,
@@ -12,7 +13,7 @@ use folio_core::sheet::{
 use folio_core::word::Rgb;
 use roxmltree::Node;
 
-use super::sheet::{flag, number, range};
+use super::sheet::{flag, number};
 use super::styles::{Styles, items};
 use crate::docx::drawing::child;
 use crate::docx::props::Context;

@@ -18,7 +18,9 @@ use folio_core::drawing::{
     Drawing, DrawingContent, Fill, Gradient, GradientShape, GradientStop, Paint, PathCommand,
     Stroke,
 };
-use folio_core::sheet::{Anchored, CellPoint, CellRange, HorizontalAlign, ObjectPlace, Workbook};
+use folio_core::sheet::{
+    Anchored, CellPoint, CellRange, CellShare, HorizontalAlign, ObjectPlace, Workbook,
+};
 use folio_core::sheet::{
     Cell, MAX_COLUMNS, MarginText, PageMargins, PrintSetup, Sheet, column_name,
 };
@@ -271,6 +273,20 @@ fn place(grid: &Grid, object: &Anchored) -> Box {
             let ([left, top], [right, bottom]) = (point(from), point(to));
             return [left, top, right.max(left), bottom.max(top)];
         }
+        ObjectPlace::Shares(from, to) => {
+            let point = |at: &CellShare| {
+                let inside = |axis: &Axis, index: u32, share: f32| {
+                    let part = axis.size(index) as f32 * share.clamp(0.0, 1.0);
+                    axis.offset(index) + part.round() as i64
+                };
+                [
+                    inside(&grid.columns, at.column, at.x),
+                    inside(&grid.rows, at.row, at.y),
+                ]
+            };
+            let ([left, top], [right, bottom]) = (point(from), point(to));
+            return [left, top, right.max(left), bottom.max(top)];
+        }
         ObjectPlace::At(at, own) => {
             size = *own;
             // What is turned can start before its cell.
@@ -374,7 +390,8 @@ impl Painter<'_, '_, '_, '_> {
             .filter(|_| fields.page.is_multiple_of(2));
         let first = print.first.as_ref().filter(|_| is_first);
         let own: &PageMargins = first.or(even).unwrap_or(&print.odd);
-        let [left, top, right, bottom] = frame.body;
+        let [_, top, _, bottom] = frame.body;
+        let [left, right] = frame.sides;
         if let Some(header) = frame.header {
             let y = top - header.height;
             self.margin(&own.header, header, [left, y, right], fields)?;

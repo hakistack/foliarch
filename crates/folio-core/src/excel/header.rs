@@ -3,17 +3,31 @@
 //! It follows `HeaderFooterParser` in LibreOffice's
 //! `sc/source/filter/oox/pagesettings.cxx` (MPL-2.0).
 
-use folio_core::Twips;
-use folio_core::calendar::date;
-use folio_core::sheet::MarginText;
-use folio_core::word::{
+use crate::calendar::date;
+use crate::sheet::{MarginText, Surroundings};
+use crate::word::{
     Color, FieldKind, Inline, NumberFormat, Paragraph, Rgb, Run, RunProps, Underline,
     UnderlinePattern, VerticalAlign,
 };
 
-use super::sheet::Book;
-use super::styles::{THEME_COLORS, tinted};
-use crate::docx::props::{Context, hex};
+use super::{THEME_COLORS, tinted};
+use crate::{DiagnosticKind, Diagnostics, Twips};
+
+/// Distance of headers and footers from the sides of the paper unless they are
+/// as wide as the cells: 0.75 inches, as in all versions before Excel 2007.
+pub const HEADER_SIDES: Twips = Twips(1080);
+
+/// What the text of a header or footer refers to.
+pub struct HeaderFacts<'a> {
+    /// Name of the sheet.
+    pub sheet: &'a str,
+    /// Font of text without a format.
+    pub font: &'a RunProps,
+    /// The file and the time of printing.
+    pub around: &'a Surroundings<'a>,
+    /// Finds a colour of the theme by its name in DrawingML.
+    pub theme: &'a dyn Fn(&str) -> Option<Rgb>,
+}
 
 /// One of the three parts of a header while it is read.
 #[derive(Default)]
@@ -145,10 +159,13 @@ impl Parser<'_> {
 }
 
 /// Reads the text of a header or footer.
-pub(super) fn read(text: &str, sheet: &str, book: &Book, ctx: &mut Context) -> MarginText {
-    let default = &book.styles.default_font;
+pub fn margin_text(text: &str, facts: &HeaderFacts, diagnostics: &mut Diagnostics) -> MarginText {
+    let default = facts.font;
+    let mut dropped = |code, message| {
+        diagnostics.report(DiagnosticKind::Unsupported, code, message);
+    };
     let mut parser = Parser {
-        sheet,
+        sheet: facts.sheet,
         default,
         font: default.clone(),
         text: String::new(),
@@ -184,23 +201,23 @@ pub(super) fn read(text: &str, sheet: &str, book: &Book, ctx: &mut Context) -> M
                 let name = parser.sheet.to_owned();
                 parser.text.push_str(&name);
             }
-            'F' => match book.around.file_name {
+            'F' => match facts.around.file_name {
                 Some(name) => parser.text.push_str(name),
-                None => ctx.unsupported(
-                    "xlsx.header-file-name",
+                None => dropped(
+                    "excel.header-file-name",
                     "the name of the file in a header or footer was left out, because it is not known",
                 ),
             },
-            'Z' => match book.around.folder {
+            'Z' => match facts.around.folder {
                 Some(folder) => parser.text.push_str(folder),
-                None => ctx.unsupported(
-                    "xlsx.header-file-path",
+                None => dropped(
+                    "excel.header-file-path",
                     "the folder of the file in a header or footer was left out, because it is not known",
                 ),
             },
             // Both look as in Excel in the United States, like the dates in
             // cells. LibreOffice adds zeros and seconds.
-            code @ ('D' | 'T') => match book.around.now {
+            code @ ('D' | 'T') => match facts.around.now {
                 Some(now) if code == 'D' => {
                     let (year, month, day) = date(now.days());
                     parser.text.push_str(&format!("{month}/{day}/{year}"));
@@ -212,13 +229,13 @@ pub(super) fn read(text: &str, sheet: &str, book: &Book, ctx: &mut Context) -> M
                     let hour = (hour + 11) % 12 + 1;
                     parser.text.push_str(&format!("{hour}:{minute:02} {half}"));
                 }
-                None => ctx.unsupported(
-                    "xlsx.header-date",
+                None => dropped(
+                    "excel.header-date",
                     "the date or time of printing in a header or footer was left out, because it is not known",
                 ),
             },
-            'G' => ctx.unsupported(
-                "xlsx.header-picture",
+            'G' => dropped(
+                "excel.header-picture",
                 "a picture in a header or footer was dropped",
             ),
             'B' => parser.change(|font| font.bold = Some(font.bold != Some(true))),
@@ -232,7 +249,7 @@ pub(super) fn read(text: &str, sheet: &str, book: &Book, ctx: &mut Context) -> M
             'Y' => parser.raise(VerticalAlign::Subscript),
             'K' => {
                 let digits: String = chars.by_ref().take(6).collect();
-                match theme_color(&digits, ctx).or_else(|| hex(&digits)) {
+                match theme_color(&digits, facts).or_else(|| hex(&digits)) {
                     Some(color) => parser.change(|font| font.color = Some(Color::Rgb(color))),
                     None => continue,
                 }
@@ -274,11 +291,17 @@ pub(super) fn read(text: &str, sheet: &str, book: &Book, ctx: &mut Context) -> M
 }
 
 /// Reads a theme colour with its tint, such as `01+049`.
-fn theme_color(code: &str, ctx: &Context) -> Option<Rgb> {
+fn theme_color(code: &str, facts: &HeaderFacts) -> Option<Rgb> {
     let sign = code.chars().nth(2).filter(|c| matches!(c, '+' | '-'))?;
     let (index, amount) = code.split_once(sign)?;
     let name = THEME_COLORS.get(index.parse::<usize>().ok()?)?;
     let amount = amount.parse::<f32>().ok()? / 100.0;
     let tint = if sign == '-' { -amount } else { amount };
-    Some(tinted(ctx.theme.color(name)?, tint))
+    Some(tinted((facts.theme)(name)?, tint))
+}
+
+fn hex(digits: &str) -> Option<Rgb> {
+    let digits = Some(digits).filter(|digits| digits.len() == 6)?;
+    let rgb = u32::from_str_radix(digits, 16).ok()?;
+    Some(Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
 }

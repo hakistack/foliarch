@@ -370,8 +370,19 @@ dependencies = [
  "folio-pdf",
  "folio-scan",
  "folio-search",
+ "folio-xls",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "folio-art"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "flate2",
+ "folio-core",
+ "folio-image",
 ]
 
 [[package]]
@@ -415,7 +426,7 @@ version = "0.1.0"
 dependencies = [
  "cfb",
  "encoding_rs",
- "flate2",
+ "folio-art",
  "folio-core",
  "folio-image",
 ]
@@ -535,6 +546,17 @@ name = "folio-search"
 version = "0.1.0"
 dependencies = [
  "folio-core",
+]
+
+[[package]]
+name = "folio-xls"
+version = "0.1.0"
+dependencies = [
+ "cfb",
+ "folio-art",
+ "folio-calc",
+ "folio-core",
+ "folio-image",
 ]
 
 [[package]]

@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
+use folio_core::excel::{THEME_COLORS, line_of, range, tinted};
 use folio_core::sheet::{FormatChange, Table, TablePart, TableStyle};
 use folio_core::word::{Border, Color, Rgb};
 use roxmltree::Node;
 
-use super::sheet::{flag, range, unescaped};
-use super::styles::{Colors, Styles, THEME_COLORS, items, line_of, tinted};
+use super::sheet::{flag, unescaped};
+use super::styles::{Colors, Styles, items};
 use crate::docx::drawing::child;
 use crate::docx::xml::integer;
 

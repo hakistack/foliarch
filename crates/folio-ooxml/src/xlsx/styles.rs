@@ -1,20 +1,17 @@
 //! Reader for the styles of a workbook.
-//!
-//! Colours, line widths and the shades that stand for fill patterns follow
-//! LibreOffice's `sc/source/filter/oox/stylesbuffer.cxx`, and the number
-//! formats that files refer to by number are those of
-//! `numberformatsbuffer.cxx` for English (MPL-2.0).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use folio_core::Twips;
+use folio_core::excel::{
+    THEME_COLORS, built_in, indexed_color, line_of, mixed, pattern_share, tinted,
+};
 use folio_core::sheet::{
     CellFormat, FormatChange, HorizontalAlign, Indent, TableStyle, VerticalPlace,
 };
 use folio_core::word::{
-    Border, BorderStyle, Color, FontClass, FontInfo, Rgb, RunProps, Underline, UnderlinePattern,
-    VerticalAlign,
+    Border, Color, FontClass, FontInfo, Rgb, RunProps, Underline, UnderlinePattern, VerticalAlign,
 };
 use roxmltree::Node;
 
@@ -23,42 +20,14 @@ use crate::docx::drawing::child;
 use crate::docx::props::{Theme, hex};
 use crate::docx::xml::{integer, is_on};
 
-/// Colours that files refer to by number. The first eight occur twice.
-const PALETTE: [u32; 56] = [
-    0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF, 0x800000,
-    0x008000, 0x000080, 0x808000, 0x800080, 0x008080, 0xC0C0C0, 0x808080, 0x9999FF, 0x993366,
-    0xFFFFCC, 0xCCFFFF, 0x660066, 0xFF8080, 0x0066CC, 0xCCCCFF, 0x000080, 0xFF00FF, 0xFFFF00,
-    0x00FFFF, 0x800080, 0x800000, 0x008080, 0x0000FF, 0x00CCFF, 0xCCFFFF, 0xCCFFCC, 0xFFFF99,
-    0x99CCFF, 0xFF99CC, 0xCC99FF, 0xFFCC99, 0x3366FF, 0x33CCCC, 0x99CC00, 0xFFCC00, 0xFF9900,
-    0xFF6600, 0x666699, 0x969696, 0x003366, 0x339966, 0x003300, 0x333300, 0x993300, 0x993366,
-    0x333399, 0x333333,
-];
-
-/// Names of the theme colours by number.
-pub(super) const THEME_COLORS: [&str; 12] = [
-    "lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
-    "hlink", "folHlink",
-];
-
 const BLACK: Rgb = Rgb(0, 0, 0);
 const WHITE: Rgb = Rgb(255, 255, 255);
-
-/// Makes a colour darker with a negative tint, down to black at -1, or lighter
-/// with a positive one, up to white at 1.
-pub(super) fn tinted(color: Rgb, tint: f32) -> Rgb {
-    let tint = tint.clamp(-1.0, 1.0);
-    match tint {
-        0.0 => color,
-        ..0.0 => color.map_hsl(|[h, s, l]| [h, s, l * (1.0 + tint)]),
-        _ => color.map_hsl(|[h, s, l]| [h, s, l * (1.0 - tint) + tint]),
-    }
-}
 
 /// Everything that turns colour elements into colours.
 #[derive(Default)]
 pub(super) struct Colors {
     pub theme: Theme,
-    /// Colours of the document that replace [`PALETTE`], from its first entry.
+    /// Colours of the document that replace the usual ones, from the first.
     palette: Vec<Rgb>,
 }
 
@@ -82,16 +51,7 @@ impl Colors {
         if let Some(color) = self.palette.get(index) {
             return Some(*color);
         }
-        match index {
-            // System colours for the text and the background of windows.
-            64 => Some(BLACK),
-            65 => Some(WHITE),
-            _ => {
-                let index = if index < 8 { index } else { index - 8 };
-                let rgb = *PALETTE.get(index)?;
-                Some(Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
-            }
-        }
+        indexed_color(index)
     }
 }
 
@@ -310,31 +270,6 @@ pub(super) fn font(node: Node, colors: &Colors) -> RunProps {
     }
 }
 
-/// Share in 128ths of the pattern colour in what LibreOffice fills cells with
-/// instead of a pattern.
-fn pattern_share(name: &str) -> i32 {
-    match name {
-        "darkDown" | "darkGrid" | "darkHorizontal" | "darkUp" | "darkVertical" | "mediumGray" => {
-            0x40
-        }
-        "darkGray" | "darkTrellis" => 0x60,
-        "gray0625" => 0x08,
-        "gray125" => 0x10,
-        "lightDown" | "lightGray" | "lightHorizontal" | "lightUp" | "lightVertical" => 0x20,
-        "lightGrid" => 0x38,
-        "lightTrellis" => 0x30,
-        _ => 0x80,
-    }
-}
-
-fn mixed(Rgb(r, g, b): Rgb, Rgb(x, y, z): Rgb, share: i32) -> Rgb {
-    let part = |a: u8, b: u8| {
-        let (a, b) = (i32::from(a), i32::from(b));
-        ((a - b) * share / 0x80 + b) as u8
-    };
-    Rgb(part(r, x), part(g, y), part(b, z))
-}
-
 fn fill(node: Node, colors: &Colors) -> Option<Rgb> {
     if let Some(pattern) = child(node, "patternFill") {
         let kind = pattern.attribute("patternType").unwrap_or("none");
@@ -382,37 +317,6 @@ fn line(node: Node, colors: &Colors) -> Option<Border> {
     line_of(node.attribute("style")?, color.unwrap_or(BLACK))
 }
 
-/// A border with one of the styles that have a name.
-pub(super) fn line_of(style: &str, color: Rgb) -> Option<Border> {
-    // In twips (`API_LINE_THIN` and others).
-    const HAIR: i32 = 1;
-    const THIN: i32 = 15;
-    const MEDIUM: i32 = 35;
-    const THICK: i32 = 50;
-    let (width, style) = match style {
-        "hair" => (HAIR, BorderStyle::Single),
-        "thin" => (THIN, BorderStyle::Single),
-        "medium" => (MEDIUM, BorderStyle::Single),
-        "thick" => (THICK, BorderStyle::Single),
-        "double" => (MEDIUM, BorderStyle::Double),
-        "dotted" => (THIN, BorderStyle::Dotted),
-        "dashed" => (THIN, BorderStyle::FineDashed),
-        "dashDot" => (THIN, BorderStyle::DotDash),
-        "dashDotDot" => (THIN, BorderStyle::DotDotDash),
-        "mediumDashed" => (MEDIUM, BorderStyle::Dashed),
-        "mediumDashDot" => (MEDIUM, BorderStyle::DotDash),
-        "mediumDashDotDot" => (MEDIUM, BorderStyle::DotDotDash),
-        "slantDashDot" => (MEDIUM, BorderStyle::FineDashed),
-        _ => return None,
-    };
-    Some(Border {
-        style,
-        width: Twips(width),
-        color,
-        space: Twips::ZERO,
-    })
-}
-
 fn align(node: Node, out: &mut CellFormat) {
     let is_set = |name| node.attribute(name).is_some_and(|v| is_on(Some(v)));
     let number = |name| node.attribute(name).and_then(integer).unwrap_or(0);
@@ -447,47 +351,4 @@ fn align(node: Node, out: &mut CellFormat) {
         2 => Some(true),
         _ => None,
     };
-}
-
-/// Codes of the formats that files refer to only by number, for American
-/// English as in LibreOffice.
-fn built_in(id: i32) -> &'static str {
-    match id {
-        1 | 59 => "0",
-        2 | 60 => "0.00",
-        3 | 61 => "#,##0",
-        4 | 62 => "#,##0.00",
-        5 | 63 => "\"$\"#,##0_);\\(\"$\"#,##0\\)",
-        6 | 64 => "\"$\"#,##0_);[Red]\\(\"$\"#,##0\\)",
-        7 | 65 => "\"$\"#,##0.00_);\\(\"$\"#,##0.00\\)",
-        8 | 66 => "\"$\"#,##0.00_);[Red]\\(\"$\"#,##0.00\\)",
-        9 | 67 => "0%",
-        10 | 68 => "0.00%",
-        11 => "0.00E+00",
-        12 | 69 => "# ?/?",
-        13 | 70 => "# ??/??",
-        14 | 27..=31 | 36 | 50..=58 | 71 | 72 => "m/d/yyyy",
-        15 | 73 => "d-mmm-yy",
-        16 | 74 => "d-mmm",
-        17 | 75 => "mmm-yy",
-        18 => "h:mm AM/PM",
-        19 => "h:mm:ss AM/PM",
-        20 | 76 => "h:mm",
-        21 | 32..=35 | 77 => "h:mm:ss",
-        22 | 78 => "m/d/yyyy h:mm",
-        37 => "#,##0_);\\(#,##0\\)",
-        38 => "#,##0_);[Red]\\(#,##0\\)",
-        39 => "#,##0.00_);\\(#,##0.00\\)",
-        40 => "#,##0.00_);[Red]\\(#,##0.00\\)",
-        41 => "_(* #,##0_);_(* \\(#,##0\\);_(* \"-\"_);_(@_)",
-        42 => "_(\"$\"* #,##0_);_(\"$\"* \\(#,##0\\);_(\"$\"* \"-\"_);_(@_)",
-        43 => "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)",
-        44 => "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)",
-        45 | 79 => "mm:ss",
-        46 | 80 => "[h]:mm:ss",
-        47 | 81 => "mm:ss.0",
-        48 => "##0.0E+0",
-        49 => "@",
-        _ => "",
-    }
 }

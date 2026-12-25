@@ -17,6 +17,8 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | `folio-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
 | `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, PresentationML, DrawingML, VML | know about pages or fonts |
 | `folio-doc` | Documents of Word 97 to 2003: streams, pieces of text, formatting, shapes | know about pages or fonts |
+| `folio-xls` | Workbooks of Excel 97 to 2003: records, formulas, formats, charts | know about pages or fonts |
+| `folio-art` | What binary Office files share: drawings and their pictures, title and author | know which program wrote the file |
 | `folio-odf` | OpenDocument: styles, spreadsheets, shapes, charts | know about pages or fonts |
 | `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
 | `folio-scan` | Pages that are finished: PDF files and pictures | know about fonts of the output |
@@ -82,6 +84,15 @@ cells outside the printed area cost nothing.
 Text in cells, shapes and headers uses the same shaping, line breaking and
 drawing code as text documents. Charts and shapes have the same reader and the
 same layout in both.
+
+XLSX and XLS files become the same `Workbook`, and the same content has to look the same
+from both. What does not depend on the file is in `folio-core::excel`: colours and fill
+patterns, number formats, paper sizes, references, codes in headers, the cells behind a
+chart, and how form controls look. `folio-xls` turns stored formulas back into text like
+that in XLSX files, so that `folio-calc` has one parser.
+
+Word and Excel keep drawings in the same records. `folio-art` reads them for both and asks
+its caller, a `Host`, for what differs: the text of a shape and the objects of the program.
 
 A CSV file becomes a workbook with one sheet whose columns are `Fitted`: layout
 finds their width, as only it can measure text. `folio-csv` marks what looks like a

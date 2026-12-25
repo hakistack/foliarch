@@ -4,10 +4,11 @@
 //! Part 1, 18.8.40 and the drawings of 18.8.41. The cells themselves store
 //! their content and the formats that somebody gave to parts of the table.
 
+use folio_core::excel::range;
 use folio_core::sheet::{CellRange, FormatChange, MAX_COLUMNS, PivotPart, PivotTable};
 use roxmltree::Node;
 
-use super::sheet::{flag, range};
+use super::sheet::flag;
 use super::styles::{Styles, items};
 use super::table::{elements, preset};
 use crate::docx::drawing::child;

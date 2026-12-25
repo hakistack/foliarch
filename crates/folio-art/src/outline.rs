@@ -5,8 +5,8 @@ use folio_core::Twips;
 use folio_core::drawing::PathCommand;
 use folio_core::geometry::{self, Geometry, Guides, Pen, VmlPen};
 
-use crate::art::{Properties, Shape};
 use crate::bytes::u16_at;
+use crate::records::{Properties, Shape};
 
 /// Sides of the box that the numbers of preset shapes refer to.
 const BOX: f64 = 21600.0;

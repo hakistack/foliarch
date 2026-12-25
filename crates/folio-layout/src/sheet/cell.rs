@@ -872,6 +872,8 @@ fn is_rtl_letter(c: char) -> bool {
     matches!(unicode_bidi::bidi_class(c), AL | R)
 }
 
+const NO_BREAK_SPACE: char = '\u{A0}';
+
 /// Texts with their formatting, and the place and the character that fills the
 /// rest of a cell.
 type Runs = (Vec<(String, RunProps)>, Option<(usize, char)>);
@@ -879,9 +881,12 @@ type Runs = (Vec<(String, RunProps)>, Option<(usize, char)>);
 /// The text in a cell as it is shown, in which lines only end if the cell
 /// divides text into lines.
 fn runs(book: &Workbook, cell: &Cell, format: &CellFormat) -> Runs {
-    let (mut runs, fill) = content(book, cell, format);
+    let (mut runs, mut fill) = content(book, cell, format);
     if !format.wraps() && !format.stacked {
         if !format.keeps_lines {
+            if let (Some((at, _)), [(text, _)]) = (&mut fill, &runs[..]) {
+                *at -= text[..*at].matches('\n').count();
+            }
             runs.iter_mut()
                 .for_each(|(text, _)| text.retain(|c| c != '\n'));
         }
@@ -891,7 +896,10 @@ fn runs(book: &Workbook, cell: &Cell, format: &CellFormat) -> Runs {
             let end = text.trim_end_matches(' ').len();
             let spaces = text.len() - end;
             text.truncate(end);
-            text.extend(std::iter::repeat_n('\u{A0}', spaces));
+            text.extend(std::iter::repeat_n(NO_BREAK_SPACE, spaces));
+            if let Some((at, _)) = &mut fill {
+                *at += at.saturating_sub(end) * (NO_BREAK_SPACE.len_utf8() - 1);
+            }
         }
     }
     (runs, fill)

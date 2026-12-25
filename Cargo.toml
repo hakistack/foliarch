@@ -16,6 +16,7 @@ flate2 = "1.1.11"
 gif = "0.14.2"
 hayro = "0.7.1"
 folio = { path = "crates/folio" }
+folio-art = { path = "crates/folio-art" }
 folio-core = { path = "crates/folio-core" }
 folio-doc = { path = "crates/folio-doc" }
 folio-csv = { path = "crates/folio-csv" }
@@ -31,6 +32,7 @@ folio-package = { path = "crates/folio-package" }
 folio-pdf = { path = "crates/folio-pdf" }
 folio-scan = { path = "crates/folio-scan" }
 folio-search = { path = "crates/folio-search" }
+folio-xls = { path = "crates/folio-xls" }
 fontdb = { version = "0.24.0", default-features = false, features = ["fs", "fontconfig"] }
 harfrust = "0.16.2"
 read-fonts = "0.47.0"

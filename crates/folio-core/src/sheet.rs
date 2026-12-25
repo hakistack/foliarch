@@ -666,7 +666,8 @@ pub enum VerticalPlace {
 pub enum ColumnWidth {
     /// Width in digits of the default font, with the space around the content.
     Digits(f64),
-    /// Width in digits of the default font, without that space.
+    /// Width in digits of the default font, without that space. Excel makes it
+    /// a multiple of 8 pixels (Microsoft KB 214123).
     Content(f64),
     /// A length.
     Length(Twips),
@@ -734,11 +735,27 @@ pub struct CellPoint {
     pub y: Twips,
 }
 
+/// A position in a sheet that moves inside of its cell when that changes its
+/// size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CellShare {
+    /// Row.
+    pub row: u32,
+    /// Column.
+    pub column: u32,
+    /// Distance from the left edge of the cell as a share of its width.
+    pub x: f32,
+    /// Distance from the top edge of the cell as a share of its height.
+    pub y: f32,
+}
+
 /// Where an object is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ObjectPlace {
     /// Between two positions, so that it has the size of the cells there.
     Between(CellPoint, CellPoint),
+    /// The same with positions that are shares of the cells.
+    Shares(CellShare, CellShare),
     /// At a position, with the size of the area around the drawing, which may
     /// be turned.
     At(CellPoint, [Twips; 2]),
@@ -785,6 +802,9 @@ pub struct PrintSetup {
     pub margins: [Twips; 4],
     /// Distance of the header from the top and of the footer from the bottom.
     pub header_margins: [Twips; 2],
+    /// Distance of headers and footers from both sides of the paper, if they are
+    /// not as wide as the cells.
+    pub header_sides: Option<Twips>,
     /// Scale.
     pub scale: PrintScale,
     /// Number of the first page, unless pages are counted from the sheet
@@ -827,6 +847,7 @@ impl Default for PrintSetup {
             paper: [Twips(11_906), Twips(16_838)],
             margins: [Twips(1077), Twips(1417), Twips(1077), Twips(1417)],
             header_margins: [Twips(737), Twips(737)],
+            header_sides: None,
             scale: PrintScale::Percent(100),
             first_page: None,
             across_first: false,

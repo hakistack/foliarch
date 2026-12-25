@@ -220,6 +220,7 @@ impl Format {
                 format.is_word_ooxml()
                     || *format == Self::Doc
                     || format.is_sheet_ooxml()
+                    || *format == Self::Xls
                     || format.is_slide_ooxml()
                     || format.is_sheet_odf()
                     || format.is_table()
@@ -281,6 +282,7 @@ impl Format {
     pub fn from_extension(extension: &str) -> Option<Self> {
         let extension = match extension.to_ascii_lowercase().as_str() {
             "dot" => "doc",
+            "xlt" => "xls",
             "jpeg" => "jpg",
             "tiff" => "tif",
             _ => extension,

@@ -69,6 +69,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "workbook_binary"
+path = "fuzz_targets/workbook_binary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "word_binary"
 path = "fuzz_targets/word_binary.rs"
 test = false

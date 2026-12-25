@@ -17,7 +17,7 @@ without tests.
 | `editeng` | 84,025 | Text attributes, text in shapes | `folio-core::word` |
 | `sot` | 12,684 | OLE storage | crate `cfb`, for detection |
 | `filter` | 66,210 | Filter registry, assorted filters | `folio::format` |
-| `sc` | 833,612 | Calc: XLSX import, calculation, layout, UI | `folio-ooxml::xlsx`, `folio-csv`, `folio-core::sheet`, `folio-layout::sheet`; about 460 functions in `folio-calc` |
+| `sc` | 833,612 | Calc: XLSX and XLS import, calculation, layout, UI | `folio-ooxml::xlsx`, `folio-xls`, `folio-csv`, `folio-core::sheet`, `folio-layout::sheet`; about 460 functions in `folio-calc` |
 | `sd` | 298,060 | Impress and Draw | `folio-core::slide`, `folio-layout::slide` |
 | `xmloff` | 185,398 | ODF | `folio-odf`, only spreadsheets with their shapes and charts |
 | `starmath` | | Equations | `folio-core::math`, `folio-ooxml::docx::math`, `folio-layout::math` |
@@ -30,7 +30,7 @@ export; 65 of them do both. By document type: 48 text, 50 spreadsheet,
 35 presentation, 62 drawing, 29 web, master document, formula, chart and
 database, and 70 without a document service, mostly images.
 
-Folio replaces the import filters of the DOCX, DOC, XLSX and PPTX families and three
+Folio replaces the import filters of the DOCX, DOC, XLSX, XLS and PPTX families and three
 filters for export (PDF from Writer, Calc and Impress), and parts of the plain text export.
 
 Many import filters for old formats are wrappers in `writerperfect` around
@@ -127,7 +127,11 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Tables of DOC files, their edges and merged cells | MS-DOC; `ww8par2.cxx`, `WW8TabDesc`, `WW8TabBandDesc` | `folio-doc`: `table.rs`, `grid.rs` |
 | Settings of DOC files | MS-DOC; `ww8scan.cxx`, `WW8Dop` | `folio-doc`: `settings.rs` |
 | Kinds of fields by number | `ww8/fields.cxx`, `GetEnglishFieldName`; checked with the fields in the files of both corpora | `folio-doc`: `body.rs` |
-| Shapes of DOC files, their fills, lines and colours | MS-ODRAW; `filter/source/msfilter/msdffimp.cxx`, `MSO_CLR_ToColor`; `ww8graf.cxx` | `folio-doc`: `art.rs`, `shape.rs`, `outline.rs` |
+| Shapes of DOC and XLS files, their fills, lines and colours | MS-ODRAW; `filter/source/msfilter/msdffimp.cxx`, `MSO_CLR_ToColor`; `ww8graf.cxx` | `folio-art`; `folio-doc`: `shape.rs` |
+| Shared formulas, stored results, settings of sheets in XLS files | MS-XLS; `sc/source/filter/excel/impop.cxx`, `excform8.cxx`, `xiview.cxx` | `folio-xls`: `formula.rs`, `sheet.rs` |
+| Page setup of XLS files | `sc/source/filter/excel/xipage.cxx` | `folio-xls`: `page.rs` |
+| Objects and form controls of XLS files | `sc/source/filter/excel/xiescher.cxx` | `folio-xls`: `object.rs` |
+| Charts of XLS files and their automatic colours and lines | `sc/source/filter/excel/xichart.cxx`, `xlchart.cxx` | `folio-xls`: `chart.rs`, `chart/axis.rs`, `chart/series.rs` |
 | Printed area, scale, pages without content | the same file, `AdjustPrintArea`, `CalcZoom`, `PrintPageRanges::calculate`; `sc/source/core/data/table1.cxx`, `ScTable::GetPrintArea` | `sheet/paging.rs` |
 | Page breaks of sheets | `sc/source/core/data/table5.cxx`, `ScTable::UpdatePageBreaks` | `sheet/paging.rs` |
 | Height of rows | `sc/source/core/data/column2.cxx`, `ScColumn::GetOptimalHeight`, `GetNeededSize` | `sheet/grid.rs` |
@@ -137,7 +141,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Separator of CSV files | `sfx2/source/doc/objstor.cxx`, `SfxObjectShell::DetectCsvSeparators` | `fields.rs` |
 | Page of a new sheet | `sc/source/core/data/stlpool.cxx`, `ScStyleSheetPool::CreateStandardStyles` | `folio-csv`: `lib.rs` |
 | Width of columns that fit their text | `sc/source/core/data/column2.cxx`, `ScColumn::GetOptimalColWidth`; `sc/source/ui/docshell/docsh.cxx`, `ConvertFrom` | `sheet/grid.rs` |
-| Styles, colours and number formats of workbooks | `sc/source/filter/oox/stylesbuffer.cxx`, `numberformatsbuffer.cxx` | `xlsx/styles.rs` |
+| Styles, colours and number formats of workbooks | `sc/source/filter/oox/stylesbuffer.cxx`, `numberformatsbuffer.cxx` | `xlsx/styles.rs`, `excel.rs` in `folio-core` |
 | Cells, rows and columns of OpenDocument | `sc/source/filter/xml/xmlcelli.cxx`, `ScXMLTableRowCellContext`; `xmlrowi.cxx`, `xmlcoli.cxx` | `folio-odf`: `sheet.rs` |
 | Rows that keep their stored height | `sc/source/core/data/table2.cxx`, `ScTable::SetRowHeightRange`, `lcl_pixelSizeChanged` | `sheet/grid.rs` |
 | Styles of cells without a parent | `sc/source/core/data/stlsheet.cxx`, `ScStyleSheet::SetParent` | `folio-odf`: `style.rs` |
@@ -146,7 +150,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Outlines of shapes and their formulas | OpenDocument 1.3 Part 3, 19.145 and 19.171; `svx/source/customshapes/EnhancedCustomShape2d.cxx` | `geometry.rs` |
 | Charts of OpenDocument, their defaults | `xmloff/source/chart/SchXMLPlotAreaContext.cxx`, `SchXMLSeries2Context.cxx`, `SchXMLChartContext.cxx`; `chart2/source/model/main` | `chart.rs`, `chart/series.rs` |
 | Table styles that every workbook knows | `sc/source/filter/oox/tablestyle.cxx` and LibreOffice's list, packed by `tools/table_styles.py` | `xlsx/table_styles.txt` |
-| Headers and footers of sheets | `sc/source/filter/oox/pagesettings.cxx`, `HeaderFooterParser` | `xlsx/header.rs` |
+| Headers and footers of sheets | `sc/source/filter/oox/pagesettings.cxx`, `HeaderFooterParser` | `excel/header.rs` in `folio-core` |
 | Which placeholder an object follows | `oox/source/ppt/pptshapecontext.cxx`; `pptshape.cxx`, `PPTShape::findPlaceholder`, `addShape` | `pptx/mod.rs` |
 | Bullets and sizes of paragraphs on slides | `oox/source/drawingml/textparagraph.cxx`, `TextParagraph::insertAt`; `textparagraphproperties.cxx`, `BulletList` | `plain_text.rs` |
 | Line heights on slides | `editeng/source/editeng/impedit3.cxx`, `RecalcFormatterFontMetrics` | `shape.rs`, `lines.rs` |

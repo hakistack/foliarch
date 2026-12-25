@@ -9,6 +9,7 @@ pub mod diagram;
 pub mod drawing;
 pub mod equation;
 mod error;
+pub mod excel;
 pub mod field;
 pub mod geometry;
 mod limits;

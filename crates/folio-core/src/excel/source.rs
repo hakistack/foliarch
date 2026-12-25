@@ -3,18 +3,55 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use folio_core::sheet::{
-    Cell, CellRange, CellValue, MAX_COLUMNS, MAX_ROWS, Sheet, Table, TablePart,
-};
+use crate::sheet::{Cell, CellRange, CellValue, MAX_COLUMNS, MAX_ROWS, Sheet, Table, TablePart};
 
-use super::sheet::range;
-use crate::docx::chart::{CellData, Point};
+use super::reference::{list, range};
+
+/// Finds the cells of a reference, only visible ones if asked to. There are
+/// none if the reference is of a kind that is not known.
+pub type Cells = dyn Fn(&str, bool) -> Option<CellData>;
+
+/// Content of the cells that a chart refers to.
+pub struct CellData {
+    /// Cells row by row.
+    pub points: Vec<Point>,
+    /// Number formats of the cells as positions in [`Source::numbers`]; empty
+    /// if the content is a copy that knows none.
+    pub formats: Vec<usize>,
+    /// Number of columns of the first area.
+    pub width: usize,
+    /// Number format of the first cell with content.
+    pub format: Option<String>,
+}
+
+/// Content of a cell.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Point {
+    /// Nothing.
+    Empty,
+    /// A number.
+    Number(f64),
+    /// Text.
+    Text(String),
+}
+
+impl Point {
+    /// The content as the entry of a list.
+    pub fn into_text(self) -> String {
+        match self {
+            Self::Empty => String::new(),
+            Self::Number(value) => value.to_string(),
+            Self::Text(text) => text,
+        }
+    }
+}
 
 /// Cells that are read for one reference.
 const MAX_CELLS: usize = 100_000;
 
 /// The sheets of a workbook with what references to them need.
-pub(super) struct Source {
+pub struct Source {
+    /// The sheets.
     pub sheets: Rc<Vec<Sheet>>,
     /// Number formats by the format of a cell.
     pub numbers: Vec<String>,
@@ -29,6 +66,7 @@ impl Source {
         let areas = self.areas(formula, 0)?;
         let mut out = CellData {
             points: Vec::new(),
+            formats: Vec::new(),
             width: 0,
             format: None,
         };
@@ -79,6 +117,7 @@ impl Source {
                     }
                     let cell = sheet.cells.get(&(row, *column));
                     out.points.push(point(cell)?);
+                    out.formats.push(cell.map_or(0, |cell| cell.format));
                     if let Some(cell) = cell.filter(|cell| !cell.value.is_empty())
                         && out.format.is_none()
                     {
@@ -101,7 +140,7 @@ impl Source {
             .strip_prefix('(')
             .and_then(|rest| rest.strip_suffix(')'));
         let mut out = Vec::new();
-        for text in super::list(inside.unwrap_or(formula)) {
+        for text in list(inside.unwrap_or(formula)) {
             let (sheet, own) = match text.rsplit_once('!') {
                 Some((sheet, own)) => (Some(sheet.trim().trim_matches('\'')), own),
                 None => (None, text),

@@ -127,10 +127,11 @@ fn show_with(code: &str, value: f64, date_1904: bool, digits: u8) -> Shown {
     let (section, value) = section(code, value);
     let tokens = tokens(&section);
     let text = if tokens.iter().any(|t| matches!(t, Token::Date(..))) {
-        let days = value + if date_1904 { EPOCH_1904 as f64 } else { 0.0 };
+        let epoch = if date_1904 { EPOCH_1904 } else { 0 };
+        let days = value + epoch as f64;
         // Office knows the years up to 9999.
         match (0.0..2_958_466.0).contains(&days) {
-            true => date(&tokens, days, locale),
+            true => date(&tokens, days, epoch, locale),
             false => localize(rounded(value, digits), locale),
         }
     } else {
@@ -752,7 +753,8 @@ fn grouped(digits: &str, sign: &str) -> String {
     out
 }
 
-fn date(tokens: &[Token], days: f64, locale: &Locale) -> String {
+/// Formats a date and time. Times that have elapsed count from the day `epoch`.
+fn date(tokens: &[Token], days: f64, epoch: i64, locale: &Locale) -> String {
     // Places after the seconds.
     let point = tokens
         .windows(2)
@@ -786,6 +788,7 @@ fn date(tokens: &[Token], days: f64, locale: &Locale) -> String {
     let (first, names) = reign.copied().unwrap_or(ERAS[0]);
     let year_of_era = year - first.0 + 1;
     let era = |form: usize| names[form];
+    let elapsed = seconds - epoch * 86_400;
     let mut out = String::new();
     let mut previous = ' ';
     for (index, token) in tokens.iter().enumerate() {
@@ -802,9 +805,9 @@ fn date(tokens: &[Token], days: f64, locale: &Locale) -> String {
             Token::Date('e', count, _) if has_era => out += &two(year_of_era, *count),
             Token::Date('y', 1 | 2, _) => out += &two(year % 100, 2),
             Token::Date('y' | 'e', ..) => out += &year.to_string(),
-            Token::Date('h', _, true) => out += &(seconds / 3600).to_string(),
-            Token::Date('m', _, true) => out += &(seconds / 60).to_string(),
-            Token::Date('s', _, true) => out += &seconds.to_string(),
+            Token::Date('h', _, true) => out += &(elapsed / 3600).to_string(),
+            Token::Date('m', _, true) => out += &(elapsed / 60).to_string(),
+            Token::Date('s', _, true) => out += &elapsed.to_string(),
             Token::Date('m', count @ (1 | 2), _) if previous == 'h' || next == Some('s') => {
                 out += &two(minute, *count);
             }
@@ -917,6 +920,7 @@ mod tests {
             assert_eq!(format_number(code, value, false), expected, "{code}");
         }
         assert_eq!(format_number("yyyy", 0.0, true), "1904");
+        assert_eq!(format_number("[h]:mm", 1.5, true), "36:00");
         assert_eq!(
             calendar::date(calendar::first_of_month(2024, 2)),
             (2024, 2, 1)

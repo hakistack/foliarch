@@ -3,9 +3,8 @@
 use std::sync::Arc;
 
 use folio_core::drawing::Drawing;
-use folio_core::sheet::{
-    Anchored, CellPoint, ColumnWidth, MAX_COLUMNS, MAX_ROWS, ObjectPlace, Sheet,
-};
+use folio_core::excel::{is_before_sheet, usual_size};
+use folio_core::sheet::{Anchored, CellPoint, MAX_COLUMNS, MAX_ROWS, ObjectPlace, Sheet};
 use folio_core::{Result, Twips};
 use roxmltree::Node;
 
@@ -123,17 +122,6 @@ fn point(anchor: Node, name: &str) -> Option<CellPoint> {
     })
 }
 
-/// Whether an object starts to the left of or above the first cell. Calc leaves
-/// those out, too.
-pub(super) fn is_before_sheet(place: &ObjectPlace) -> bool {
-    match place {
-        ObjectPlace::Between(from, _) | ObjectPlace::At(from, _) => {
-            from.column == 0 && from.x < Twips::ZERO || from.row == 0 && from.y < Twips::ZERO
-        }
-        ObjectPlace::Fixed(x, y) => *x < Twips::ZERO || *y < Twips::ZERO,
-    }
-}
-
 /// Where an object is and how large.
 fn place(anchor: Node, object: Node, sheet: &Sheet) -> Option<(ObjectPlace, [Twips; 2])> {
     let extent = |node: Option<Node>| {
@@ -172,44 +160,4 @@ fn place(anchor: Node, object: Node, sheet: &Sheet) -> Option<(ObjectPlace, [Twi
         }
         _ => return None,
     })
-}
-
-/// About how large the area between two positions is. Only the layout knows
-/// the size exactly, because it depends on fonts, but shapes on top of a chart
-/// need one now.
-pub(super) fn usual_size(sheet: &Sheet, from: CellPoint, to: CellPoint) -> [Twips; 2] {
-    // A digit of Calibri with 11 points is seven pixels wide.
-    let width = |column| {
-        let span = sheet
-            .columns
-            .iter()
-            .find(|c| (c.first..=c.last).contains(&column));
-        if span.is_some_and(|span| span.hidden) {
-            return 0;
-        }
-        match span
-            .and_then(|span| span.width)
-            .unwrap_or(sheet.default_width)
-        {
-            ColumnWidth::Digits(digits) => (digits * 105.0) as i32,
-            ColumnWidth::Content(digits) => (digits * 105.0) as i32 + 75,
-            ColumnWidth::Length(length) => length.0,
-            ColumnWidth::Fitted => 0,
-        }
-    };
-    let height = |row| {
-        let row = sheet.rows.get(&row).unwrap_or(&sheet.default_row);
-        if row.hidden {
-            0
-        } else {
-            row.height.unwrap_or(Twips(300)).0
-        }
-    };
-    // No object is larger than this many cells.
-    let across = (from.column..to.column).take(1000).map(width).sum::<i32>();
-    let down = (from.row..to.row).take(5000).map(height).sum::<i32>();
-    [
-        limited(Twips(across) - from.x + to.x).max(Twips(1)),
-        limited(Twips(down) - from.y + to.y).max(Twips(1)),
-    ]
 }

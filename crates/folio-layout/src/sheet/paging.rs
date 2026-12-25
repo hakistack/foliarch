@@ -37,6 +37,8 @@ pub(super) struct Frame {
     pub zoom: i32,
     /// Edges of the area for cells: left, top, right and bottom.
     pub body: [i32; 4],
+    /// Left and right edges of the header and footer.
+    pub sides: [i32; 2],
     pub header: Option<MarginBox>,
     pub footer: Option<MarginBox>,
 }
@@ -484,7 +486,8 @@ fn frame(composer: &mut Composer, print: &PrintSetup, zoom: i32) -> Result<Frame
     let [paper_width, paper_height] = print.paper.map(|v| v.0);
     let [left, top, right, bottom] = print.margins.map(|v| v.0.max(0));
     let at = |v: i32| (i64::from(v) * 100 / i64::from(zoom)) as i32;
-    let body_width = at(paper_width - left - right);
+    let own = print.header_sides.map_or([left, right], |side| [side.0; 2]);
+    let sides = [at(own[0]), at(paper_width - own[1])];
     let mut margin = |is_header: bool, page_margin: i32| -> Result<Option<MarginBox>> {
         let part = |margins: &PageMargins| match is_header {
             true => margins.header.clone(),
@@ -515,7 +518,7 @@ fn frame(composer: &mut Composer, print: &PrintSetup, zoom: i32) -> Result<Frame
         }
         let mut height = 0;
         for paragraphs in texts.iter().flat_map(|text| &text.parts) {
-            height = height.max(composer.stacked_height(paragraphs, body_width)?);
+            height = height.max(composer.stacked_height(paragraphs, sides[1] - sides[0])?);
         }
         Ok(Some(MarginBox {
             height: (height + distance).max(least),
@@ -538,6 +541,7 @@ fn frame(composer: &mut Composer, print: &PrintSetup, zoom: i32) -> Result<Frame
             at(paper_width - right),
             at(paper_height - bottom) - below,
         ],
+        sides,
         header,
         footer,
     })

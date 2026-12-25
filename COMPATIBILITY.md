@@ -30,6 +30,8 @@ How close the pages come to those of LibreOffice is in
 | xltx | txt | text |
 | xltm | pdf | visual |
 | xltm | txt | text |
+| xls | pdf | visual |
+| xls | txt | text |
 | ods | pdf | visual |
 | ods | txt | text |
 | ots | pdf | visual |
@@ -63,17 +65,17 @@ How close the pages come to those of LibreOffice is in
 | tif | pdf | visual |
 | tif | txt | text |
 
-Recognised but not readable: odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, odg, otg.
+Recognised but not readable: odt, ott, rtf, txt, xlsb, ppt, odp, otp, odg, otg.
 
 ## Status
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 52 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 55 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 4 |
-| partial | Works with the listed limitations | 20 |
+| partial | Works with the listed limitations | 21 |
 | experimental | Implemented, but not compared with a reference | 1 |
-| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 5 |
+| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 6 |
 
 ## Features
 
@@ -134,6 +136,11 @@ Recognised but not readable: odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, odg, 
 | Workbooks | Pivot tables | partial | Shown with the cells that the file stores; the style follows ECMA-376 and was not compared with Excel; a table that does not list its rows and columns has no style |
 | Workbooks | Comments in cells | missing | Reported if the sheet asks to print them |
 | Workbooks | CSV and TSV | validated | Recognised by the name of the file or by an option. Values are shown as written, so formulas have no result. The separator can be a tab, semicolon, bar or comma, or any that a first line `sep=` names. Without a byte order mark, text that is not UTF-8 is read as Windows-1252 |
+| Excel 97 to 2003 | Cells, formats, formulas, merged cells, column widths | validated | Cells show the stored result. Formulas are calculated only if a program wrote the whole workbook without results |
+| Excel 97 to 2003 | Page setup, headers and footers, print areas | validated | Comments are left out, and reported if the sheet asks to print them |
+| Excel 97 to 2003 | Pictures, shapes, text boxes, form controls | validated | ActiveX controls and embedded objects show their stored picture. Objects that Excel 95 left behind are reported |
+| Excel 97 to 2003 | Charts and chart sheets | partial | Surface charts and shapes on charts are left out and reported |
+| Excel 97 to 2003 | Encrypted workbooks, Excel 5 and 95 | missing | Detected and refused, as are older versions |
 | OpenDocument spreadsheets | Cells, styles, rows, columns, merged cells | validated | ODS and OTS as an archive or a single XML file. Encrypted files are refused. Shadows of cells are left out and reported |
 | OpenDocument spreadsheets | Data styles and dates in many languages | validated | Date styles without a language keep the order of their parts |
 | OpenDocument spreadsheets | Page styles, print ranges, breaks, headers, scale | validated | Backgrounds and borders of pages and headers are left out and reported |

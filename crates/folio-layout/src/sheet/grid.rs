@@ -195,7 +195,10 @@ impl<'b> Grid<'b> {
         let digit = composer.digit_width(&book.default_font)?;
         let width = |width: ColumnWidth| match width {
             ColumnWidth::Digits(count) => (count * digit).round() as i32,
-            ColumnWidth::Content(count) => (count * digit + 5.0 * WIDTH_PIXEL).round() as i32,
+            ColumnWidth::Content(count) => {
+                let pixels = count * (digit / WIDTH_PIXEL).round() + 5.0;
+                ((pixels / 8.0).ceil() * 8.0 * WIDTH_PIXEL) as i32
+            }
             ColumnWidth::Length(length) => length.0,
             ColumnWidth::Fitted => 0,
         };

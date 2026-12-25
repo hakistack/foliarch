@@ -1,14 +1,13 @@
 //! Reader for the small charts in cells.
 
 use folio_core::DiagnosticKind;
+use folio_core::excel::{Point, Source, range};
 use folio_core::sheet::{Sparkline, SparklinePoint};
 use folio_core::word::Rgb;
 use roxmltree::Node;
 
-use super::sheet::{flag, range};
-use super::source::Source;
+use super::sheet::flag;
 use super::styles::Colors;
-use crate::docx::chart::Point;
 use crate::docx::drawing::child;
 use crate::docx::props::Context;
 

@@ -1,0 +1,16 @@
+[package]
+name = "folio-art"
+description = "Reads what the binary documents of Microsoft Office have in common for Folio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+encoding_rs.workspace = true
+flate2.workspace = true
+folio-core.workspace = true
+folio-image.workspace = true
+
+[lints]
+workspace = true

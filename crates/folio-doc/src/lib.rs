@@ -5,7 +5,6 @@
 //! `sw/source/filter/ww8` (MPL-2.0) and craft-libs' `doc-binary` (MIT or
 //! Apache-2.0).
 
-mod art;
 mod body;
 mod bytes;
 mod file;
@@ -13,7 +12,6 @@ mod form;
 mod format;
 mod grid;
 mod list;
-mod outline;
 mod section;
 mod settings;
 mod shape;
@@ -59,8 +57,10 @@ pub fn import_doc(
     }
     let mut reader = Reader::new(&file, ctx, sheet, accepts, settings.notes);
     let sections = reader.sections(plans);
+    let found = std::mem::take(&mut reader.drawings.painter.diagnostics);
+    reader.ctx.diagnostics.extend(found);
     let document = WordDocument {
-        metadata: settings::metadata(&file.summary),
+        metadata: folio_art::summary::metadata(&file.summary),
         settings: settings.model,
         styles: reader.sheet.styles,
         fonts,

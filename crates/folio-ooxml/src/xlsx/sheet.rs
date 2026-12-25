@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use folio_calc::Missing;
 use folio_core::calendar::{EPOCH_1904, first_of_month};
+use folio_core::excel::{HEADER_SIDES, HeaderFacts, margin_text, paper, range, reference};
 use folio_core::sheet::{
     Cell, CellRange, CellValue, ColumnSpan, ColumnWidth, MAX_COLUMNS, MAX_ROWS, PageMargins,
     PrintScale, PrintSetup, Row, Sheet, Surroundings,
@@ -13,8 +14,8 @@ use folio_core::word::{LinkTarget, RunProps};
 use folio_core::{DiagnosticKind, Twips};
 use roxmltree::Node;
 
+use super::condition;
 use super::styles::{Colors, Styles, font, items};
-use super::{condition, header};
 use crate::docx::drawing::child;
 use crate::docx::props::Context;
 use crate::docx::xml::{integer, is_on, limited, measure, qualified_attr};
@@ -44,44 +45,6 @@ pub(super) fn number(value: &str) -> Option<f64> {
 
 pub(super) fn flag(node: Node, name: &str) -> bool {
     node.attribute(name).is_some_and(|v| is_on(Some(v)))
-}
-
-/// Reads a reference such as `B7`, `$B$7`, `B` or `7` into row and column.
-pub(super) fn reference(text: &str) -> Option<(Option<u32>, Option<u32>)> {
-    let text = text.trim();
-    let (mut row, mut column) = (0u32, 0u32);
-    let mut digits = false;
-    for c in text.chars().filter(|c| *c != '$') {
-        match c {
-            'A'..='Z' | 'a'..='z' if !digits => {
-                let letter = u32::from(c.to_ascii_uppercase()) - u32::from('A') + 1;
-                column = column.checked_mul(26)?.checked_add(letter)?;
-            }
-            '0'..='9' => {
-                digits = true;
-                row = row.checked_mul(10)?.checked_add(u32::from(c) - 48)?;
-            }
-            _ => return None,
-        }
-    }
-    if digits && row == 0 || row > MAX_ROWS || column > MAX_COLUMNS || row + column == 0 {
-        return None;
-    }
-    Some((row.checked_sub(1), column.checked_sub(1)))
-}
-
-/// Reads an area such as `A1:C5`, `A:C` or `B2`.
-pub(super) fn range(text: &str) -> Option<CellRange> {
-    let (first, last) = text.split_once(':').unwrap_or((text, text));
-    let (first, last) = (reference(first)?, reference(last)?);
-    let (top, bottom) = (first.0.unwrap_or(0), last.0.unwrap_or(MAX_ROWS - 1));
-    let (left, right) = (first.1.unwrap_or(0), last.1.unwrap_or(MAX_COLUMNS - 1));
-    Some(CellRange {
-        left: left.min(right),
-        top: top.min(bottom),
-        right: left.max(right),
-        bottom: top.max(bottom),
-    })
 }
 
 /// Characters in a cell. Excel has the same limit.
@@ -528,12 +491,24 @@ fn print_setup(root: Node, sheet: &mut Sheet, book: &Book, fit: bool, ctx: &mut 
     }
 
     if let Some(n) = child(root, "headerFooter") {
+        let is_aligned = n
+            .attribute("alignWithMargins")
+            .is_none_or(|v| is_on(Some(v)));
+        print.header_sides = (!is_aligned).then_some(HEADER_SIDES);
         let mut read = |header, footer| {
             let mut part = |name| {
                 let text = child(n, name).and_then(|n| n.text()).unwrap_or_default();
                 match text.is_empty() {
                     true => Default::default(),
-                    false => header::read(text, &sheet.name, book, ctx),
+                    false => {
+                        let facts = HeaderFacts {
+                            sheet: &sheet.name,
+                            font: &book.styles.default_font,
+                            around: book.around,
+                            theme: &|name| ctx.theme.color(name),
+                        };
+                        margin_text(text, &facts, &mut ctx.diagnostics)
+                    }
                 }
             };
             PageMargins {
@@ -550,82 +525,6 @@ fn print_setup(root: Node, sheet: &mut Sheet, book: &Book, fit: bool, ctx: &mut 
         }
     }
     sheet.print = print;
-}
-
-/// Width and height of a paper by its number in Windows
-/// (`filter/source/msfilter/util.cxx` in LibreOffice).
-fn paper(number: i32) -> Option<[Twips; 2]> {
-    let inches = |w: f64, h: f64| [w, h].map(|v| Twips((v * 1440.0).round() as i32));
-    let mm = |w: f64, h: f64| [w, h].map(|v| Twips((v * 1440.0 / 25.4).round() as i32));
-    Some(match number {
-        1 | 2 | 18 | 54 => inches(8.5, 11.0),
-        3 | 17 => inches(11.0, 17.0),
-        4 => inches(17.0, 11.0),
-        5 => inches(8.5, 14.0),
-        6 => inches(5.5, 8.5),
-        7 => inches(7.25, 10.5),
-        8 | 67 => mm(297.0, 420.0),
-        9 | 10 | 55 => mm(210.0, 297.0),
-        11 | 61 => mm(148.0, 210.0),
-        12 => mm(257.0, 364.0),
-        13 | 62 => mm(182.0, 257.0),
-        14 | 41 => inches(8.5, 13.0),
-        15 => mm(215.0, 275.0),
-        16 => inches(10.0, 14.0),
-        19 => inches(3.875, 8.875),
-        20 => inches(4.125, 9.5),
-        21 => inches(4.5, 10.375),
-        22 => inches(4.75, 11.0),
-        23 => inches(5.0, 11.5),
-        24 => inches(17.0, 22.0),
-        25 => inches(22.0, 34.0),
-        26 => inches(34.0, 44.0),
-        27 => mm(110.0, 220.0),
-        28 => mm(162.0, 229.0),
-        29 => mm(324.0, 458.0),
-        30 => mm(229.0, 324.0),
-        31 => mm(114.0, 162.0),
-        32 => mm(114.0, 229.0),
-        33 | 42 => mm(250.0, 353.0),
-        34 => mm(176.0, 250.0),
-        35 => mm(176.0, 125.0),
-        36 => mm(110.0, 230.0),
-        37 => inches(3.875, 7.5),
-        38 => inches(3.625, 6.5),
-        39 => inches(14.875, 11.0),
-        40 => inches(8.5, 12.0),
-        43 | 69 => mm(200.0, 148.0),
-        44 => inches(9.0, 11.0),
-        45 => inches(10.0, 11.0),
-        46 => inches(15.0, 11.0),
-        47 => mm(220.0, 220.0),
-        50 | 56 => inches(9.5, 12.0),
-        51 => inches(9.5, 15.0),
-        52 => inches(11.69, 18.0),
-        53 => mm(235.0, 322.0),
-        57 => mm(227.0, 356.0),
-        58 => mm(305.0, 487.0),
-        59 => inches(8.5, 12.69),
-        60 => mm(210.0, 330.0),
-        63 | 68 => mm(322.0, 445.0),
-        64 => mm(174.0, 235.0),
-        65 => mm(201.0, 276.0),
-        66 => mm(420.0, 594.0),
-        70 => mm(105.0, 148.0),
-        75 => inches(11.0, 8.5),
-        76 => mm(420.0, 297.0),
-        77 => mm(297.0, 210.0),
-        78 => mm(210.0, 148.0),
-        79 => mm(364.0, 257.0),
-        80 => mm(257.0, 182.0),
-        81 => mm(148.0, 100.0),
-        82 => mm(148.0, 200.0),
-        83 => mm(148.0, 105.0),
-        88 => mm(128.0, 182.0),
-        89 => mm(182.0, 128.0),
-        90 => inches(12.0, 11.0),
-        _ => return None,
-    })
 }
 
 /// Reports content that is not read.
@@ -647,28 +546,6 @@ fn report(root: Node, ctx: &mut Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn references_have_letters_before_digits() {
-        assert_eq!(reference("A1"), Some((Some(0), Some(0))));
-        assert_eq!(
-            reference("$XFD$1048576"),
-            Some((Some(1_048_575), Some(16_383)))
-        );
-        assert_eq!(reference("AA"), Some((None, Some(26))));
-        assert_eq!(reference("12"), Some((Some(11), None)));
-        for bad in ["", "A0", "1A", "XFE1", "A1048577", "ZZZZZZZZZZZZ1", "#REF!"] {
-            assert_eq!(reference(bad), None, "{bad}");
-        }
-        let area = |left, top, right, bottom| CellRange {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        assert_eq!(range("C5:B2"), Some(area(1, 1, 2, 4)));
-        assert_eq!(range("$A:$B"), Some(area(0, 0, 1, MAX_ROWS - 1)));
-    }
 
     #[test]
     fn escaped_characters_are_restored() {

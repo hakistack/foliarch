@@ -1,40 +1,8 @@
-//! Numbers and tables in the streams. Nothing here trusts an offset.
+//! Tables in the streams. Nothing here trusts an offset.
 
 use std::ops::Range;
 
-pub(crate) fn u8_at(bytes: &[u8], at: usize) -> Option<u8> {
-    bytes.get(at).copied()
-}
-
-pub(crate) fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
-    let value = bytes.get(at..at.checked_add(2)?)?;
-    Some(u16::from_le_bytes(value.try_into().ok()?))
-}
-
-pub(crate) fn i16_at(bytes: &[u8], at: usize) -> Option<i16> {
-    u16_at(bytes, at).map(u16::cast_signed)
-}
-
-pub(crate) fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-    let value = bytes.get(at..at.checked_add(4)?)?;
-    Some(u32::from_le_bytes(value.try_into().ok()?))
-}
-
-pub(crate) fn i32_at(bytes: &[u8], at: usize) -> Option<i32> {
-    u32_at(bytes, at).map(u32::cast_signed)
-}
-
-/// Text in UTF-16.
-pub(crate) fn utf16(bytes: &[u8]) -> String {
-    let units = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|b| u16::from_le_bytes([b[0], b[1]]));
-    char::decode_utf16(units)
-        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect()
-}
+pub(crate) use folio_art::bytes::{i16_at, i32_at, u8_at, u16_at, u32_at, utf16};
 
 /// A table that gives data to ranges of positions (`Plc` in MS-DOC 2.2.2):
 /// one position more than there are entries, then the data of each entry.
