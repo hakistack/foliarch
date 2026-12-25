@@ -51,7 +51,7 @@ MODELS = [
     ),
 ]
 # The release with the reader for handwriting, and the SHA-256 of its files.
-HAND = "https://api.github.com/repos/hakistack/folio/releases/tags/ocr-hand-1"
+HAND = "https://api.github.com/repos/hakistack/oficrab/releases/tags/ocr-hand-1"
 HAND_FILES = {
     "hand.onnx": "1832d067465bc54828bbe66422f81424714efe2fa8cbc83bdd67db96f8fe516a",
     "hand.txt": "316f83995696741b179cce9a0f889e5e16103218bf665b8d7e927609d95ad6dd",
