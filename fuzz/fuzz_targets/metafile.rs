@@ -39,6 +39,7 @@ fn check(items: &[CanvasItem]) {
                 check_path(clip.as_deref().unwrap_or_default());
                 check(items);
             }
+            CanvasItem::Halos { items, .. } => check(items),
         }
     }
 }
