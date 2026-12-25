@@ -989,6 +989,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oficrab-native"
+version = "0.1.0"
+dependencies = [
+ "oficrab",
+ "serde_json",
+]
+
+[[package]]
 name = "oficrab-net"
 version = "0.1.0"
 dependencies = [

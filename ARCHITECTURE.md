@@ -32,6 +32,9 @@ bytes ──► oficrab-ooxml ──► WordDocument ──► oficrab-layout �
 | `oficrab-pdf` | PDF output | move anything on the page |
 | `oficrab` | Detection, conversion table, `Engine`, files | contain conversion logic |
 | `oficrab-cli` | Arguments, batches, JSON | contain conversion logic |
+| `oficrab-native` in `sdks/native` | C functions for other languages: memory, threads, JSON | contain conversion logic |
+
+`sdks/dotnet` is the library for .NET, on `oficrab-native`.
 
 ## The model keeps what the document says
 

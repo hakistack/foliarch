@@ -261,7 +261,8 @@ Known differences without a diagnostic:
 3. Writing: DOCX and ODT from the model.
 4. Images and SVG as output, from the display list.
 5. PDF/A and tagged PDF. The layout has to keep the structure of the document.
-6. HTTP server and bindings for C, Python and WebAssembly.
+6. HTTP server and libraries for Python and WebAssembly, beside the one for .NET.
+   The one for .NET lacks search, scans with the place of every word, macOS and ARM.
 
 ## Technical debt
 

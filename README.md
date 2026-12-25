@@ -134,6 +134,17 @@ for problem in &report.diagnostics {
 One `Engine` can serve many threads and shares loaded fonts between them. It never
 reads the clock: pass `ConvertOptions::now` for workbooks and slides that show the date.
 
+### .NET
+
+`sdks/dotnet` makes a NuGet package for .NET 8 and later, on Windows x64 and Linux x64:
+
+```csharp
+using var converter = new Oficrab.DocumentConverter();
+converter.ConvertFile("report.docx", "report.pdf");
+```
+
+[Its README](sdks/dotnet/README.md) has the rest.
+
 ## Oficrab says what it could not do
 
 Every conversion returns diagnostics: content that was dropped, content that
@@ -152,7 +163,8 @@ oficrab convert report.docx --to pdf --font-dir fonts/ --no-system-fonts
 ## Untrusted documents
 
 Oficrab treats input as hostile: it limits sizes, nesting, pages and time, never
-opens links or external files, and contains no `unsafe` code of its own.
+opens links or external files, and has no `unsafe` code of its own but for the interface
+to other languages.
 [SECURITY.md](SECURITY.md) describes the limits and what they do not cover.
 
 ## More

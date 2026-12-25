@@ -62,8 +62,10 @@ them into this repository.
 
 ## Unsafe code
 
-Oficrab has no `unsafe` code, and the compiler refuses it in every crate
-(`unsafe_code = "forbid"` in `Cargo.toml`). Convenience is no reason to change that.
+Oficrab has no `unsafe` code, and the compiler refuses it in every crate under `crates/`
+(`unsafe_code = "forbid"` in `Cargo.toml`). The one exception is `sdks/native`, which
+other languages call: a C interface takes pointers, and safe code cannot follow them.
+Convenience is no reason for another one.
 If something cannot be done without it, or measurements show that safe code is too
 slow:
 
@@ -76,6 +78,16 @@ slow:
 
 Prefer dependencies without `unsafe` code, too, and name it in
 [DEPENDENCY-EVALUATION.md](DEPENDENCY-EVALUATION.md) if a new one has much.
+
+## Libraries for other languages
+
+`sdks/native` is the library that all of them load. Its settings, requests and reports are
+JSON, so a new option needs no new function; `sdks/native/src/lib.rs` describes them. An
+SDK has a folder of its own beside it.
+
+`sdks/dotnet/build.sh` makes the NuGet package in `sdks/dotnet/artifacts` and tests it. Its
+first lines say what it needs. The tests use the package and run on Linux; to try the Windows
+library, start `Oficrab.Tests.dll` with the `dotnet.exe` of Windows.
 
 ## Reading pictures
 

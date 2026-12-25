@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- build.sh sets the version, which is that of the Rust crates, and builds the
+       native libraries in ../artifacts/native first. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PackageId>Oficrab</PackageId>
+    <Authors>Hakistack</Authors>
+    <Description>Converts DOCX, DOC, XLSX, XLS, PPTX, PPT, ODS and CSV to PDF and text, without Microsoft Office or LibreOffice</Description>
+    <PackageTags>docx;xlsx;pptx;pdf;converter</PackageTags>
+    <PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageOutputPath>../artifacts</PackageOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../README.md" Pack="true" PackagePath="" />
+    <None Include="../../../LICENSE;../../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="" />
+    <None Include="../artifacts/licences/*" Pack="true" PackagePath="licences" />
+    <None Include="../artifacts/native/win-x64/oficrab_native.dll" Pack="true" PackagePath="runtimes/win-x64/native" />
+    <None Include="../artifacts/native/linux-x64/liboficrab_native.so" Pack="true" PackagePath="runtimes/linux-x64/native" />
+  </ItemGroup>
+
+</Project>

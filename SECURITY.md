@@ -17,7 +17,8 @@ private to the maintainers, not in a public issue.
 - XML with a DTD is refused, which rules out entity expansion and external
   entities.
 - Oficrab's own crates forbid `unsafe` code ([CONTRIBUTING.md](CONTRIBUTING.md) has the
-  rule). Dependencies contain some, mostly for the vector instructions of processors.
+  rule). Only `sdks/native` has some, to take and return memory when another language
+  calls it; it does not look into documents. Dependencies contain some, mostly for the vector instructions of processors.
 - Output goes to a temporary file in the target directory and is renamed when it
   is complete.
 
