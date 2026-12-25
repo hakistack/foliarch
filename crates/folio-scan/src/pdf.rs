@@ -7,7 +7,7 @@ use folio_core::scan::{PagePicture, Scan, ScanPage, TextLine, TextWord};
 use folio_core::word::Metadata;
 use folio_core::{Error, Limits, Result, Twips};
 use folio_image::Raster;
-use folio_ocr::arrange;
+use folio_ocr::{Reader, arrange};
 use hayro::hayro_interpret::font::Glyph;
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::{
@@ -21,7 +21,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::kurbo::{Affine, BezPath, Rect, Vec2};
 use hayro::{RenderCache, RenderSettings, render};
 
-use crate::{Reading, read_pages, too_many_pages};
+use crate::{read_pages, too_many_pages};
 
 /// Dots per point of a page that is read, for 150 to 300 dots per inch.
 const DENSITY: std::ops::RangeInclusive<f32> = 150.0 / 72.0..=300.0 / 72.0;
@@ -43,7 +43,7 @@ const CELL_GAP: f64 = 1.2;
 
 /// Reads a PDF file. The text of a page comes from the file if it is there.
 /// Otherwise the picture of the page is read.
-pub fn import_pdf(bytes: &[u8], reading: Option<Reading>, limits: &Limits) -> Result<Scan> {
+pub fn import_pdf(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Result<Scan> {
     let file: Arc<[u8]> = bytes.into();
     let pdf = Pdf::new(Arc::new(file.clone())).map_err(|error| match error {
         LoadPdfError::Decryption(DecryptionError::PasswordProtected) => Error::Encrypted,
@@ -83,12 +83,12 @@ pub fn import_pdf(bytes: &[u8], reading: Option<Reading>, limits: &Limits) -> Re
                 has_text,
             },
             lines: content.lines(),
-            is_unread: !has_text && reading.is_none(),
+            is_unread: !has_text && reader.is_none(),
         });
     }
-    if let Some(reading) = reading {
+    if let Some(reader) = reader {
         let cache = RenderCache::new();
-        read_pages(&mut scan, &waiting, reading, limits, |_, index| {
+        read_pages(&mut scan, &waiting, reader, limits, |_, index| {
             let page = &pages[index];
             let density = densities[index];
             let picture = picture(page, density, &cache, &settings, limits)?;

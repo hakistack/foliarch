@@ -18,28 +18,17 @@ use folio_core::{Error, Limits, Result};
 use folio_image::Raster;
 use folio_ocr::Reader;
 
-/// What reads pictures, and with how many threads.
-#[derive(Clone, Copy)]
-pub struct Reading<'r> {
-    /// Loaded models.
-    pub reader: &'r Reader,
-    /// Threads for all pages together.
-    pub threads: usize,
-}
-
 /// Reads the text of pages. `picture` gives the picture of a page and how many
 /// twips are in one of its pixels.
 fn read_pages(
     scan: &mut Scan,
     pages: &[usize],
-    reading: Reading,
+    reader: &Reader,
     limits: &Limits,
     mut picture: impl FnMut(&Scan, usize) -> Result<(Raster, f32)>,
 ) -> Result<()> {
     let started = Instant::now();
-    let Reading { reader, threads } = reading;
-    let workers = threads.min(pages.len()).max(1);
-    let threads = threads / workers;
+    let workers = reader.threads().min(pages.len()).max(1);
     let (sender, receiver) = sync_channel::<(usize, Raster, f32)>(1);
     let receiver = Mutex::new(receiver);
     let next = || {
@@ -52,7 +41,7 @@ fn read_pages(
         // would wait forever.
         while let Some((page, picture, twips)) = next() {
             if let Ok(done) = &mut out {
-                match reader.read(&picture, threads) {
+                match reader.read(&picture) {
                     Ok(lines) => done.push((page, scaled(lines, twips))),
                     Err(error) => out = Err(error),
                 }

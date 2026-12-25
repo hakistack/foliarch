@@ -1,0 +1,14 @@
+[package]
+name = "folio-net"
+description = "Runs the neural networks that read text for Folio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pulp.workspace = true
+rayon.workspace = true
+
+[lints]
+workspace = true

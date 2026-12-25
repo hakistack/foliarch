@@ -1,139 +1,157 @@
 //! Reads lines of text.
 
+use std::ops::Range;
+
 use folio_core::Error;
 use folio_core::scan::{TextLine, TextWord};
-use rten_tensor::NdTensor;
-use rten_tensor::prelude::*;
+use rayon::prelude::*;
 
 use crate::detect::Region;
 use crate::view::{Grid, View};
-use crate::{Pool, Reader, Recognizer, failure, options};
+use crate::{Reader, Recognizer, failure};
 
 /// Height of the lines that the network reads.
 const HEIGHT: usize = 48;
 /// Widest line; longer ones are squeezed.
 const MAX_WIDTH: usize = 3200;
-/// The next network reads a line again if one of its letters is less sure.
-const SURE_LETTER: f32 = 0.8;
+/// The next network reads a word again if one of its letters is less sure.
+const SURE_LETTER: f32 = 0.9;
+/// Words on each side of a doubtful one that are read again with it.
+const CONTEXT: usize = 1;
 /// How likely a space must be between two letters. The network often prefers
 /// "nothing" where words are close.
 const SPACE: f32 = 0.3;
 /// Widths are multiples of this.
 const STEP: usize = 8;
-/// Most pixels in a row of lines that are read together.
-const BATCH_WIDTH: usize = 4800;
+
+/// A word with how sure its letters are.
+#[derive(Clone, Debug)]
+struct Word {
+    text: String,
+    /// Where it starts and ends in the line.
+    span: [f32; 2],
+    /// How sure the least sure letter is, and the sum over all letters.
+    least: f32,
+    sum: f32,
+    letters: usize,
+}
 
 impl Reader {
     pub(crate) fn recognize(
         &self,
         view: &View,
         regions: &[Region],
-        pool: &Pool,
     ) -> Result<Vec<TextLine>, Error> {
-        let mut out: Vec<_> = regions.iter().map(Region::line).collect();
-        let mut waiting: Vec<_> = (0..regions.len()).collect();
+        let lines = regions
+            .par_iter()
+            .map(|region| self.read_line(view, region));
+        lines.collect()
+    }
+
+    /// Reads a line with the first network, and what is doubtful with the next.
+    fn read_line(&self, view: &View, region: &Region) -> Result<TextLine, Error> {
+        let mut words = Vec::new();
         for recognizer in &self.recognizers {
-            let sureness = recognizer.read(view, regions, &waiting, pool, &mut out)?;
-            waiting.retain(|index| sureness[*index] < SURE_LETTER);
+            for (range, [from, to]) in doubtful(&words, region.width).into_iter().rev() {
+                let mut read = recognizer.read(view, &region.part(from, to))?;
+                for span in read.iter_mut().map(|word| &mut word.span) {
+                    *span = span.map(|v| v + from);
+                }
+                words.splice(range, read);
+            }
         }
-        Ok(out)
+        let letters: usize = words.iter().map(|word| word.letters).sum();
+        let sum: f32 = words.iter().map(|word| word.sum).sum();
+        let words = words
+            .into_iter()
+            .map(|Word { text, span, .. }| TextWord { text, span });
+        Ok(TextLine {
+            words: words.collect(),
+            confidence: sum / letters.max(1) as f32,
+            ..region.line()
+        })
     }
 }
 
-impl Recognizer {
-    /// Reads some lines and returns how sure the least sure letter of each is.
-    fn read(
-        &self,
-        view: &View,
-        regions: &[Region],
-        lines: &[usize],
-        pool: &Pool,
-        out: &mut [TextLine],
-    ) -> Result<Vec<f32>, Error> {
-        let mut sureness = vec![1.0; regions.len()];
-        let width = |region: &Region| {
-            let width = (HEIGHT as f32 * region.width / region.height).ceil() as usize;
-            width.next_multiple_of(STEP).clamp(HEIGHT, MAX_WIDTH)
-        };
-        let mut order: Vec<_> = lines.iter().map(|i| (*i, width(&regions[*i]))).collect();
-        order.sort_by_key(|(_, width)| *width);
-        let mut rest = &order[..];
-        while let Some((_, first)) = rest.first() {
-            // Lines of nearly the same width waste little.
-            let fits = |(count, (_, width)): &(usize, &(usize, usize))| {
-                *count == 0 || (count + 1) * width <= BATCH_WIDTH && *width <= first * 5 / 4 + 32
-            };
-            let count = rest.iter().enumerate().take_while(fits).count();
-            let (batch, others) = rest.split_at(count);
-            rest = others;
-            self.read_batch(view, regions, batch, pool, out, &mut sureness)?;
-        }
-        Ok(sureness)
+/// Words that have to be read again, and the parts of the line where they are.
+/// Neighbours come along, because words are easier to read together.
+fn doubtful(words: &[Word], length: f32) -> Vec<(Range<usize>, [f32; 2])> {
+    if words.is_empty() {
+        return vec![(0..0, [0.0, length])];
     }
-
-    fn read_batch(
-        &self,
-        view: &View,
-        regions: &[Region],
-        batch: &[(usize, usize)],
-        pool: &Pool,
-        out: &mut [TextLine],
-        sureness: &mut [f32],
-    ) -> Result<(), Error> {
-        let columns = batch.iter().map(|(_, width)| *width).max().unwrap_or(STEP);
-        let mut input = NdTensor::zeros([batch.len(), 3, HEIGHT, columns]);
-        let data = input.data_mut().unwrap_or_default();
-        for ((index, width), planes) in batch
-            .iter()
-            .zip(data.chunks_exact_mut(3 * HEIGHT * columns))
-        {
-            let pixels = view.sample(&grid(&regions[*index], *width));
-            for (y, row) in pixels.chunks_exact(*width).enumerate() {
-                for (x, pixel) in row.iter().enumerate() {
-                    for channel in 0..3 {
-                        planes[(channel * HEIGHT + y) * columns + x] =
-                            pixel[2 - channel] / 127.5 - 1.0;
-                    }
-                }
-            }
+    let mut groups: Vec<Range<usize>> = Vec::new();
+    for (index, _) in words
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| word.least < SURE_LETTER)
+    {
+        let (from, to) = (
+            index.saturating_sub(CONTEXT),
+            (index + 1 + CONTEXT).min(words.len()),
+        );
+        match groups.last_mut().filter(|group| group.end >= from) {
+            Some(group) => group.end = to,
+            None => groups.push(from..to),
         }
-        let output = self.model.run_one(input.view().into(), options(pool));
-        let output: NdTensor<f32, 3> = output
-            .map_err(failure)?
-            .try_into()
-            .map_err(|_| failure("the reader has no table as its result"))?;
-        let [lines, steps, classes] = output.shape();
-        if lines != batch.len() || classes != self.characters.len() + 1 {
+    }
+    let gap = |index: usize| (words[index - 1].span[1] + words[index].span[0]) / 2.0;
+    let part = |group: Range<usize>| {
+        let from = if group.start == 0 {
+            0.0
+        } else {
+            gap(group.start)
+        };
+        let to = if group.end == words.len() {
+            length
+        } else {
+            gap(group.end)
+        };
+        (group, [from, to])
+    };
+    groups.into_iter().map(part).collect()
+}
+
+impl Recognizer {
+    /// Reads the words of a line.
+    fn read(&self, view: &View, region: &Region) -> Result<Vec<Word>, Error> {
+        let width = (HEIGHT as f32 * region.width / region.height).ceil() as usize;
+        let width = width.next_multiple_of(STEP).clamp(HEIGHT, MAX_WIDTH);
+        let pixels = view.sample(&grid(region, width));
+        // The network expects blue, green and red.
+        let input = pixels
+            .iter()
+            .flat_map(|[r, g, b]| [*b, *g, *r].map(|v| v / 127.5 - 1.0));
+        let output = self.network.run(input.collect(), [1, HEIGHT, width, 3]);
+        let output = output.map_err(failure)?;
+        let &[1, steps, classes] = &output.shape[..] else {
+            return Err(failure("the reader has no table as its result"));
+        };
+        if classes != self.characters.len() + 1 {
             return Err(failure(format!(
-                "the reader knows {classes} characters, but characters.txt has {}",
+                "the reader knows {classes} characters, but its list has {}",
                 self.characters.len()
             )));
         }
-        let output = output.to_vec();
-        for ((index, width), rows) in batch.iter().zip(output.chunks_exact(steps * classes)) {
-            let line = &mut out[*index];
-            // Pixels of the picture in one step.
-            let step = columns as f32 / steps as f32 * line.length / *width as f32;
-            line.words.clear();
-            sureness[*index] = decode_line(&self.characters, rows, step, line);
-        }
-        Ok(())
+        // Pixels of the picture in one step.
+        let step = region.width / steps as f32;
+        Ok(decode(&self.characters, &output.data, step))
     }
 }
 
 /// Takes the most likely character of every step. The same one twice is one
-/// character, unless the network says "nothing" in between. Returns how sure
-/// the least sure one is.
-fn decode_line(characters: &[String], rows: &[f32], step: f32, line: &mut TextLine) -> f32 {
+/// character, unless the network says "nothing" in between.
+fn decode(characters: &[String], rows: &[f32], step: f32) -> Vec<Word> {
     let classes = characters.len() + 1;
-    let mut least: f32 = 1.0;
-    let (mut before, mut sum, mut count) = (0, 0.0, 0);
+    let mut words: Vec<Word> = Vec::new();
+    let mut before = 0;
     let blank = classes - 1;
     let mut blank_chance: f32 = 0.0;
     let mut is_open = false;
     for (at, row) in rows.chunks_exact(classes).enumerate() {
-        let best = row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1));
-        let Some((class, chance)) = best else {
+        let chance = row
+            .iter()
+            .fold(0.0, |a: f32, b| if *b > a { *b } else { a });
+        let Some(class) = row.iter().position(|value| *value == chance) else {
             continue;
         };
         let span = [at as f32 * step, (at + 1) as f32 * step];
@@ -141,7 +159,7 @@ fn decode_line(characters: &[String], rows: &[f32], step: f32, line: &mut TextLi
         if class == before {
             if class > 0
                 && is_open
-                && let Some(word) = line.words.last_mut()
+                && let Some(word) = words.last_mut()
             {
                 word.span[1] = span[1];
             }
@@ -155,28 +173,27 @@ fn decode_line(characters: &[String], rows: &[f32], step: f32, line: &mut TextLi
             is_open = false;
             continue;
         }
-        least = least.min(*chance);
-        sum += chance;
-        count += 1;
         is_open &= blank_chance < SPACE;
         blank_chance = 0.0;
-        match line.words.last_mut().filter(|_| is_open) {
+        match words.last_mut().filter(|_| is_open) {
             Some(word) => {
                 word.text += character;
                 word.span[1] = span[1];
+                word.least = word.least.min(chance);
+                word.sum += chance;
+                word.letters += 1;
             }
-            None => line.words.push(TextWord {
+            None => words.push(Word {
                 text: character.clone(),
                 span,
+                least: chance,
+                sum: chance,
+                letters: 1,
             }),
         }
         is_open = true;
     }
-    for word in &mut line.words {
-        word.span = word.span.map(|v| v.clamp(0.0, line.length));
-    }
-    line.confidence = sum / count.max(1) as f32;
-    if count == 0 { 0.0 } else { least }
+    words
 }
 
 fn grid(region: &Region, columns: usize) -> Grid {
@@ -201,41 +218,53 @@ mod tests {
 
     const LETTERS: [&str; 4] = ["a", "b", "ñ", " "];
 
-    /// The text for likely classes, from 0 for nothing to 4 for a space, with
+    /// The words for likely classes, from 0 for nothing to 4 for a space, with
     /// the likelihood of a space at each step.
-    fn decode(steps: &[(usize, f32)]) -> TextLine {
+    fn read(steps: &[(usize, f32)]) -> Vec<Word> {
         let mut rows = Vec::new();
         for (class, space) in steps {
             let mut row = [0.0, 0.0, 0.0, 0.0, *space];
             row[*class] = 0.95;
             rows.extend(row);
         }
-        let mut line = Region {
-            width: 100.0,
-            ..Region::default()
-        }
-        .line();
-        decode_line(&LETTERS.map(String::from), &rows, 10.0, &mut line);
-        line
+        decode(&LETTERS.map(String::from), &rows, 10.0)
     }
 
-    fn words(line: &TextLine) -> Vec<&str> {
-        line.words.iter().map(|word| word.text.as_str()).collect()
+    fn texts(words: &[Word]) -> Vec<&str> {
+        words.iter().map(|word| word.text.as_str()).collect()
     }
 
     #[test]
     fn letters_count_twice_only_with_nothing_between_them() {
-        let line = decode(&[(1, 0.0), (1, 0.0), (0, 0.0), (1, 0.0), (3, 0.0)]);
-        assert_eq!(words(&line), ["aañ"]);
-        assert_eq!(line.words[0].span, [0.0, 50.0]);
+        let line = read(&[(1, 0.0), (1, 0.0), (0, 0.0), (1, 0.0), (3, 0.0)]);
+        assert_eq!(texts(&line), ["aañ"]);
+        assert_eq!(line[0].span, [0.0, 50.0]);
     }
 
     #[test]
     fn a_likely_space_divides_words_even_if_nothing_is_likelier() {
-        let near = decode(&[(1, 0.0), (0, 0.1), (2, 0.0)]);
-        assert_eq!(words(&near), ["ab"]);
-        let apart = decode(&[(1, 0.0), (0, 0.4), (2, 0.0), (4, 0.95), (3, 0.0)]);
-        assert_eq!(words(&apart), ["a", "b", "ñ"]);
-        assert_eq!(apart.words[1].span, [20.0, 30.0]);
+        let near = read(&[(1, 0.0), (0, 0.1), (2, 0.0)]);
+        assert_eq!(texts(&near), ["ab"]);
+        let apart = read(&[(1, 0.0), (0, 0.4), (2, 0.0), (4, 0.95), (3, 0.0)]);
+        assert_eq!(texts(&apart), ["a", "b", "ñ"]);
+        assert_eq!(apart[1].span, [20.0, 30.0]);
+    }
+
+    #[test]
+    fn only_doubtful_words_and_their_neighbours_are_read_again() {
+        let word = |(index, least): (usize, &f32)| Word {
+            text: "a".into(),
+            span: [index as f32 * 10.0 + 2.0, index as f32 * 10.0 + 8.0],
+            least: *least,
+            sum: *least,
+            letters: 1,
+        };
+        let words = |sure: &[f32]| sure.iter().enumerate().map(word).collect::<Vec<_>>();
+        assert_eq!(doubtful(&[], 50.0), [(0..0, [0.0, 50.0])]);
+        assert_eq!(doubtful(&words(&[0.9, 0.9]), 20.0), []);
+        let found = doubtful(&words(&[0.5, 0.9, 0.9, 0.9, 0.9, 0.7, 0.9, 0.9]), 81.0);
+        assert_eq!(found, [(0..2, [0.0, 20.0]), (4..7, [40.0, 70.0])]);
+        let found = doubtful(&words(&[0.9, 0.9, 0.5, 0.9, 0.6]), 51.0);
+        assert_eq!(found, [(1..5, [10.0, 51.0])]);
     }
 }

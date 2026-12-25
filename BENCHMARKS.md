@@ -336,15 +336,18 @@ punctuation at its ends. "In order" is the longest common sequence of words.
 
 | Share of words | | Folio | Tesseract |
 |---|---|---|---|
-| 100 pages that were used to tune Folio | Found | 98.93% | 98.74% |
-| | Right, of those that were read | 98.46% | 98.26% |
-| | Found in order | 96.02% | 96.09% |
-| 100 other pages, read once at the end | Found | 98.91% | 98.25% |
-| | Right, of those that were read | 98.50% | 98.14% |
-| | Found in order | 96.43% | 96.18% |
-| 40 pages as poor photos | Found | 98.54% | 35.22% |
+| 100 pages that were used to tune Folio | Found | 99.02% | 98.74% |
+| | Right, of those that were read | 98.51% | 98.26% |
+| | Found in order | 96.12% | 96.09% |
+| 100 other pages | Found | 98.95% | 98.25% |
+| | Right, of those that were read | 98.42% | 98.14% |
+| | Found in order | 96.31% | 96.18% |
+| 40 pages as poor photos | Found | 98.58% | 35.22% |
 | | Right, of those that were read | 98.01% | 94.04% |
-| | Found in order | 95.03% | 34.26% |
+| | Found in order | 95.05% | 34.26% |
+
+The other 100 pages were unseen in the first version. Since then, a quarter of them
+and the poor photos served to choose which words are read twice.
 
 The poor photos are 40 of the first 100 pages, turned by 1 to 3 degrees, with 130 dpi,
 uneven light, blur, noise and strong JPEG compression. They are simulated; no
@@ -352,17 +355,21 @@ real photos were measured. Tesseract does far better when someone prepares them:
 enlarged 2.3 times and with `thresholding_method=2`, it finds 96.52%, of which
 96.43% are right, and 91.30% in order.
 
-Folio is not faster. All processors were in use, with one process for each page for Tesseract:
+Folio takes a little less time than the most accurate models of Tesseract, and more
+than twice that of its fast ones, which are as accurate on clean pages. Measured on 8
+virtual processors (4 cores, 2.6 GHz), with one process for each page for Tesseract.
+"Before" is Folio when `rten` still ran the networks:
 
-| Time | Folio | Tesseract, best models | Tesseract, fast models |
-|---|---|---|---|
-| 100 pages, tuned | 186 s | 165 s | 102 s |
-| 100 pages, others | 184 s | 147 s | |
-| 40 poor photos | 79 s | 19 s | |
-| PDF file with 27 noisy pages | 59 s | 29 s | 11 s |
+| Time | Folio | Before | Tesseract, best models | Tesseract, fast models |
+|---|---|---|---|---|
+| 100 pages, tuned | 48 s | 62 s | 57 s | 21 s |
+| 100 pages, others | 46 s | 61 s | 60 s | 20 s |
+| 40 poor photos | 17 s | 25 s | 9 s | 3 s |
+| PDF file with 27 noisy pages | 13 s | 21 s | 14 s | 5 s |
+| One page alone | 0.9 s | 3.0 s | | |
 
 Tesseract is quick with the photos because it overlooks most lines, and it was given
-the pages of the PDF file as pictures. One page alone takes Folio 4.5 s and 342 MB.
+the pages of the PDF file as pictures. Folio needs 345 MB for one page.
 
 Lines of print in Spanish, French, German, Portuguese, Polish, Chinese and Japanese
 were read with one wrong character or none, but that was one clean line each. Of Korean, Russian

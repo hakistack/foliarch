@@ -3,8 +3,9 @@
 use folio_core::scan::{PagePicture, Scan, ScanPage};
 use folio_core::{Error, Limits, Result, Twips};
 use folio_image::{Orientation, PageImage, Raster};
+use folio_ocr::Reader;
 
-use crate::{Reading, read_pages, too_many_pages};
+use crate::{read_pages, too_many_pages};
 
 /// Longest side of a page. A picture that would be longer is a photo that does
 /// not say how big it is, or a wrong number.
@@ -14,7 +15,7 @@ const PAGE_SIDE: f32 = 16838.0;
 
 /// Reads a PNG, JPEG, GIF, BMP or TIFF file, which can have several pages, and
 /// its text if something reads.
-pub fn import_picture(bytes: &[u8], reading: Option<Reading>, limits: &Limits) -> Result<Scan> {
+pub fn import_picture(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Result<Scan> {
     let invalid = |message| Error::invalid("picture", message);
     let mut scan = Scan::default();
     while let Some(PageImage {
@@ -37,12 +38,12 @@ pub fn import_picture(bytes: &[u8], reading: Option<Reading>, limits: &Limits) -
             size: size.map(|v| Twips((v * factor).round().max(20.0) as i32)),
             picture: PagePicture::File(file.into(), orientation),
             lines: Vec::new(),
-            is_unread: reading.is_none(),
+            is_unread: reader.is_none(),
         });
     }
-    if let Some(reading) = reading {
+    if let Some(reader) = reader {
         let pages: Vec<_> = (0..scan.pages.len()).collect();
-        read_pages(&mut scan, &pages, reading, limits, |scan, index| {
+        read_pages(&mut scan, &pages, reader, limits, |scan, index| {
             let page = &scan.pages[index];
             let PagePicture::File(file, orientation) = &page.picture else {
                 return Err(invalid("a page has no picture".into()));

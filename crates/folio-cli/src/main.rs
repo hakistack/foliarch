@@ -74,7 +74,7 @@ struct EngineArgs {
 }
 
 impl EngineArgs {
-    fn build(&self, reading_threads: Option<NonZeroUsize>) -> Engine {
+    fn build(&self) -> Engine {
         let defaults = Limits::default();
         let limits = Limits {
             max_input_bytes: self.max_input_bytes.unwrap_or(defaults.max_input_bytes),
@@ -89,8 +89,7 @@ impl EngineArgs {
             .limits(limits)
             .system_fonts(!self.no_system_fonts);
         if let Some(models) = &self.ocr_models {
-            let threads = reading_threads.unwrap_or(NonZeroUsize::MIN);
-            builder = builder.reading_models(models).reading_threads(threads);
+            builder = builder.reading_models(models);
         }
         let directories = self.font_dir.iter();
         directories
@@ -102,10 +101,8 @@ impl EngineArgs {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Convert(convert) => return convert.run(),
-        Command::Inspect { file, engine, json } => {
-            inspect(&file, &engine.build(processors()), json)
-        }
-        Command::ExtractText { file, engine } => extract_text(&file, &engine.build(processors())),
+        Command::Inspect { file, engine, json } => inspect(&file, &engine.build(), json),
+        Command::ExtractText { file, engine } => extract_text(&file, &engine.build()),
         Command::Formats { json } => {
             formats(json);
             Ok(())

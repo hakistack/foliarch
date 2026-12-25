@@ -20,6 +20,7 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
 | `folio-scan` | Pages that are finished: PDF files and pictures | know about fonts of the output |
 | `folio-ocr` | Text in pictures: finding lines, reading them, their order | know about documents or files |
+| `folio-net` | Neural networks for pictures, from ONNX files | know what a network is for |
 | `folio-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
 | `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
 | `folio-pdf` | PDF output | move anything on the page |
@@ -120,7 +121,7 @@ PDF file without drawing it anew.
 
 `folio-scan` first collects the letters of a PDF page. If they are the text of the page,
 they become lines and nobody looks at the picture. Otherwise the page is drawn with
-hayro and read. Several pages are read at once, with one thread each.
+hayro and read. Several pages are read at once, and all share the threads of the reader.
 
 `folio-ocr` works in three steps:
 
@@ -128,8 +129,8 @@ hayro and read. Several pages are read at once, with one thread each.
    each group of them, in any direction. A line that makes no sense and is unusually
    high, such as one with a signature over it, is divided at the surest pixels.
 2. `read.rs` cuts the lines out and lets a small network read them. A larger one reads
-   those again in which a letter is doubtful. Lines that make little sense are also
-   tried upside down.
+   words with a doubtful letter again, together with their neighbours. Lines that make
+   little sense are also tried upside down.
 3. `order.rs` finds the order of reading from the rectangles alone: rows of tables,
    blocks, bands and columns. The text of PDF files goes through the same step.
 

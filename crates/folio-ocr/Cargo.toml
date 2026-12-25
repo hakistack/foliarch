@@ -9,8 +9,8 @@ license.workspace = true
 [dependencies]
 folio-core.workspace = true
 folio-image.workspace = true
-rten.workspace = true
-rten-tensor.workspace = true
+folio-net.workspace = true
+rayon.workspace = true
 
 [lints]
 workspace = true

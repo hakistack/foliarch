@@ -87,12 +87,9 @@ impl Convert {
             .overwrite(self.overwrite)
             .accept_changes(self.accept_changes);
         options.now = self.now.or_else(local_time);
-        let processors = processors();
-        let threads = self.jobs.or(processors);
+        let threads = self.jobs.or(processors());
         let threads = threads.map_or(1, NonZeroUsize::get).min(jobs.len());
-        // Conversions share the processors when they read pictures.
-        let share = processors.map_or(1, NonZeroUsize::get) / threads.max(1);
-        let engine = self.engine.build(NonZeroUsize::new(share));
+        let engine = self.engine.build();
         let next = AtomicUsize::new(0);
         let failed = AtomicBool::new(false);
         let work = || {

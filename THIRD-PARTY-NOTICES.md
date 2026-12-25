@@ -122,7 +122,6 @@ texts are in the packages on <https://crates.io>. This list was written with
 | hayro-syntax | 0.7.2 | Apache-2.0 OR MIT |
 | hayro-write | 0.7.0 | Apache-2.0 OR MIT |
 | heck | 0.5.0 | MIT OR Apache-2.0 |
-| hermit-abi | 0.5.3 | MIT OR Apache-2.0 |
 | hypher | 0.1.8 | MIT OR Apache-2.0 |
 | image | 0.25.10 | MIT OR Apache-2.0 |
 | image-webp | 0.2.5 | MIT OR Apache-2.0 |
@@ -148,9 +147,10 @@ texts are in the packages on <https://crates.io>. This list was written with
 | moxcms | 0.8.2 | BSD-3-Clause OR Apache-2.0 |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
 | nix | 0.32.0 | MIT |
+| num-complex | 0.4.6 | MIT OR Apache-2.0 |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
-| num_cpus | 1.17.0 | MIT OR Apache-2.0 |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
+| paste | 1.0.15 | MIT OR Apache-2.0 |
 | pdf-writer | 0.15.0 | MIT OR Apache-2.0 |
 | peniko | 0.6.1 | Apache-2.0 OR MIT |
 | phf | 0.13.1 | MIT |
@@ -164,24 +164,19 @@ texts are in the packages on <https://crates.io>. This list was written with
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT |
 | portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
+| pulp | 0.22.3 | MIT |
+| pulp-wasm-simd-flag | 0.1.1 | MIT |
 | pxfm | 0.2.3 | BSD-3-Clause OR Apache-2.0 |
 | quick-error | 2.0.1 | MIT/Apache-2.0 |
 | quote | 1.0.47 | MIT OR Apache-2.0 |
 | r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
+| raw-cpuid | 11.6.0 | MIT |
 | rayon | 1.12.0 | MIT OR Apache-2.0 |
 | rayon-core | 1.13.0 | MIT OR Apache-2.0 |
 | read-fonts | 0.39.2 | MIT OR Apache-2.0 |
 | read-fonts | 0.47.0 | MIT OR Apache-2.0 |
+| reborrow | 0.5.5 | MIT |
 | roxmltree | 0.21.3 | MIT OR Apache-2.0 |
-| rten | 0.28.0 | MIT OR Apache-2.0 |
-| rten-base | 0.28.0 | MIT OR Apache-2.0 |
-| rten-gemm | 0.28.0 | MIT OR Apache-2.0 |
-| rten-onnx | 0.28.0 | MIT OR Apache-2.0 |
-| rten-parallel | 0.28.0 | MIT OR Apache-2.0 |
-| rten-shape-inference | 0.28.0 | MIT OR Apache-2.0 |
-| rten-simd | 0.28.0 | MIT OR Apache-2.0 |
-| rten-tensor | 0.28.0 | MIT OR Apache-2.0 |
-| rten-vecmath | 0.28.0 | MIT OR Apache-2.0 |
 | rustc-hash | 2.1.5 | Apache-2.0 OR MIT |
 | rustix | 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 |
@@ -212,7 +207,6 @@ texts are in the packages on <https://crates.io>. This list was written with
 | tiny-skia-path | 0.12.0 | BSD-3-Clause |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 |
-| typeid | 1.0.3 | MIT OR Apache-2.0 |
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-linebreak | 0.1.5 | Apache-2.0 |

@@ -14,12 +14,12 @@ mod view;
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 
 use folio_core::Error;
 use folio_core::scan::TextLine;
 use folio_image::Raster;
-use rten::{Model, RunOptions, ThreadPool};
+use folio_net::Network;
+use rayon::{ThreadPool, ThreadPoolBuilder};
 
 pub use order::arrange;
 
@@ -33,14 +33,16 @@ const SURE: f32 = 0.85;
 
 /// Finds and reads text. One reader can serve many threads at once.
 pub struct Reader {
-    detector: Model,
+    detector: Network,
     /// The quick one first, if there is one.
     recognizers: Vec<Recognizer>,
+    /// Works on all pictures that are read at the same time.
+    pool: ThreadPool,
 }
 
 /// A network that reads lines.
 struct Recognizer {
-    model: Model,
+    network: Network,
     /// What each output after the first one stands for.
     characters: Vec<String>,
 }
@@ -48,17 +50,18 @@ struct Recognizer {
 impl Reader {
     /// Loads the models from a directory: `detect.onnx`, `read.onnx` with
     /// `characters.txt`, and, if they are there, `quick.onnx` with `quick.txt`.
+    /// All pictures share the threads.
     ///
     /// # Errors
     ///
     /// Fails when a file is missing or is not what it should be.
-    pub fn open(directory: &Path) -> Result<Self, Error> {
+    pub fn open(directory: &Path, threads: usize) -> Result<Self, Error> {
         let file = |name: &str| {
             let path = directory.join(name);
             fs::read(&path).map_err(|error| failure(format!("{}: {error}", path.display())))
         };
-        let model = |name: &str| {
-            Model::load(file(name)?).map_err(|error| failure(format!("{name}: {error}")))
+        let network = |name: &str| {
+            Network::read(&file(name)?).map_err(|error| failure(format!("{name}: {error}")))
         };
         let recognizer = |name: &str, characters: &str| {
             let list = String::from_utf8(file(characters)?)
@@ -66,7 +69,7 @@ impl Reader {
             let mut characters: Vec<_> = list.lines().map(str::to_owned).collect();
             characters.push(" ".into());
             Ok::<_, Error>(Recognizer {
-                model: model(name)?,
+                network: network(name)?,
                 characters,
             })
         };
@@ -75,44 +78,48 @@ impl Reader {
             recognizers.push(recognizer("quick.onnx", "quick.txt")?);
         }
         recognizers.push(recognizer("read.onnx", "characters.txt")?);
+        let pool = ThreadPoolBuilder::new().num_threads(threads.max(1));
         Ok(Self {
-            detector: model("detect.onnx")?,
+            detector: network("detect.onnx")?,
             recognizers,
+            pool: pool.build().map_err(failure)?,
         })
     }
 
-    /// Reads the text of a picture with a number of threads, in reading order.
-    /// Lengths are in pixels.
+    /// Number of threads that read.
+    pub fn threads(&self) -> usize {
+        self.pool.current_num_threads()
+    }
+
+    /// Reads the text of a picture, in reading order. Lengths are in pixels.
     ///
     /// # Errors
     ///
     /// Fails when a model does not fit its purpose.
-    pub fn read(&self, picture: &Raster, threads: usize) -> Result<Vec<TextLine>, Error> {
-        let pool = Arc::new(ThreadPool::with_num_threads(threads.max(1)));
+    pub fn read(&self, picture: &Raster) -> Result<Vec<TextLine>, Error> {
+        self.pool.install(|| self.read_here(picture))
+    }
+
+    fn read_here(&self, picture: &Raster) -> Result<Vec<TextLine>, Error> {
         let view = View::new(picture);
-        let regions = self.detect(&view, &pool)?;
+        let regions = self.detect(&view)?;
         // Level lines and those along the page, each with its own direction.
         let (level, steep): (Vec<_>, Vec<_>) = regions.into_iter().partition(Region::is_level);
-        let mut lines = self.read_upright(&view, level, &pool)?;
-        lines.extend(self.read_upright(&view, steep, &pool)?);
+        let mut lines = self.read_upright(&view, level)?;
+        lines.extend(self.read_upright(&view, steep)?);
         lines.retain(|line| !line.words.is_empty() && line.confidence >= MIN_CONFIDENCE);
         arrange(&mut lines);
         Ok(lines)
     }
 
     /// Reads lines, and once more upside down if they make little sense.
-    fn read_upright(
-        &self,
-        view: &View,
-        mut regions: Vec<Region>,
-        pool: &Pool,
-    ) -> Result<Vec<TextLine>, Error> {
-        let mut lines = self.recognize(view, &regions, pool)?;
+    fn read_upright(&self, view: &View, mut regions: Vec<Region>) -> Result<Vec<TextLine>, Error> {
+        let mut lines = self.recognize(view, &regions)?;
         if sureness(&lines) < SURE {
             for angle in regions.iter_mut().flat_map(Region::angles) {
                 *angle += PI;
             }
-            let turned = self.recognize(view, &regions, pool)?;
+            let turned = self.recognize(view, &regions)?;
             if sureness(&turned) > sureness(&lines) {
                 lines = turned;
             } else {
@@ -124,7 +131,7 @@ impl Reader {
         // What makes no sense as one line may be several.
         for (index, region) in regions.iter().enumerate() {
             if lines[index].confidence < SURE && !region.parts.is_empty() {
-                let mut parts = self.recognize(view, &region.parts, pool)?;
+                let mut parts = self.recognize(view, &region.parts)?;
                 parts.retain(|part| part.confidence >= SURE);
                 if !parts.is_empty() {
                     lines[index].words.clear();
@@ -143,12 +150,6 @@ fn sureness(lines: &[TextLine]) -> f32 {
     sum / length.max(1.0)
 }
 
-type Pool = Arc<ThreadPool>;
-
-fn options(pool: &Pool) -> Option<RunOptions> {
-    Some(RunOptions::default().with_thread_pool(Some(pool.clone())))
-}
-
 fn failure(message: impl ToString) -> Error {
     Error::Recognition(message.to_string())
 }
@@ -161,6 +162,19 @@ impl Region {
 
     fn is_level(&self) -> bool {
         self.angle.cos().abs() > FRAC_1_SQRT_2
+    }
+
+    /// What lies between two distances from the start of the line.
+    fn part(&self, from: f32, to: f32) -> Region {
+        let (sin, cos) = self.angle.sin_cos();
+        let shift = (from + to - self.width) / 2.0;
+        Region {
+            center: [self.center[0] + cos * shift, self.center[1] + sin * shift],
+            width: to - from,
+            height: self.height,
+            angle: self.angle,
+            parts: Vec::new(),
+        }
     }
 
     fn line(&self) -> TextLine {

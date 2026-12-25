@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use folio_core::calendar::Moment;
@@ -15,7 +15,6 @@ use folio_layout::{
     presentation_text, scan_text, word_text, workbook_text,
 };
 use folio_ocr::Reader;
-use folio_scan::Reading;
 
 use crate::Format;
 
@@ -57,8 +56,8 @@ impl EngineBuilder {
         self
     }
 
-    /// Threads with which one conversion reads pictures; by default as many as
-    /// there are processors.
+    /// Threads that read pictures, for all conversions together; by default as
+    /// many as there are processors.
     pub fn reading_threads(mut self, threads: NonZeroUsize) -> Self {
         self.reading_threads = Some(threads);
         self
@@ -71,6 +70,7 @@ impl EngineBuilder {
             config: self,
             fonts: OnceLock::new(),
             reader: OnceLock::new(),
+            loading: Mutex::new(()),
         }
     }
 }
@@ -81,6 +81,8 @@ pub struct Engine {
     config: EngineBuilder,
     fonts: OnceLock<FontLibrary>,
     reader: OnceLock<Reader>,
+    /// Held while the models are loaded.
+    loading: Mutex<()>,
 }
 
 /// What to convert to, and how.
@@ -245,9 +247,15 @@ impl Engine {
         let Some(directory) = &self.config.reading_models else {
             return Ok(None);
         };
+        if let Some(reader) = self.reader.get() {
+            return Ok(Some(reader));
+        }
+        // Other threads wait while one loads the models.
+        let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
         if self.reader.get().is_none() {
-            let reader = Reader::open(directory)?;
-            // Another thread may have been faster.
+            let threads = self.config.reading_threads;
+            let threads = threads.or_else(|| std::thread::available_parallelism().ok());
+            let reader = Reader::open(directory, threads.map_or(1, NonZeroUsize::get))?;
             let _ = self.reader.set(reader);
         }
         Ok(self.reader.get())
@@ -450,15 +458,10 @@ impl Engine {
             let (book, found) = folio_csv::import_csv(input, separator, name, limits)?;
             Ok((Document::Workbook(Box::new(book)), found))
         } else if from == Format::Pdf || from.is_picture() {
-            let threads = self.config.reading_threads;
-            let threads = threads.or_else(|| std::thread::available_parallelism().ok());
-            let reading = self.reader()?.map(|reader| Reading {
-                reader,
-                threads: threads.map_or(1, NonZeroUsize::get),
-            });
+            let reader = self.reader()?;
             let scan = match from {
-                Format::Pdf => folio_scan::import_pdf(input, reading, limits)?,
-                _ => folio_scan::import_picture(input, reading, limits)?,
+                Format::Pdf => folio_scan::import_pdf(input, reader, limits)?,
+                _ => folio_scan::import_picture(input, reader, limits)?,
             };
             let mut found = Diagnostics::default();
             for _ in scan.pages.iter().filter(|page| page.is_unread) {

@@ -1,11 +1,9 @@
 //! Finds lines of text.
 
 use folio_core::Error;
-use rten_tensor::NdTensor;
-use rten_tensor::prelude::*;
 
 use crate::view::{Grid, View};
-use crate::{Pool, Reader, failure, options};
+use crate::{Reader, failure};
 
 /// Longest side of the picture that the network sees.
 const MAX_SIDE: f32 = 1600.0;
@@ -45,7 +43,7 @@ pub struct Region {
 }
 
 impl Reader {
-    pub(crate) fn detect(&self, view: &View, pool: &Pool) -> Result<Vec<Region>, Error> {
+    pub(crate) fn detect(&self, view: &View) -> Result<Vec<Region>, Error> {
         let size = [view.width, view.height].map(|v| v as f32);
         let scale = (MAX_SIDE / size[0].max(size[1])).min(1.0);
         let size = size.map(|v| ((v * scale / STEP as f32).round() as usize).max(1) * STEP);
@@ -60,23 +58,17 @@ impl Reader {
             down: [0.0, square[1]],
             size,
         });
-        let mut input = NdTensor::zeros([1, 3, rows, columns]);
-        let data = input.data_mut().unwrap_or_default();
         // The network expects blue, green and red.
-        for (channel, plane) in data.chunks_exact_mut(rows * columns).enumerate() {
-            for (value, pixel) in plane.iter_mut().zip(&pixels) {
-                *value = (pixel[2 - channel] / 255.0 - MEAN[channel]) / SPREAD[channel];
-            }
-        }
-        let output = self.detector.run_one(input.view().into(), options(pool));
-        let output: NdTensor<f32, 4> = output
-            .map_err(failure)?
-            .try_into()
-            .map_err(|_| failure("the detector has no picture as its result"))?;
-        if output.shape() != [1, 1, rows, columns] {
+        let input = pixels.iter().flat_map(|[r, g, b]| {
+            let colors = [*b, *g, *r];
+            std::array::from_fn::<_, 3, _>(|i| (colors[i] / 255.0 - MEAN[i]) / SPREAD[i])
+        });
+        let output = self.detector.run(input.collect(), [1, rows, columns, 3]);
+        let output = output.map_err(failure)?;
+        if output.shape != [1, 1, rows, columns] {
             return Err(failure("the result of the detector has another size"));
         }
-        let map = output.to_vec();
+        let map = output.data;
         let found = areas(&map, columns, PIXEL, GROWTH);
         let to_picture = |region: Region| {
             // Squares of the grid are nearly as wide as high.
