@@ -1,0 +1,16 @@
+[package]
+name = "oficrab-scan"
+description = "Reads pages that are pictures or PDF files for Oficrab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+oficrab-core.workspace = true
+oficrab-image.workspace = true
+oficrab-ocr.workspace = true
+hayro.workspace = true
+
+[lints]
+workspace = true

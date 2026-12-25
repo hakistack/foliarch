@@ -20,14 +20,14 @@ parts where Word's or Writer's behaviour matters.
 | krilla | 0.8.2 | MIT/Apache | 2026-06 | PDF: [ADR 2](docs/adr/0002-krilla-for-pdf.md) |
 | png | 0.18.1 | MIT/Apache | 2026-02 | Writes converted bitmaps; krilla already contains it |
 | flate2 | 1.1.11 | MIT/Apache | 2026-11 | Unpacks EMZ and WMZ; zip already contains it |
-| tiff | 0.11.3 | MIT | 2026-02 | Reads TIFF with deflate, fax, JPEG and LZW. Refuses palettes, which `folio-image` works around |
+| tiff | 0.11.3 | MIT | 2026-02 | Reads TIFF with deflate, fax, JPEG and LZW. Refuses palettes, which `oficrab-image` works around |
 | gif | 0.14.2 | MIT/Apache | 2026-04 | Pixels of GIF images whose colours change; krilla already contains it |
 | zune-jpeg | 0.5.17 | MIT/Apache/Zlib | 2026-12 | The same for JPEG; tiff already contains it |
 | skrifa | 0.42.1 | MIT/Apache | 2026-04 | Reads the outlines of letters that are bent; krilla already contains it |
 | subsetter | 0.2.6 | MIT/Apache | 2026 | Checks that fonts inside documents can be copied into a PDF; krilla already contains it |
 | tiny-skia | 0.12.0 | BSD | 2026-02 | Draws the outlines of soft shadows and glows |
 | hayro | 0.7.1 | MIT/Apache | 2026 | Reads and draws PDF pages in pure Rust. krilla uses the same parser to copy pages, so this version and not the newest avoids a second one: [ADR 5](docs/adr/0005-read-pictures-with-pp-ocr.md) |
-| pulp | 0.22.3 | MIT | 2026 | Safe access to the wide registers of the processor, chosen while Folio runs, for the networks that read pictures: [ADR 6](docs/adr/0006-run-networks-with-own-code.md) |
+| pulp | 0.22.3 | MIT | 2026 | Safe access to the wide registers of the processor, chosen while Oficrab runs, for the networks that read pictures: [ADR 6](docs/adr/0006-run-networks-with-own-code.md) |
 | rayon | 1.12.0 | MIT/Apache | 2026 | Shares the work on pictures among threads |
 | encoding_rs | 0.8.44 | Apache/MIT, BSD | 2026-10 | Old code pages in metafiles and CSV files |
 | libm | 0.2.16 | MIT | 2026 | The error, gamma and Bessel functions for statistics in workbooks; the standard library has none on stable Rust |
@@ -47,15 +47,15 @@ parts where Word's or Writer's behaviour matters.
 | rustybuzz | 0.20.1 | MIT | No release since 2024; harfrust continues it |
 | cosmic-text, parley | 0.19.0, 0.14.0 | MIT/Apache | Break lines by their own rules, without tab stops or pages |
 | chrono, time | 0.4.46, 0.3.55 | MIT/Apache | The local time as well, with more crates than jiff |
-| ironcalc_base | 0.9.1 | MIT/Apache | A whole engine that calculates a workbook in its own model, with bitcode, chrono, regex, statrs and others. Tried on the workbooks of the corpus without their stored results: 24,650 cells as in Excel, 4,145 different, 11 files with a panic and one without an end. It reads the clock itself, and functions that it does not know result in `#NAME?` instead of a report. `folio-calc` only needs `libm` |
+| ironcalc_base | 0.9.1 | MIT/Apache | A whole engine that calculates a workbook in its own model, with bitcode, chrono, regex, statrs and others. Tried on the workbooks of the corpus without their stored results: 24,650 cells as in Excel, 4,145 different, 11 files with a panic and one without an end. It reads the clock itself, and functions that it does not know result in `#NAME?` instead of a report. `oficrab-calc` only needs `libm` |
 | formualizer-eval | 0.18.0 | MIT/Apache | The same, on top of eight arrow crates and rayon |
 | pdf-writer, lopdf, printpdf | 0.16.0, 0.48.0, 0.14.0 | MIT and others | Lower level than krilla, or less control over glyphs |
 | rten | 0.28.0 | MIT/Apache | Ran the networks of the first version. Its filters for single channels use no wide registers: [ADR 6](docs/adr/0006-run-networks-with-own-code.md) |
 | tract | | MIT/Apache | Runs the same networks, not faster than rten |
-| ort (bindings) | | MIT/Apache | Needs the native ONNX Runtime, which is about twice as fast as `folio-net` |
+| ort (bindings) | | MIT/Apache | Needs the native ONNX Runtime, which is about twice as fast as `oficrab-net` |
 | ocrs | | MIT/Apache | Reads pictures on rten with models of its own, which know no accents: 79.6% of the words of the test pages |
-| rusto | | Apache | PP-OCRv6 on another runtime. The words are as good as Folio's, but only two thirds are in the order of reading |
-| tesseract (bindings) | 5 | Apache | Needs the native library. Folio finds as many words on clean pages and far more on poor photos (BENCHMARKS.md) |
+| rusto | | Apache | PP-OCRv6 on another runtime. The words are as good as Oficrab's, but only two thirds are in the order of reading |
+| tesseract (bindings) | 5 | Apache | Needs the native library. Oficrab finds as many words on clean pages and far more on poor photos (BENCHMARKS.md) |
 | pdfium-render | 0.9.8 | MIT/Apache | Needs the native PDFium library |
 
 ## Candidates for later phases

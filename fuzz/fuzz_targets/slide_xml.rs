@@ -11,7 +11,7 @@ use std::io::{Cursor, Write};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use folio::{ConvertOptions, Engine, Format, Limits, Moment};
+use oficrab::{ConvertOptions, Engine, Format, Limits, Moment};
 use libfuzzer_sys::fuzz_target;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};

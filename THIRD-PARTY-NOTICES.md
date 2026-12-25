@@ -3,11 +3,11 @@
 ## LibreOffice
 
 The layout rules listed in [LIBREOFFICE-MAPPING.md](LIBREOFFICE-MAPPING.md), the
-table of font substitutes in `crates/folio-layout/src/fonts.rs`, the table styles
-in `crates/folio-ooxml/src/xlsx/table_styles.txt`, those of presentations in
-`crates/folio-ooxml/src/docx/drawing_table_styles.txt` the preset shapes in
-`crates/folio-core/src/presets.txt` and the names and signs of languages in
-`crates/folio-calc/src/locales.txt` are derived from LibreOffice 26.8.3.1,
+table of font substitutes in `crates/oficrab-layout/src/fonts.rs`, the table styles
+in `crates/oficrab-ooxml/src/xlsx/table_styles.txt`, those of presentations in
+`crates/oficrab-ooxml/src/docx/drawing_table_styles.txt` the preset shapes in
+`crates/oficrab-core/src/presets.txt` and the names and signs of languages in
+`crates/oficrab-calc/src/locales.txt` are derived from LibreOffice 26.8.3.1,
 as are the outlines for text in the latter. The preset shapes were first published with the standard ECMA-376.
 
 Copyright the LibreOffice contributors. Licensed under the Mozilla Public
@@ -15,20 +15,20 @@ License 2.0, whose text is in [LICENSE](LICENSE). Source:
 <https://git.libreoffice.org/core>.
 
 LibreOffice's name is used only to describe origin and comparison. The
-LibreOffice project has not reviewed or endorsed Folio. No file of its test
+LibreOffice project has not reviewed or endorsed Oficrab. No file of its test
 suite is part of this repository.
 
 ## WordCraft
 
-Rules for lines, lists, raised text and tables in `crates/folio-layout` follow measurements of Word that this project published in its notes and
+Rules for lines, lists, raised text and tables in `crates/oficrab-layout` follow measurements of Word that this project published in its notes and
 code; [LIBREOFFICE-MAPPING.md](LIBREOFFICE-MAPPING.md) marks them. Copyright 2026
 ArtCraft Team and the WordCraft contributors, MIT License or Apache License 2.0.
 Source: <https://github.com/storytold/wordcraft>.
 
 ## craft-libs
 
-The readers for files of Word, Excel and PowerPoint 97 to 2003 in `crates/folio-doc`,
-`crates/folio-xls`, `crates/folio-ppt` and `crates/folio-art` were written with [MS-DOC],
+The readers for files of Word, Excel and PowerPoint 97 to 2003 in `crates/oficrab-doc`,
+`crates/oficrab-xls`, `crates/oficrab-ppt` and `crates/oficrab-art` were written with [MS-DOC],
 [MS-XLS], [MS-PPT] and [MS-ODRAW], which Microsoft publishes, and with the crates
 `doc-binary`, `xls` and `ppt-binary` of this project as guides to the structures. Copyright 2026 ArtCraft Team and the craft-libs
 contributors, MIT License or Apache License 2.0. Source:
@@ -41,7 +41,7 @@ contributors, MIT License or Apache License 2.0. Source:
 
 ## Encodings of symbol fonts
 
-The tables of Symbol and Zapf Dingbats in `crates/folio-layout/src/symbols.rs` are derived
+The tables of Symbol and Zapf Dingbats in `crates/oficrab-layout/src/symbols.rs` are derived
 from the files `symbol.txt` and `zdingbat.txt`. Copyright 1991-2011 Unicode, Inc., which
 "grants the right to freely use the information supplied in this file in the creation of
 products supporting the Unicode Standard". Source:
@@ -49,7 +49,7 @@ products supporting the Unicode Standard". Source:
 
 ## ECMA-376
 
-The styles for pivot tables in `crates/folio-ooxml/src/xlsx/pivot_styles.txt` are
+The styles for pivot tables in `crates/oficrab-ooxml/src/xlsx/pivot_styles.txt` are
 derived from presetTableStyles.xml, which Ecma International publishes with
 ECMA-376 Part 1, fifth edition. The file itself states no licence. Source:
 <https://ecma-international.org/publications-and-standards/standards/ecma-376/>.
@@ -57,14 +57,14 @@ ECMA-376 Part 1, fifth edition. The file itself states no licence. Source:
 ## ExcelFinancialFunctions
 
 The rules for days, accrued interest, prices of securities, `AMORLINC` and
-`AMORDEGRC` in `crates/folio-calc/src/bonds.rs`, and for parts of periods in
+`AMORDEGRC` in `crates/oficrab-calc/src/bonds.rs`, and for parts of periods in
 `finance.rs`, follow this library, which its authors compared with Excel.
 Copyright 2010-2013, Apache License 2.0. Source: <https://github.com/fsprojects/ExcelFinancialFunctions>.
 
 ## PP-OCRv6
 
 `tools/ocr_models.py` downloads networks of PaddlePaddle that read pictures. They are
-not part of this repository or of a build. The limits in `crates/folio-ocr/src/detect.rs`
+not part of this repository or of a build. The limits in `crates/oficrab-ocr/src/detect.rs`
 and the way pictures are prepared for the networks follow the configurations that
 are published with them. Copyright PaddlePaddle Authors, Apache License 2.0. Source:
 <https://huggingface.co/PaddlePaddle>.
@@ -111,7 +111,7 @@ BSD-3-Clause) and a colour profile (CC0). Their licences are in the folders `ass
 
 ## Crates
 
-A build of Folio contains these crates, depending on the platform. Their licence
+A build of Oficrab contains these crates, depending on the platform. Their licence
 texts are in the packages on <https://crates.io>. This list was written with
 `cargo metadata` and `cargo tree` on 2026-12-24.
 

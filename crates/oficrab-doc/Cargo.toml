@@ -1,0 +1,17 @@
+[package]
+name = "oficrab-doc"
+description = "Reads the binary documents of Word 97 to 2003 for Oficrab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+cfb.workspace = true
+encoding_rs.workspace = true
+oficrab-art.workspace = true
+oficrab-core.workspace = true
+oficrab-image.workspace = true
+
+[lints]
+workspace = true

@@ -9,12 +9,12 @@ system it gets DejaVu Sans if the document declares a sans-serif font, and
 DejaVu Serif otherwise. That includes Calibri Light, Helvetica and Consolas.
 DejaVu is much wider than most fonts, so lines and pages change.
 
-Folio could copy this, which would raise its score in the comparison, or choose
+Oficrab could copy this, which would raise its score in the comparison, or choose
 fonts of similar width.
 
 ## Decision
 
-Folio looks for a font of similar width by name, then for one of the class that
+Oficrab looks for a font of similar width by name, then for one of the class that
 the document declares. For East Asian and complex scripts, the substitute must
 have a glyph for the text.
 
@@ -24,4 +24,4 @@ have a glyph for the text.
   missing.
 - A comparison with LibreOffice would mostly measure font choice. The tool
   `tools/compare_reference.py` therefore gives LibreOffice the substitutes that
-  Folio chose.
+  Oficrab chose.

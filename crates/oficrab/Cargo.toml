@@ -1,0 +1,33 @@
+[package]
+name = "oficrab"
+description = "Native document conversion to PDF and plain text: DOCX, DOC, XLSX, XLS, PPTX, PPT, ODS, CSV, scanned PDF files and pictures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+keywords = ["docx", "pdf", "xlsx", "pptx", "converter"]
+categories = ["text-processing"]
+readme = "README.md"
+
+[dependencies]
+cfb.workspace = true
+oficrab-core.workspace = true
+oficrab-csv.workspace = true
+oficrab-doc.workspace = true
+oficrab-embed.workspace = true
+oficrab-layout.workspace = true
+oficrab-ocr.workspace = true
+oficrab-odf.workspace = true
+oficrab-ooxml.workspace = true
+oficrab-pdf.workspace = true
+oficrab-ppt.workspace = true
+oficrab-scan.workspace = true
+oficrab-search.workspace = true
+oficrab-xls.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+zip.workspace = true
+
+[lints]
+workspace = true

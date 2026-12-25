@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Compare Folio with LibreOffice on a directory of documents.
+"""Compare Oficrab with LibreOffice on a directory of documents.
 
-LibreOffice is only a reference here; Folio never uses it. The steps are:
+LibreOffice is only a reference here; Oficrab never uses it. The steps are:
 
-1. convert every file with Folio,
-2. write a fontconfig file that gives LibreOffice the substitutes Folio chose
+1. convert every file with Oficrab,
+2. write a fontconfig file that gives LibreOffice the substitutes Oficrab chose
    for missing fonts, so that the comparison measures layout, not font choice,
 3. convert the files with LibreOffice (kept until the substitutes change),
 4. compare page counts and the position of every word.
@@ -56,9 +56,9 @@ def key(path):
     return f"{hashlib.md5(str(path).encode()).hexdigest()[:8]}-{path.stem}"
 
 
-def convert_folio(args, root, path, out):
+def convert_oficrab(args, root, path, out):
     target = out / f"{key(path.relative_to(root))}.pdf"
-    command = [args.folio, "convert", path, "-o", target, "--overwrite", "--json"]
+    command = [args.oficrab, "convert", path, "-o", target, "--overwrite", "--json"]
     try:
         run = subprocess.run(command, capture_output=True, text=True, timeout=120)
         return json.loads(run.stdout)
@@ -69,7 +69,7 @@ def convert_folio(args, root, path, out):
 
 
 def font_configuration(results):
-    """Rules that prefer Folio's substitute for every family it replaced."""
+    """Rules that prefer Oficrab's substitute for every family it replaced."""
     chosen = collections.defaultdict(collections.Counter)
     for result in results.values():
         for found in result.get("diagnostics", []):
@@ -154,8 +154,8 @@ def has_twins(path):
     return bool(names) and all(TWINS.match(name) for name in names)
 
 
-def compare(name, folio, reference):
-    pages, own = words(folio / f"{name}.pdf")
+def compare(name, oficrab, reference):
+    pages, own = words(oficrab / f"{name}.pdf")
     expected_pages, expected = words(reference / f"{name}.pdf")
     positions = collections.defaultdict(list)
     for word in own:
@@ -222,14 +222,14 @@ def main():
     parser.add_argument("corpus", type=pathlib.Path)
     parser.add_argument("--work", type=pathlib.Path, required=True)
     parser.add_argument("--types", nargs="+", default=["docx"], help="extensions of the files")
-    parser.add_argument("--folio", default=ROOT / "target/release/folio")
+    parser.add_argument("--oficrab", default=ROOT / "target/release/oficrab")
     parser.add_argument("--soffice", default="soffice")
     parser.add_argument("--pdf", help="name of the PDF beside each document to compare with")
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     args = parser.parse_args()
 
-    folio, reference = args.work / "folio", args.work / "reference"
-    folio.mkdir(parents=True, exist_ok=True)
+    oficrab, reference = args.work / "oficrab", args.work / "reference"
+    oficrab.mkdir(parents=True, exist_ok=True)
     reference.mkdir(exist_ok=True)
     root = args.corpus.resolve()
     types = {f".{kind.lower()}" for kind in args.types}
@@ -237,7 +237,7 @@ def main():
     files = {key(path.relative_to(root)): path for path in paths if path.is_file()}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         converted = pool.map(
-            lambda path: convert_folio(args, root, path, folio), files.values()
+            lambda path: convert_oficrab(args, root, path, oficrab), files.values()
         )
         results = dict(zip(files, converted))
 
@@ -253,7 +253,7 @@ def main():
             for name in files
             if results[name]["ok"] and (reference / f"{name}.pdf").exists()
         ]
-        compared = dict(pool.map(lambda name: compare(name, folio, reference), both))
+        compared = dict(pool.map(lambda name: compare(name, oficrab, reference), both))
         twins = pool.map(lambda name: has_twins(reference / f"{name}.pdf"), both)
         with_twins = {name for name, found in zip(both, twins) if found}
 

@@ -20,17 +20,17 @@ on the same questions, which are those of Belebele:
 
 ## Decision
 
-Folio uses multilingual-e5-small. Within Spanish none was better, and only the slowest one
+Oficrab uses multilingual-e5-small. Within Spanish none was better, and only the slowest one
 is better across languages.
 
-That one is Harrier, which ran in Folio first. Its card names the MIT License, but its
+That one is Harrier, which ran in Oficrab first. Its card names the MIT License, but its
 weights come from Gemma 3 270M: the cosine between their tables of tokens is 0.83. The
 Gemma Terms of Use probably apply to it, with duties for everyone who passes it on or
 offers a service with it. The models that e5-small was made from are under the MIT
 License, like itself.
 
-`folio-embed` has its tokens and its network in code of its own, on the matrices of
-`folio-net`. The numbers have 8 bits in the file, and those of the layers 32 in memory.
+`oficrab-embed` has its tokens and its network in code of its own, on the matrices of
+`oficrab-net`. The numbers have 8 bits in the file, and those of the layers 32 in memory.
 The results are those of PyTorch with the same 8 bits, and as good as with the original
 numbers.
 
@@ -38,14 +38,14 @@ The words of the question count as well, by how rare they are. A share of 0.07 b
 cosine was chosen with the questions of XQuAD and MIRACL. Larger ones do harm across
 languages.
 
-`folio-search` does not know the model. The index keeps its name and refuses vectors of
+`oficrab-search` does not know the model. The index keeps its name and refuses vectors of
 another one.
 
 ## Consequences
 
 - Making an index takes longer: see [BENCHMARKS.md](../../BENCHMARKS.md).
 - The model stays outside of the repository and of the binary.
-- Another model needs its own network and tokens in `folio-embed`, new indexes, and
+- Another model needs its own network and tokens in `oficrab-embed`, new indexes, and
   another share for the words.
 - All passages are compared with a question. Millions of them would need a list of
   neighbours.

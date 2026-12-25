@@ -1,0 +1,62 @@
+# Oficrab
+
+Oficrab converts office documents to PDF and plain text. It is written in Rust and runs
+in one process: no LibreOffice, Microsoft Office, Java, browser or Node.js.
+
+It is an early version. It reads:
+
+- Word: DOCX, DOCM, DOTX, DOTM, and DOC and DOT of Word 97 to 2003
+- Excel: XLSX, XLSM, XLTX, XLTM, and XLS and XLT of Excel 97 to 2003
+- PowerPoint: PPTX, PPTM, POTX, POTM, PPSX, PPSM, and PPT, PPS and POT of PowerPoint 97
+  to 2003
+- OpenDocument spreadsheets (ODS, OTS), CSV and TSV
+- PDF, PNG, JPEG, TIFF, BMP and GIF
+
+## Command line
+
+```sh
+cargo install oficrab-cli
+
+oficrab convert report.docx --to pdf
+oficrab convert documents/ -r --to pdf --outdir out/
+oficrab extract-text report.docx
+```
+
+## Library
+
+```sh
+cargo add oficrab
+```
+
+```rust
+use oficrab::{ConvertOptions, Engine, Format};
+
+let engine = Engine::builder().build();
+let options = ConvertOptions::new(Format::Pdf);
+let report = engine.convert_file("report.docx", "report.pdf", &options)?;
+for problem in &report.diagnostics {
+    eprintln!("{}: {}", problem.code, problem.message);
+}
+```
+
+## What to expect
+
+Every conversion reports what it dropped, drew differently or replaced, such as fonts
+that are not installed. Fonts decide where lines break, so install those of your
+documents or name a directory with `--font-dir`.
+
+Pages can differ from those of Microsoft Office. Encrypted files and files older than
+Office 97 are refused. Tests ran on Linux; this version was not tested on Windows or
+macOS.
+
+Text in scanned pages and pictures needs neural networks, and so do searches by meaning.
+They are separate files that these crates do not contain, and the scripts that prepare
+them are not public yet. Everything else works without them.
+
+The other crates whose names start with `oficrab-` are parts of this one. Their
+interfaces can change in any version.
+
+## Licence
+
+Mozilla Public License 2.0. `THIRD-PARTY-NOTICES.md` in each crate names the projects
+that Oficrab builds on.

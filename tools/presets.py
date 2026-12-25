@@ -4,7 +4,7 @@ text is bent to, into one line per shape.
 
     cd libreoffice-core/oox/source
     tools/presets.py drawingml/customshapes/presetShapeDefinitions.xml \\
-        export/presetTextWarpDefinitions.xml > crates/folio-core/src/presets.txt
+        export/presetTextWarpDefinitions.xml > crates/oficrab-core/src/presets.txt
 
 A line holds, separated by `|`: name, adjustments, guides, text rectangle and
 paths. A path starts with its width, height, fill mode and stroke flag.

@@ -29,7 +29,7 @@ presentations, use `core/sd/qa` and others with `--types pptx`. For documents of
 for presentations of PowerPoint 97 to 2003 `--types ppt`.
 
 It needs `soffice` and `pdftotext`. The first run takes about ten minutes; later
-ones take about two, because they reuse the PDFs of LibreOffice until Folio
+ones take about two, because they reuse the PDFs of LibreOffice until Oficrab
 substitutes fonts differently.
 
 Keep `report.json` from before your change and look at the files that got worse.
@@ -52,17 +52,17 @@ them into this repository.
 
 ## Rules
 
-- Content that Folio understands but does not draw must be reported as a
+- Content that Oficrab understands but does not draw must be reported as a
   diagnostic. Never drop it silently.
 - Name the origin of a rule that comes from LibreOffice: file and function.
 - Add a test for behaviour that users can see. State the feature's status and
   limits in `compatibility.json`.
-- `folio-core`, `folio-layout` and `folio-ooxml` do not depend on each other's
+- `oficrab-core`, `oficrab-layout` and `oficrab-ooxml` do not depend on each other's
   internals; see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Unsafe code
 
-Folio has no `unsafe` code, and the compiler refuses it in every crate
+Oficrab has no `unsafe` code, and the compiler refuses it in every crate
 (`unsafe_code = "forbid"` in `Cargo.toml`). Convenience is no reason to change that.
 If something cannot be done without it, or measurements show that safe code is too
 slow:
@@ -83,10 +83,10 @@ The tests of the reader's own steps need no models. This one does:
 
 ```sh
 python3 tools/ocr_models.py models/
-FOLIO_OCR_MODELS=$PWD/models cargo test --release -p folio --test scan -- --include-ignored
+OFICRAB_OCR_MODELS=$PWD/models cargo test --release -p oficrab --test scan -- --include-ignored
 ```
 
-A change to `folio-ocr` needs a comparison on whole pages whose text is known, because
+A change to `oficrab-ocr` needs a comparison on whole pages whose text is known, because
 the order of reading depends on the page. [BENCHMARKS.md](BENCHMARKS.md) names them.
 
 ## Fuzzing

@@ -1,5 +1,5 @@
 [package]
-name = "folio-fuzz"
+name = "oficrab-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "MPL-2.0"
@@ -10,9 +10,9 @@ cargo-fuzz = true
 
 [dependencies]
 cfb = "0.17.0"
-folio = { path = "../crates/folio" }
-folio-core = { path = "../crates/folio-core" }
-folio-image = { path = "../crates/folio-image" }
+oficrab = { path = "../crates/oficrab" }
+oficrab-core = { path = "../crates/oficrab-core" }
+oficrab-image = { path = "../crates/oficrab-image" }
 libfuzzer-sys = "0.4"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

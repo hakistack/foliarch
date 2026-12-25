@@ -1,0 +1,255 @@
+//! The `oficrab` command.
+
+mod convert;
+mod search;
+
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Args, Parser, Subcommand};
+use oficrab::{ConvertOptions, Diagnostics, Engine, Format, Limits, Moment, Result};
+use serde_json::{Value, json};
+
+/// Convert documents without an office suite.
+#[derive(Parser)]
+#[command(name = "oficrab", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Convert documents to another format.
+    Convert(convert::Convert),
+    /// Show format, metadata, page count and unsupported content.
+    Inspect {
+        file: PathBuf,
+        #[command(flatten)]
+        engine: EngineArgs,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the text of a document.
+    ExtractText {
+        file: PathBuf,
+        #[command(flatten)]
+        engine: EngineArgs,
+    },
+    /// Read documents into an index for `search`.
+    Index(search::AddToIndex),
+    /// Find words in an index, in spite of typing and reading errors.
+    Search(search::Search),
+    /// List the implemented conversions and the formats that are recognised.
+    #[command(visible_alias = "capabilities")]
+    Formats {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Args)]
+struct EngineArgs {
+    /// Directory with additional fonts; may be repeated.
+    #[arg(long, value_name = "DIR")]
+    font_dir: Vec<PathBuf>,
+    /// Use only the fonts in --font-dir.
+    #[arg(long, requires = "font_dir")]
+    no_system_fonts: bool,
+    /// Directory with the models that read text in pictures and scanned pages;
+    /// tools/ocr_models.py downloads them.
+    #[arg(long, value_name = "DIR")]
+    ocr_models: Option<PathBuf>,
+    /// Refuse input files larger than this many bytes.
+    #[arg(long, value_name = "BYTES")]
+    max_input_bytes: Option<u64>,
+    /// Refuse documents that unpack to more than this many bytes.
+    #[arg(long, value_name = "BYTES")]
+    max_expanded_bytes: Option<u64>,
+    /// Refuse documents with more pages.
+    #[arg(long, value_name = "N")]
+    max_pages: Option<usize>,
+    /// Give up when page layout takes longer.
+    #[arg(long, value_name = "SECONDS")]
+    timeout: Option<u32>,
+}
+
+impl EngineArgs {
+    fn build(&self) -> Engine {
+        let defaults = Limits::default();
+        let limits = Limits {
+            max_input_bytes: self.max_input_bytes.unwrap_or(defaults.max_input_bytes),
+            max_expanded_bytes: self
+                .max_expanded_bytes
+                .unwrap_or(defaults.max_expanded_bytes),
+            max_pages: self.max_pages.unwrap_or(defaults.max_pages),
+            max_duration: self.timeout.map(|s| Duration::from_secs(s.into())),
+            ..defaults
+        };
+        let mut builder = Engine::builder()
+            .limits(limits)
+            .system_fonts(!self.no_system_fonts);
+        if let Some(models) = &self.ocr_models {
+            builder = builder.reading_models(models);
+        }
+        let directories = self.font_dir.iter();
+        directories
+            .fold(builder, |builder, dir| builder.font_directory(dir))
+            .build()
+    }
+}
+
+fn main() -> ExitCode {
+    let result = match Cli::parse().command {
+        Command::Convert(convert) => return convert.run(),
+        Command::Inspect { file, engine, json } => inspect(&file, &engine.build(), json),
+        Command::ExtractText { file, engine } => extract_text(&file, &engine.build()),
+        Command::Index(add) => match add.run() {
+            Ok(code) => return code,
+            Err(error) => Err(error),
+        },
+        Command::Search(search) => search.run(),
+        Command::Formats { json } => {
+            formats(json);
+            Ok(())
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn processors() -> Option<NonZeroUsize> {
+    std::thread::available_parallelism().ok()
+}
+
+/// What the clock of the system shows, in its time zone.
+fn local_time() -> Option<Moment> {
+    let now = jiff::ZonedDateTime::now();
+    let part = |value: i8| u32::try_from(value).unwrap_or(0);
+    Moment::new(
+        (now.year().into(), part(now.month()), part(now.day())),
+        (part(now.hour()), part(now.minute()), part(now.second())),
+    )
+}
+
+fn inspect(file: &PathBuf, engine: &Engine, as_json: bool) -> Result<()> {
+    let mut options = ConvertOptions::new(Format::Pdf);
+    options.from = Format::from_path(file);
+    options.file_name = file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    options.now = local_time();
+    let found = engine.inspect(&engine.read(file)?, &options)?;
+    let metadata = &found.metadata;
+    let fields = [
+        ("title", &metadata.title),
+        ("author", &metadata.author),
+        ("subject", &metadata.subject),
+        ("keywords", &metadata.keywords),
+        ("language", &metadata.language),
+    ];
+    if as_json {
+        let metadata: serde_json::Map<_, _> = fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), json!(value)))
+            .collect();
+        let value = json!({
+            "format": found.format.extension(),
+            "mime": found.format.mime(),
+            "pages": found.pages,
+            "metadata": metadata,
+            "diagnostics": diagnostics_json(&found.diagnostics),
+        });
+        println!("{value:#}");
+        return Ok(());
+    }
+    println!("format: {}\npages: {}", found.format, found.pages);
+    for (name, value) in fields {
+        if let Some(value) = value {
+            println!("{name}: {value}");
+        }
+    }
+    print_diagnostics(&found.diagnostics, |line| println!("{line}"));
+    Ok(())
+}
+
+fn extract_text(file: &PathBuf, engine: &Engine) -> Result<()> {
+    use std::io::Write;
+    let mut options = ConvertOptions::new(Format::Txt);
+    options.from = Format::from_path(file);
+    let (text, _) = engine.convert(&engine.read(file)?, &options)?;
+    std::io::stdout().write_all(&text)?;
+    Ok(())
+}
+
+fn formats(as_json: bool) {
+    let fidelity = |c: &oficrab::Conversion| format!("{:?}", c.fidelity).to_lowercase();
+    if as_json {
+        let conversions: Vec<_> = Format::conversions()
+            .map(|c| {
+                json!({
+                    "from": c.from.extension(),
+                    "to": c.to.extension(),
+                    "fidelity": fidelity(&c),
+                })
+            })
+            .collect();
+        let formats: Vec<_> = Format::all()
+            .map(|f| json!({ "extension": f.extension(), "mime": f.mime() }))
+            .collect();
+        println!(
+            "{:#}",
+            json!({ "conversions": conversions, "formats": formats })
+        );
+        return;
+    }
+    println!("Conversions:");
+    for conversion in Format::conversions() {
+        let (from, to) = (conversion.from, conversion.to);
+        println!("  {from} -> {to} ({})", fidelity(&conversion));
+    }
+    let known: Vec<_> = Format::all().map(Format::extension).collect();
+    println!("Recognised formats: {}", known.join(", "));
+}
+
+fn diagnostics_json(diagnostics: &Diagnostics) -> Value {
+    let items = diagnostics.iter().map(|d| {
+        json!({
+            "kind": kind_name(d.kind),
+            "code": d.code,
+            "message": d.message,
+            "count": d.count,
+        })
+    });
+    Value::Array(items.collect())
+}
+
+fn kind_name(kind: oficrab::DiagnosticKind) -> &'static str {
+    use oficrab::DiagnosticKind::*;
+    match kind {
+        Unsupported => "unsupported",
+        Approximated => "approximated",
+        FontSubstitution => "font-substitution",
+        Malformed => "malformed",
+        _ => "other",
+    }
+}
+
+fn print_diagnostics(diagnostics: &Diagnostics, mut print: impl FnMut(String)) {
+    for d in diagnostics {
+        let times = match d.count {
+            1 => String::new(),
+            count => format!(" ({count} times)"),
+        };
+        print(format!("  {}: {}{times}", kind_name(d.kind), d.message));
+    }
+}

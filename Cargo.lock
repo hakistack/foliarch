@@ -355,223 +355,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "folio"
-version = "0.1.0"
-dependencies = [
- "cfb",
- "folio-core",
- "folio-csv",
- "folio-doc",
- "folio-embed",
- "folio-layout",
- "folio-ocr",
- "folio-odf",
- "folio-ooxml",
- "folio-pdf",
- "folio-ppt",
- "folio-scan",
- "folio-search",
- "folio-xls",
- "tempfile",
- "zip",
-]
-
-[[package]]
-name = "folio-art"
-version = "0.1.0"
-dependencies = [
- "encoding_rs",
- "flate2",
- "folio-core",
- "folio-image",
-]
-
-[[package]]
-name = "folio-calc"
-version = "0.1.0"
-dependencies = [
- "folio-core",
- "libm",
-]
-
-[[package]]
-name = "folio-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "folio",
- "jiff",
- "serde_json",
- "tempfile",
- "zip",
-]
-
-[[package]]
-name = "folio-core"
-version = "0.1.0"
-dependencies = [
- "thiserror",
-]
-
-[[package]]
-name = "folio-csv"
-version = "0.1.0"
-dependencies = [
- "encoding_rs",
- "folio-core",
-]
-
-[[package]]
-name = "folio-doc"
-version = "0.1.0"
-dependencies = [
- "cfb",
- "encoding_rs",
- "folio-art",
- "folio-core",
- "folio-image",
-]
-
-[[package]]
-name = "folio-embed"
-version = "0.1.0"
-dependencies = [
- "folio-core",
- "folio-net",
- "rayon",
-]
-
-[[package]]
-name = "folio-image"
-version = "0.1.0"
-dependencies = [
- "encoding_rs",
- "flate2",
- "folio-core",
- "gif",
- "png",
- "tiff",
- "zune-jpeg",
-]
-
-[[package]]
-name = "folio-layout"
-version = "0.1.0"
-dependencies = [
- "folio-calc",
- "folio-core",
- "folio-image",
- "fontdb",
- "harfrust",
- "hypher",
- "png",
- "read-fonts 0.47.0",
- "skrifa",
- "subsetter",
- "tiny-skia",
- "unicode-bidi",
- "unicode-linebreak",
-]
-
-[[package]]
-name = "folio-net"
-version = "0.1.0"
-dependencies = [
- "pulp",
- "rayon",
-]
-
-[[package]]
-name = "folio-ocr"
-version = "0.1.0"
-dependencies = [
- "folio-core",
- "folio-image",
- "folio-net",
- "rayon",
-]
-
-[[package]]
-name = "folio-odf"
-version = "0.1.0"
-dependencies = [
- "folio-calc",
- "folio-core",
- "folio-image",
- "folio-package",
- "roxmltree",
-]
-
-[[package]]
-name = "folio-ooxml"
-version = "0.1.0"
-dependencies = [
- "folio-calc",
- "folio-core",
- "folio-image",
- "folio-package",
- "roxmltree",
- "zip",
-]
-
-[[package]]
-name = "folio-package"
-version = "0.1.0"
-dependencies = [
- "folio-core",
- "roxmltree",
- "zip",
-]
-
-[[package]]
-name = "folio-pdf"
-version = "0.1.0"
-dependencies = [
- "folio-core",
- "folio-layout",
- "krilla",
-]
-
-[[package]]
-name = "folio-ppt"
-version = "0.1.0"
-dependencies = [
- "cfb",
- "folio-art",
- "folio-calc",
- "folio-core",
- "folio-image",
-]
-
-[[package]]
-name = "folio-scan"
-version = "0.1.0"
-dependencies = [
- "folio-core",
- "folio-image",
- "folio-ocr",
- "hayro",
-]
-
-[[package]]
-name = "folio-search"
-version = "0.1.0"
-dependencies = [
- "folio-core",
-]
-
-[[package]]
-name = "folio-xls"
-version = "0.1.0"
-dependencies = [
- "cfb",
- "folio-art",
- "folio-calc",
- "folio-core",
- "folio-image",
-]
-
-[[package]]
 name = "font-types"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1084,6 +867,223 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "oficrab"
+version = "0.1.0"
+dependencies = [
+ "cfb",
+ "oficrab-core",
+ "oficrab-csv",
+ "oficrab-doc",
+ "oficrab-embed",
+ "oficrab-layout",
+ "oficrab-ocr",
+ "oficrab-odf",
+ "oficrab-ooxml",
+ "oficrab-pdf",
+ "oficrab-ppt",
+ "oficrab-scan",
+ "oficrab-search",
+ "oficrab-xls",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
+name = "oficrab-art"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "flate2",
+ "oficrab-core",
+ "oficrab-image",
+]
+
+[[package]]
+name = "oficrab-calc"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "oficrab-core",
+]
+
+[[package]]
+name = "oficrab-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "jiff",
+ "oficrab",
+ "serde_json",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
+name = "oficrab-core"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "oficrab-csv"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "oficrab-core",
+]
+
+[[package]]
+name = "oficrab-doc"
+version = "0.1.0"
+dependencies = [
+ "cfb",
+ "encoding_rs",
+ "oficrab-art",
+ "oficrab-core",
+ "oficrab-image",
+]
+
+[[package]]
+name = "oficrab-embed"
+version = "0.1.0"
+dependencies = [
+ "oficrab-core",
+ "oficrab-net",
+ "rayon",
+]
+
+[[package]]
+name = "oficrab-image"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "flate2",
+ "gif",
+ "oficrab-core",
+ "png",
+ "tiff",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "oficrab-layout"
+version = "0.1.0"
+dependencies = [
+ "fontdb",
+ "harfrust",
+ "hypher",
+ "oficrab-calc",
+ "oficrab-core",
+ "oficrab-image",
+ "png",
+ "read-fonts 0.47.0",
+ "skrifa",
+ "subsetter",
+ "tiny-skia",
+ "unicode-bidi",
+ "unicode-linebreak",
+]
+
+[[package]]
+name = "oficrab-net"
+version = "0.1.0"
+dependencies = [
+ "pulp",
+ "rayon",
+]
+
+[[package]]
+name = "oficrab-ocr"
+version = "0.1.0"
+dependencies = [
+ "oficrab-core",
+ "oficrab-image",
+ "oficrab-net",
+ "rayon",
+]
+
+[[package]]
+name = "oficrab-odf"
+version = "0.1.0"
+dependencies = [
+ "oficrab-calc",
+ "oficrab-core",
+ "oficrab-image",
+ "oficrab-package",
+ "roxmltree",
+]
+
+[[package]]
+name = "oficrab-ooxml"
+version = "0.1.0"
+dependencies = [
+ "oficrab-calc",
+ "oficrab-core",
+ "oficrab-image",
+ "oficrab-package",
+ "roxmltree",
+ "zip",
+]
+
+[[package]]
+name = "oficrab-package"
+version = "0.1.0"
+dependencies = [
+ "oficrab-core",
+ "roxmltree",
+ "zip",
+]
+
+[[package]]
+name = "oficrab-pdf"
+version = "0.1.0"
+dependencies = [
+ "krilla",
+ "oficrab-core",
+ "oficrab-layout",
+]
+
+[[package]]
+name = "oficrab-ppt"
+version = "0.1.0"
+dependencies = [
+ "cfb",
+ "oficrab-art",
+ "oficrab-calc",
+ "oficrab-core",
+ "oficrab-image",
+]
+
+[[package]]
+name = "oficrab-scan"
+version = "0.1.0"
+dependencies = [
+ "hayro",
+ "oficrab-core",
+ "oficrab-image",
+ "oficrab-ocr",
+]
+
+[[package]]
+name = "oficrab-search"
+version = "0.1.0"
+dependencies = [
+ "oficrab-core",
+]
+
+[[package]]
+name = "oficrab-xls"
+version = "0.1.0"
+dependencies = [
+ "cfb",
+ "oficrab-art",
+ "oficrab-calc",
+ "oficrab-core",
+ "oficrab-image",
 ]
 
 [[package]]

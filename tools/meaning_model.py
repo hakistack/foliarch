@@ -4,9 +4,9 @@
     python3 tools/meaning_model.py FILE
 
 It is multilingual-e5-small of intfloat, under the MIT License. The script needs NumPy.
-It takes a fixed revision, checks it and writes one file of about 120 MB for Folio.
+It takes a fixed revision, checks it and writes one file of about 120 MB for Oficrab.
 Each number has one byte there instead of four, which does not change what is found:
-`crates/folio-embed/src/file.rs` describes the format.
+`crates/oficrab-embed/src/file.rs` describes the format.
 """
 
 import argparse
@@ -121,7 +121,7 @@ def main() -> None:
 
     part = arguments.file.with_name(arguments.file.name + ".part")
     with part.open("wb") as out:
-        out.write(b"folio-embed" + numbers(1) + text(NAME))
+        out.write(b"oficrab-embed" + numbers(1) + text(NAME))
         out.write(numbers(len(letters)))
         for key, value in sorted(letters.items()):
             out.write(text(key) + text(value))

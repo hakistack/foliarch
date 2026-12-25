@@ -4,16 +4,16 @@
     python3 tools/ocr_models.py DIRECTORY
 
 They are PP-OCRv6 models of PaddlePaddle, under the Apache License 2.0. The
-script takes fixed revisions, checks them and writes what Folio looks for:
+script takes fixed revisions, checks them and writes what Oficrab looks for:
 
     detect.onnx                   finds the lines
     quick.onnx, quick.txt         reads them
     read.onnx, characters.txt     reads those again that were doubtful
     hand.onnx, hand.txt           reads what still is, such as handwriting
 
-Folio trained the last one further and keeps it in a release. While that repository
+Oficrab trained the last one further and keeps it in a release. While that repository
 is private, set GITHUB_TOKEN, for example with `GITHUB_TOKEN=$(gh auth token)`.
-Without access, the script says so and leaves it out; Folio works without it.
+Without access, the script says so and leaves it out; Oficrab works without it.
 """
 
 import argparse

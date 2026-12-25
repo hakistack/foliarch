@@ -1,0 +1,25 @@
+[package]
+name = "oficrab-layout"
+description = "Fonts, text shaping, pagination and page display lists for Oficrab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+oficrab-calc.workspace = true
+oficrab-core.workspace = true
+oficrab-image.workspace = true
+fontdb.workspace = true
+harfrust.workspace = true
+hypher.workspace = true
+png.workspace = true
+read-fonts.workspace = true
+skrifa.workspace = true
+subsetter.workspace = true
+tiny-skia.workspace = true
+unicode-bidi.workspace = true
+unicode-linebreak.workspace = true
+
+[lints]
+workspace = true

@@ -4,7 +4,7 @@ A document passes through four steps. Each has a crate of its own, and none
 knows the ones after it.
 
 ```text
-bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──► Layout ──► folio-pdf ──► PDF
+bytes ──► oficrab-ooxml ──► WordDocument ──► oficrab-layout ──► Layout ──► oficrab-pdf ──► PDF
           reads parts      Workbook,       breaks lines     pages of     writes with
           and styles       Presentation    and pages        glyphs       krilla
                            or Scan
@@ -12,26 +12,26 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 
 | Crate | Owns | Must not |
 |---|---|---|
-| `folio-core` | Models of documents, workbooks and presentations, outlines of preset shapes, units, limits, errors, diagnostics | read or write any format |
-| `folio-package` | ZIP containers and XML with limits for hostile files | know what the parts mean |
-| `folio-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
-| `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, PresentationML, DrawingML, VML | know about pages or fonts |
-| `folio-doc` | Documents of Word 97 to 2003: streams, pieces of text, formatting, shapes | know about pages or fonts |
-| `folio-xls` | Workbooks of Excel 97 to 2003: records, formulas, formats, charts | know about pages or fonts |
-| `folio-ppt` | Presentations of PowerPoint 97 to 2003: saved versions, masters, styles, text | know about pages or fonts |
-| `folio-art` | What binary Office files share: drawings and their pictures, title and author | know which program wrote the file |
-| `folio-odf` | OpenDocument: styles, spreadsheets, shapes, charts | know about pages or fonts |
-| `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
-| `folio-scan` | Pages that are finished: PDF files and pictures | know about fonts of the output |
-| `folio-ocr` | Text in pictures: finding lines, reading them, their order | know about documents or files |
-| `folio-net` | Neural networks for pictures, from ONNX files; products of matrices | know what a network is for |
-| `folio-embed` | What texts are about, as vectors: tokens, the network, its file | know about documents |
-| `folio-search` | Finding words in many documents, with errors, and passages by their vectors | read files, run networks |
-| `folio-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
-| `folio-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
-| `folio-pdf` | PDF output | move anything on the page |
-| `folio` | Detection, conversion table, `Engine`, files | contain conversion logic |
-| `folio-cli` | Arguments, batches, JSON | contain conversion logic |
+| `oficrab-core` | Models of documents, workbooks and presentations, outlines of preset shapes, units, limits, errors, diagnostics | read or write any format |
+| `oficrab-package` | ZIP containers and XML with limits for hostile files | know what the parts mean |
+| `oficrab-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
+| `oficrab-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, PresentationML, DrawingML, VML | know about pages or fonts |
+| `oficrab-doc` | Documents of Word 97 to 2003: streams, pieces of text, formatting, shapes | know about pages or fonts |
+| `oficrab-xls` | Workbooks of Excel 97 to 2003: records, formulas, formats, charts | know about pages or fonts |
+| `oficrab-ppt` | Presentations of PowerPoint 97 to 2003: saved versions, masters, styles, text | know about pages or fonts |
+| `oficrab-art` | What binary Office files share: drawings and their pictures, title and author | know which program wrote the file |
+| `oficrab-odf` | OpenDocument: styles, spreadsheets, shapes, charts | know about pages or fonts |
+| `oficrab-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
+| `oficrab-scan` | Pages that are finished: PDF files and pictures | know about fonts of the output |
+| `oficrab-ocr` | Text in pictures: finding lines, reading them, their order | know about documents or files |
+| `oficrab-net` | Neural networks for pictures, from ONNX files; products of matrices | know what a network is for |
+| `oficrab-embed` | What texts are about, as vectors: tokens, the network, its file | know about documents |
+| `oficrab-search` | Finding words in many documents, with errors, and passages by their vectors | read files, run networks |
+| `oficrab-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
+| `oficrab-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
+| `oficrab-pdf` | PDF output | move anything on the page |
+| `oficrab` | Detection, conversion table, `Engine`, files | contain conversion logic |
+| `oficrab-cli` | Arguments, batches, JSON | contain conversion logic |
 
 ## The model keeps what the document says
 
@@ -41,9 +41,9 @@ table style changes the paragraphs of its cells. Properties are optional
 everywhere, and `overlay` puts one layer over another.
 
 DOCX and DOC files become the same `WordDocument`, so layout has no code for either.
-What both formats say in the same words has one reader in `folio-core`: instructions of
+What both formats say in the same words has one reader in `oficrab-core`: instructions of
 fields (`field.rs`), `EQ` fields (`equation.rs`), tracked changes (`changes.rs`) and
-outlines in the language of VML (`geometry.rs`). `folio-doc` opens a file in three steps:
+outlines in the language of VML (`geometry.rs`). `oficrab-doc` opens a file in three steps:
 `file.rs` puts the pieces of text in order and finds the formatting of every position,
 `format.rs` and `table.rs` apply its modifiers, and `body.rs` and `grid.rs` make
 paragraphs, tables and frames.
@@ -87,33 +87,33 @@ drawing code as text documents. Charts and shapes have the same reader and the
 same layout in both.
 
 XLSX and XLS files become the same `Workbook`, and the same content has to look the same
-from both. What does not depend on the file is in `folio-core::excel`: colours and fill
+from both. What does not depend on the file is in `oficrab-core::excel`: colours and fill
 patterns, number formats, paper sizes, references, codes in headers, the cells behind a
-chart, and how form controls look. `folio-xls` turns stored formulas back into text like
-that in XLSX files, so that `folio-calc` has one parser.
+chart, and how form controls look. `oficrab-xls` turns stored formulas back into text like
+that in XLSX files, so that `oficrab-calc` has one parser.
 
-Word, Excel and PowerPoint keep drawings in the same records. `folio-art` reads them for all
+Word, Excel and PowerPoint keep drawings in the same records. `oficrab-art` reads them for all
 three and asks its caller, a `Host`, for what differs: the text of a shape and the objects of
 the program.
 
 A CSV file becomes a workbook with one sheet whose columns are `Fitted`: layout
-finds their width, as only it can measure text. `folio-csv` marks what looks like a
+finds their width, as only it can measure text. `oficrab-csv` marks what looks like a
 number, but keeps the text, because the file does not say in which language it is.
 
 An OpenDocument spreadsheet becomes the same `Workbook`. Where Calc and Excel
 disagree, the model says which rule holds instead of naming the program: whether
 rows keep their stored height (`Sheet::keeps_heights`), who owns the borders of a
 merged area (`Sheet::merges_share_borders`) and whether truth values are numbers in
-conditions (`Workbook::truth_is_number`). `folio-odf` turns data styles into number
-format codes and formulas into the syntax of Excel, so that `folio-calc` needs to
+conditions (`Workbook::truth_is_number`). `oficrab-odf` turns data styles into number
+format codes and formulas into the syntax of Excel, so that `oficrab-calc` needs to
 know one of each.
 
 Cells keep their formula and the result that the file stores. Conditions have no
 stored result, and neither do cells that a program wrote without calculating, so
-`folio-calc` evaluates their formulas. The reader does that before charts and
+`oficrab-calc` evaluates their formulas. The reader does that before charts and
 conditions look at the cells. Formulas that need each other are calculated in
 that order with a stack of its own, so a chain can be as long as a sheet. What
-`folio-calc` does not know is reported and never guessed.
+`oficrab-calc` does not know is reported and never guessed.
 
 The engine reads neither the clock nor the path of a workbook's folder. Whoever
 calls it passes them in `ConvertOptions`; they reach the readers as
@@ -133,7 +133,7 @@ paragraph, the lists of the shape and of both placeholders, and at last in the
 styles of the master and the presentation (`docx/plain_text.rs`).
 
 PPT files become the same `Presentation`. Every save adds the parts that it changed to the
-end of such a file, so `folio-ppt` first finds the newest version of each (`file.rs`). A
+end of such a file, so `oficrab-ppt` first finds the newest version of each (`file.rs`). A
 paragraph takes what it lacks from the styles of its master (`style.rs`), and a shape from the
 shape of the master that it names.
 
@@ -144,15 +144,15 @@ Lines on slides are 1.2 times as high as their font size, whatever the font says
 
 A PDF file or a picture has pages already, so nothing is laid out. `Scan` keeps for
 each page its picture, which can be a page of the PDF file itself, and `TextLine`s with
-the place of every word. `scan.rs` in `folio-layout` puts the words over the picture as
-invisible text, each as wide as in the picture, and `folio-pdf` copies the page of the
+the place of every word. `scan.rs` in `oficrab-layout` puts the words over the picture as
+invisible text, each as wide as in the picture, and `oficrab-pdf` copies the page of the
 PDF file without drawing it anew.
 
-`folio-scan` first collects the letters of a PDF page. If they are the text of the page,
+`oficrab-scan` first collects the letters of a PDF page. If they are the text of the page,
 they become lines and nobody looks at the picture. Otherwise the page is drawn with
 hayro and read. Several pages are read at once, and all share the threads of the reader.
 
-`folio-ocr` works in three steps:
+`oficrab-ocr` works in three steps:
 
 1. `detect.rs` lets a network mark the pixels of lines and puts a rectangle around
    each group of them, in any direction. A line that makes no sense and is unusually
@@ -166,25 +166,25 @@ hayro and read. Several pages are read at once, and all share the threads of the
 
 ## Questions compare vectors
 
-`folio-search` divides documents into passages of about 100 words, and `folio-embed`
+`oficrab-search` divides documents into passages of about 100 words, and `oficrab-embed`
 turns each into a vector of 384 numbers. The caller connects the two, so the index works
 with any model and only remembers its name. A question becomes a vector as well, and its
 score for a passage is the cosine between them, plus up to 0.07 for the words that both
 have. Rare words count more there. That share fits the narrow range of the cosines of
 this model. All passages are compared, one after the other.
 
-`folio-embed` has the network, a BERT, written out in code, and divides words into tokens
+`oficrab-embed` has the network, a BERT, written out in code, and divides words into tokens
 as SentencePiece does.
 
 ## SmartArt is arranged only where Office stored no drawing
 
 Office stores the finished shapes of a diagram next to its data, and those are
 drawn as they are. Where they are missing, `docx/diagram/definition.rs` in
-`folio-ooxml` finds each part that the data name in the layout definition, with the
+`oficrab-ooxml` finds each part that the data name in the layout definition, with the
 algorithm, constraints and rules that apply to it. It drops nothing silently: an
 unknown algorithm makes the whole diagram unsupported.
 
-Sizes depend on the size of text, so `folio-layout` solves them. `diagram/solve.rs`
+Sizes depend on the size of text, so `oficrab-layout` solves them. `diagram/solve.rs`
 arranges all parts for one set of font sizes and searches for the largest that
 fit; `diagram/connect.rs` adds arrows and lines. A result with shapes outside of
 the diagram, or with too much work, is dropped and reported.
@@ -203,8 +203,8 @@ ignores content it understands must report it.
 
 ## Adding a format
 
-1. Write a reader that produces a model of `folio-core`.
-2. Add its conversions to the table in `crates/folio/src/format.rs`.
+1. Write a reader that produces a model of `oficrab-core`.
+2. Add its conversions to the table in `crates/oficrab/src/format.rs`.
 3. Connect it in `Engine::convert`.
 4. Describe it in `compatibility.json` and run `tools/compatibility.py`.
 

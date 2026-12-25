@@ -1,0 +1,13 @@
+[package]
+name = "oficrab-search"
+description = "Finds words in documents and scanned pages for Oficrab, in spite of typing and reading errors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+oficrab-core.workspace = true
+
+[lints]
+workspace = true

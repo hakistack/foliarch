@@ -5,7 +5,7 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use folio::{ConvertOptions, Engine, Format, Limits};
+use oficrab::{ConvertOptions, Engine, Format, Limits};
 use libfuzzer_sys::fuzz_target;
 
 static ENGINE: LazyLock<Engine> = LazyLock::new(|| {

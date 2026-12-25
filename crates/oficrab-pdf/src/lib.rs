@@ -1,0 +1,804 @@
+//! Writes laid-out pages as a PDF file.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use krilla::action::{Action, LinkAction};
+use krilla::annotation::{LinkAnnotation, Target};
+use krilla::color::rgb;
+use krilla::configure::{ConfigurationBuilder, PdfVersion};
+use krilla::destination::XyzDestination;
+use krilla::error::KrillaError;
+use krilla::geom::{PathBuilder, Point, Rect, Size, Transform};
+use krilla::image::Image;
+use krilla::num::NormalizedF32;
+use krilla::outline::{Outline, OutlineNode};
+use krilla::page::PageSettings;
+use krilla::paint::{
+    Fill, FillRule, LinearGradient, Paint as Color, Pattern, RadialGradient, SpreadMethod, Stop,
+    Stroke, StrokeDash,
+};
+use krilla::pdf::{Pdf, PdfDocument, PdfError};
+use krilla::surface::Surface;
+use krilla::text::{Font, GlyphId, KrillaGlyph};
+use krilla::{Data, Document, SerializeSettings};
+use oficrab_core::drawing::{
+    Fill as Interior, GradientShape, LineCap, Paint, PathCommand, Pattern as Squares, Picture,
+    Tiling,
+};
+use oficrab_core::word::{LinkTarget, Metadata, Rgb};
+use oficrab_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
+use oficrab_layout::{
+    Area, Destination, DocumentFont, FontId, GlyphRun, Group, Heading, Item, Layout,
+    Outline as Shape, TextMode,
+};
+
+/// Width of the outline of hollow letters, in points.
+const HOLLOW_STROKE: f32 = 0.25;
+/// Thinnest line, in points.
+const MIN_LINE: f32 = 0.05;
+/// Most copies of an image that fill a shape, in each direction.
+const MAX_TILES: f32 = 100.0;
+/// Width of a square of a pattern, in points.
+const SQUARE: f32 = 0.75;
+
+/// Writes a document's pages as PDF 1.7 with selectable text, links and
+/// outline, or as PDF 2.0 if they contain pages of such a file. The same input
+/// always gives the same bytes.
+///
+/// Images that cannot be decoded are left out and reported.
+pub fn export_pdf(
+    layout: &Layout,
+    metadata: &Metadata,
+    limits: &Limits,
+    diagnostics: &mut Diagnostics,
+) -> Result<Vec<u8>> {
+    let mut exporter = Exporter {
+        layout,
+        limits,
+        diagnostics,
+        fonts: HashMap::new(),
+        images: HashMap::new(),
+        files: HashMap::new(),
+        damaged: HashSet::new(),
+        version: PdfVersion::Pdf17,
+    };
+    match exporter.document(metadata) {
+        Err(KrillaError::Image(..)) => {
+            // Pixels are decoded only at the end, and the error names just
+            // one image, so find every damaged one before trying again.
+            exporter.find_damaged_images();
+            exporter.document(metadata)
+        }
+        Err(KrillaError::Pdf(_, PdfError::VersionMismatch(version), _)) => {
+            exporter.version = version;
+            exporter.document(metadata)
+        }
+        result => result,
+    }
+    .map_err(|error| Error::Export {
+        format: "pdf",
+        message: error.to_string(),
+    })
+}
+
+struct Exporter<'a, 'l> {
+    layout: &'a Layout<'l>,
+    limits: &'a Limits,
+    diagnostics: &'a mut Diagnostics,
+    fonts: HashMap<FontId, Option<Font>>,
+    /// Images by the address of their data, which pages share.
+    images: HashMap<*const u8, Option<Image>>,
+    /// PDF files by the address of their data.
+    files: HashMap<*const u8, Option<PdfDocument>>,
+    damaged: HashSet<*const u8>,
+    version: PdfVersion,
+}
+
+impl Exporter<'_, '_> {
+    fn document(&mut self, metadata: &Metadata) -> Result<Vec<u8>, KrillaError> {
+        let configuration = ConfigurationBuilder::new().with_version(self.version);
+        let mut document = Document::new_with(SerializeSettings {
+            // Only validators can disagree with a version.
+            configuration: configuration.finish().unwrap_or_default(),
+            ..SerializeSettings::default()
+        });
+        document.set_metadata(pdf_metadata(metadata));
+        for page in &self.layout.pages {
+            let (width, height) = (page.width.to_points(), page.height.to_points());
+            let settings = PageSettings::from_wh(width.max(1.0), height.max(1.0));
+            let mut target = document.start_page_with(settings.unwrap_or_default());
+            let mut surface = target.surface();
+            self.items(&page.items, &mut surface);
+            surface.finish();
+            let mut links = Vec::new();
+            self.links(&page.items, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &mut links);
+            for link in links {
+                target.add_annotation(link.into());
+            }
+            target.finish();
+        }
+
+        let mut headings = self.layout.headings.iter().peekable();
+        let mut outline = Outline::new();
+        while let Some(node) = outline_node(&mut headings) {
+            outline.push_child(node);
+        }
+        document.set_outline(outline);
+        document.finish()
+    }
+
+    fn items(&mut self, items: &[Item], surface: &mut Surface) {
+        for item in items {
+            match item {
+                Item::Text(run) => self.text(run, surface),
+                Item::Rect(area, color) => fill(*area, *color, surface),
+                Item::Path(area, shape) => self.shape(*area, shape, surface),
+                Item::Image(area, picture) => self.image(*area, picture, surface),
+                Item::PdfPage(area, file, index) => self.pdf_page(*area, file, *index, surface),
+                Item::Link(..) => {}
+                Item::Group(group) => {
+                    let clip = match &group.clip {
+                        Some((area, path)) => match outline(*area, path) {
+                            Some(path) => Some(path),
+                            // Nothing shows through an empty outline.
+                            None => continue,
+                        },
+                        None => None,
+                    };
+                    surface.push_transform(&matrix(group));
+                    if let Some(clip) = &clip {
+                        surface.push_clip_path(clip, &FillRule::NonZero);
+                    }
+                    if group.opacity < 1.0 {
+                        surface.push_opacity(share(group.opacity));
+                    }
+                    self.items(&group.items, surface);
+                    if group.opacity < 1.0 {
+                        surface.pop();
+                    }
+                    if clip.is_some() {
+                        surface.pop();
+                    }
+                    surface.pop();
+                }
+            }
+        }
+    }
+
+    fn links(&self, items: &[Item], transform: &[f32; 6], out: &mut Vec<LinkAnnotation>) {
+        for item in items {
+            match item {
+                Item::Link(area, link) => {
+                    let rect = rect(turned_box(*area, transform));
+                    if let Some(rect) = rect
+                        && let Some(link) = self.link(link)
+                    {
+                        out.push(LinkAnnotation::new(rect, link));
+                    }
+                }
+                Item::Group(group) => {
+                    self.links(&group.items, &concat(transform, &group.transform), out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn text(&mut self, run: &GlyphRun, surface: &mut Surface) {
+        let source = self.layout.fonts.get(run.font);
+        let font = self.fonts.entry(run.font).or_insert_with(|| {
+            let data = Data::from(source.face.data().clone());
+            Font::new(data, source.face.index())
+        });
+        let Some(font) = font else {
+            self.diagnostics.report(
+                DiagnosticKind::Unsupported,
+                "pdf.font",
+                "a font cannot be embedded; its text is missing",
+            );
+            return;
+        };
+        let count = u32::from(source.face.glyph_count());
+        let glyphs: Vec<_> = run
+            .glyphs
+            .iter()
+            .map(|glyph| KrillaGlyph {
+                // One unknown glyph would make the whole export fail.
+                glyph_id: GlyphId::new(if glyph.id < count { glyph.id } else { 0 }),
+                text_range: glyph.text.clone(),
+                x_advance: glyph.advance / run.stretch,
+                x_offset: glyph.x_offset / run.stretch,
+                y_offset: glyph.y_offset,
+                y_advance: 0.0,
+                location: None,
+            })
+            .collect();
+        let size = run.size / 20.0;
+        let is_hollow = run.mode == TextMode::Hollow;
+        let inside = if is_hollow {
+            Rgb(255, 255, 255)
+        } else {
+            run.color
+        };
+        let is_hidden = run.mode == TextMode::Hidden;
+        surface.set_fill(Some(Fill {
+            opacity: share(if is_hidden { 0.0 } else { 1.0 }),
+            ..solid(inside)
+        }));
+        let width = match is_hollow {
+            true => Some(HOLLOW_STROKE),
+            false => {
+                (source.synthetic_bold && !is_hidden).then_some(size * DocumentFont::BOLD_STROKE)
+            }
+        };
+        surface.set_stroke(width.map(|width| Stroke {
+            paint: color(run.color).into(),
+            width,
+            ..Stroke::default()
+        }));
+        let (x, y) = (run.x / 20.0, run.y / 20.0);
+        let mut start = Point::from_xy(x, y);
+        let slope = if source.synthetic_italic {
+            -DocumentFont::ITALIC_SLOPE
+        } else {
+            0.0
+        };
+        let is_transformed = slope != 0.0 || run.stretch != 1.0;
+        if is_transformed {
+            let transform = Transform::from_row(run.stretch, 0.0, slope, 1.0, x, y);
+            surface.push_transform(&transform);
+            start = Point::from_xy(0.0, 0.0);
+        }
+        // Decoration is drawn as shapes, so that nobody finds its text.
+        let as_shapes = run.mode == TextMode::Decoration;
+        if run.upright {
+            let mut from = start.x;
+            for glyph in &glyphs {
+                let middle = from + (glyph.x_offset + 0.5) * size;
+                let transform = Transform::from_row(
+                    0.0,
+                    -1.0,
+                    1.0,
+                    0.0,
+                    middle,
+                    start.y - DocumentFont::EM_MIDDLE * size,
+                );
+                surface.push_transform(&transform);
+                let at = Point::from_xy(-0.5 * size, DocumentFont::EM_MIDDLE * size);
+                let glyph_in_square = KrillaGlyph {
+                    x_offset: 0.0,
+                    ..glyph.clone()
+                };
+                surface.draw_glyphs(
+                    at,
+                    &[glyph_in_square],
+                    font.clone(),
+                    &run.text,
+                    size,
+                    as_shapes,
+                );
+                surface.pop();
+                from += glyph.x_advance * size;
+            }
+        } else {
+            surface.draw_glyphs(start, &glyphs, font.clone(), &run.text, size, as_shapes);
+        }
+        if is_transformed {
+            surface.pop();
+        }
+        surface.set_stroke(None);
+    }
+
+    fn pdf_page(&mut self, area: Area, file: &Arc<[u8]>, index: usize, surface: &mut Surface) {
+        let document = self.files.entry(file.as_ptr()).or_insert_with(|| {
+            let pdf = Pdf::new(Arc::new(file.clone())).ok()?;
+            Some(PdfDocument::new(Arc::new(pdf)))
+        });
+        let Some(document) = document else {
+            let message = "the pages of a PDF file were left out, because it is damaged";
+            self.diagnostics
+                .report(DiagnosticKind::Unsupported, "pdf.page", message);
+            return;
+        };
+        if let Some(size) = Size::from_wh(area.width / 20.0, area.height / 20.0) {
+            surface.push_transform(&Transform::from_translate(area.x / 20.0, area.y / 20.0));
+            surface.draw_pdf_page(document, size, index);
+            surface.pop();
+        }
+    }
+
+    fn image(&mut self, area: Area, picture: &Picture, surface: &mut Surface) {
+        let data = &picture.data;
+        let key = data.as_ptr();
+        if !self.images.contains_key(&key) {
+            let image = match decode(data, self.limits.max_image_pixels) {
+                Ok(image) => Some(image),
+                Err(message) => {
+                    self.report_image(&message);
+                    None
+                }
+            };
+            self.images.insert(key, image);
+        }
+        let [left, top, right, bottom] = picture.crop;
+        // The whole image, of which only the part inside `area` shows.
+        let width = area.width / (1.0 - left - right).max(0.001);
+        let height = area.height / (1.0 - top - bottom).max(0.001);
+        let clip = (picture.crop != [0.0; 4])
+            .then(|| rect_path(area))
+            .flatten();
+        if let Some(Some(image)) = self.images.get(&key)
+            && !self.damaged.contains(&key)
+            && let Some(size) = Size::from_wh(width / 20.0, height / 20.0)
+        {
+            if let Some(clip) = &clip {
+                surface.push_clip_path(clip, &FillRule::NonZero);
+            }
+            let (x, y) = (area.x - left * width, area.y - top * height);
+            let [mirror_x, mirror_y] = picture.mirror;
+            // Mirrors the visible part in its place.
+            let axis = |on: bool, from: f32, size: f32, start: f32| match on {
+                true => (-1.0, 2.0 * from + size - start),
+                false => (1.0, start),
+            };
+            let (scale_x, x) = axis(mirror_x, area.x, area.width, x);
+            let (scale_y, y) = axis(mirror_y, area.y, area.height, y);
+            surface.push_transform(&Transform::from_row(
+                scale_x,
+                0.0,
+                0.0,
+                scale_y,
+                x / 20.0,
+                y / 20.0,
+            ));
+            surface.draw_image(image.clone(), size);
+            surface.pop();
+            if clip.is_some() {
+                surface.pop();
+            }
+        }
+    }
+
+    fn shape(&mut self, area: Area, shape: &Shape, surface: &mut Surface) {
+        let Some(path) = outline(area, &shape.path) else {
+            return;
+        };
+        if let Some(Interior {
+            paint: Paint::Picture(picture, tile),
+            opacity,
+            even_odd,
+        }) = &shape.fill
+        {
+            let whole = bounds(area, &shape.path);
+            surface.push_clip_path(&path, &rule(*even_odd));
+            surface.push_opacity(share(*opacity));
+            let tiling = tile.unwrap_or(Tiling::new([whole.width, whole.height]));
+            let columns = tiles(&tiling, 0, whole.width);
+            for (y, mirror_y) in tiles(&tiling, 1, whole.height) {
+                for &(x, mirror_x) in &columns {
+                    let area = Area {
+                        x: whole.x + x,
+                        y: whole.y + y,
+                        width: tiling.size[0],
+                        height: tiling.size[1],
+                    };
+                    let mut picture = picture.clone();
+                    picture.mirror[0] ^= mirror_x;
+                    picture.mirror[1] ^= mirror_y;
+                    self.image(area, &picture, surface);
+                }
+            }
+            surface.pop();
+            surface.pop();
+        }
+        let fill = shape
+            .fill
+            .as_ref()
+            .and_then(|fill| interior(fill, area, &shape.path, surface));
+        // A path without either would be drawn in black.
+        if fill.is_none() && shape.stroke.is_none() {
+            return;
+        }
+        surface.set_fill(fill);
+        surface.set_stroke(shape.stroke.map(|stroke| {
+            let width = (stroke.width / 20.0).max(MIN_LINE);
+            let unit = stroke.dash_unit.map_or(width, |unit| unit / 20.0);
+            Stroke {
+                paint: color(stroke.color).into(),
+                width,
+                opacity: share(stroke.opacity),
+                dash: (!stroke.dash.is_empty()).then(|| StrokeDash {
+                    array: stroke.drawn_dashes().map(|part| part * unit).collect(),
+                    offset: 0.0,
+                }),
+                line_cap: match stroke.cap {
+                    LineCap::Flat => krilla::paint::LineCap::Butt,
+                    LineCap::Round => krilla::paint::LineCap::Round,
+                    LineCap::Square => krilla::paint::LineCap::Square,
+                },
+                ..Stroke::default()
+            }
+        }));
+        surface.draw_path(&path);
+        surface.set_stroke(None);
+    }
+
+    fn report_image(&mut self, message: &str) {
+        let message = format!("an image was left out: {message}");
+        self.diagnostics
+            .report(DiagnosticKind::Unsupported, "pdf.image", message);
+    }
+
+    /// Exports every image on its own to see which ones fail.
+    fn find_damaged_images(&mut self) {
+        for (key, image) in std::mem::take(&mut self.images) {
+            if let Some(image) = &image
+                && let Some(size) = Size::from_wh(1.0, 1.0)
+            {
+                let configuration = ConfigurationBuilder::new().with_version(self.version);
+                let mut document = Document::new_with(SerializeSettings {
+                    // Only validators can disagree with a version.
+                    configuration: configuration.finish().unwrap_or_default(),
+                    ..SerializeSettings::default()
+                });
+                let mut page = document.start_page();
+                let mut surface = page.surface();
+                surface.draw_image(image.clone(), size);
+                surface.finish();
+                page.finish();
+                if let Err(KrillaError::Image(_, _, message)) = document.finish() {
+                    self.report_image(&message);
+                    self.damaged.insert(key);
+                }
+            }
+            self.images.insert(key, image);
+        }
+    }
+
+    fn link(&self, link: &LinkTarget) -> Option<Target> {
+        Some(match link {
+            LinkTarget::Uri(uri) => Target::Action(Action::Link(LinkAction::new(uri.clone()))),
+            LinkTarget::Bookmark(name) => {
+                Target::Destination(destination(*self.layout.bookmarks.get(name)?).into())
+            }
+        })
+    }
+}
+
+fn pdf_metadata(source: &Metadata) -> krilla::metadata::Metadata {
+    let mut out = krilla::metadata::Metadata::new()
+        .producer(concat!("Oficrab ", env!("CARGO_PKG_VERSION")).to_owned())
+        .title(source.title.clone().unwrap_or_default())
+        .description(source.subject.clone().unwrap_or_default())
+        .keywords(source.keywords.clone().into_iter().collect())
+        .authors(source.author.clone().into_iter().collect());
+    if let Some(language) = &source.language {
+        out = out.language(language.clone());
+    }
+    out
+}
+
+/// Reads an image's header; the pixels are decoded when the PDF is written.
+fn decode(data: &Arc<[u8]>, max_pixels: u64) -> Result<Image, String> {
+    let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(data.clone());
+    let blob = Data::from(blob);
+    let image = match &**data {
+        [0x89, b'P', b'N', b'G', ..] => Image::from_png(blob, false),
+        [0xFF, 0xD8, ..] => Image::from_jpeg(blob, false),
+        [b'G', b'I', b'F', b'8', ..] => Image::from_gif(blob, false),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Image::from_webp(blob, false),
+        [b'B', b'M', ..] => Err("BMP is not supported".into()),
+        [b'I', b'I', 0x2A, 0, ..] | [b'M', b'M', 0, 0x2A, ..] => {
+            Err("TIFF is not supported".into())
+        }
+        [0xD7, 0xCD, 0xC6, 0x9A, ..] => Err("WMF is not supported".into()),
+        [1, 0, 0, 0, ..] if data.get(40..44) == Some(b" EMF") => Err("EMF is not supported".into()),
+        _ => Err("unknown image format".into()),
+    }?;
+    let (width, height) = image.size();
+    match u64::from(width) * u64::from(height) <= max_pixels {
+        true => Ok(image),
+        false => Err(format!("it exceeds {max_pixels} pixels")),
+    }
+}
+
+/// Takes a heading and all deeper ones that follow it.
+fn outline_node<'h>(
+    headings: &mut std::iter::Peekable<impl Iterator<Item = &'h Heading>>,
+) -> Option<OutlineNode> {
+    let heading = headings.next()?;
+    let mut node = OutlineNode::new(heading.text.clone(), destination(heading.target));
+    while headings
+        .peek()
+        .is_some_and(|next| next.level > heading.level)
+    {
+        if let Some(child) = outline_node(headings) {
+            node.push_child(child);
+        }
+    }
+    Some(node)
+}
+
+fn destination(target: Destination) -> XyzDestination {
+    XyzDestination::new(target.page, Point::from_xy(0.0, target.y / 20.0))
+}
+
+fn color(Rgb(r, g, b): Rgb) -> rgb::Color {
+    rgb::Color::new(r, g, b)
+}
+
+fn solid(source: Rgb) -> Fill {
+    Fill {
+        paint: color(source).into(),
+        ..Fill::default()
+    }
+}
+
+fn rect(area: Area) -> Option<Rect> {
+    let Area {
+        x,
+        y,
+        width,
+        height,
+    } = area;
+    Rect::from_xywh(x / 20.0, y / 20.0, width / 20.0, height / 20.0)
+}
+
+fn rect_path(area: Area) -> Option<krilla::geom::Path> {
+    let mut path = PathBuilder::new();
+    path.push_rect(rect(area)?);
+    path.finish()
+}
+
+fn fill(area: Area, color: Rgb, surface: &mut Surface) {
+    if let Some(path) = rect_path(area) {
+        surface.set_fill(Some(solid(color)));
+        surface.draw_path(&path);
+    }
+}
+
+/// The transformation of a group, with its shift in points.
+fn matrix(group: &Group) -> Transform {
+    let [a, b, c, d, e, f] = group.transform;
+    Transform::from_row(a, b, c, d, e / 20.0, f / 20.0)
+}
+
+fn share(value: f32) -> NormalizedF32 {
+    NormalizedF32::new(value.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ONE)
+}
+
+fn rule(even_odd: bool) -> FillRule {
+    match even_odd {
+        true => FillRule::EvenOdd,
+        false => FillRule::NonZero,
+    }
+}
+
+/// Where the tiles of an image start along one axis of an outline, and
+/// whether they are mirrored.
+fn tiles(tiling: &Tiling, axis: usize, whole: f32) -> Vec<(f32, bool)> {
+    let size = tiling.size[axis];
+    if size.is_nan() || size <= 0.0 {
+        return Vec::new();
+    }
+    let first = tiling.align[axis] * (whole - size) + tiling.offset[axis];
+    let before = (first / size).ceil();
+    let start = first - before * size;
+    let count = ((whole - start) / size).ceil().clamp(0.0, MAX_TILES) as i32;
+    (0..count)
+        .map(|index| {
+            let odd = (index as f32 - before).rem_euclid(2.0) == 1.0;
+            (start + index as f32 * size, tiling.mirror[axis] && odd)
+        })
+        .collect()
+}
+
+/// Draws one repetition of a pattern.
+fn pattern(squares: &Squares, transform: Transform, surface: &mut Surface) -> Option<Pattern> {
+    let size = 8.0 * SQUARE;
+    let mut builder = surface.stream_builder();
+    let mut tile = builder.surface();
+    let mut draw = |paint: Rgb, [x, y, width, height]: [f32; 4]| {
+        let mut path = PathBuilder::new();
+        path.push_rect(Rect::from_xywh(x, y, width, height)?);
+        tile.set_fill(Some(Fill {
+            paint: color(paint).into(),
+            ..Fill::default()
+        }));
+        tile.draw_path(&path.finish()?);
+        Some(())
+    };
+    draw(squares.back, [0.0, 0.0, size, size])?;
+    for (y, row) in squares.rows.iter().enumerate() {
+        let mut x = 0;
+        while x < 8 {
+            // Squares side by side are one rectangle, which has no seams.
+            let rest = row << x;
+            let width = rest.leading_ones();
+            if width == 0 {
+                x += rest.leading_zeros().max(1);
+                continue;
+            }
+            let [left, top, width] = [x as f32, y as f32, width as f32].map(|v| v * SQUARE);
+            draw(squares.front, [left, top, width, SQUARE])?;
+            x += rest.leading_ones();
+        }
+    }
+    tile.finish();
+    Some(Pattern {
+        stream: builder.finish(),
+        transform,
+        width: size,
+        height: size,
+    })
+}
+
+/// The fill of a path; pictures are drawn separately.
+fn interior(
+    fill: &Interior,
+    area: Area,
+    path: &[PathCommand],
+    surface: &mut Surface,
+) -> Option<Fill> {
+    let paint: Color = match &fill.paint {
+        Paint::Solid(solid) => color(*solid).into(),
+        Paint::Picture(..) => return None,
+        Paint::Pattern(squares) => {
+            let bounds = bounds(area, path);
+            let (x, y) = (bounds.x / 20.0, bounds.y / 20.0);
+            pattern(squares, Transform::from_translate(x, y), surface)?.into()
+        }
+        Paint::Gradient(gradient) => {
+            let stops = gradient.stops.iter().map(|stop| Stop {
+                offset: share(stop.position),
+                color: color(stop.color).into(),
+                opacity: share(stop.opacity),
+            });
+            let stops = stops.collect();
+            let bounds = bounds(area, path);
+            let (width, height) = (bounds.width / 20.0, bounds.height / 20.0);
+            let (left, top) = (bounds.x / 20.0, bounds.y / 20.0);
+            let at = |x: f32, y: f32| (left + x * width, top + y * height);
+            match gradient.shape {
+                GradientShape::Linear(degrees) => {
+                    // The line is just long enough to reach the corners.
+                    let (sin, cos) = degrees.to_radians().sin_cos();
+                    let reach = (width * cos.abs() + height * sin.abs()) / 2.0;
+                    let (x, y) = at(0.5, 0.5);
+                    LinearGradient {
+                        x1: x - cos * reach,
+                        y1: y - sin * reach,
+                        x2: x + cos * reach,
+                        y2: y + sin * reach,
+                        transform: Transform::identity(),
+                        spread_method: SpreadMethod::Pad,
+                        stops,
+                        anti_alias: false,
+                    }
+                    .into()
+                }
+                GradientShape::Radial([x, y]) => {
+                    let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+                    let reach = (x.max(1.0 - x) * width).hypot(y.max(1.0 - y) * height);
+                    let (x, y) = at(x, y);
+                    RadialGradient {
+                        fx: x,
+                        fy: y,
+                        fr: 0.0,
+                        cx: x,
+                        cy: y,
+                        cr: reach,
+                        transform: Transform::identity(),
+                        spread_method: SpreadMethod::Pad,
+                        stops,
+                        anti_alias: false,
+                    }
+                    .into()
+                }
+            }
+        }
+    };
+    Some(Fill {
+        paint,
+        opacity: share(fill.opacity),
+        rule: rule(fill.even_odd),
+    })
+}
+
+/// Applies `inner` before `outer`.
+fn concat(outer: &[f32; 6], inner: &[f32; 6]) -> [f32; 6] {
+    let [a, b, c, d, e, f] = *outer;
+    let [p, q, r, s, t, u] = *inner;
+    [
+        a * p + c * q,
+        b * p + d * q,
+        a * r + c * s,
+        b * r + d * s,
+        a * t + c * u + e,
+        b * t + d * u + f,
+    ]
+}
+
+/// The upright rectangle around an area after a transformation.
+fn turned_box(area: Area, [a, b, c, d, e, f]: &[f32; 6]) -> Area {
+    let (right, bottom) = (area.x + area.width, area.y + area.height);
+    let corners = [
+        [area.x, area.y],
+        [right, area.y],
+        [area.x, bottom],
+        [right, bottom],
+    ];
+    around(corners.map(|[x, y]| [a * x + c * y + e, b * x + d * y + f]))
+}
+
+/// The rectangle around the points of a path.
+fn bounds(area: Area, path: &[PathCommand]) -> Area {
+    let points = path.iter().flat_map(|step| match *step {
+        PathCommand::Move(p) | PathCommand::Line(p) => vec![p],
+        PathCommand::Curve(a, b, c) => vec![a, b, c],
+        PathCommand::Close => vec![],
+    });
+    around(points.map(|[x, y]| [area.x + x * area.width, area.y + y * area.height]))
+}
+
+fn around(points: impl IntoIterator<Item = [f32; 2]>) -> Area {
+    let none = ([f32::MAX; 2], [f32::MIN; 2]);
+    let (low, high) = points.into_iter().fold(none, |(low, high), p| {
+        (
+            [low[0].min(p[0]), low[1].min(p[1])],
+            [high[0].max(p[0]), high[1].max(p[1])],
+        )
+    });
+    Area {
+        x: low[0],
+        y: low[1],
+        width: (high[0] - low[0]).max(0.0),
+        height: (high[1] - low[1]).max(0.0),
+    }
+}
+
+fn outline(area: Area, steps: &[PathCommand]) -> Option<krilla::geom::Path> {
+    let at = |[x, y]: [f32; 2]| {
+        let (x, y) = (area.x + x * area.width, area.y + y * area.height);
+        (x / 20.0, y / 20.0)
+    };
+    let mut path = PathBuilder::new();
+    // Without a start, which damaged files can lack, the PDF would be invalid.
+    if !matches!(steps.first(), Some(PathCommand::Move(_))) {
+        let (x, y) = at([0.0; 2]);
+        path.move_to(x, y);
+    }
+    for command in steps {
+        match *command {
+            PathCommand::Move(to) => {
+                let (x, y) = at(to);
+                path.move_to(x, y);
+            }
+            PathCommand::Line(to) => {
+                let (x, y) = at(to);
+                path.line_to(x, y);
+            }
+            PathCommand::Curve(a, b, to) => {
+                let ((x1, y1), (x2, y2), (x, y)) = (at(a), at(b), at(to));
+                path.cubic_to(x1, y1, x2, y2, x, y);
+            }
+            PathCommand::Close => path.close(),
+        }
+    }
+    path.finish()
+}

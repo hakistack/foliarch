@@ -1,6 +1,6 @@
-# Folio
+# Oficrab
 
-Folio converts Word documents, Excel workbooks, PowerPoint presentations,
+Oficrab converts Word documents, Excel workbooks, PowerPoint presentations,
 OpenDocument spreadsheets and CSV files to PDF and plain text. It also reads the text
 of scanned PDF files and pictures. It is written in Rust
 and runs in one process: no LibreOffice, Microsoft Office, Java, browser or Node.js.
@@ -17,11 +17,11 @@ lists what works and what does not; [ROADMAP.md](ROADMAP.md) says what comes nex
 ```sh
 cargo build --release    # needs Rust 1.94 or later
 
-target/release/folio convert report.docx --to pdf
-target/release/folio convert documents/ -r --to pdf --outdir out/ --json
-target/release/folio inspect report.docx
-target/release/folio extract-text report.docx
-target/release/folio formats
+target/release/oficrab convert report.docx --to pdf
+target/release/oficrab convert documents/ -r --to pdf --outdir out/ --json
+target/release/oficrab inspect report.docx
+target/release/oficrab extract-text report.docx
+target/release/oficrab formats
 ```
 
 `convert` runs one conversion per processor, keeps going after a bad file and
@@ -35,7 +35,7 @@ output always has the changes applied.
 
 Workbooks are printed with the page setup of each sheet. Cells show the results
 that the file stores, even if they are out of date. Files that a program wrote
-without Excel often store none; Folio calculates those formulas with about 460
+without Excel often store none; Oficrab calculates those formulas with about 460
 of Excel's functions. A cell with any other function stays empty and is reported.
 
 Each slide of a presentation becomes a page that shows everything on it, whatever
@@ -46,7 +46,7 @@ time, or the one in `--now 2026-12-23T11:04`, which gives the same output every
 day. The folder of the file is left out and reported unless you pass
 `--show-folder`, so that a document from a stranger cannot reveal your paths.
 
-CSV and TSV files are recognised by their extension. Folio finds the separator and
+CSV and TSV files are recognised by their extension. Oficrab finds the separator and
 the encoding and shows every value as it is written.
 
 ### Scanned pages and pictures
@@ -54,12 +54,12 @@ the encoding and shows every value as it is written.
 ```sh
 GITHUB_TOKEN=$(gh auth token) python3 tools/ocr_models.py models/    # once; 39 MB
 
-target/release/folio convert scan.pdf --ocr-models models/ -o searchable.pdf
-target/release/folio extract-text photo.jpg --ocr-models models/
+target/release/oficrab convert scan.pdf --ocr-models models/ -o searchable.pdf
+target/release/oficrab extract-text photo.jpg --ocr-models models/
 ```
 
-The text comes from neural networks that Folio runs itself, on the processor. They
-are separate files, and Folio never downloads anything on its own. A searchable
+The text comes from neural networks that Oficrab runs itself, on the processor. They
+are separate files, and Oficrab never downloads anything on its own. A searchable
 PDF keeps its pages as they are and gets invisible text over them. Text that a PDF
 already has is taken from the file, without the models.
 
@@ -75,10 +75,10 @@ out. Check names and numbers that were written by hand.
 ### Searching many documents
 
 ```sh
-target/release/folio index archive.idx documents/ -r --ocr-models models/
-target/release/folio search archive.idx 'contrato arendamiento'
-target/release/folio search archive.idx '"lease of land" -draft' --json
-target/release/folio search archive.idx renta --folder documents/2025 --kind pdf,docx --since 2025-06-01
+target/release/oficrab index archive.idx documents/ -r --ocr-models models/
+target/release/oficrab search archive.idx 'contrato arendamiento'
+target/release/oficrab search archive.idx '"lease of land" -draft' --json
+target/release/oficrab search archive.idx renta --folder documents/2025 --kind pdf,docx --since 2025-06-01
 ```
 
 `index` reads documents, scans and pictures into one file, and replaces those that are
@@ -86,7 +86,7 @@ in it already. `search` finds words in spite of typing errors, missing accents a
 letters that look alike in a scan, such as `rn` for `m`. The last word may be unfinished.
 Documents with more of the words come first. For scanned pages, `--json` also says where
 on the page each word is, in points. The rules are in the documentation of
-`folio-search`.
+`oficrab-search`.
 
 `--folder`, `--kind`, `--since` and `--until` limit the search. A folder includes those
 in it and has to be written as it was for `index`: `documents/2025` does not find what
@@ -99,8 +99,8 @@ A document that was deleted stays in the index; make the index anew to leave it 
 
 ```sh
 python3 tools/meaning_model.py meaning.model
-target/release/folio index archive.idx documents/ -r --ocr-models models/ --meaning-model meaning.model
-target/release/folio search archive.idx --ask '¿quién paga las reparaciones?' --meaning-model meaning.model
+target/release/oficrab index archive.idx documents/ -r --ocr-models models/ --meaning-model meaning.model
+target/release/oficrab search archive.idx --ask '¿quién paga las reparaciones?' --meaning-model meaning.model
 ```
 
 With a model, the index also keeps what each passage is about. `--ask` then finds the
@@ -109,7 +109,7 @@ It shows one passage of each document and does not write answers of its own. The
 always a best passage, even if none answers the question.
 
 The script needs Python with NumPy and downloads 490 MB, from which it writes a file of
-128 MB. The model is multilingual-e5-small, under the MIT License, and Folio runs it on
+128 MB. The model is multilingual-e5-small, under the MIT License, and Oficrab runs it on
 the processor.
 
 An index needs the model from the start: one that was made without it has to be made
@@ -118,7 +118,7 @@ anew.
 ## Library
 
 ```rust
-use folio::{ConvertOptions, Engine, Format};
+use oficrab::{ConvertOptions, Engine, Format};
 
 let engine = Engine::builder().build();
 let options = ConvertOptions::new(Format::Pdf);
@@ -134,7 +134,7 @@ for problem in &report.diagnostics {
 One `Engine` can serve many threads and shares loaded fonts between them. It never
 reads the clock: pass `ConvertOptions::now` for workbooks and slides that show the date.
 
-## Folio says what it could not do
+## Oficrab says what it could not do
 
 Every conversion returns diagnostics: content that was dropped, content that
 was drawn differently, and fonts that were replaced. With `--strict`, or
@@ -142,16 +142,16 @@ was drawn differently, and fonts that were replaced. With `--strict`, or
 nothing.
 
 Fonts decide where lines break. If the fonts of a document are not installed,
-Folio uses the closest it knows, for example Carlito for Calibri. For the same
+Oficrab uses the closest it knows, for example Carlito for Calibri. For the same
 output on every machine, pass your own fonts:
 
 ```sh
-folio convert report.docx --to pdf --font-dir fonts/ --no-system-fonts
+oficrab convert report.docx --to pdf --font-dir fonts/ --no-system-fonts
 ```
 
 ## Untrusted documents
 
-Folio treats input as hostile: it limits sizes, nesting, pages and time, never
+Oficrab treats input as hostile: it limits sizes, nesting, pages and time, never
 opens links or external files, and contains no `unsafe` code of its own.
 [SECURITY.md](SECURITY.md) describes the limits and what they do not cover.
 

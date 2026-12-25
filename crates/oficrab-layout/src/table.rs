@@ -1,0 +1,1056 @@
+//! Table geometry, borders and rows.
+//!
+//! Table position, cell padding and row heights follow LibreOffice (MPL-2.0):
+//! `DomainMapperTableHandler.cxx` in `sw/source/writerfilter/dmapper` and
+//! `tabfrm.cxx` in `sw/source/core/layout`.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use oficrab_core::drawing::{PathCommand, Stroke, WrapSide};
+use oficrab_core::word::{
+    Alignment, Block, Border, Borders, BreakKind, CellAlign, CellProps, ParagraphProps, Rgb,
+    RowHeight, RunProps, StyleKind, Table, TableFormat, TableProps, TableRegion, TableRow,
+    TextDirection, VerticalMerge, Width,
+};
+use oficrab_core::{Result, Twips};
+
+use crate::borders::border_items;
+use crate::changes;
+use crate::display::{Area, Item, Outline};
+use crate::drawing::Site;
+use crate::drawing::sideways;
+use crate::flow::{
+    Closing, Column, Content, Flow, Mark, Placed, Previous, Strip, paragraph_props, place_frames,
+    rect, visible,
+};
+use crate::lines::Obstacle;
+
+/// With more header rows than this LibreOffice repeats none
+/// (`HEADER_ROW_LIMIT_FOR_MSO_WORKAROUND`).
+const MAX_HEADER_ROWS: usize = 10;
+
+/// Start and end padding of cells in tables that set none, if the document has
+/// a default table style. Without one Word gives them none.
+const DEFAULT_PADDING: i32 = 108;
+
+/// Longest line of turned text that gives its row a height.
+const MAX_TURNED_LINE: i32 = 5760;
+
+/// A horizontal border segment.
+#[derive(Clone, Copy, Debug)]
+struct Rule {
+    from: i32,
+    to: i32,
+    border: Border,
+}
+
+impl Rule {
+    fn items(&self) -> Vec<Item> {
+        // Reach the outer edge of vertical borders, which are centred.
+        let half = self.border.width.0 / 2;
+        let width = self.to - self.from + 2 * half;
+        let height = self.border.width.0;
+        border_items(self.from - half, 0, width, height, self.border)
+    }
+}
+
+fn thickness(rules: &[Rule]) -> i32 {
+    rules.iter().map(|r| r.border.width.0).max().unwrap_or(0)
+}
+
+#[derive(Clone, Debug)]
+struct RowCell {
+    from: i32,
+    to: i32,
+    background: Option<Rgb>,
+    start: Option<Border>,
+    end: Option<Border>,
+    /// Content, positioned from the top of the row.
+    lines: Vec<Placed>,
+    /// Space below the last line.
+    below: i32,
+    /// Diagonal lines.
+    diagonals: Vec<Item>,
+}
+
+/// A cell with turned text, which waits for the height of its row.
+struct Turned {
+    row: usize,
+    cell: usize,
+    /// Left edge and width of its content.
+    from: i32,
+    width: i32,
+    direction: TextDirection,
+    column: Column,
+}
+
+/// A laid-out table row, which can be divided between pages.
+#[derive(Clone, Debug)]
+pub(crate) struct Row {
+    cells: Vec<RowCell>,
+    rules: Vec<Rule>,
+    /// Top border and cell margin.
+    top: i32,
+    /// Bottom cell margin.
+    bottom: i32,
+    /// Height the document asks for.
+    minimum: i32,
+    pub cant_split: bool,
+    /// Whether its text avoids widows and orphans where a page divides it, as
+    /// since Word 2013 and in floating tables.
+    avoids_widows: bool,
+    /// How far the row moves to the right, beside a floating object.
+    shift: i32,
+}
+
+impl Row {
+    /// Divides the row so that the first part is at most `available` high.
+    /// Every cell with content must keep at least one line in the first part.
+    /// As measured in Word, a row keeps its least height in one piece.
+    /// `anywhere` lifts that and `avoids_widows`, for a row higher than a page.
+    pub fn split(&self, available: i32, anywhere: bool) -> Option<((Self, i32), (Self, i32))> {
+        if !anywhere && self.minimum > available {
+            return None;
+        }
+        let (mut head, mut tail) = (self.clone(), self.clone());
+        let mut remains = false;
+        for (head, tail) in head.cells.iter_mut().zip(&mut tail.cells) {
+            let fits = |line: &Placed| line.y + line.height + self.bottom <= available;
+            // Floating tables come after the text and are divided on their own.
+            let mut rows = head.lines.split_off(first_beside(&head.lines));
+            tail.lines.truncate(head.lines.len());
+            let fitting = rows.iter().take_while(|row| fits(row)).count();
+            let mut rest = rows.split_off(fitting);
+            let mut count = head.lines.iter().take_while(|line| fits(line)).count();
+            // The last line stays with the space below it.
+            if count == head.lines.len()
+                && !anywhere
+                && rows.is_empty()
+                && rest.is_empty()
+                && let Some(last) = head.lines.last()
+                && last.y + last.height + head.below + self.bottom > available
+            {
+                count -= 1;
+            }
+            while self.avoids_widows
+                && !anywhere
+                && count > 0
+                && let Some(next) = head.lines.get(count)
+                && next.starts.is_none()
+                && !next.can_break
+            {
+                count -= 1;
+            }
+            let divide = |line: Option<&Placed>| line?.split(available - self.bottom, anywhere);
+            let text_part = divide(head.lines.get(count));
+            let row_part = divide(rest.first());
+            head.lines.truncate(count);
+            tail.lines.drain(..count);
+            if let Some((above, below)) = text_part {
+                head.lines.push(above);
+                tail.lines[0] = below;
+            } else if tail.lines.first().is_some_and(Placed::continues_table)
+                && let Some(last) = head.lines.last_mut()
+            {
+                last.close();
+            }
+            if let Some((above, below)) = row_part {
+                rows.push(above);
+                rest[0] = below;
+            } else if rest.first().is_some_and(Placed::continues_table)
+                && let Some(last) = rows.last_mut()
+            {
+                last.close();
+            }
+            let is_empty = tail.lines.is_empty() && rest.is_empty();
+            if head.lines.is_empty() && rows.is_empty() && !is_empty {
+                return None;
+            }
+            tail.diagonals.clear();
+            head.lines.append(&mut rows);
+            let firsts = tail.lines.first().into_iter().chain(rest.first());
+            let shift = firsts.map(|line| line.y - self.top - line.starts.unwrap_or(0));
+            if let Some(shift) = shift.min() {
+                remains = true;
+                tail.lines.append(&mut rest);
+                tail.lines.iter_mut().for_each(|line| line.y -= shift);
+                head.below = 0;
+            } else {
+                tail.below = 0;
+            }
+        }
+        let head_height = head.content_height();
+        tail.minimum = (self.minimum - head_height).max(0);
+        let tail_height = tail.content_height().max(tail.minimum);
+        remains.then_some(((head, head_height), (tail, tail_height)))
+    }
+
+    fn content_height(&self) -> i32 {
+        let ends = self
+            .cells
+            .iter()
+            .filter_map(|cell| Some(end_of(&cell.lines)? + cell.below));
+        let end = ends.max();
+        end.unwrap_or(self.top) + self.bottom
+    }
+
+    /// Footnotes that the row refers to.
+    pub fn notes(&self) -> impl Iterator<Item = usize> {
+        let lines = self.cells.iter().flat_map(|cell| &cell.lines);
+        lines.flat_map(|line| line.notes.iter().copied())
+    }
+
+    pub fn render(self, height: i32) -> (Vec<Item>, Vec<Mark>, Vec<usize>) {
+        let notes = self.notes().collect();
+        let mut items = Vec::new();
+        let mut marks = Vec::new();
+        for cell in &self.cells {
+            if let Some(color) = cell.background {
+                items.push(rect(cell.from, 0, cell.to - cell.from, height, color));
+            }
+        }
+        let mut verticals = Vec::new();
+        for (i, cell) in self.cells.iter().enumerate() {
+            let neighbour = i.checked_sub(1).and_then(|i| self.cells[i].end);
+            verticals.push((cell.from, wider(cell.start, neighbour)));
+        }
+        if let Some(last) = self.cells.last() {
+            verticals.push((last.to, last.end));
+        }
+        for cell in self.cells {
+            items.extend(cell.diagonals);
+            for line in cell.lines {
+                let y = line.y as f32;
+                let (own, mut own_marks) = line.draw();
+                items.extend(own.into_iter().map(|mut item| {
+                    item.translate(0.0, y);
+                    item
+                }));
+                marks.append(&mut own_marks);
+            }
+        }
+        for (x, border) in verticals {
+            if let Some(b) = border {
+                items.extend(border_items(x - b.width.0 / 2, 0, b.width.0, height, b));
+            }
+        }
+        items.extend(self.rules.iter().flat_map(Rule::items));
+        for item in &mut items {
+            item.translate(self.shift as f32, 0.0);
+        }
+        (items, marks, notes)
+    }
+}
+
+/// How far a table moves to the right and down to keep off floating objects
+/// (`SwTabFrame::CalcFlyOffsets`). Its edges are those in the column at the
+/// left and right, and on the canvas at the top and bottom.
+fn avoid(
+    [left, top, right, bottom]: [i32; 4],
+    column: &Column,
+    obstacles: &[Obstacle],
+) -> [i32; 2] {
+    let (mut shift, mut down) = (0, 0);
+    for area in obstacles {
+        let area = area.clone().shifted(-column.site.x as f32, 0.0);
+        let [from, _, to, _] = area.own.map(|side| side.round() as i32);
+        let is_beside = area.left >= column.width as f32 || area.right <= 0.0;
+        if is_beside || area.top >= bottom as f32 || area.bottom <= top as f32 {
+            continue;
+        }
+        let width = right - left;
+        let moves_down = match area.side {
+            None => true,
+            Some(WrapSide::Both) => {
+                let fits = area.is_table && to + width <= column.width;
+                if fits && width > from {
+                    shift = shift.max(area.right.ceil() as i32 - left);
+                }
+                !fits && from < right && to > left
+            }
+            Some(_) => false,
+        };
+        if moves_down {
+            down = down.max(area.bottom.ceil() as i32 - top);
+        }
+    }
+    [shift, down]
+}
+
+/// Where the rows of floating tables start among the lines of a cell.
+fn first_beside(lines: &[Placed]) -> usize {
+    let is_text = |line: &&Placed| !line.beside;
+    lines.iter().take_while(is_text).count()
+}
+
+fn end_of(lines: &[Placed]) -> Option<i32> {
+    lines.iter().map(|line| line.y + line.height).max()
+}
+
+/// Formatting of a cell after applying the regions of the table style.
+struct CellFormat {
+    paragraph: ParagraphProps,
+    run: RunProps,
+    cell: CellProps,
+}
+
+/// Regions of a table style with its ancestors, and how the table uses them.
+struct Regions {
+    formats: BTreeMap<TableRegion, TableFormat>,
+    first_row: bool,
+    last_row: bool,
+    first_column: bool,
+    last_column: bool,
+    /// Rows and columns per band; zero without bands.
+    bands: [usize; 2],
+}
+
+impl Regions {
+    fn new(formats: BTreeMap<TableRegion, TableFormat>, props: &TableProps) -> Self {
+        let look = props.look.unwrap_or_default();
+        let has = |region| formats.contains_key(&region);
+        let band = |enabled: bool, size: Option<usize>| match enabled {
+            true => size.unwrap_or(1),
+            false => 0,
+        };
+        Self {
+            // A region that the style leaves out does not shift the bands.
+            first_row: look.first_row && has(TableRegion::FirstRow),
+            last_row: look.last_row && has(TableRegion::LastRow),
+            first_column: look.first_column && has(TableRegion::FirstColumn),
+            last_column: look.last_column && has(TableRegion::LastColumn),
+            bands: [
+                band(look.row_bands, props.row_band),
+                band(look.column_bands, props.column_band),
+            ],
+            formats,
+        }
+    }
+
+    /// Combines the regions that contain a cell, as in LibreOffice's
+    /// `DomainMapperTableHandler::endTableGetCellProperties`.
+    fn format(&self, table: &Table, r: usize, c: usize, inner: &Column) -> CellFormat {
+        let mut out = CellFormat {
+            paragraph: inner.paragraph.clone(),
+            run: inner.run.clone(),
+            cell: CellProps::default(),
+        };
+        let row = &table.rows[r];
+        let last = [table.rows.len() - 1, row.cells.len() - 1];
+        let at = [r, c];
+        let is_first_row = row.header && self.formats.contains_key(&TableRegion::FirstRow)
+            || r == 0 && self.first_row;
+        let is_last_row = !is_first_row && r > 0 && r == last[0] && self.last_row;
+        let is_first_column = c == 0 && self.first_column;
+        let is_last_column = c > 0 && c == last[1] && self.last_column;
+        let skipped = [usize::from(self.first_row), usize::from(self.first_column)];
+        // Number and extent of the band along one axis.
+        let band = |axis: usize| {
+            let size = self.bands[axis];
+            let index = at[axis].checked_sub(skipped[axis])?.checked_div(size)?;
+            let from = skipped[axis] + index * size;
+            Some((index % 2 == 0, (from, from + size - 1)))
+        };
+        let row_band = band(0).filter(|_| !is_first_row && !is_last_row);
+        let column_band = band(1).filter(|_| !is_first_column && !is_last_column);
+
+        for (region, format) in &self.formats {
+            let whole = [(0, last[0]), (0, last[1])];
+            let rows = |span| [span, whole[1]];
+            let columns = |span| [whole[0], span];
+            let corner = [(r, r), (c, c)];
+            use TableRegion::*;
+            let area = match region {
+                Whole => Some(whole),
+                OddRows => row_band.filter(|b| b.0).map(|b| rows(b.1)),
+                EvenRows => row_band.filter(|b| !b.0).map(|b| rows(b.1)),
+                OddColumns => column_band.filter(|b| b.0).map(|b| columns(b.1)),
+                EvenColumns => column_band.filter(|b| !b.0).map(|b| columns(b.1)),
+                FirstRow => is_first_row.then(|| rows((r, r))),
+                LastRow => is_last_row.then(|| rows((r, r))),
+                FirstColumn => is_first_column.then(|| columns((c, c))),
+                LastColumn => is_last_column.then(|| columns((c, c))),
+                TopStart => (is_first_row && is_first_column).then_some(corner),
+                TopEnd => (is_first_row && is_last_column).then_some(corner),
+                BottomStart => (is_last_row && is_first_column).then_some(corner),
+                BottomEnd => (is_last_row && is_last_column).then_some(corner),
+            };
+            let Some([(top, bottom), (start, end)]) = area else {
+                continue;
+            };
+            out.paragraph.overlay(&format.paragraph);
+            out.run.overlay(&format.run);
+            let own = &format.cell.borders;
+            let pick = |at_edge, edge, inside| if at_edge { edge } else { inside };
+            let mut cell = format.cell.clone();
+            cell.borders = Borders {
+                top: pick(r == top, own.top, own.inside_h),
+                bottom: pick(r >= bottom.min(last[0]), own.bottom, own.inside_h),
+                start: pick(c == start, own.start, own.inside_v),
+                end: pick(c >= end.min(last[1]), own.end, own.inside_v),
+                inside_h: None,
+                inside_v: None,
+            };
+            out.cell.overlay(&cell);
+        }
+        out.cell.overlay(&row.cells[c].props);
+        out
+    }
+}
+
+/// Adjacent cells share one border: the wider of the two.
+fn wider(a: Option<Border>, b: Option<Border>) -> Option<Border> {
+    [visible(a), visible(b)]
+        .into_iter()
+        .flatten()
+        .max_by_key(|border| border.width)
+}
+
+/// Borders of one cell after applying the table's.
+#[derive(Clone, Copy, Default)]
+struct Edges {
+    top: Option<Border>,
+    start: Option<Border>,
+    bottom: Option<Border>,
+    end: Option<Border>,
+}
+
+/// Left and right edge of every cell, by row.
+type Geometry = Vec<Vec<(i32, i32)>>;
+
+impl Flow<'_, '_> {
+    pub(crate) fn table(
+        &mut self,
+        table: &Table,
+        column: &mut Column,
+        out: &mut Vec<Strip>,
+    ) -> Result<()> {
+        let styles = &self.doc.styles;
+        let mut props = TableProps::default();
+        let mut inner = Column::new(column.width, column.fields);
+        inner.in_table = true;
+        inner.grid = column.grid;
+        inner.cells = column.cells;
+        inner.upright = column.upright;
+        let known = |id: &&str| styles.by_id.contains_key(*id);
+        let id = table.props.style.as_deref().filter(known);
+        inner.has_table_style = id.is_some();
+        let mut regions: BTreeMap<TableRegion, TableFormat> = BTreeMap::new();
+        for style in styles.chain(id, StyleKind::Table) {
+            for (region, format) in &style.regions {
+                regions.entry(*region).or_default().overlay(format);
+            }
+            props.overlay(&style.table);
+            inner.paragraph.overlay(&style.paragraph);
+            inner.run.overlay(&style.run);
+        }
+        props.overlay(&table.props);
+        if table.rows.is_empty() {
+            return Ok(());
+        }
+        let normal = styles.is_normal_table(id);
+        let usual = if normal || styles.default_table_style.is_some() {
+            DEFAULT_PADDING
+        } else {
+            0
+        };
+        for side in [&mut props.cell_margins.start, &mut props.cell_margins.end] {
+            side.get_or_insert(Twips(usual));
+        }
+
+        let regions = Regions::new(regions, &props);
+        let formats: Vec<Vec<_>> = (0..table.rows.len())
+            .map(|r| {
+                let cells = 0..table.rows[r].cells.len();
+                cells.map(|c| regions.format(table, r, c, &inner)).collect()
+            })
+            .collect();
+        let edges = table_edges(table, &props, &formats);
+        let first_edges = edges[0].first().copied().unwrap_or_default();
+        let half_border = first_edges.start.map_or(0, |b| b.width.0 / 2);
+        let geometry = self.geometry(table, &props, column, half_border, normal);
+        // Word 2010 and earlier align the text of a floating table with its
+        // position, not the border (`endTableGetTableStyle`).
+        if column.floating && self.doc.settings.compatibility_mode < 15 {
+            column.outdent = props.cell_margins.start.map_or(DEFAULT_PADDING, |m| m.0);
+        }
+        let rights = geometry.iter().flatten().map(|cell| cell.1);
+        column.extent = rights.fold(column.extent, i32::max);
+        let rows = self.rows(table, &props, &geometry, &edges, &formats, &inner)?;
+
+        let mut header_rows = table.rows.iter().take_while(|row| row.header).count();
+        let header_height: i32 = rows
+            .iter()
+            .take(header_rows)
+            .map(|(_, height)| height)
+            .sum();
+        let page = column.site.page.as_ref();
+        let too_high = page.is_some_and(|(page, _)| {
+            header_height > page.height.0 - page.top.0.abs() - page.bottom.0.abs()
+        });
+        if header_rows == table.rows.len() || header_rows > MAX_HEADER_ROWS || too_high {
+            // Word repeats nothing when every row is a header, or when they
+            // take up more than a page.
+            header_rows = 0;
+        }
+        let previous = column.previous.take().unwrap_or_default();
+        let first = first_paragraph_props(self, &table.rows[0], &inner);
+        let forced = first.is_some_and(|p| p.page_break_before == Some(true));
+        let page_break = previous
+            .page_break
+            .or(forced.then_some(BreakKind::Page))
+            .or(column.pending_break.take());
+        let before = previous.space_below();
+        let (mut right, mut down) = (0, 0);
+        let site = &column.site;
+        let top = match site.top {
+            Some(_) => site.y,
+            None => site.y + site.closing + before,
+        };
+        let mut floats = place_frames(column, top);
+        if column.allows_breaks {
+            let own = floats.iter().filter_map(|f| f.obstacle(column.site.x, top));
+            let obstacles: Vec<_> = column.site.obstacles.iter().cloned().chain(own).collect();
+            let edges = geometry.iter().flatten();
+            let area = [
+                edges.clone().map(|cell| cell.0).min().unwrap_or(0),
+                top,
+                edges.map(|cell| cell.1).max().unwrap_or(0),
+                top + rows.iter().map(|(_, height)| height).sum::<i32>(),
+            ];
+            [right, down] = avoid(area, column, &obstacles);
+            for float in &mut floats {
+                float.stay(down);
+            }
+            // Nothing is in its way on the next page.
+            column.displaced |= right != 0 || down != 0;
+        }
+        let mut header = Vec::new();
+        let mut shared_header = None;
+        let mut keep_with_next = !previous.allows_break();
+        for (r, (mut row, height)) in rows.into_iter().enumerate() {
+            row.shift = right;
+            row.avoids_widows = column.floating || self.doc.settings.compatibility_mode >= 15;
+            let closing: Vec<_> = geometry[r]
+                .iter()
+                .zip(&edges[r])
+                .filter_map(|(&(from, to), edges)| {
+                    let border = visible(edges.bottom)?;
+                    let (from, to) = (from + right, to + right);
+                    Some(Rule { from, to, border })
+                })
+                .collect();
+            let strip = Strip {
+                before: if r == 0 { before } else { 0 },
+                top_before: 0,
+                cell_before: 0,
+                pushed: if r == 0 { down } else { 0 },
+                height,
+                skipped: 0,
+                leading: 0,
+                content: Content::Row(Box::new(row)),
+                marks: Vec::new(),
+                notes: Vec::new(),
+                baseline: None,
+                floats: std::mem::take(&mut floats),
+                can_break: !keep_with_next && (r == 0 || r > header_rows),
+                force_break: match r {
+                    0 => page_break,
+                    _ => None,
+                },
+                continues: r > 0,
+                closing: Closing {
+                    height: thickness(&closing),
+                    items: closing.iter().flat_map(Rule::items).collect(),
+                },
+                header: shared_header.clone(),
+                hyphen: None,
+            };
+            if r < header_rows {
+                header.push(strip.clone());
+            }
+            if r + 1 == header_rows {
+                shared_header = Some(Rc::new(std::mem::take(&mut header)));
+            }
+            out.push(strip);
+            keep_with_next = first_paragraph_props(self, &table.rows[r], &inner)
+                .is_some_and(|p| p.keep_next == Some(true));
+        }
+        column.previous = Some(Previous::table());
+        Ok(())
+    }
+
+    fn geometry(
+        &self,
+        table: &Table,
+        props: &TableProps,
+        column: &Column,
+        half_border: i32,
+        normal: bool,
+    ) -> Geometry {
+        let grid: Vec<i64> = table.grid.iter().map(|w| i64::from(w.0)).collect();
+        let sum = |widths: &[i64]| widths.iter().sum::<i64>();
+        // Widths of the space before the first cell and of each cell.
+        let rows: Vec<Vec<i64>> = table
+            .rows
+            .iter()
+            .map(|row| {
+                let spans = row.cells.iter().map(|cell| cell.grid_span);
+                let columns = row.grid_before + spans.clone().sum::<usize>();
+                if columns <= grid.len() && sum(&grid) > 0 {
+                    let mut at = 0;
+                    let mut take = |span: usize| {
+                        at += span;
+                        sum(&grid[at - span..at])
+                    };
+                    return std::iter::once(row.grid_before)
+                        .chain(spans)
+                        .map(&mut take)
+                        .collect();
+                }
+                let own = row.cells.iter().map(|cell| match cell.width {
+                    Some(Width::Fixed(width)) if width.0 > 0 => i64::from(width.0),
+                    _ => 0,
+                });
+                let mut widths: Vec<i64> = std::iter::once(0).chain(own).collect();
+                if widths[1..].contains(&0) {
+                    let count = row.cells.len().max(1) as i64;
+                    let total = sum(&grid).max(1);
+                    let total = if total == 1 {
+                        i64::from(column.width)
+                    } else {
+                        total
+                    };
+                    widths[1..].fill(total / count);
+                }
+                widths
+            })
+            .collect();
+
+        let natural = sum(&grid);
+        let widest = rows.iter().map(|row| sum(row)).max().unwrap_or(0);
+        let natural = if natural > 0 { natural } else { widest }.max(1);
+        let old = self.doc.settings.compatibility_mode < 15;
+        // Outer margins of the first row.
+        let cells = &table.rows[0].cells;
+        let outer = [
+            cells
+                .first()
+                .and_then(|cell| cell.props.margins.start)
+                .or(props.cell_margins.start),
+            cells
+                .last()
+                .and_then(|cell| cell.props.margins.end)
+                .or(props.cell_margins.end),
+        ]
+        .map(|margin| i64::from(margin.unwrap_or_default().0));
+        let width = match props.width {
+            Some(Width::Percent50(p)) if p > 0 => {
+                // Up to Word 2010 the text, not the border, takes the share.
+                let more = if old && !column.in_table {
+                    outer[0] + outer[1]
+                } else {
+                    0
+                };
+                (i64::from(column.width) + more) * i64::from(p) / 5000
+            }
+            Some(Width::Fixed(width)) => natural.max(i64::from(width.0)),
+            _ => natural,
+        };
+        let free = i64::from(column.width) - width;
+        let indent = i64::from(props.indent.unwrap_or_default().0);
+        let half = i64::from(half_border);
+        let left = match props.alignment {
+            _ if column.floating => 0,
+            Some(Alignment::Center) => free / 2,
+            Some(Alignment::End) => free,
+            _ if column.in_table => indent.max(0) + half,
+            // Word 2010 and earlier align the text, not the border, with the
+            // margin, unless the table has no indent and is not based on Normal
+            // Table.
+            _ if old && (normal || props.indent.is_some()) => indent - outer[0].max(half),
+            _ => indent + half,
+        };
+        let edge = |at: i64| (left + at * width / natural).clamp(-100_000, 100_000) as i32;
+        let mut geometry: Geometry = rows
+            .iter()
+            .map(|row| {
+                let mut at = row[0];
+                let cells = row[1..].iter().map(|width| {
+                    let from = edge(at);
+                    at += width;
+                    (from, edge(at))
+                });
+                cells.collect()
+            })
+            .collect();
+        if props.rtl == Some(true) {
+            // Mirror the table, a floating one at its place.
+            let sum = match column.floating {
+                true => edge(0) + edge(widest),
+                false => column.width,
+            };
+            for (from, to) in geometry.iter_mut().flatten() {
+                (*from, *to) = (sum - *to, sum - *from);
+            }
+        }
+        geometry
+    }
+
+    fn rows(
+        &mut self,
+        table: &Table,
+        props: &TableProps,
+        geometry: &Geometry,
+        edges: &[Vec<Edges>],
+        formats: &[Vec<CellFormat>],
+        inner: &Column,
+    ) -> Result<Vec<(Row, i32)>> {
+        let mut rows: Vec<Row> = Vec::with_capacity(table.rows.len());
+        // Content of every cell with its height, before it is positioned.
+        let mut contents = Vec::with_capacity(table.rows.len());
+        let mut turned = Vec::new();
+        let rtl = props.rtl == Some(true);
+        // From start and end to left and right.
+        let sides = |start: i32, end: i32| if rtl { (end, start) } else { (start, end) };
+        for (r, source) in table.rows.iter().enumerate() {
+            let rules = top_rules(table, geometry, edges, r);
+            let (mut top, mut bottom) = (0, 0);
+            let mut cells = Vec::with_capacity(source.cells.len());
+            let mut content = Vec::with_capacity(source.cells.len());
+            for (c, cell) in source.cells.iter().enumerate() {
+                let (from, to) = geometry[r][c];
+                let format = &formats[r][c];
+                let background = match source.change.or(cell.change) {
+                    Some(change) => Some(changes::background(change)),
+                    None => format.cell.background.flatten(),
+                };
+                let mut margins = props.cell_margins.clone();
+                margins.overlay(&source.overrides.cell_margins);
+                margins.overlay(&format.cell.margins);
+                let size = |m: Option<Twips>, default| m.map_or(default, |m| m.0);
+                top = top.max(size(margins.top, 0));
+                bottom = bottom.max(size(margins.bottom, 0));
+                cells.push(RowCell {
+                    from,
+                    to,
+                    background,
+                    start: visible(edges[r][c].start),
+                    end: visible(edges[r][c].end),
+                    lines: Vec::new(),
+                    below: 0,
+                    diagonals: Vec::new(),
+                });
+                if cell.vertical_merge == VerticalMerge::Continue {
+                    content.push((Vec::new(), 0));
+                    continue;
+                }
+                // The text never overlaps the half of a border inside the cell.
+                let half = |border: Option<Border>| visible(border).map_or(0, |b| b.width.0 / 2);
+                let (left, right) = sides(
+                    size(margins.start, DEFAULT_PADDING),
+                    size(margins.end, DEFAULT_PADDING),
+                );
+                let borders = sides(half(edges[r][c].start), half(edges[r][c].end));
+                let both = left + right;
+                let left = left.max(borders.0);
+                let both = (left + borders.1).max(both);
+                let mut column = Column {
+                    width: (to - from - both).max(20),
+                    background,
+                    paragraph: format.paragraph.clone(),
+                    run: format.run.clone(),
+                    bar: inner.bar - from - left,
+                    site: Site {
+                        cell: Some([left, size(margins.top, 0), both - left]),
+                        ..Default::default()
+                    },
+                    ..inner.clone()
+                };
+                let direction = format.cell.direction.unwrap_or_default();
+                if direction != TextDirection::Horizontal {
+                    column.upright = direction.is_upright();
+                    turned.push(Turned {
+                        row: r,
+                        cell: c,
+                        from: from + left,
+                        width: column.width,
+                        direction,
+                        column,
+                    });
+                    content.push((Vec::new(), 0));
+                    continue;
+                }
+                let (mut lines, height) = self.stack(&cell.blocks, &mut column)?;
+                for line in &mut lines {
+                    line.move_right((from + left) as f32);
+                }
+                content.push((lines, height));
+            }
+            let top = top + thickness(&rules);
+            rows.push(Row {
+                cells,
+                rules,
+                top,
+                bottom,
+                minimum: match source.height {
+                    Some(RowHeight::AtLeast(height)) => height.0 + top + bottom,
+                    Some(RowHeight::Exact(height)) => height.0,
+                    None => 0,
+                },
+                avoids_widows: false,
+                shift: 0,
+                cant_split: source.cant_split || matches!(source.height, Some(RowHeight::Exact(_))),
+            });
+            contents.push(content);
+        }
+
+        let is_exact = |r: usize| matches!(table.rows[r].height, Some(RowHeight::Exact(_)));
+        let last_row = |r: usize, c: usize| {
+            if table.rows[r].cells[c].vertical_merge != VerticalMerge::Start {
+                return r;
+            }
+            let covered = |row: &usize| {
+                let at = geometry[*row].iter().position(|g| g.0 == geometry[r][c].0);
+                at.is_some_and(|c| {
+                    table.rows[*row].cells[c].vertical_merge == VerticalMerge::Continue
+                })
+            };
+            (r + 1..table.rows.len())
+                .take_while(covered)
+                .last()
+                .unwrap_or(r)
+        };
+        let mut heights: Vec<i32> = rows.iter().map(|row| row.minimum).collect();
+        for r in 0..rows.len() {
+            for (c, (_, height)) in contents[r].iter().enumerate() {
+                if last_row(r, c) == r && !is_exact(r) {
+                    heights[r] = heights[r].max(rows[r].top + height + rows[r].bottom);
+                }
+            }
+        }
+        for r in 0..rows.len() {
+            for (c, (_, height)) in contents[r].iter().enumerate() {
+                let last = last_row(r, c);
+                if last > r && !is_exact(last) {
+                    let covered: i32 = heights[r..=last].iter().sum();
+                    heights[last] += (rows[r].top + height + rows[last].bottom - covered).max(0);
+                }
+            }
+        }
+
+        for cell in turned {
+            let Turned {
+                row: r, cell: c, ..
+            } = cell;
+            let blocks = &table.rows[r].cells[c].blocks;
+            let last = last_row(r, c);
+            let margins = rows[r].top + rows[last].bottom;
+            let mut length = heights[r..=last].iter().sum::<i32>() - margins;
+            if length <= 0 && !is_exact(last) {
+                // Nothing else gives the row a height, so the text gets one line.
+                let counters = self.counters.clone();
+                let mut column = Column {
+                    width: MAX_TURNED_LINE,
+                    ..cell.column.clone()
+                };
+                self.stack(blocks, &mut column)?;
+                self.counters = counters;
+                heights[last] += column.extent + 1 - length;
+                length = column.extent + 1;
+            }
+            let length = length.max(20);
+            let mut column = Column {
+                width: length,
+                ..cell.column
+            };
+            let (mut lines, needed) = self.stack(blocks, &mut column)?;
+            // Lines beside the cell do not show.
+            let fitting = lines.partition_point(|line| line.y + line.height <= cell.width);
+            lines.truncate(fitting.max(1));
+            let free = (cell.width - needed).max(0);
+            let offset = match formats[r][c].cell.align.unwrap_or_default() {
+                CellAlign::Top => 0,
+                CellAlign::Center => free / 2,
+                CellAlign::Bottom => free,
+            };
+            let notes = lines.iter().flat_map(|line| line.notes.clone()).collect();
+            let marks = lines.iter().flat_map(|line| line.clone().draw().1);
+            let marks = marks.collect();
+            // The last row covers the others, so it gets the text.
+            let y = rows[r].top - heights[r..last].iter().sum::<i32>();
+            let area = [cell.from, 0, cell.width, length].map(|v| v as f32);
+            let text = sideways(lines, offset, cell.direction, area);
+            rows[last].cant_split = true;
+            let from = geometry[r][c].0;
+            let Some(target) = rows[last].cells.iter_mut().find(|cell| cell.from == from) else {
+                continue;
+            };
+            target.lines.push(Placed {
+                y,
+                height: length,
+                starts: Some(0),
+                can_break: true,
+                beside: false,
+                row: None,
+                items: vec![text],
+                marks,
+                notes,
+            });
+        }
+        for (r, formats) in formats.iter().enumerate() {
+            for (c, format) in formats.iter().enumerate() {
+                let CellProps {
+                    falling, rising, ..
+                } = format.cell;
+                if table.rows[r].cells[c].vertical_merge == VerticalMerge::Continue {
+                    continue;
+                }
+                let last = last_row(r, c);
+                let above: i32 = heights[r..last].iter().sum();
+                let (from, to) = geometry[r][c];
+                let lines = [(falling, [0.0, 1.0]), (rising, [1.0, 0.0])];
+                let lines = lines.into_iter().filter_map(|(border, [start, end])| {
+                    let border = visible(border)?;
+                    let area = Area {
+                        x: from as f32,
+                        y: -above as f32,
+                        width: (to - from) as f32,
+                        height: (above + heights[last]) as f32,
+                    };
+                    let path = [
+                        PathCommand::Move([0.0, start]),
+                        PathCommand::Line([1.0, end]),
+                    ];
+                    let outline = Outline {
+                        path: path.as_slice().into(),
+                        fill: None,
+                        stroke: Some(Stroke::solid(border.color, border.width.0 as f32)),
+                    };
+                    Some(Item::Path(area, outline))
+                });
+                let target = rows[last].cells.iter_mut().find(|cell| cell.from == from);
+                if let Some(target) = target {
+                    target.diagonals.extend(lines);
+                }
+            }
+        }
+
+        for (r, content) in contents.into_iter().enumerate() {
+            for (c, (lines, height)) in content.into_iter().enumerate() {
+                let last = last_row(r, c);
+                let total: i32 = heights[r..=last].iter().sum();
+                let free = (total - rows[r].top - height - rows[last].bottom).max(0);
+                let offset = match formats[r][c].cell.align.unwrap_or_default() {
+                    // As in `SwCellFrame::Format`.
+                    _ if first_beside(&lines) < lines.len() => 0,
+                    CellAlign::Top => 0,
+                    CellAlign::Center => free / 2,
+                    CellAlign::Bottom => free,
+                } + rows[r].top;
+                let end = end_of(&lines).unwrap_or(0);
+                let from = geometry[r][c].0;
+                let lowest = rows[last].cells.iter_mut().find(|cell| cell.from == from);
+                if let Some(cell) = lowest {
+                    cell.below = (height - end).max(0);
+                }
+                for mut line in lines {
+                    // Content of a merged cell goes to the row it lies in, so
+                    // a page break between the rows divides it as well.
+                    let mut target = r;
+                    line.y += offset;
+                    while target < last && line.y >= heights[target] {
+                        line.y -= heights[target];
+                        target += 1;
+                    }
+                    if line.y >= heights[target] && is_exact(target) {
+                        continue;
+                    }
+                    let cell = rows[target].cells.iter_mut().find(|cell| cell.from == from);
+                    if let Some(cell) = cell {
+                        cell.lines.push(line);
+                    }
+                }
+            }
+        }
+        if rtl {
+            // Cells are drawn from left to right.
+            for row in &mut rows {
+                row.cells.reverse();
+                for cell in &mut row.cells {
+                    std::mem::swap(&mut cell.start, &mut cell.end);
+                }
+            }
+        }
+        Ok(rows.into_iter().zip(heights).collect())
+    }
+}
+
+fn table_edges(table: &Table, props: &TableProps, formats: &[Vec<CellFormat>]) -> Vec<Vec<Edges>> {
+    let last_row = table.rows.len() - 1;
+    let row_edges = |(r, row): (usize, &TableRow)| {
+        let mut defaults = props.borders.clone();
+        // Exceptions describe the edges of their row, not those of the table.
+        defaults.overlay(&row.overrides.borders);
+        let upper = row.overrides.borders.top.or(defaults.inside_h);
+        let lower = row.overrides.borders.bottom.or(defaults.inside_h);
+        let last_cell = row.cells.len().saturating_sub(1);
+        let cell_edges = |(c, format): (usize, &CellFormat)| {
+            let pick = |own: Option<Border>, outer: bool, edge, inside| {
+                own.or(if outer { edge } else { inside })
+            };
+            let own = &format.cell.borders;
+            Edges {
+                top: pick(own.top, r == 0, defaults.top, upper),
+                start: pick(own.start, c == 0, defaults.start, defaults.inside_v),
+                bottom: pick(own.bottom, r == last_row, defaults.bottom, lower),
+                end: pick(own.end, c == last_cell, defaults.end, defaults.inside_v),
+            }
+        };
+        formats[r].iter().enumerate().map(cell_edges).collect()
+    };
+    table.rows.iter().enumerate().map(row_edges).collect()
+}
+
+/// Borders between row `r` and the row above it.
+fn top_rules(table: &Table, geometry: &Geometry, edges: &[Vec<Edges>], r: usize) -> Vec<Rule> {
+    let mut rules = Vec::new();
+    for (c, cell) in table.rows[r].cells.iter().enumerate() {
+        if cell.vertical_merge == VerticalMerge::Continue {
+            continue;
+        }
+        let (from, to) = geometry[r][c];
+        let own = edges[r][c].top;
+        let mut add = |from, to, border: Option<Border>| {
+            if let Some(border) = visible(border) {
+                rules.push(Rule { from, to, border });
+            }
+        };
+        let above = r.checked_sub(1).map(|r| geometry[r].iter().zip(&edges[r]));
+        let mut covered = false;
+        for (&(above_from, above_to), above) in above.into_iter().flatten() {
+            let (from, to) = (from.max(above_from), to.min(above_to));
+            if from < to {
+                covered = true;
+                add(from, to, wider(own, above.bottom));
+            }
+        }
+        if !covered {
+            add(from, to, own);
+        }
+    }
+    rules
+}
+
+/// Formatting of the paragraph that decides whether a row stays with the next.
+fn first_paragraph_props(
+    flow: &Flow,
+    row: &TableRow,
+    inner: &Column,
+) -> Option<oficrab_core::word::ParagraphProps> {
+    match row.cells.first()?.blocks.first()? {
+        Block::Paragraph(paragraph) => Some(paragraph_props(flow.doc, paragraph, &inner.paragraph)),
+        Block::Table(_) | Block::Frame(_) => None,
+    }
+}

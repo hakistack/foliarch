@@ -4,7 +4,7 @@ from the presetTableStyles.xml of ECMA-376, into one line per style.
 
     cd libreoffice-core/sc/source/core/data
     tools/table_styles.py defaulttablestyles.inc \\
-        > crates/folio-ooxml/src/xlsx/table_styles.txt
+        > crates/oficrab-ooxml/src/xlsx/table_styles.txt
 
 A line holds, separated by `|`, the name and the parts of the style. A part
 starts with its name, followed by what it changes: `bold`, `font=`, `fill=` and

@@ -11,7 +11,7 @@ it, takes positioned glyphs, and is maintained for Typst.
 
 ## Decision
 
-`folio-pdf` uses krilla without its `simple-text` feature, because Folio shapes
+`oficrab-pdf` uses krilla without its `simple-text` feature, because Oficrab shapes
 text itself.
 
 ## Consequences
