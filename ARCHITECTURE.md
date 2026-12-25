@@ -18,6 +18,7 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, PresentationML, DrawingML, VML | know about pages or fonts |
 | `folio-doc` | Documents of Word 97 to 2003: streams, pieces of text, formatting, shapes | know about pages or fonts |
 | `folio-xls` | Workbooks of Excel 97 to 2003: records, formulas, formats, charts | know about pages or fonts |
+| `folio-ppt` | Presentations of PowerPoint 97 to 2003: saved versions, masters, styles, text | know about pages or fonts |
 | `folio-art` | What binary Office files share: drawings and their pictures, title and author | know which program wrote the file |
 | `folio-odf` | OpenDocument: styles, spreadsheets, shapes, charts | know about pages or fonts |
 | `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
@@ -91,8 +92,9 @@ patterns, number formats, paper sizes, references, codes in headers, the cells b
 chart, and how form controls look. `folio-xls` turns stored formulas back into text like
 that in XLSX files, so that `folio-calc` has one parser.
 
-Word and Excel keep drawings in the same records. `folio-art` reads them for both and asks
-its caller, a `Host`, for what differs: the text of a shape and the objects of the program.
+Word, Excel and PowerPoint keep drawings in the same records. `folio-art` reads them for all
+three and asks its caller, a `Host`, for what differs: the text of a shape and the objects of
+the program.
 
 A CSV file becomes a workbook with one sheet whose columns are `Fitted`: layout
 finds their width, as only it can measure text. `folio-csv` marks what looks like a
@@ -129,6 +131,11 @@ A shape on a slide looks for each property in itself, in its own style, in the
 placeholder of the layout and in that of the master. Text looks in the run, the
 paragraph, the lists of the shape and of both placeholders, and at last in the
 styles of the master and the presentation (`docx/plain_text.rs`).
+
+PPT files become the same `Presentation`. Every save adds the parts that it changed to the
+end of such a file, so `folio-ppt` first finds the newest version of each (`file.rs`). A
+paragraph takes what it lacks from the styles of its master (`style.rs`), and a shape from the
+shape of the master that it names.
 
 Lines on slides are 1.2 times as high as their font size, whatever the font says
 (`Settings::fixed_lines`).

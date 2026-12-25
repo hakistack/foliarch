@@ -40,6 +40,11 @@ formats, shapes, pictures, form controls, comments that are shown, and charts.
 Masters and layouts, placeholders, lists, tables with the styles of Office,
 charts, SmartArt, links and fields, one page for each slide.
 
+## Done: PPT to PDF and text, first version
+
+Presentations of PowerPoint 97 to 2003: masters, colours, styles of text, lists,
+placeholders, pictures, shapes, groups, links, headers and footers.
+
 ## Done: reading scanned PDF files and pictures, first version
 
 PDF, PNG, JPEG, TIFF, BMP and GIF to text and to PDF files that can be searched.
@@ -225,10 +230,34 @@ Known differences without a diagnostic:
 - If the default font is a Chinese one that is missing, columns are about a tenth narrower
   than in LibreOffice, which takes another substitute (`Mina`).
 
+## Next: the rest of PPT
+
+The number is that of files in both sets of test files.
+
+| Work | Files | Notes |
+|---|---|---|
+| Encrypted presentations | 10 | Refused |
+| PowerPoint 95 and older | 2 | Refused. They have other records. Files for both 95 and 97 are read |
+| Pictures in the PICT format of old Macs | 3 | Left out and reported as `art.image` |
+| Vector images in other colours | 3 | They keep their own, reported as `art.image-effect` |
+| Objects with depth, lines of several parallel ones | 4 | Drawn flat and as one line, reported as `art.depth` and `art.line` |
+| Dates with names of months or days in other languages than English | 1 | Left out and reported as `ppt.date` |
+| Notes and handouts | | As an option, like those of PPTX |
+
+Known differences without a diagnostic:
+
+- Nothing was compared with PowerPoint itself. Distances between lines, which it counts
+  in shares of the font size, are those that Folio uses for PPTX.
+- Small bullets stand on the line of the text. LibreOffice puts them higher.
+- Folio shows the slides of a damaged file for which LibreOffice prints empty pages
+  (`57272_corrupted_usereditatom`).
+- LibreOffice shows bold text and indents in one file (`tdf131269`) in which Folio finds
+  neither.
+
 ## Later
 
 1. ODT and ODP to PDF, with the same models and layout.
-2. RTF and PPT.
+2. RTF.
 3. Writing: DOCX and ODT from the model.
 4. Images and SVG as output, from the display list.
 5. PDF/A and tagged PDF. The layout has to keep the structure of the document.

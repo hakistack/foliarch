@@ -5,13 +5,14 @@
 
 use std::sync::Arc;
 
-use folio_calc::value_format::format_number;
+use folio_calc::value_format::slide_date;
 use folio_core::calendar::Moment;
 use folio_core::drawing::Drawing;
+use folio_core::slide::{self, Numbers};
 use folio_core::word::{
-    Alignment, Block, BreakKind, Color, EdgeTab, FieldKind, Inline, LineHeight, LineSpacing,
-    LinkTarget, NumberFormat, Paragraph, ParagraphProps, ParagraphSpace, Rgb, Run, RunProps,
-    TabAlign, TabStop, TabStops, Underline, UnderlinePattern, VerticalAlign,
+    Alignment, Block, BreakKind, Color, FieldKind, Inline, LineHeight, LineSpacing, LinkTarget,
+    Paragraph, ParagraphProps, ParagraphSpace, Rgb, Run, RunProps, TabAlign, TabStop, TabStops,
+    Underline, UnderlinePattern, VerticalAlign,
 };
 use folio_core::{Result, Twips};
 use roxmltree::Node;
@@ -109,107 +110,6 @@ struct Body<'n> {
     /// Size and font of text that says nothing.
     usual_size: f32,
     usual_font: &'static str,
-}
-
-/// Numbers of the last item on each level, with the kind and start of its list.
-#[derive(Default)]
-struct Numbers([Option<(String, u32, u32)>; 9]);
-
-impl Numbers {
-    /// The label of the next item.
-    fn next(&mut self, level: usize, n: Node) -> String {
-        let kind = n.attribute("type").unwrap_or("arabicPeriod");
-        let start = n.attribute("startAt").and_then(integer).unwrap_or(1);
-        let start = start.clamp(1, 32_767) as u32;
-        let number = match &self.0[level] {
-            Some((old, first, number)) if old == kind && *first == start => number + 1,
-            _ => start,
-        };
-        self.0[level] = Some((kind.to_owned(), start, number));
-        numbered(kind, number)
-    }
-
-    /// Ends the lists that a paragraph on this level interrupts.
-    fn end(&mut self, from: usize) {
-        self.0[from.min(9)..].fill(None);
-    }
-}
-
-/// A number as `ST_TextAutonumberScheme` names it.
-fn numbered(kind: &str, number: u32) -> String {
-    let (name, before, after) = if let Some(name) = kind.strip_suffix("ParenBoth") {
-        (name, "(", ")")
-    } else if let Some(name) = kind.strip_suffix("ParenR") {
-        (name, "", ")")
-    } else if let Some(name) = kind.strip_suffix("Period") {
-        (name, "", ".")
-    } else if let Some(name) = kind.strip_suffix("Minus") {
-        (name, "", "-")
-    } else {
-        (kind.strip_suffix("Plain").unwrap_or(kind), "", "")
-    };
-    let format = match name {
-        "alphaLc" => NumberFormat::LowerLetter,
-        "alphaUc" => NumberFormat::UpperLetter,
-        "romanLc" => NumberFormat::LowerRoman,
-        "romanUc" => NumberFormat::UpperRoman,
-        "arabicDb" => NumberFormat::DecimalFullWidth,
-        "circleNumDb" | "circleNumWdWhite" | "circleNumWdBlack" => NumberFormat::DecimalInCircle,
-        "ea1Chs" | "ea1Cht" => NumberFormat::ChineseCounting,
-        "ea1JpnChsDb" | "ea1JpnKor" => NumberFormat::JapaneseCounting,
-        "thaiAlpha" => NumberFormat::ThaiLetter,
-        "thaiNum" => NumberFormat::ThaiDigit,
-        "hindiAlpha" => NumberFormat::HindiVowel,
-        "hindiAlpha1" => NumberFormat::HindiConsonant,
-        "hindiNum" => NumberFormat::HindiDigit,
-        "hebrew2" => NumberFormat::HebrewLetter,
-        "arabic1" => NumberFormat::ArabicLetter,
-        "arabic2" => NumberFormat::ArabicAbjad,
-        _ => NumberFormat::Decimal,
-    };
-    format!("{before}{}{after}", format.format(number))
-}
-
-/// The short date of Windows for a language and region, if it is known.
-fn short_date(language: Option<&str>) -> Option<&'static str> {
-    Some(match language.unwrap_or("en-US") {
-        "en-US" => "m/d/yyyy",
-        "en-GB" | "en-IE" | "es-ES" | "es-MX" | "es-AR" | "fr-FR" | "it-IT" | "pt-BR" | "pt-PT" => {
-            "dd/mm/yyyy"
-        }
-        "de-DE" | "de-AT" | "pl-PL" | "ru-RU" => "dd.mm.yyyy",
-        "en-IN" => "dd-mm-yyyy",
-        "en-AU" => "d/mm/yyyy",
-        "nl-NL" => "d-m-yyyy",
-        "sv-SE" | "ko-KR" | "en-CA" => "yyyy-mm-dd",
-        "ja-JP" => "yyyy/mm/dd",
-        "zh-CN" => "yyyy/m/d",
-        _ => return None,
-    })
-}
-
-/// The text of a date field for a moment. Of the other formats that depend on
-/// the language, only those for English are known.
-fn date(kind: &str, language: Option<&str>, now: Moment) -> Option<String> {
-    let format = match kind.strip_prefix("datetime")? {
-        "10" => "hh:mm",
-        "11" => "hh:mm:ss",
-        "12" => "h:mm AM/PM",
-        "13" => "h:mm:ss AM/PM",
-        "" | "1" | "FigureOut" => short_date(language)?,
-        _ if language.is_some_and(|tag| !tag.starts_with("en")) => return None,
-        "2" => "dddd, mmmm d, yyyy",
-        "3" => "d mmmm yyyy",
-        "4" => "mmmm d, yyyy",
-        "5" => "d-mmm-yy",
-        "6" => "mmmm yy",
-        "7" => "mmm-yy",
-        "8" => "m/d/yyyy h:mm AM/PM",
-        "9" => "m/d/yyyy h:mm:ss AM/PM",
-        _ => return None,
-    };
-    let days = now.days() as f64 + f64::from(now.seconds()) / 86_400.0;
-    Some(format_number(format, days, false))
 }
 
 /// Divides text where characters of symbol fonts begin or end, and says which
@@ -475,7 +375,12 @@ impl BodyReader<'_, '_, '_> {
         if kind.starts_with("datetime")
             && let Some(slide) = &self.slide
         {
-            match slide.now.and_then(|now| date(kind, language, now)) {
+            let format = match kind.trim_start_matches("datetime") {
+                "" | "FigureOut" => Some(1),
+                number => number.parse().ok(),
+            };
+            let date = format.zip(slide.now);
+            match date.and_then(|(format, now)| slide_date(format, language, now)) {
                 Some(date) => return vec![Inline::Text(date)],
                 None => self.ctx.approximated(
                     "pptx.date",
@@ -501,17 +406,7 @@ impl BodyReader<'_, '_, '_> {
         }
         numbers.end(index + 1);
         let bullet = bullet.filter(|_| kind != Some("buNone"))?;
-        let mut props = RunProps {
-            underline: Some(None),
-            strike: Some(false),
-            double_strike: Some(false),
-            caps: Some(false),
-            small_caps: Some(false),
-            vertical_align: Some(VerticalAlign::Baseline),
-            background: None,
-            spacing: None,
-            ..first.clone()
-        };
+        let mut props = slide::label_props(first);
         if let Some(n) = level.choice(&["buClr", "buClrTx"])
             && let Some((color, opacity)) = color::read_transparent(n, &self.ctx.theme)
         {
@@ -541,7 +436,11 @@ impl BodyReader<'_, '_, '_> {
             props.font_east_asia = font.or(props.font_east_asia);
         }
         let content = match bullet.tag_name().name() {
-            "buAutoNum" => Inline::Text(numbers.next(index, bullet)),
+            "buAutoNum" => {
+                let kind = bullet.attribute("type").unwrap_or("arabicPeriod");
+                let start = bullet.attribute("startAt").and_then(integer).unwrap_or(1);
+                Inline::Text(numbers.next(index, kind, start))
+            }
             // Office shows only the first character.
             "buChar" => Inline::Text(bullet.attribute("char")?.chars().next()?.to_string()),
             _ => match self.picture_bullet(bullet, props.size.unwrap_or_default()) {
@@ -677,24 +576,7 @@ impl BodyReader<'_, '_, '_> {
         if !is_empty
             && let Some(mut label) = self.label(node, &level, (&mut *numbers, index), &mark)
         {
-            first = first.max(-start);
-            if first < Twips::ZERO && body.on_slide {
-                label.content.push(Inline::EdgeTab(EdgeTab {
-                    align: Alignment::Start,
-                    indented: true,
-                    leader: None,
-                }));
-            } else if first != Twips::ZERO {
-                // Text that starts further to the right leaves its bullet behind.
-                let text = start + first.max(Twips::ZERO);
-                first = first.min(Twips::ZERO);
-                tabs.set(TabStop {
-                    position: text,
-                    align: TabAlign::Start,
-                    leader: None,
-                });
-                label.content.push(Inline::Tab);
-            }
+            slide::hang(&mut label, start, &mut first, &mut tabs, body.on_slide);
             runs.insert(0, label);
         }
 
@@ -790,42 +672,4 @@ fn underline(name: &str) -> Option<Underline> {
         words: name == "words",
         color: None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numbers_have_the_form_that_their_scheme_names() {
-        let labels = [
-            ("alphaLcParenBoth", 2, "(b)"),
-            ("romanUcPeriod", 4, "IV."),
-            ("arabicPlain", 7, "7"),
-            ("alphaUcParenR", 27, "AA)"),
-        ];
-        for (kind, number, label) in labels {
-            assert_eq!(numbered(kind, number), label);
-        }
-    }
-
-    #[test]
-    fn lists_go_on_below_deeper_levels_and_stop_at_others() {
-        let doc = roxmltree::Document::parse(
-            "<a><buAutoNum type='arabicPeriod'/><buAutoNum type='alphaLcPeriod' startAt='3'/></a>",
-        );
-        let doc = doc.unwrap();
-        let nodes: Vec<_> = doc.root_element().children().collect();
-        let mut numbers = Numbers::default();
-        let mut next = |level: usize, kind: usize| {
-            numbers.end(level + 1);
-            numbers.next(level, nodes[kind])
-        };
-        assert_eq!(next(0, 0), "1.");
-        assert_eq!(next(1, 1), "c.");
-        assert_eq!(next(1, 1), "d.");
-        assert_eq!(next(0, 0), "2.");
-        assert_eq!(next(1, 1), "c.");
-        assert_eq!(next(0, 1), "c.");
-    }
 }

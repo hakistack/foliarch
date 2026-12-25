@@ -16,5 +16,6 @@ pub use paint::{
     text_box, text_direction, turned, upright,
 };
 pub use records::{
-    FILL_COLOR, Page, Properties, Shape, Store, inline, picture_file, stored_picture,
+    FILL_COLOR, FILL_SWITCHES, LINE_SWITCHES, Page, Properties, Record, Records, Shape, Store,
+    inline, picture_file, stored_picture,
 };

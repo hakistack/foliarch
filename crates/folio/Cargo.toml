@@ -1,6 +1,6 @@
 [package]
 name = "folio"
-description = "Native document conversion to PDF and plain text: DOCX, DOC, XLSX, XLS, PPTX, ODS, CSV, scanned PDF files and pictures"
+description = "Native document conversion to PDF and plain text: DOCX, DOC, XLSX, XLS, PPTX, PPT, ODS, CSV, scanned PDF files and pictures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,7 @@ folio-ocr.workspace = true
 folio-odf.workspace = true
 folio-ooxml.workspace = true
 folio-pdf.workspace = true
+folio-ppt.workspace = true
 folio-scan.workspace = true
 folio-search.workspace = true
 folio-xls.workspace = true

@@ -222,6 +222,7 @@ impl Format {
                     || format.is_sheet_ooxml()
                     || *format == Self::Xls
                     || format.is_slide_ooxml()
+                    || *format == Self::Ppt
                     || format.is_sheet_odf()
                     || format.is_table()
                     || format.is_picture()
@@ -283,6 +284,7 @@ impl Format {
         let extension = match extension.to_ascii_lowercase().as_str() {
             "dot" => "doc",
             "xlt" => "xls",
+            "pps" | "pot" => "ppt",
             "jpeg" => "jpg",
             "tiff" => "tif",
             _ => extension,

@@ -3,13 +3,12 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use folio_core::drawing::{Drawing, DrawingContent, Fill, Shape, ShapeOutline};
+use folio_core::drawing::{Drawing, DrawingContent};
 use folio_core::slide::{Presentation, SlideObject};
 use folio_core::word::{NumberFormat, RunProps, WordDocument};
 use folio_core::{Diagnostics, Error, Limits, Result, Twips};
 
 use crate::display::{Area, Destination, Heading, Item, Layout, Page};
-use crate::drawing_table::RECTANGLE;
 use crate::flow::{Column, Flow};
 use crate::fonts::{FontLibrary, FontSet};
 use crate::halo::PIXEL_BUDGET;
@@ -81,8 +80,8 @@ pub fn layout_presentation<'l>(
         let layout = slide.layout.and_then(|i| presentation.layouts.get(i));
         let mut items = Vec::new();
         let background = slide.background.as_ref();
-        if let Some(fill) = background.or_else(|| layout?.background.as_ref()) {
-            items.extend(flow.background(fill, [width, height], fields)?);
+        if let Some(content) = background.or_else(|| layout?.background.as_ref()) {
+            items.extend(flow.background(content, [width, height], fields)?);
         }
         let shared = layout.filter(|_| slide.shows_layout);
         let shared = shared.map_or(&[][..], |layout| &layout.objects);
@@ -127,20 +126,11 @@ pub fn layout_presentation<'l>(
 impl Flow<'_, '_> {
     fn background(
         &mut self,
-        fill: &Fill,
+        content: &DrawingContent,
         [width, height]: [Twips; 2],
         fields: FieldValues,
     ) -> Result<Vec<Item>> {
-        let shape = Shape {
-            outlines: vec![ShapeOutline {
-                path: RECTANGLE.to_vec(),
-                fill: Some(fill.clone()),
-                stroke: None,
-                ends: [None; 2],
-            }],
-            ..Default::default()
-        };
-        let drawing = Drawing::new(DrawingContent::Shape(shape), width, height);
+        let drawing = Drawing::new(content.clone(), width, height);
         let column = Column::new(width.0, fields);
         Ok(self.draw_box(&drawing, &column)?.items)
     }

@@ -323,20 +323,25 @@ fn a_text_box_is_where_its_cells_are() {
     let drawing = art(15, 0xF002, &page.concat());
     let (drawing, rest) = drawing.split_at(drawing.len() - after.len());
     let object = shorts(&[0x15, 18, 6, 1, 0x6011, 0, 0, 0, 0, 0, 0, 0, 0]);
-    let book = Xls::new([
-        record(0x225, shorts(&[1, 600])),
-        record(MSO_DRAWING, drawing),
-        record(OBJ, object),
-        record(MSO_DRAWING, rest),
-        record(TXO, shorts(&[0x14, 0, 0, 0, 0, 3, 16, 0, 0])),
-        record(CONTINUE, b"\0box"),
-        record(CONTINUE, shorts(&[0, 0, 0, 0, 3, 0, 0, 0])),
-    ]);
-    let words = book.words();
-    let own = word(&words, "box");
+    let book = |align: u16| {
+        Xls::new([
+            record(0x225, shorts(&[1, 600])),
+            record(MSO_DRAWING, drawing),
+            record(OBJ, &object),
+            record(MSO_DRAWING, rest),
+            record(TXO, shorts(&[0x10 | align << 1, 0, 0, 0, 0, 3, 16, 0, 0])),
+            record(CONTINUE, b"\0box"),
+            record(CONTINUE, shorts(&[0, 0, 0, 0, 3, 0, 0, 0])),
+        ])
+    };
+    let place = |align| word(&book(align).words(), "box").clone();
+    let own = place(2);
     let center = (own.x + own.end) / 2.0;
     assert!((center - LEFT - 2.0 * COLUMN).abs() < 8.0, "{own:?}");
     assert!((LEFT + 600.0..LEFT + 1200.0).contains(&own.y), "{own:?}");
+    // Excel chooses the space on the left, which is less than in Word.
+    let own = place(1);
+    assert!((own.x - LEFT - COLUMN - 31.0).abs() < 8.0, "{own:?}");
 }
 
 #[test]

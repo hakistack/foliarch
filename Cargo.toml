@@ -29,6 +29,7 @@ folio-ocr = { path = "crates/folio-ocr" }
 folio-net = { path = "crates/folio-net" }
 folio-odf = { path = "crates/folio-odf" }
 folio-package = { path = "crates/folio-package" }
+folio-ppt = { path = "crates/folio-ppt" }
 folio-pdf = { path = "crates/folio-pdf" }
 folio-scan = { path = "crates/folio-scan" }
 folio-search = { path = "crates/folio-search" }

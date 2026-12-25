@@ -347,6 +347,7 @@ dependencies = [
  "folio-odf",
  "folio-ooxml",
  "folio-pdf",
+ "folio-ppt",
  "folio-scan",
  "folio-search",
  "folio-xls",
@@ -506,6 +507,17 @@ dependencies = [
  "folio-core",
  "folio-layout",
  "krilla",
+]
+
+[[package]]
+name = "folio-ppt"
+version = "0.1.0"
+dependencies = [
+ "cfb",
+ "folio-art",
+ "folio-calc",
+ "folio-core",
+ "folio-image",
 ]
 
 [[package]]

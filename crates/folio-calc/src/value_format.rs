@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use folio_core::calendar::{self, EPOCH_1904};
+use folio_core::calendar::{self, EPOCH_1904, Moment};
 use folio_core::chart::is_date_format;
 use folio_core::word::Rgb;
 
@@ -103,6 +103,49 @@ fn language(code: &str) -> (&'static Locale, &str) {
         Some((tag, rest)) => (Locale::find(tag).unwrap_or(ENGLISH), rest),
         None => (ENGLISH, code),
     }
+}
+
+/// The short date of Windows for a language and region, if it is known.
+fn short_date(language: Option<&str>) -> Option<&'static str> {
+    Some(match language.unwrap_or("en-US") {
+        "en-US" => "m/d/yyyy",
+        "en-GB" | "en-IE" | "es-ES" | "es-MX" | "es-AR" | "fr-FR" | "it-IT" | "pt-BR" | "pt-PT" => {
+            "dd/mm/yyyy"
+        }
+        "de-DE" | "de-AT" | "pl-PL" | "ru-RU" => "dd.mm.yyyy",
+        "en-IN" => "dd-mm-yyyy",
+        "en-AU" => "d/mm/yyyy",
+        "nl-NL" => "d-m-yyyy",
+        "sv-SE" | "ko-KR" | "en-CA" => "yyyy-mm-dd",
+        "ja-JP" => "yyyy/mm/dd",
+        "zh-CN" => "yyyy/m/d",
+        _ => return None,
+    })
+}
+
+/// The text of a date field on a slide for a moment, in one of the 13 formats of
+/// PowerPoint. Of those that depend on the language, except for the first, only
+/// those for English are known.
+pub fn slide_date(format: u32, language: Option<&str>, now: Moment) -> Option<String> {
+    let format = match format {
+        10 => "hh:mm",
+        11 => "hh:mm:ss",
+        12 => "h:mm AM/PM",
+        13 => "h:mm:ss AM/PM",
+        1 => short_date(language)?,
+        _ if language.is_some_and(|tag| !tag.starts_with("en")) => return None,
+        2 => "dddd, mmmm d, yyyy",
+        3 => "d mmmm yyyy",
+        4 => "mmmm d, yyyy",
+        5 => "d-mmm-yy",
+        6 => "mmmm yy",
+        7 => "mmm-yy",
+        8 => "m/d/yyyy h:mm AM/PM",
+        9 => "m/d/yyyy h:mm:ss AM/PM",
+        _ => return None,
+    };
+    let days = now.days() as f64 + f64::from(now.seconds()) / 86_400.0;
+    Some(format_number(format, days, false))
 }
 
 /// The word for a truth value in the language of a code.

@@ -3,7 +3,8 @@
 //! Such fonts have pictures at Latin or private-use codes. The table of Symbol
 //! follows Adobe's list at unicode.org (`VENDORS/ADOBE/symbol.txt`), with
 //! public characters in place of its private ones. The other tables follow
-//! the lists at `alanwood.net/demos`, except that the hollow arrows 0xF5 and
+//! the lists at `alanwood.net/demos`, and that of Dingbats Adobe's list
+//! (`zdingbat.txt`), except that the hollow arrows 0xF5 and
 //! 0xF6 of Wingdings have the directions their glyph names give.
 
 /// Fonts whose characters are pictures.
@@ -14,6 +15,8 @@ pub(crate) enum SymbolFont {
     Wingdings2,
     Wingdings3,
     Webdings,
+    /// Named Monotype Sorts in older documents.
+    Dingbats,
 }
 
 impl SymbolFont {
@@ -24,6 +27,9 @@ impl SymbolFont {
             "wingdings 2" => Some(Self::Wingdings2),
             "wingdings 3" => Some(Self::Wingdings3),
             "webdings" => Some(Self::Webdings),
+            "monotype sorts" | "zapfdingbats" | "zapf dingbats" | "itc zapf dingbats" => {
+                Some(Self::Dingbats)
+            }
             _ => None,
         }
     }
@@ -35,6 +41,7 @@ impl SymbolFont {
             Self::Wingdings2 => "Wingdings 2",
             Self::Wingdings3 => "Wingdings 3",
             Self::Webdings => "Webdings",
+            Self::Dingbats => "Zapf Dingbats",
         }
     }
 
@@ -54,6 +61,7 @@ impl SymbolFont {
             Self::Wingdings2 => WINGDINGS_2,
             Self::Wingdings3 => WINGDINGS_3,
             Self::Webdings => WEBDINGS,
+            Self::Dingbats => DINGBATS,
         };
         let (first, characters) = table.iter().rfind(|(first, _)| *first <= code)?;
         characters.chars().nth(usize::from(code - first))
@@ -126,6 +134,19 @@ const WEBDINGS: &[(u8, &str)] = &[
         0x80,
         "🚹🚺🛉🛊🚼👽🏋⛷🏂🏌🏊🏄🏍🏎🚘🗠🛢💰🏷💳👪🗡🗢🗣✯🖄🖅🖃🖆🖹🖺🖻🕵🕰🖽🖾📋🗒🗓📖📚🗞🗟🗃🗂🖼🎭🎜🎘🎙🎧💿🎞📷🎟🎬📽📹📾📻🎚🎛📺💻🖥🖦🖧🕹🎮🕻🕼📟🖁🖀🖨🖩🖿🖪🗜🔒🔓🗝📥📤🕳🌣🌤🌥🌦☁🌧🌨🌩🌪🌬🌫🌜🌡🛋🛏🍽🍸🛎🛍Ⓟ♿🛆🖈🎓🗤🗥🗦🗧🛪🐿🐦🐟🐕🐈🙬🙮🙭🙯🗺🌍🌏🌎🕊",
     ),
+];
+
+const DINGBATS: &[(u8, &str)] = &[
+    (
+        0x20,
+        " ✁✂✃✄☎✆✇✈✉☛☞✌✍✎✏✐✑✒✓✔✕✖✗✘✙✚✛✜✝✞✟✠✡✢✣✤✥✦✧★✩✪✫✬✭✮✯✰✱✲✳✴✵✶✷✸✹✺✻✼✽✾✿❀❁❂❃❄❅❆❇❈❉❊❋●❍■❏❐❑❒▲▼◆❖◗❘❙❚❛❜❝❞",
+    ),
+    (0x80, "❨❩❪❫❬❭❮❯❰❱❲❳❴❵"),
+    (
+        0xA1,
+        "❡❢❣❤❥❦❧♣♦♥♠①②③④⑤⑥⑦⑧⑨⑩❶❷❸❹❺❻❼❽❾❿➀➁➂➃➄➅➆➇➈➉➊➋➌➍➎➏➐➑➒➓➔→↔↕➘➙➚➛➜➝➞➟➠➡➢➣➤➥➦➧➨➩➪➫➬➭➮➯",
+    ),
+    (0xF1, "➱➲➳➴➵➶➷➸➹➺➻➼➽➾"),
 ];
 
 /// Common characters, each with rarer ones that look like it.

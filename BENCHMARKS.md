@@ -396,6 +396,59 @@ test, 92.9% of the words of the corpus were in place instead of 87.2%. No PDF fi
 Excel made of such workbooks were available, so how close Folio comes to Excel is not
 known. The files of Apache POI led to some fixes, so that they are no independent control.
 
+## Presentations of PowerPoint 97 to 2003 take a fourth to a fortieth of LibreOffice's time
+
+Measured in the same way on 2026-12-25 on the machine with 8 processors, best of 5 runs.
+Both make the same number of pages. office2pdf does not read these presentations.
+
+| Presentation | Pages | | Folio | LibreOffice |
+|---|---|---|---|---|
+| `47261` | 14 | Time | 0.08 s | 0.36 s |
+| | | Memory | 54 MB | 144 MB |
+| `53446` | 29 | Time | 0.14 s | 1.07 s |
+| | | Memory | 60 MB | 170 MB |
+| `customGeo` | 48 | Time | 0.29 s | 2.71 s |
+| | | Memory | 60 MB | 231 MB |
+| `42474-2` | 68 | Time | 0.11 s | 5.15 s |
+| | | Memory | 58 MB | 443 MB |
+
+100 of the files of Apache POI chosen at random:
+
+| Converter | Time | Files per second | Memory |
+|---|---|---|---|
+| Folio, 1 thread | 1.68 s | 52 | 180 MB |
+| Folio, 2 threads | 0.85 s | 104 | 198 MB |
+| Folio, 8 threads | 0.44 s | 200 | 348 MB |
+| LibreOffice, 1 process | 27.65 s | 3 | 494 MB |
+
+Folio converts 88 of the 100 and LibreOffice 91.
+
+## Old presentations have the same pages, but only two thirds of the words in place
+
+The corpus is 73 files with the extension `.ppt` from the tests of LibreOffice. Folio
+converts 47. Of the others, 8 are no presentations and 18 are damaged, most of them on
+purpose. The second set is 147 files from the tests of Apache POI (`ae74620`). Folio
+converts 124 and refuses 10 encrypted ones, 2 older than PowerPoint 97, one that exceeds
+the limit for expanded data and 10 that are damaged. LibreOffice makes PDF files of 117
+of the 124.
+
+| Compared with LibreOffice, same fonts | Corpus | Apache POI |
+|---|---|---|
+| Files with the same number of pages | 46 of 47 | 117 of 117 |
+| Files with at least 95% of the words in place | 11 of 28 (39%) | 31 of 105 (30%) |
+| Share of words in place, mean of all files | 67.0% | 68.5% |
+| Share of all words in place | 40.7% | 48.9% |
+| Share of all words found on any page | 65.0% | 94.6% |
+
+A presentation has as many pages as slides, so the number of pages proves little. The
+one file that differs is damaged and names two slides that it does not have. One Chinese
+file has 690 of the 705 words that are missing from the corpus: LibreOffice leaves gaps
+between Chinese and Latin letters, and pdftotext then divides the lines into other
+words. Elsewhere, bullets that touch their word and characters of symbol fonts count as
+missing. No PDF files that PowerPoint made of such presentations were available, so how
+close Folio comes to PowerPoint is not known. The files of Apache POI led to some fixes,
+so that they are no independent control.
+
 ## Pages of OpenDocument spreadsheets match in 99 of 100 files
 
 The corpus is 822 files from the tests of LibreOffice, 42 of them in a single XML
@@ -657,4 +710,5 @@ tools/compare_reference.py path/to/corpus --work /tmp/compare
 tools/compare_reference.py docxide-pdf/tests/fixtures --work /tmp/word --pdf reference.pdf
 tools/compare_reference.py path/to/corpus --work /tmp/sheets --types xlsx xlsm
 tools/compare_reference.py path/to/corpus --work /tmp/slides --types pptx
+tools/compare_reference.py path/to/corpus --work /tmp/binary --types ppt
 ```

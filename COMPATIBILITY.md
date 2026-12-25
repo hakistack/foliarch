@@ -52,6 +52,8 @@ How close the pages come to those of LibreOffice is in
 | ppsx | txt | text |
 | ppsm | pdf | visual |
 | ppsm | txt | text |
+| ppt | pdf | visual |
+| ppt | txt | text |
 | pdf | pdf | visual |
 | pdf | txt | text |
 | png | pdf | visual |
@@ -65,17 +67,17 @@ How close the pages come to those of LibreOffice is in
 | tif | pdf | visual |
 | tif | txt | text |
 
-Recognised but not readable: odt, ott, rtf, txt, xlsb, ppt, odp, otp, odg, otg.
+Recognised but not readable: odt, ott, rtf, txt, xlsb, odp, otp, odg, otg.
 
 ## Status
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 55 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 58 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 4 |
 | partial | Works with the listed limitations | 21 |
 | experimental | Implemented, but not compared with a reference | 1 |
-| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 6 |
+| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 7 |
 
 ## Features
 
@@ -153,6 +155,10 @@ Recognised but not readable: odt, ott, rtf, txt, xlsb, ppt, odp, otp, odg, otg.
 | Presentations | Links and fields on slides | validated | Dates of formats and languages that Folio does not know keep the stored text, which is reported |
 | Presentations | Pictures, charts, SmartArt, embedded objects and controls on slides | partial | As in documents. SmartArt without a stored drawing, which 37 files of the reference corpus have, is arranged anew. Videos and sounds show their picture. Drawings made with a pen are left out |
 | Presentations | Fonts inside presentations | partial | Only fonts that are not compressed; PowerPoint compresses most |
+| PowerPoint 97 to 2003 | Slides with their masters, colours, headers and footers | validated | One page for each slide, as for PPTX. Hidden slides are not printed but count. Notes, handouts and comments are not printed. Dates with names in other languages than English are left out and reported |
+| PowerPoint 97 to 2003 | Text of slides: levels, bullets, numbers, links | validated |  |
+| PowerPoint 97 to 2003 | Pictures, shapes, groups, tables, embedded objects | validated | Embedded objects and charts show their stored picture. PICT images are left out, and depth and parallel lines are drawn plainly; all are reported |
+| PowerPoint 97 to 2003 | Encrypted presentations, PowerPoint 95 and older | missing | Detected and refused |
 | Scans | Text of PDF files | validated | In the order of reading, with tabs between the cells of a row and a form feed between pages. Hebrew and Arabic lines are turned around, but not their letters with special forms. Vertical text is not joined |
 | Scans | Text in scanned pages and pictures | partial | With the models that tools/ocr_models.py downloads; without them it is reported as unread. Latin letters, Chinese and Japanese; Cyrillic, Greek, Korean and Arabic are not read. Handwriting is read only in part, ¡ is mostly missing, and marks in boxes can come out as letters |
 | Scans | Searchable PDF files | validated | Pages keep their appearance. Links, comments, forms, bookmarks and the protection of a PDF file that gets text are left out and reported |

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use folio_core::calendar::Moment;
-use folio_core::drawing::{Drawing, Fill};
+use folio_core::drawing::{Drawing, DrawingContent};
 use folio_core::slide::{Presentation, Slide, SlideLayout, SlideObject};
 use folio_core::word::FontInfo;
 use folio_core::{Diagnostics, Error, Limits, Result, Twips};
@@ -409,17 +409,20 @@ fn title(root: Node) -> Option<String> {
 }
 
 /// Reads `p:bg`. The relationships are those of its part.
-fn background(reader: &mut BodyReader, root: Node, theme: &MasterTheme) -> Result<Option<Fill>> {
+fn background(
+    reader: &mut BodyReader,
+    root: Node,
+    theme: &MasterTheme,
+) -> Result<Option<DrawingContent>> {
     let Some(n) = child(root, "cSld").and_then(|n| child(n, "bg")) else {
         return Ok(None);
     };
-    if let Some(n) = child(n, "bgPr") {
-        return Ok(reader.fill(n)?.flatten());
-    }
-    match child(n, "bgRef") {
-        Some(n) => reader.background_style(n, &theme.relationships),
-        None => Ok(None),
-    }
+    let fill = match (child(n, "bgPr"), child(n, "bgRef")) {
+        (Some(n), _) => reader.fill(n)?.flatten(),
+        (None, Some(n)) => reader.background_style(n, &theme.relationships)?,
+        (None, None) => None,
+    };
+    Ok(fill.map(Into::into))
 }
 
 /// The `p:ph` of an object.

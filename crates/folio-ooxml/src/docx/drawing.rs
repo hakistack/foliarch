@@ -7,7 +7,7 @@ use folio_core::drawing::{
     Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, Paint, PathCommand,
     Placement, Shape, Stroke, TextBox, VerticalAnchor, Warp, Wrap, WrapSide,
 };
-use folio_core::word::{Alignment, Block, CellAlign, Inline, Rgb, RunProps, TextDirection};
+use folio_core::word::{Alignment, CellAlign, Inline, Rgb, RunProps, TextDirection};
 use folio_core::{Result, Twips};
 use folio_image::{Recolor, StoredImage};
 use roxmltree::{Document, Node};
@@ -541,9 +541,7 @@ impl BodyReader<'_, '_, '_> {
             let centered = is_set("anchorCtr");
             // Nothing would fit into a box without a width.
             let is_line = width == Twips::ZERO && self.slide.is_some();
-            if attribute("wrap") == Some("none") || is_line {
-                unwrap(&mut insets, &shared.blocks, direction, centered);
-            }
+            let is_unwrapped = attribute("wrap") == Some("none") || is_line;
             let angle = attribute("rot").and_then(integer).unwrap_or(0) % 21_600_000;
             let view = bodies.iter().find_map(|n| camera_turn(*n));
             self.flattened(&[bodies.first().copied()]);
@@ -554,7 +552,7 @@ impl BodyReader<'_, '_, '_> {
                 let found = bodies.iter().position(|n| fits(name)(&n));
                 found.unwrap_or(usize::MAX)
             });
-            out.text = Some(TextBox {
+            let mut text = TextBox {
                 area,
                 direction,
                 insets,
@@ -582,7 +580,11 @@ impl BodyReader<'_, '_, '_> {
                 before: shared.before,
                 continues: shared.continues,
                 warp,
-            });
+            };
+            if is_unwrapped {
+                text.unwrap();
+            }
+            out.text = Some(text);
         }
         Ok(DrawingContent::Shape(out))
     }
@@ -1151,29 +1153,6 @@ fn camera_turn(n: Node) -> Option<f32> {
     let angle = |name| turn.attribute(name).and_then(integer).unwrap_or(0) % 21_600_000;
     let is_flat = angle("lat") == 0 && angle("lon") == 0;
     is_flat.then(|| -angle("rev") as f32 / 60_000.0)
-}
-
-/// Gives text that does not wrap more room on the sides that it can grow to.
-fn unwrap(insets: &mut [Twips; 4], blocks: &[Block], direction: TextDirection, centered: bool) {
-    const ROOM: Twips = Twips(0x4000);
-    let alignment = blocks.iter().find_map(|block| match block {
-        Block::Paragraph(paragraph) => paragraph.props.alignment,
-        _ => None,
-    });
-    let (start, end) = match direction {
-        TextDirection::Horizontal => (0, 2),
-        TextDirection::Up => (3, 1),
-        _ => (1, 3),
-    };
-    let sides = match alignment {
-        _ if centered => &[start, end][..],
-        Some(Alignment::Center) => &[start, end],
-        Some(Alignment::End) => &[start],
-        _ => &[end],
-    };
-    for side in sides {
-        insets[*side] -= ROOM;
-    }
 }
 
 /// Applies the flips and the rotation of an object, in this order.

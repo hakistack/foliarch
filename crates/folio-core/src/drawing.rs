@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::Twips;
 use crate::chart::Chart;
 use crate::diagram::Diagram;
-use crate::geometry::{WHOLE, flip};
+use crate::geometry::{WHOLE, flip, rectangle};
 use crate::word::{
     Alignment, Block, CellAlign, Inline, Paragraph, ParagraphProps, Rgb, Run, RunProps,
     TextDirection,
@@ -51,6 +51,16 @@ pub enum DrawingContent {
     Table(Arc<Table>),
     /// Diagram, whose shapes are arranged for the size of the object.
     Diagram(Arc<Diagram>),
+}
+
+impl From<Fill> for DrawingContent {
+    /// A rectangle with this interior and no line.
+    fn from(fill: Fill) -> Self {
+        Self::Shape(Shape {
+            outlines: rectangle().outlines(Some(&fill), (None, [None; 2])),
+            ..Default::default()
+        })
+    }
 }
 
 impl Drawing {
@@ -827,6 +837,30 @@ impl TextBox {
             fit_height: false,
             color: None,
             warp: Some(warp.into()),
+        }
+    }
+
+    /// Lets the lines be longer than the box, by giving the text more room on
+    /// the sides that it can grow to.
+    pub fn unwrap(&mut self) {
+        const ROOM: Twips = Twips(0x4000);
+        let alignment = self.blocks.iter().find_map(|block| match block {
+            Block::Paragraph(paragraph) => paragraph.props.alignment,
+            _ => None,
+        });
+        let (start, end) = match self.direction {
+            TextDirection::Horizontal => (0, 2),
+            TextDirection::Up => (3, 1),
+            _ => (1, 3),
+        };
+        let sides = match alignment {
+            _ if self.centered => &[start, end][..],
+            Some(Alignment::Center) => &[start, end],
+            Some(Alignment::End) => &[start],
+            _ => &[end],
+        };
+        for side in sides {
+            self.insets[*side] -= ROOM;
         }
     }
 }

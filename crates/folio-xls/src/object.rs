@@ -361,11 +361,13 @@ fn control(kind: u16) -> Option<ControlKind> {
     })
 }
 
-/// Space between a box and its text.
+/// Space between a box and its text. Excel chooses it if the switches of the box
+/// say so or if there are none, but not if they leave it open.
 fn insets(properties: &Properties) -> [Twips; 4] {
-    match properties.switch(TEXT_SWITCHES, 3) {
-        Some(true) => [MARGIN; 4],
-        _ => folio_art::insets(properties),
+    let has_switches = properties.get(TEXT_SWITCHES).is_some();
+    match properties.switch(TEXT_SWITCHES, 3) == Some(true) || !has_switches {
+        true => [MARGIN; 4],
+        false => folio_art::insets(properties),
     }
 }
 

@@ -16,6 +16,7 @@ const MAX_POINTS: usize = 100_000;
 const VERTICES: u16 = 0x145;
 const SEGMENTS: u16 = 0x146;
 const FIRST_ADJUSTMENT: u16 = 0x147;
+const FORMULAS: u16 = 0x156;
 
 /// The geometry of a shape of this size. `None` means that it is not known.
 pub(crate) fn read(shape: &Shape, size: [Twips; 2]) -> Option<Geometry> {
@@ -181,17 +182,60 @@ fn frame(properties: &Properties) -> [f64; 4] {
     [left, top, width, height]
 }
 
+/// The results of the formulas that an outline uses (`SG` in MS-ODRAW 2.2.58).
+fn formulas(properties: &Properties) -> Vec<f64> {
+    const OPERATORS: [&str; 17] = [
+        "sum", "prod", "mid", "abs", "min", "max", "if", "mod", "atan2", "sin", "cos", "cosatan2",
+        "sinatan2", "sqrt", "sumangle", "ellipse", "tan",
+    ];
+    let [left, top, width, height] = frame(properties);
+    let list = properties.list(FORMULAS).map(|(list, _)| list);
+    let list: Vec<_> = list.into_iter().flatten().take(128).collect();
+    let mut out = vec![0.0; list.len()];
+    // Each can refer to any other, so the first results can be of no use.
+    for _ in 0..list.len() {
+        let before = out.clone();
+        for (i, entry) in list.iter().enumerate() {
+            let word = |i: usize| u16_at(entry, 2 * i).unwrap_or(0);
+            let kind = word(0);
+            let values = [0, 1, 2].map(|i| match word(i + 1) {
+                value if kind >> 13 >> i & 1 == 0 => f64::from(value.cast_signed()),
+                0x140 => left,
+                0x141 => top,
+                0x142 => width,
+                0x143 => height,
+                value @ 0x147..0x151 => adjustment(properties, value - FIRST_ADJUSTMENT, 0),
+                value @ 0x400..0x480 => {
+                    let index = usize::from(value - 0x400);
+                    out.get(index).copied().unwrap_or(0.0)
+                }
+                _ => 0.0,
+            });
+            let operator = OPERATORS.get(usize::from(kind & 0x1FFF)).unwrap_or(&"val");
+            out[i] = geometry::vml_formula(operator, values);
+        }
+        if out == before {
+            break;
+        }
+    }
+    out
+}
+
 /// An outline from its points, and from the steps that use them
-/// (`MSOPATHINFO` in MS-ODRAW 2.2.58).
+/// (`MSOPATHINFO` in MS-ODRAW 2.2.55).
 fn custom(properties: &Properties) -> Option<Geometry> {
-    /// Numbers above refer to formulas.
-    const FORMULAS: i32 = i32::MIN + 0x1_0000;
     let points = properties.points(VERTICES)?;
-    if points.len() > MAX_POINTS || points.iter().flatten().any(|v| *v < FORMULAS) {
+    if points.len() > MAX_POINTS {
         return None;
     }
     let [left, top, width, height] = frame(properties);
-    let mut points = points.into_iter().map(|point| point.map(f64::from));
+    let formulas = formulas(properties);
+    // The smallest numbers refer to formulas.
+    let value = |own: i32| match own.wrapping_sub(i32::MIN) {
+        index @ 0..0x1_0000 => formulas.get(index as usize).copied().unwrap_or(0.0),
+        _ => f64::from(own),
+    };
+    let mut points = points.into_iter().map(|point| point.map(value));
     let mut pen = VmlPen::new([width, height], [left, top]);
     let segments = properties.list(SEGMENTS).map(|(list, _)| list);
     let mut segments = segments

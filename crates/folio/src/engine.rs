@@ -461,6 +461,9 @@ impl Engine {
         } else if from.is_slide_ooxml() {
             let (slides, found) = folio_ooxml::import_pptx(input, around.now, limits)?;
             Ok((Document::Presentation(Box::new(slides)), found))
+        } else if from == Format::Ppt {
+            let (slides, found) = folio_ppt::import_ppt(input, around.now, limits)?;
+            Ok((Document::Presentation(Box::new(slides)), found))
         } else if from.is_table() {
             let separator = (from == Format::Tsv).then_some('\t');
             let name = around.file_name;

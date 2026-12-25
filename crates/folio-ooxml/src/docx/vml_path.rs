@@ -1,13 +1,10 @@
 //! Outlines of VML shapes, in fractions of the shape's size.
 
-use folio_core::geometry::VmlPen;
+use folio_core::geometry::{self, VmlPen};
 use roxmltree::Node;
 
 use super::drawing::child;
 use super::geometry::{Geometry, WHOLE, scaled};
-
-/// Angles in formulas are in this fraction of a degree.
-const DEGREE: f64 = 65536.0;
 
 /// Most points of an outline that are read.
 const MAX_POINTS: usize = 100_000;
@@ -116,35 +113,7 @@ impl Values {
         let operator = words.next().unwrap_or_default();
         let mut value = || words.next().map_or(0.0, |word| self.get(word));
         let (a, b, c) = (value(), value(), value());
-        let angle = |v: f64| (v / DEGREE).to_radians();
-        let result = match operator {
-            "sum" => a + b - c,
-            "product" | "prod" => a * b / c,
-            "mid" => (a + b) / 2.0,
-            "abs" => a.abs(),
-            "min" => a.min(b),
-            "max" => a.max(b),
-            "if" => match a > 0.0 {
-                true => b,
-                false => c,
-            },
-            "sqrt" => a.sqrt(),
-            "mod" => (a * a + b * b + c * c).sqrt(),
-            "sin" => a * angle(b).sin(),
-            "cos" => a * angle(b).cos(),
-            "tan" => a * angle(b).tan(),
-            "atan2" => b.atan2(a).to_degrees() * DEGREE,
-            "sinatan2" => a * c.atan2(b).sin(),
-            "cosatan2" => a * c.atan2(b).cos(),
-            "sumangle" => a + (b - c) * DEGREE,
-            "ellipse" => c * (1.0 - (a / b).powi(2)).sqrt(),
-            // `val`
-            _ => a,
-        };
-        match result.is_finite() {
-            true => result,
-            false => 0.0,
-        }
+        geometry::vml_formula(operator, [a, b, c])
     }
 }
 

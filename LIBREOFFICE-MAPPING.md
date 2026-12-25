@@ -18,7 +18,7 @@ without tests.
 | `sot` | 12,684 | OLE storage | crate `cfb`, for detection |
 | `filter` | 66,210 | Filter registry, assorted filters | `folio::format` |
 | `sc` | 833,612 | Calc: XLSX and XLS import, calculation, layout, UI | `folio-ooxml::xlsx`, `folio-xls`, `folio-csv`, `folio-core::sheet`, `folio-layout::sheet`; about 460 functions in `folio-calc` |
-| `sd` | 298,060 | Impress and Draw | `folio-core::slide`, `folio-layout::slide` |
+| `sd` | 298,060 | Impress and Draw | `folio-ppt`, `folio-core::slide`, `folio-layout::slide` |
 | `xmloff` | 185,398 | ODF | `folio-odf`, only spreadsheets with their shapes and charts |
 | `starmath` | | Equations | `folio-core::math`, `folio-ooxml::docx::math`, `folio-layout::math` |
 | `chart2` | | Charts | `folio-core::chart`, `folio-ooxml::docx::chart`, `folio-layout::chart` |
@@ -30,8 +30,8 @@ export; 65 of them do both. By document type: 48 text, 50 spreadsheet,
 35 presentation, 62 drawing, 29 web, master document, formula, chart and
 database, and 70 without a document service, mostly images.
 
-Folio replaces the import filters of the DOCX, DOC, XLSX, XLS and PPTX families and three
-filters for export (PDF from Writer, Calc and Impress), and parts of the plain text export.
+Folio replaces the import filters of the DOCX, DOC, XLSX, XLS, PPTX and PPT families and
+three filters for export (PDF from Writer, Calc and Impress), and parts of the plain text export.
 
 Many import filters for old formats are wrappers in `writerperfect` around
 separate C++ libraries, such as `libmwaw`, `libwps`, `libvisio`, `libcdr`,
@@ -127,7 +127,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Tables of DOC files, their edges and merged cells | MS-DOC; `ww8par2.cxx`, `WW8TabDesc`, `WW8TabBandDesc` | `folio-doc`: `table.rs`, `grid.rs` |
 | Settings of DOC files | MS-DOC; `ww8scan.cxx`, `WW8Dop` | `folio-doc`: `settings.rs` |
 | Kinds of fields by number | `ww8/fields.cxx`, `GetEnglishFieldName`; checked with the fields in the files of both corpora | `folio-doc`: `body.rs` |
-| Shapes of DOC and XLS files, their fills, lines and colours | MS-ODRAW; `filter/source/msfilter/msdffimp.cxx`, `MSO_CLR_ToColor`; `ww8graf.cxx` | `folio-art`; `folio-doc`: `shape.rs` |
+| Shapes of DOC, XLS and PPT files, their fills, lines and colours | MS-ODRAW; `filter/source/msfilter/msdffimp.cxx`, `MSO_CLR_ToColor`; `ww8graf.cxx` | `folio-art`; `folio-doc`: `shape.rs` |
 | Shared formulas, stored results, settings of sheets in XLS files | MS-XLS; `sc/source/filter/excel/impop.cxx`, `excform8.cxx`, `xiview.cxx` | `folio-xls`: `formula.rs`, `sheet.rs` |
 | Page setup of XLS files | `sc/source/filter/excel/xipage.cxx` | `folio-xls`: `page.rs` |
 | Objects and form controls of XLS files | `sc/source/filter/excel/xiescher.cxx` | `folio-xls`: `object.rs` |
@@ -151,6 +151,9 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Charts of OpenDocument, their defaults | `xmloff/source/chart/SchXMLPlotAreaContext.cxx`, `SchXMLSeries2Context.cxx`, `SchXMLChartContext.cxx`; `chart2/source/model/main` | `chart.rs`, `chart/series.rs` |
 | Table styles that every workbook knows | `sc/source/filter/oox/tablestyle.cxx` and LibreOffice's list, packed by `tools/table_styles.py` | `xlsx/table_styles.txt` |
 | Headers and footers of sheets | `sc/source/filter/oox/pagesettings.cxx`, `HeaderFooterParser` | `excel/header.rs` in `folio-core` |
+| Saved versions, masters and slides of PPT files | MS-PPT 2.1.2; `filter/source/msfilter/svdfppt.cxx`, `SdrPowerPointImport`, `ImportPage` | `folio-ppt`: `file.rs`, `lib.rs` |
+| Styles of text, lists and rulers of PPT files | MS-PPT 2.9; `svdfppt.cxx`, `PPTStyleSheet`, `PPTParagraphObj::ApplyTo`, `PPTNumberFormatCreator` | `folio-ppt`: `style.rs`, `text.rs` |
+| Headers, footers and links of PPT files | `svdfppt.cxx`, `PPTTextObj`; `sd/source/filter/ppt/pptin.cxx` | `folio-ppt`: `lib.rs`, `text.rs` |
 | Which placeholder an object follows | `oox/source/ppt/pptshapecontext.cxx`; `pptshape.cxx`, `PPTShape::findPlaceholder`, `addShape` | `pptx/mod.rs` |
 | Bullets and sizes of paragraphs on slides | `oox/source/drawingml/textparagraph.cxx`, `TextParagraph::insertAt`; `textparagraphproperties.cxx`, `BulletList` | `plain_text.rs` |
 | Line heights on slides | `editeng/source/editeng/impedit3.cxx`, `RecalcFormatterFontMetrics` | `shape.rs`, `lines.rs` |
@@ -330,6 +333,8 @@ In presentations:
   the rules, but takes other sizes and leaves shapes out.
 - Fonts of a symbol run (`a:sym`) apply to its private characters.
 - Form controls show the picture that PowerPoint stored.
+- Shapes of PPT files do not take the default properties of the document, which are for
+  shapes that are drawn later.
 
 In CSV files:
 

@@ -64,14 +64,13 @@ The defaults suit a desktop. A service should lower them.
 
 ## Tests
 
-`cargo test` converts damaged and truncated documents. `fuzz/` has nine
-targets for `cargo fuzz`: `convert` takes whole files, `document_xml` the main
-part of a document, `sheet_xml` a worksheet with its styles, a table and a pivot
-table, `slide_xml` a slide with its layout, master and SmartArt, `open_xml` an OpenDocument
-spreadsheet with its styles and a chart, `word_binary` the streams of a DOC file,
-`workbook_binary` that of an XLS file, `table_text` CSV files, and `metafile` images
-that Folio converts. On 2026-12-23 the first two ran for ten minutes,
-`metafile` for five, `sheet_xml` and `slide_xml` for seven, and on 2026-12-24
-`open_xml` for seven. On 2026-12-25 `word_binary` and `workbook_binary` ran
-for 15 minutes each, in five processes. None found a crash,
-time-out or memory error.
+`cargo test` converts damaged and truncated documents. `fuzz/` has ten targets for
+`cargo fuzz`: `convert` takes whole files, `document_xml` the main part of a document,
+`sheet_xml` a worksheet with its styles, a table and a pivot table, `slide_xml` a slide
+with its layout, master and SmartArt, `open_xml` an OpenDocument spreadsheet with its
+styles and a chart, `word_binary` the streams of a DOC file, `workbook_binary` that of
+an XLS file, `slide_binary` that of a PPT file, `table_text` CSV files, and `metafile`
+images that Folio converts. On 2026-12-23 the first two ran for ten minutes, `metafile`
+for five, `sheet_xml` and `slide_xml` for seven, and on 2026-12-24 `open_xml` for seven.
+On 2026-12-25 `word_binary`, `workbook_binary` and `slide_binary` ran for 15 minutes
+each, in five processes. None found a crash, time-out or memory error.

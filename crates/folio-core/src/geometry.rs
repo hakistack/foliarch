@@ -521,6 +521,42 @@ pub struct VmlPen {
     paths: Vec<GeometryPath>,
 }
 
+/// The result of a formula of VML or of the binary formats, zero if there is
+/// none.
+pub fn vml_formula(operator: &str, [a, b, c]: [f64; 3]) -> f64 {
+    /// Angles are in this fraction of a degree.
+    const DEGREE: f64 = 65536.0;
+    let angle = |v: f64| (v / DEGREE).to_radians();
+    let result = match operator {
+        "sum" => a + b - c,
+        "product" | "prod" => a * b / c,
+        "mid" => (a + b) / 2.0,
+        "abs" => a.abs(),
+        "min" => a.min(b),
+        "max" => a.max(b),
+        "if" => match a > 0.0 {
+            true => b,
+            false => c,
+        },
+        "sqrt" => a.sqrt(),
+        "mod" => (a * a + b * b + c * c).sqrt(),
+        "sin" => a * angle(b).sin(),
+        "cos" => a * angle(b).cos(),
+        "tan" => a * angle(b).tan(),
+        "atan2" => b.atan2(a).to_degrees() * DEGREE,
+        "sinatan2" => a * c.atan2(b).sin(),
+        "cosatan2" => a * c.atan2(b).cos(),
+        "sumangle" => a + (b - c) * DEGREE,
+        "ellipse" => c * (1.0 - (a / b).powi(2)).sqrt(),
+        // `val`
+        _ => a,
+    };
+    match result.is_finite() {
+        true => result,
+        false => 0.0,
+    }
+}
+
 impl VmlPen {
     /// A path in a box of this size, whose top left corner is `origin`.
     pub fn new(size: [f64; 2], origin: [f64; 2]) -> Self {

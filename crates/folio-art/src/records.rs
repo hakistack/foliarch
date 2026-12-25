@@ -28,11 +28,40 @@ const ANCHOR: u16 = 0xF010;
 const DATA: u16 = 0xF011;
 
 /// A record: its kind, a number whose meaning depends on it, and its content.
-#[derive(Clone, Copy)]
-struct Record<'a> {
-    kind: u16,
-    instance: u16,
-    body: &'a [u8],
+#[derive(Clone, Copy, Debug)]
+pub struct Record<'a> {
+    /// Its kind.
+    pub kind: u16,
+    /// A number whose meaning depends on the kind.
+    pub instance: u16,
+    /// Its content, which can consist of records.
+    pub body: &'a [u8],
+}
+
+impl<'a> Record<'a> {
+    /// The first record in the content that has this kind.
+    pub fn part(&self, kind: u16) -> Option<Self> {
+        Records(self.body).find(|part| part.kind == kind)
+    }
+
+    /// All records in the content.
+    pub fn parts(&self) -> Records<'a> {
+        Records(self.body)
+    }
+}
+
+/// The records in some bytes, one after the other.
+#[derive(Clone, Copy, Debug)]
+pub struct Records<'a>(pub &'a [u8]);
+
+impl<'a> Iterator for Records<'a> {
+    type Item = Record<'a>;
+
+    fn next(&mut self) -> Option<Record<'a>> {
+        let (next, rest) = record(self.0)?;
+        self.0 = rest;
+        Some(next)
+    }
 }
 
 /// Reads the record at the start of some bytes and returns what follows it.
@@ -101,14 +130,41 @@ impl<'a> Properties<'a> {
             if has_data {
                 let mut len = value as usize;
                 // Some programs do not count the header of a list.
-                let is_list = matches!(number, 0x145 | 0x146 | 0x151 | 0x152 | 0x197 | 0x383);
+                let is_list = matches!(
+                    number,
+                    0x145 | 0x146 | 0x151 | 0x152 | 0x155..=0x157 | 0x197 | 0x383
+                );
                 if is_list && len > 0 && Some(len) == list_size(data) {
                     len += LIST_HEADER;
                 }
                 (own, data) = data.split_at(len.min(data.len()));
             }
+            let value = match self.values.get(&number) {
+                Some((below, _)) if has_switches(number) => joined(value, *below),
+                _ => value,
+            };
             self.values.insert(number, (value, own));
         }
+    }
+
+    /// Adds what `other` has and this lacks. The colours stay those of this one.
+    pub fn inherit(&mut self, other: &Self) {
+        for (number, (value, data)) in &other.values {
+            let own = self.values.entry(*number).or_insert((*value, data));
+            if has_switches(*number) {
+                own.0 = joined(own.0, *value);
+            }
+        }
+    }
+
+    /// Changes the colours that numbers refer to.
+    pub fn set_palette(&mut self, palette: &'a [Rgb]) {
+        self.palette = palette;
+    }
+
+    /// Sets a property that has only a number.
+    pub fn set(&mut self, number: u16, value: u32) {
+        self.values.insert(number, (value, &[]));
     }
 
     /// The number of a property.
@@ -230,12 +286,26 @@ impl<'a> Properties<'a> {
     }
 }
 
+/// Whether a property consists of switches, as the last one of each group does.
+fn has_switches(number: u16) -> bool {
+    number & 0x3F == 0x3F
+}
+
+/// Switches with those from below that they leave open.
+fn joined(own: u32, below: u32) -> u32 {
+    let open = below >> 16 & !(own >> 16);
+    own & !open | below & open | open << 16
+}
+
 /// Numbers of properties that several readers need.
 /// Number of the property with the colour of the interior.
 pub const FILL_COLOR: u16 = 0x181;
 pub(crate) const FILL_BACK_COLOR: u16 = 0x183;
 pub(crate) const LINE_COLOR: u16 = 0x1C0;
-pub(crate) const LINE_SWITCHES: u16 = 0x1FF;
+/// Number of the switches of the interior, of which the fifth turns it on.
+pub const FILL_SWITCHES: u16 = 0x1BF;
+/// Number of the switches of the line, of which the fourth turns it on.
+pub const LINE_SWITCHES: u16 = 0x1FF;
 pub(crate) const SHADOW_COLOR: u16 = 0x201;
 
 /// Size of what comes before the entries of a list.
@@ -323,20 +393,21 @@ pub struct Page<'a> {
 pub struct Store<'a> {
     /// Entries for the pictures of the document.
     pub pictures: Vec<&'a [u8]>,
-    defaults: Properties<'a>,
+    /// Colours that shapes refer to by number.
+    palette: &'a [Rgb],
     budget: usize,
 }
 
 impl<'a> Store<'a> {
     /// Reads the record that all drawings share and returns what follows it.
+    /// The properties in it are for shapes that the user will draw, so they are
+    /// not read. What an existing shape leaves out has the default value of the
+    /// specification.
     /// `palette` has the colours that shapes refer to by number.
     pub fn read(bytes: &'a [u8], palette: &'a [Rgb]) -> (Self, &'a [u8]) {
         let mut out = Self {
             pictures: Vec::new(),
-            defaults: Properties {
-                palette,
-                ..Default::default()
-            },
+            palette,
             budget: MAX_RECORDS,
         };
         let Some((all, rest)) = record(bytes) else {
@@ -350,16 +421,14 @@ impl<'a> Store<'a> {
                 let entries = records(part.body, &mut out.budget).into_iter();
                 let entries = entries.filter(|entry| entry.kind == PICTURE_ENTRY);
                 out.pictures = entries.map(|entry| entry.body).collect();
-            } else if PROPERTIES.contains(&part.kind) {
-                out.defaults.read(part.body, part.instance);
             }
         }
         (out, rest)
     }
 
-    /// Changes the colours that the next shapes refer to by number.
-    pub fn set_palette(&mut self, palette: &'a [Rgb]) {
-        self.defaults.palette = palette;
+    /// Whether there were more records than are read.
+    pub fn is_exhausted(&self) -> bool {
+        self.budget == 0
     }
 
     /// Reads a drawing and returns what follows it; `None` if there is none.
@@ -372,11 +441,11 @@ impl<'a> Store<'a> {
         for part in records(drawing.body, &mut self.budget) {
             // One group has all shapes.
             if part.kind == GROUP {
-                let group = group(part.body, &self.defaults, 0, &mut self.budget);
+                let group = group(part.body, self.palette, 0, &mut self.budget);
                 out.shapes
                     .extend(group.into_iter().flat_map(|group| group.members));
             } else if part.kind == SHAPE {
-                let shape = shape(part.body, &self.defaults, &mut self.budget);
+                let shape = shape(part.body, self.palette, &mut self.budget);
                 out.background = Some(shape);
             }
         }
@@ -389,14 +458,17 @@ pub fn inline(bytes: &[u8]) -> Option<(Shape<'_>, Vec<&[u8]>)> {
     let mut budget = MAX_RECORDS / 100;
     let parts = records(bytes, &mut budget);
     let first = parts.iter().find(|part| part.kind == SHAPE)?;
-    let shape = shape(first.body, &Properties::default(), &mut budget);
+    let shape = shape(first.body, &[], &mut budget);
     let entries = parts.iter().filter(|part| part.kind == PICTURE_ENTRY);
     Some((shape, entries.map(|entry| entry.body).collect()))
 }
 
-fn shape<'a>(bytes: &'a [u8], defaults: &Properties<'a>, budget: &mut usize) -> Shape<'a> {
+fn shape<'a>(bytes: &'a [u8], palette: &'a [Rgb], budget: &mut usize) -> Shape<'a> {
     let mut out = Shape {
-        properties: defaults.clone(),
+        properties: Properties {
+            palette,
+            ..Default::default()
+        },
         ..Default::default()
     };
     for part in records(bytes, budget) {
@@ -425,17 +497,17 @@ fn shape<'a>(bytes: &'a [u8], defaults: &Properties<'a>, budget: &mut usize) -> 
 /// Reads a group, whose first shape describes the group itself.
 fn group<'a>(
     bytes: &'a [u8],
-    defaults: &Properties<'a>,
+    palette: &'a [Rgb],
     depth: usize,
     budget: &mut usize,
 ) -> Option<Shape<'a>> {
     let mut parts = records(bytes, budget).into_iter();
     let head = parts.find(|part| part.kind == SHAPE)?;
-    let mut out = shape(head.body, defaults, budget);
+    let mut out = shape(head.body, palette, budget);
     for part in parts {
         let member = match part.kind {
-            SHAPE => Some(shape(part.body, defaults, budget)),
-            GROUP if depth < MAX_DEPTH => group(part.body, defaults, depth + 1, budget),
+            SHAPE => Some(shape(part.body, palette, budget)),
+            GROUP if depth < MAX_DEPTH => group(part.body, palette, depth + 1, budget),
             _ => None,
         };
         out.members
@@ -548,6 +620,18 @@ mod tests {
         out.read(&table, 2);
         assert_eq!(out.points(0x145), Some(vec![[5, 6]]));
         assert_eq!(out.text(0x381).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn switches_that_are_left_open_come_from_below() {
+        let (own, below) = (property(0x1BF, 0x0004_0000), property(0x1BF, 0x0015_0014));
+        let (mut out, mut other) = (Properties::default(), Properties::default());
+        // The third bit is set below, but its value here counts.
+        out.read(&own, 1);
+        other.read(&below, 1);
+        out.inherit(&other);
+        let switches = [0, 1, 2, 4].map(|bit| out.switch(0x1BF, bit));
+        assert_eq!(switches, [Some(false), None, Some(false), Some(true)]);
     }
 
     #[test]

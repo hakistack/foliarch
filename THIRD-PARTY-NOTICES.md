@@ -27,16 +27,25 @@ Source: <https://github.com/storytold/wordcraft>.
 
 ## craft-libs
 
-The readers for documents of Word 97 to 2003 and for workbooks of Excel 97 to 2003 in
-`crates/folio-doc`, `crates/folio-xls` and `crates/folio-art` were written with [MS-DOC],
-[MS-XLS] and [MS-ODRAW], which Microsoft publishes, and with the crates `doc-binary` and
-`xls` of this project as guides to the structures. Copyright 2026 ArtCraft Team and the craft-libs
+The readers for files of Word, Excel and PowerPoint 97 to 2003 in `crates/folio-doc`,
+`crates/folio-xls`, `crates/folio-ppt` and `crates/folio-art` were written with [MS-DOC],
+[MS-XLS], [MS-PPT] and [MS-ODRAW], which Microsoft publishes, and with the crates
+`doc-binary`, `xls` and `ppt-binary` of this project as guides to the structures. Copyright 2026 ArtCraft Team and the craft-libs
 contributors, MIT License or Apache License 2.0. Source:
 <https://github.com/storytold/craft-libs>.
 
 [MS-DOC]: https://learn.microsoft.com/openspecs/office_file_formats/ms-doc
 [MS-XLS]: https://learn.microsoft.com/openspecs/office_file_formats/ms-xls
+[MS-PPT]: https://learn.microsoft.com/openspecs/office_file_formats/ms-ppt
 [MS-ODRAW]: https://learn.microsoft.com/openspecs/office_file_formats/ms-odraw
+
+## Encodings of symbol fonts
+
+The tables of Symbol and Zapf Dingbats in `crates/folio-layout/src/symbols.rs` are derived
+from the files `symbol.txt` and `zdingbat.txt`. Copyright 1991-2011 Unicode, Inc., which
+"grants the right to freely use the information supplied in this file in the creation of
+products supporting the Unicode Standard". Source:
+<https://www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/>.
 
 ## ECMA-376
 

@@ -1684,6 +1684,62 @@ pub struct Note {
     pub blocks: Vec<Block>,
 }
 
+/// Tag of a Windows language. The layout needs its first part, and the region
+/// only for Chinese.
+pub fn language(number: u16) -> Option<&'static str> {
+    Some(match (number & 0x3FF, number) {
+        (_, 0x0404 | 0x0C04 | 0x1404) => "zh-TW",
+        (0x04, _) => "zh-CN",
+        (0x01, _) => "ar",
+        (0x02, _) => "bg",
+        (0x03, _) => "ca",
+        (0x05, _) => "cs",
+        (0x06, _) => "da",
+        (0x07, _) => "de",
+        (0x08, _) => "el",
+        (0x09, 0x0809) => "en-GB",
+        (0x09, _) => "en-US",
+        (0x0A, _) => "es",
+        (0x0B, _) => "fi",
+        (0x0C, _) => "fr",
+        (0x0D, _) => "he",
+        (0x0E, _) => "hu",
+        (0x0F, _) => "is",
+        (0x10, _) => "it",
+        (0x11, _) => "ja",
+        (0x12, _) => "ko",
+        (0x13, _) => "nl",
+        (0x14, 0x0814) => "nn",
+        (0x14, _) => "nb",
+        (0x15, _) => "pl",
+        (0x16, 0x0816) => "pt-PT",
+        (0x16, _) => "pt-BR",
+        (0x18, _) => "ro",
+        (0x19, _) => "ru",
+        (0x1A, 0x041A | 0x101A) => "hr",
+        (0x1A, _) => "sr",
+        (0x1B, _) => "sk",
+        (0x1C, _) => "sq",
+        (0x1D, _) => "sv",
+        (0x1E, _) => "th",
+        (0x1F, _) => "tr",
+        (0x22, _) => "uk",
+        (0x23, _) => "be",
+        (0x24, _) => "sl",
+        (0x25, _) => "et",
+        (0x26, _) => "lv",
+        (0x27, _) => "lt",
+        (0x2A, _) => "vi",
+        (0x2D, _) => "eu",
+        (0x2F, _) => "mk",
+        (0x36, _) => "af",
+        (0x37, _) => "ka",
+        (0x39, _) => "hi",
+        (0x56, _) => "gl",
+        _ => return None,
+    })
+}
+
 /// Descriptive metadata.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Metadata {

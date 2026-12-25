@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use folio_core::drawing::{
-    Drawing, DrawingContent, Fill, Gradient, GradientStop, GroupItem, Halo, LineCap, LineEnd,
-    Paint, Pattern, Shape as Outlines, Stroke, TextBox, Tiling, Warp,
+    Drawing, DrawingContent, Fill, Gradient, GradientShape, GradientStop, GroupItem, Halo, LineCap,
+    LineEnd, Paint, Pattern, Shape as Outlines, Stroke, TextBox, Tiling, Warp,
 };
 use folio_core::geometry;
 use folio_core::word::{Alignment, Block, CellAlign, Rgb, RunProps, TextDirection};
@@ -15,8 +15,8 @@ use folio_image::{Recolor, StoredImage};
 use crate::bytes::{i32_at, u32_at};
 use crate::outline;
 use crate::records::{
-    FILL_BACK_COLOR, FILL_COLOR, LINE_COLOR, LINE_SWITCHES, Properties, SHADOW_COLOR, Shape,
-    picture_file, stored_picture,
+    FILL_BACK_COLOR, FILL_COLOR, FILL_SWITCHES, LINE_COLOR, LINE_SWITCHES, Properties,
+    SHADOW_COLOR, Shape, picture_file, stored_picture,
 };
 
 /// Items of vector images that a document can have in all.
@@ -35,7 +35,6 @@ const WORD_ART_SWITCHES: u16 = 0xFF;
 /// Number of a picture among those of the document.
 pub const PICTURE: u16 = 0x104;
 const PICTURE_SWITCHES: u16 = 0x13F;
-const FILL_SWITCHES: u16 = 0x1BF;
 const SHADOW_SWITCHES: u16 = 0x23F;
 const DEPTH_SWITCHES: u16 = 0x2BF;
 
@@ -43,6 +42,11 @@ const DEPTH_SWITCHES: u16 = 0x2BF;
 pub trait Host<'a> {
     /// What draws the shapes.
     fn painter(&mut self) -> &mut Painter<'a>;
+
+    /// Whether text turns with its shape.
+    fn turns_text(&self) -> bool {
+        false
+    }
 
     /// The text of a shape. `area` is the part of its box that is for text.
     fn text(&mut self, shape: &Shape<'a>, area: [f32; 4]) -> Option<TextBox>;
@@ -70,7 +74,48 @@ pub fn object<'a, H: Host<'a>>(host: &mut H, shape: &Shape<'a>, size: [Twips; 2]
     } else {
         outlines(host, shape, size)
     };
+    if host.turns_text() {
+        let mut out = Drawing::new(content, size[0], size[1]);
+        out.mirror(shape.mirror(), true);
+        out.rotation = rotation(shape);
+        return out;
+    }
     turned(content, shape, size)
+}
+
+/// Degrees by which a shape is turned clockwise after its flips. The file has
+/// them the other way round.
+fn rotation(shape: &Shape) -> f32 {
+    let angle = shape.properties.fixed(ROTATION).unwrap_or(0.0) % 360.0;
+    let [horizontal, vertical] = shape.mirror();
+    if horizontal == vertical {
+        angle
+    } else {
+        -angle
+    }
+}
+
+/// Fits a gradient to its shape. It keeps its direction on the page while the
+/// shape turns, unless the shape says otherwise (`fUseShapeAnchor` in MS-ODRAW
+/// 2.3.7.43).
+fn fitted(mut fill: Fill, shape: &Shape) -> Fill {
+    /// Number of an ellipse.
+    const ELLIPSE: u16 = 3;
+    let turns = shape.properties.switch(FILL_SWITCHES, 5) == Some(true);
+    if let Paint::Gradient(gradient) = &mut fill.paint {
+        match &mut gradient.shape {
+            GradientShape::Linear(angle) if !turns => *angle -= rotation(shape),
+            // The last colour is at the outline, and not at the corners of the
+            // box around it.
+            GradientShape::Radial(_) if shape.kind == ELLIPSE => {
+                for stop in &mut gradient.stops {
+                    stop.position *= std::f32::consts::FRAC_1_SQRT_2;
+                }
+            }
+            _ => {}
+        }
+    }
+    fill
 }
 
 fn group<'a, H: Host<'a>>(host: &mut H, shape: &Shape<'a>, size: [Twips; 2]) -> DrawingContent {
@@ -117,6 +162,7 @@ fn outlines<'a, H: Host<'a>>(host: &mut H, shape: &Shape<'a>, size: [Twips; 2]) 
         _ if matches!(shape.kind, LINE | 32..=40) => None,
         _ => painter.fill(properties),
     };
+    let fill = fill.map(|fill| fitted(fill, shape));
     let line = match properties.switch(LINE_SWITCHES, 3) {
         Some(false) => (None, [None; 2]),
         _ => painter.line(properties),
@@ -154,10 +200,10 @@ pub fn text_box(properties: &Properties, area: [f32; 4], blocks: Arc<[Block]>) -
         clips: false,
         align: match anchor {
             1 | 4 => CellAlign::Center,
-            2 | 5 => CellAlign::Bottom,
+            2 | 5 | 7 | 9 => CellAlign::Bottom,
             _ => CellAlign::Top,
         },
-        centered: matches!(anchor, 3..=5),
+        centered: matches!(anchor, 3..=5 | 8 | 9),
         columns: None,
         fit_height: properties.switch(TEXT_SWITCHES, 1) == Some(true),
         color: None,
@@ -171,6 +217,8 @@ pub struct Painter<'a> {
     pub pictures: Vec<&'a [u8]>,
     /// The stream with the pictures that do not follow their entry.
     outside: &'a [u8],
+    /// Background of what is drawn, if it is known.
+    pub behind: Option<DrawingContent>,
     limits: &'a Limits,
     /// Images by the place of their record, `None` for damaged ones.
     images: HashMap<usize, Option<StoredImage>>,
@@ -188,6 +236,7 @@ impl<'a> Painter<'a> {
         Self {
             pictures,
             outside,
+            behind: None,
             limits,
             images: HashMap::new(),
             image_items: MAX_IMAGE_ITEMS,
@@ -385,6 +434,40 @@ impl<'a> Painter<'a> {
         })
     }
 
+    /// The picture that fills a shape.
+    fn fill_picture(&mut self, properties: &Properties<'a>) -> Option<DrawingContent> {
+        let index = properties.get(0x186).unwrap_or(0) as usize;
+        let entry = self.pictures.get(index.wrapping_sub(1));
+        let record = entry.and_then(|entry| stored_picture(entry, self.outside));
+        let record = properties.data(0x186).or(record)?;
+        Some(self.image(record, picture_file)?.content([0.0; 4]))
+    }
+
+    /// The background of a slide, which has the properties of a shape.
+    pub fn background(&mut self, properties: &Properties<'a>) -> Option<DrawingContent> {
+        if properties.get(0x180) == Some(3)
+            && let Some(canvas @ DrawingContent::Canvas(_)) = self.fill_picture(properties)
+        {
+            return Some(canvas);
+        }
+        self.fill(properties).map(Into::into)
+    }
+
+    /// The interior of a shape that shows the background and not what lies
+    /// between.
+    fn behind(&mut self) -> Option<Fill> {
+        let DrawingContent::Shape(shape) = self.behind.as_ref()? else {
+            return None;
+        };
+        let fill = shape.outlines.first()?.fill.clone()?;
+        if matches!(fill.paint, Paint::Solid(_)) {
+            return Some(fill);
+        }
+        let message = "a shape that shows the background is drawn without an interior";
+        self.approximated("art.fill", message);
+        None
+    }
+
     /// The interior of a shape.
     pub fn fill(&mut self, properties: &Properties<'a>) -> Option<Fill> {
         let color = properties.color(FILL_COLOR).unwrap_or(Rgb(255, 255, 255));
@@ -399,13 +482,8 @@ impl<'a> Painter<'a> {
         match properties.get(0x180).unwrap_or(0) {
             0 => Some(solid),
             kind @ 1..=3 => {
-                let index = properties.get(0x186).unwrap_or(0) as usize;
-                let entry = self.pictures.get(index.wrapping_sub(1));
-                let record = entry.and_then(|entry| stored_picture(entry, self.outside));
-                let record = properties.data(0x186).or(record);
-                let image = record.and_then(|record| self.image(record, picture_file));
-                let Some(DrawingContent::Picture(picture)) = image.map(|i| i.content([0.0; 4]))
-                else {
+                let content = self.fill_picture(properties);
+                let Some(DrawingContent::Picture(picture)) = content else {
                     let message = "a picture that fills a shape is drawn in one colour";
                     self.approximated("art.fill", message);
                     return Some(solid);
@@ -431,8 +509,7 @@ impl<'a> Painter<'a> {
                     even_odd: false,
                 })
             }
-            // The background of what is below.
-            9 => None,
+            9 => self.behind(),
             kind => {
                 let stop = |position: f32, color, opacity| GradientStop {
                     position: position.clamp(0.0, 1.0),
@@ -536,14 +613,14 @@ impl<'a> Painter<'a> {
 pub fn turned(content: DrawingContent, shape: &Shape, [width, height]: [Twips; 2]) -> Drawing {
     let mut out = Drawing::new(content, width, height);
     out.mirror(shape.mirror(), false);
-    out.turned_below_text(shape.properties.fixed(ROTATION).unwrap_or(0.0) % 360.0)
+    out.turned_below_text(rotation(shape))
 }
 
 /// Whether a shape is turned so far that the file has the edges of a box with
 /// the other sides (`SvxMSDffManager::ImportShape` in LibreOffice).
 pub fn is_across(properties: &Properties) -> bool {
     let angle = properties.fixed(ROTATION).unwrap_or(0.0).rem_euclid(180.0);
-    angle > 45.0 && angle <= 135.0
+    (45.0..135.0).contains(&angle)
 }
 
 /// Left and top edge, width and height of a shape before it is turned.
