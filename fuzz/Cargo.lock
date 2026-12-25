@@ -340,6 +340,7 @@ dependencies = [
  "cfb",
  "folio-core",
  "folio-csv",
+ "folio-doc",
  "folio-layout",
  "folio-ocr",
  "folio-odf",
@@ -373,9 +374,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-doc"
+version = "0.1.0"
+dependencies = [
+ "cfb",
+ "encoding_rs",
+ "flate2",
+ "folio-core",
+ "folio-image",
+]
+
+[[package]]
 name = "folio-fuzz"
 version = "0.0.0"
 dependencies = [
+ "cfb",
  "folio",
  "folio-core",
  "folio-image",

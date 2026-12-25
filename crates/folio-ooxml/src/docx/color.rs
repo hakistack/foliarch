@@ -88,13 +88,7 @@ pub(super) fn changed(base: Rgb, node: Node) -> (Rgb, f32) {
 
 /// Keeps `amount` of the colour and fills up with a shade of grey.
 pub(super) fn blend(color: Rgb, grey: u8, amount: f32) -> Rgb {
-    mix(color, Rgb(grey, grey, grey), amount)
-}
-
-/// Mixes two colours, with `amount` of the first one.
-pub(super) fn mix(Rgb(r, g, b): Rgb, Rgb(x, y, z): Rgb, amount: f32) -> Rgb {
-    let part = |a: u8, b: u8| (f32::from(a) * amount + f32::from(b) * (1.0 - amount)).round();
-    Rgb(part(r, x) as u8, part(g, y) as u8, part(b, z) as u8)
+    color.mix(Rgb(grey, grey, grey), amount)
 }
 
 /// The colour at a part of the way from one to another, along hue, saturation and

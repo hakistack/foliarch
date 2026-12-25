@@ -10,6 +10,7 @@ without tests.
 |---|---|---|---|
 | `sw/source/writerfilter` | 71,244 | DOCX and RTF import | `folio-ooxml` (DOCX) |
 | `sw` | 1,027,156 | Writer: model, layout, UI | `folio-core::word`, `folio-layout` |
+| `sw/source/filter/ww8` | 104,284 | DOC import and export | `folio-doc` (import) |
 | `oox` | 113,989 | DrawingML, PPTX | `folio-ooxml::pptx`, `folio-ooxml::docx::{drawing, geometry, color, plain_text, drawing_table}` |
 | `vcl` | 548,644 | Fonts, drawing, PDF export | `folio-layout::fonts`, `folio-pdf`; crates for the rest |
 | `emfio` | 9,500 | EMF and WMF import | `folio-image::metafile` |
@@ -29,7 +30,7 @@ export; 65 of them do both. By document type: 48 text, 50 spreadsheet,
 35 presentation, 62 drawing, 29 web, master document, formula, chart and
 database, and 70 without a document service, mostly images.
 
-Folio replaces the import filters of the DOCX, XLSX and PPTX families and three
+Folio replaces the import filters of the DOCX, DOC, XLSX and PPTX families and three
 filters for export (PDF from Writer, Calc and Impress), and parts of the plain text export.
 
 Many import filters for old formats are wrappers in `writerperfect` around
@@ -122,6 +123,11 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | EMF+ records, gradients along outlines | `drawinglayer/source/tools/emfphelperdata.cxx`, `EmfPlusHelperData` | `emfplus.rs`, `gradient.rs` |
 | EMF+ dashes and line ends | `drawinglayer/source/tools/emfppen.cxx`, `EMFPPen::GetStrokeAttribute`; `EmfPlusHelperData::CreateLineEnd` | `pen.rs`, `objects.rs` |
 | Order of drawing on a sheet, place on the page | `sc/source/ui/view/printfun.cxx`, `ScPrintFunc::PrintPage`, `PrintArea` | `sheet.rs` |
+| Paragraphs, frames and right-to-left sides of DOC files | MS-DOC; `sw/source/filter/ww8/ww8par6.cxx`, `SwWW8ImplReader::Read_LR`, `WW8FlyPara` | `folio-doc`: `format.rs`, `grid.rs` |
+| Tables of DOC files, their edges and merged cells | MS-DOC; `ww8par2.cxx`, `WW8TabDesc`, `WW8TabBandDesc` | `folio-doc`: `table.rs`, `grid.rs` |
+| Settings of DOC files | MS-DOC; `ww8scan.cxx`, `WW8Dop` | `folio-doc`: `settings.rs` |
+| Kinds of fields by number | `ww8/fields.cxx`, `GetEnglishFieldName`; checked with the fields in the files of both corpora | `folio-doc`: `body.rs` |
+| Shapes of DOC files, their fills, lines and colours | MS-ODRAW; `filter/source/msfilter/msdffimp.cxx`, `MSO_CLR_ToColor`; `ww8graf.cxx` | `folio-doc`: `art.rs`, `shape.rs`, `outline.rs` |
 | Printed area, scale, pages without content | the same file, `AdjustPrintArea`, `CalcZoom`, `PrintPageRanges::calculate`; `sc/source/core/data/table1.cxx`, `ScTable::GetPrintArea` | `sheet/paging.rs` |
 | Page breaks of sheets | `sc/source/core/data/table5.cxx`, `ScTable::UpdatePageBreaks` | `sheet/paging.rs` |
 | Height of rows | `sc/source/core/data/column2.cxx`, `ScColumn::GetOptimalHeight`, `GetNeededSize` | `sheet/grid.rs` |

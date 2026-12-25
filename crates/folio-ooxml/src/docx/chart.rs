@@ -27,7 +27,7 @@ use super::color::{self, linear};
 use super::damaged_part;
 use super::drawing::child;
 use super::effects;
-use super::paint::{dashes, gradient, pattern_fill, style_fill, tiling};
+use super::paint::{gradient, pattern_fill, style_fill, tiling};
 use super::props::Theme;
 use super::xml::{find, integer, is_on, qualified_attr};
 use crate::package::{parse_xml, part_of_kind};
@@ -599,7 +599,7 @@ impl Reader<'_> {
         };
         out.width = width;
         if let Some(dash) = value(line, "prstDash") {
-            out.dash = dashes(dash);
+            out.dash = Stroke::dashes(dash);
         }
         Some(out)
     }

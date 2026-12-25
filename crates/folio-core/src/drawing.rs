@@ -5,7 +5,11 @@ use std::sync::Arc;
 use crate::Twips;
 use crate::chart::Chart;
 use crate::diagram::Diagram;
-use crate::word::{Block, CellAlign, Rgb, RunProps, TextDirection};
+use crate::geometry::{WHOLE, flip};
+use crate::word::{
+    Alignment, Block, CellAlign, Inline, Paragraph, ParagraphProps, Rgb, Run, RunProps,
+    TextDirection,
+};
 
 /// An object in a document, either in a line of text or floating.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +67,93 @@ impl Drawing {
             wrap_outline: None,
         }
     }
+
+    /// Mirrors an object from left to right and from top to bottom. Text stays
+    /// readable, but can turn over with the top of its shape.
+    pub fn mirror(&mut self, axes: [bool; 2], turns_text: bool) {
+        if axes == [false; 2] {
+            return;
+        }
+        if axes[0] != axes[1] {
+            self.rotation = -self.rotation;
+        }
+        let (width, height) = (self.width, self.height);
+        match &mut self.content {
+            DrawingContent::Picture(picture) => {
+                for (mirror, axis) in picture.mirror.iter_mut().zip(axes) {
+                    *mirror ^= axis;
+                }
+            }
+            DrawingContent::Shape(shape) => {
+                if let Some(text) = shape.text.as_mut().filter(|_| turns_text) {
+                    let [left, top, right, bottom] = &mut text.area;
+                    if axes[0] {
+                        (*left, *right) = (1.0 - *right, 1.0 - *left);
+                    }
+                    if axes[1] {
+                        (*top, *bottom) = (1.0 - *bottom, 1.0 - *top);
+                        text.rotation = (text.rotation + 180.0) % 360.0;
+                    }
+                }
+                let warp = shape.text.as_mut().and_then(|text| text.warp.as_mut());
+                for guide in warp.into_iter().flat_map(|warp| &mut warp.guides) {
+                    flip(guide, axes);
+                }
+                for outline in &mut shape.outlines {
+                    flip(&mut outline.path, axes);
+                    if let Some(fill) = &mut outline.fill
+                        && let Paint::Picture(picture, _) = &mut fill.paint
+                    {
+                        for (mirror, axis) in picture.mirror.iter_mut().zip(axes) {
+                            *mirror ^= axis;
+                        }
+                    }
+                }
+            }
+            DrawingContent::Group(items) => {
+                for item in items {
+                    if axes[0] {
+                        item.x = width - item.x - item.drawing.width;
+                    }
+                    if axes[1] {
+                        item.y = height - item.y - item.drawing.height;
+                    }
+                    item.drawing.mirror(axes, turns_text);
+                }
+            }
+            DrawingContent::Canvas(canvas) => {
+                *canvas = canvas.cropped([0.0; 4], axes).into();
+            }
+            DrawingContent::Chart(_) | DrawingContent::Table(_) | DrawingContent::Diagram(_) => {}
+        }
+    }
+
+    /// Turns the object, but not its text, as Word does with shapes of its older
+    /// formats.
+    #[must_use]
+    pub fn turned_below_text(mut self, rotation: f32) -> Self {
+        self.rotation = rotation;
+        let text = match &mut self.content {
+            DrawingContent::Shape(shape) if rotation != 0.0 => {
+                shape.text.take_if(|text| text.warp.is_none())
+            }
+            _ => None,
+        };
+        if text.is_none() {
+            return self;
+        }
+        let (width, height) = (self.width, self.height);
+        let label = DrawingContent::Shape(Shape {
+            text,
+            ..Default::default()
+        });
+        let items = [self, Self::new(label, width, height)].map(|drawing| GroupItem {
+            x: Twips::ZERO,
+            y: Twips::ZERO,
+            drawing,
+        });
+        Self::new(DrawingContent::Group(items.into()), width, height)
+    }
 }
 
 /// An object inside a group.
@@ -94,6 +185,45 @@ pub struct Canvas {
     pub size: [f32; 2],
     /// Content in drawing order.
     pub items: Vec<CanvasItem>,
+}
+
+impl Canvas {
+    /// Cuts off parts of the drawing and then mirrors it from left to right and
+    /// from top to bottom.
+    #[must_use]
+    pub fn cropped(
+        &self,
+        [left, top, right, bottom]: [f32; 4],
+        [mirror_x, mirror_y]: [bool; 2],
+    ) -> Self {
+        let [width, height] = self.size;
+        let (x, y) = (left * width, top * height);
+        let size = [
+            width * (1.0 - left - right).max(0.001),
+            height * (1.0 - top - bottom).max(0.001),
+        ];
+        let axis = |mirror: bool, start: f32, size: f32| match mirror {
+            true => (-1.0, start + size),
+            false => (1.0, -start),
+        };
+        let (scale_x, shift_x) = axis(mirror_x, x, size[0]);
+        let (scale_y, shift_y) = axis(mirror_y, y, size[1]);
+        let clip = vec![
+            PathCommand::Move([x, y]),
+            PathCommand::Line([x + size[0], y]),
+            PathCommand::Line([x + size[0], y + size[1]]),
+            PathCommand::Line([x, y + size[1]]),
+            PathCommand::Close,
+        ];
+        Self {
+            size,
+            items: vec![CanvasItem::Group {
+                transform: [scale_x, 0.0, 0.0, scale_y, shift_x, shift_y],
+                clip: Some(clip),
+                items: self.items.clone(),
+            }],
+        }
+    }
 }
 
 /// Something on a [`Canvas`]. Positions count from the top left corner.
@@ -313,6 +443,49 @@ pub struct Gradient {
     pub shape: GradientShape,
 }
 
+impl Gradient {
+    /// The gradient of a VML shape or of one in the binary formats, whose colours
+    /// in order go from the main to the second one. `center` is that of a radial
+    /// one. As in LibreOffice's `FillModel::pushToPropMap`.
+    pub fn of_shape(
+        mut stops: Vec<GradientStop>,
+        angle: f32,
+        focus: f32,
+        center: Option<[f32; 2]>,
+    ) -> Self {
+        let reversed = |stops: &[GradientStop]| -> Vec<_> {
+            let turned = stops.iter().rev().map(|stop| GradientStop {
+                position: 1.0 - stop.position,
+                ..*stop
+            });
+            turned.collect()
+        };
+        if let Some(center) = center {
+            if focus.abs() <= 0.5 {
+                stops = reversed(&stops);
+            }
+            let shape = GradientShape::Radial(center);
+            return Self { stops, shape };
+        }
+        if (0.25..=0.75).contains(&focus.abs()) {
+            if (focus > 0.0) == (angle < 0.0) {
+                stops = reversed(&stops);
+            }
+            let half = |stop: &GradientStop| GradientStop {
+                position: stop.position / 2.0,
+                ..*stop
+            };
+            let first: Vec<_> = stops.iter().map(half).collect();
+            let second = reversed(&first);
+            stops = first.into_iter().chain(second).collect();
+        } else if (focus.abs() <= 0.5) == (angle >= 0.0) {
+            stops = reversed(&stops);
+        }
+        let shape = GradientShape::Linear(90.0 - angle);
+        Self { stops, shape }
+    }
+}
+
 /// A colour of a [`Gradient`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GradientStop {
@@ -396,6 +569,31 @@ impl LineEnd {
     /// Thinnest line, in twips, that marks are in proportion to, as in
     /// LibreOffice.
     pub const THINNEST: f32 = 40.0;
+
+    /// Reads the kind and size of an arrowhead; both formats use similar names.
+    pub fn named(kind: &str, width: Option<&str>, length: Option<&str>) -> Option<Self> {
+        let kind = match kind {
+            "triangle" | "block" => LineEndKind::Triangle,
+            "stealth" | "classic" => LineEndKind::Stealth,
+            "arrow" | "open" => LineEndKind::Open,
+            "diamond" => LineEndKind::Diamond,
+            "oval" => LineEndKind::Oval,
+            _ => return None,
+        };
+        let more = if kind == LineEndKind::Open { 0.5 } else { 0.0 };
+        let size = |name: Option<&str>| {
+            more + match name {
+                Some("sm" | "narrow" | "short") => 2.0,
+                Some("lg" | "wide" | "long") => 5.0,
+                _ => 3.0,
+            }
+        };
+        Some(Self {
+            kind,
+            width: size(width),
+            length: size(length),
+        })
+    }
 }
 
 /// Form of a [`LineEnd`].
@@ -472,6 +670,24 @@ impl Stroke {
                 0 => part - cap,
                 _ => part + cap,
             })
+    }
+
+    /// Lengths of dashes and gaps. DrawingML and VML use the same names, apart
+    /// from their case.
+    pub fn dashes(name: &str) -> &'static [f32] {
+        match name.to_ascii_lowercase().as_str() {
+            "solid" => &[],
+            "sysdot" | "shortdot" | "1 1" => &[1.0, 1.0],
+            "sysdash" | "shortdash" | "3 1" => &[3.0, 1.0],
+            "dot" => &[1.0, 3.0],
+            "lgdash" | "longdash" => &[8.0, 3.0],
+            "dashdot" => &[4.0, 3.0, 1.0, 3.0],
+            "lgdashdot" | "longdashdot" => &[8.0, 3.0, 1.0, 3.0],
+            "lgdashdotdot" | "longdashdotdot" => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
+            "sysdashdot" | "shortdashdot" | "3 1 1 1" => &[3.0, 1.0, 1.0, 1.0],
+            "sysdashdotdot" | "shortdashdotdot" | "3 1 1 1 1 1" => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            _ => Self::DASHED,
+        }
     }
 
     /// Short dashes.
@@ -576,6 +792,43 @@ pub struct TextBox {
     pub color: Option<Rgb>,
     /// Outlines that the text is bent to, instead of standing in lines.
     pub warp: Option<Box<Warp>>,
+}
+
+impl TextBox {
+    /// Lines of text that are bent to outlines.
+    pub fn word_art(text: &str, props: &RunProps, alignment: Alignment, warp: Warp) -> Self {
+        let lines = text.trim_end().lines().map(|line| {
+            Block::Paragraph(Paragraph {
+                props: ParagraphProps {
+                    alignment: Some(alignment),
+                    ..Default::default()
+                },
+                runs: vec![Run {
+                    props: props.clone(),
+                    content: vec![Inline::Text(line.trim().to_owned())],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        });
+        Self {
+            blocks: lines.collect(),
+            before: Vec::new(),
+            continues: false,
+            area: WHOLE,
+            insets: [Twips::ZERO; 4],
+            direction: TextDirection::Horizontal,
+            stays_upright: false,
+            rotation: 0.0,
+            clips: false,
+            align: CellAlign::Center,
+            centered: false,
+            columns: None,
+            fit_height: false,
+            color: None,
+            warp: Some(warp.into()),
+        }
+    }
 }
 
 /// Outlines that the letters of a text are bent to.
@@ -697,4 +950,26 @@ pub enum Wrap {
     Square(WrapSide),
     /// Above and below the object only.
     TopAndBottom,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drawing_is_cropped_and_then_mirrored() {
+        let canvas = Canvas {
+            size: [100.0, 50.0],
+            items: Vec::new(),
+        };
+        let out = canvas.cropped([0.2, 0.0, 0.3, 0.0], [true, false]);
+        assert!((out.size[0] - 50.0).abs() < 1e-3);
+        let [CanvasItem::Group { transform, .. }] = out.items.as_slice() else {
+            panic!("the drawing is one group");
+        };
+        // The left edge of the visible part is on the right.
+        let [a, _, _, _, shift, _] = *transform;
+        assert!((a * 20.0 + shift - 50.0).abs() < 1e-3);
+        assert!((a * 70.0 + shift).abs() < 1e-3);
+    }
 }

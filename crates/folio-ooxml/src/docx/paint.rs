@@ -1,8 +1,8 @@
 //! Fills and lines of DrawingML and VML shapes.
 
 use folio_core::drawing::{
-    DrawingContent, Fill, Gradient, GradientShape, GradientStop, LineCap, LineEnd, LineEndKind,
-    Paint, Pattern, Stroke, Tiling,
+    DrawingContent, Fill, Gradient, GradientShape, GradientStop, LineCap, LineEnd, Paint, Pattern,
+    Stroke, Tiling,
 };
 use folio_core::word::Rgb;
 use folio_core::{Result, Twips};
@@ -22,24 +22,6 @@ use crate::package::Relationships;
 /// A line and what is at its start and end.
 pub(super) type LineStyle = (Option<Stroke>, [Option<LineEnd>; 2]);
 
-/// Lengths of dashes and gaps. DrawingML and VML use the same names, apart
-/// from their case.
-pub(super) fn dashes(name: &str) -> &'static [f32] {
-    match name.to_ascii_lowercase().as_str() {
-        "solid" => &[],
-        "sysdot" | "shortdot" | "1 1" => &[1.0, 1.0],
-        "sysdash" | "shortdash" | "3 1" => &[3.0, 1.0],
-        "dot" => &[1.0, 3.0],
-        "lgdash" | "longdash" => &[8.0, 3.0],
-        "dashdot" => &[4.0, 3.0, 1.0, 3.0],
-        "lgdashdot" | "longdashdot" => &[8.0, 3.0, 1.0, 3.0],
-        "lgdashdotdot" | "longdashdotdot" => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
-        "sysdashdot" | "shortdashdot" | "3 1 1 1" => &[3.0, 1.0, 1.0, 1.0],
-        "sysdashdotdot" | "shortdashdotdot" | "3 1 1 1 1 1" => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-        _ => Stroke::DASHED,
-    }
-}
-
 /// Reads the form of line ends. Without one they are flat in Office, whatever
 /// the specification says.
 fn line_cap(name: Option<&str>) -> LineCap {
@@ -48,31 +30,6 @@ fn line_cap(name: Option<&str>) -> LineCap {
         Some("sq" | "square") => LineCap::Square,
         _ => LineCap::Flat,
     }
-}
-
-/// Reads the kind and size of an arrowhead; both formats use similar names.
-fn line_end(kind: &str, width: Option<&str>, length: Option<&str>) -> Option<LineEnd> {
-    let kind = match kind {
-        "triangle" | "block" => LineEndKind::Triangle,
-        "stealth" | "classic" => LineEndKind::Stealth,
-        "arrow" | "open" => LineEndKind::Open,
-        "diamond" => LineEndKind::Diamond,
-        "oval" => LineEndKind::Oval,
-        _ => return None,
-    };
-    let more = if kind == LineEndKind::Open { 0.5 } else { 0.0 };
-    let size = |name: Option<&str>| {
-        more + match name {
-            Some("sm" | "narrow" | "short") => 2.0,
-            Some("lg" | "wide" | "long") => 5.0,
-            _ => 3.0,
-        }
-    };
-    Some(LineEnd {
-        kind,
-        width: size(width),
-        length: size(length),
-    })
 }
 
 /// The colour of a gradient at one position.
@@ -336,11 +293,11 @@ impl BodyReader<'_, '_, '_> {
         let width = line.and_then(|n| emu(n, "w")).unwrap_or(default_width);
         let ends = ["headEnd", "tailEnd"].map(|name| {
             let n = child(line?, name)?;
-            line_end(n.attribute("type")?, n.attribute("w"), n.attribute("len"))
+            LineEnd::named(n.attribute("type")?, n.attribute("w"), n.attribute("len"))
         });
         let stroke = Stroke {
             opacity,
-            dash: dashes(dash.unwrap_or("solid")),
+            dash: Stroke::dashes(dash.unwrap_or("solid")),
             cap: line_cap(line.and_then(|n| n.attribute("cap"))),
             ..Stroke::solid(color, width.0 as f32)
         };
@@ -446,44 +403,16 @@ impl BodyReader<'_, '_, '_> {
         }
         stops.sort_by(|a, b| a.position.total_cmp(&b.position));
         stops.push(stop(1.0, (second, second_opacity.clamp(0.0, 1.0))));
-        let reversed = |stops: &[GradientStop]| -> Vec<_> {
-            let turned = stops.iter().rev().map(|s| GradientStop {
-                position: 1.0 - s.position,
-                ..*s
-            });
-            turned.collect()
-        };
 
-        // As in LibreOffice's `FillModel::pushToPropMap`.
         let focus = number("focus").unwrap_or(0.0);
-        let shape = if kind == "gradientRadial" {
-            if focus.abs() <= 0.5 {
-                stops = reversed(&stops);
-            }
-            let [x, y] = vector(attribute("focusposition").unwrap_or_default(), |v| {
+        let center = (kind == "gradientRadial").then(|| {
+            vector(attribute("focusposition").unwrap_or_default(), |v| {
                 vml_fraction(v).unwrap_or(0.0)
-            });
-            GradientShape::Radial([x, y])
-        } else {
-            let angle = attribute("angle").and_then(|v| v.parse::<f32>().ok());
-            let angle = angle.unwrap_or(0.0);
-            if (0.25..=0.75).contains(&focus.abs()) {
-                if (focus > 0.0) == (angle < 0.0) {
-                    stops = reversed(&stops);
-                }
-                let half = |stop: &GradientStop| GradientStop {
-                    position: stop.position / 2.0,
-                    ..*stop
-                };
-                let first: Vec<_> = stops.iter().map(half).collect();
-                let second = reversed(&first);
-                stops = first.into_iter().chain(second).collect();
-            } else if (focus.abs() <= 0.5) == (angle >= 0.0) {
-                stops = reversed(&stops);
-            }
-            GradientShape::Linear(90.0 - angle)
-        };
-        Ok(Some(gradient_fill(Gradient { stops, shape })))
+            })
+        });
+        let angle = attribute("angle").and_then(|v| v.parse::<f32>().ok());
+        let gradient = Gradient::of_shape(stops, angle.unwrap_or(0.0), focus, center);
+        Ok(Some(gradient_fill(gradient)))
     }
 }
 
@@ -508,11 +437,11 @@ pub(super) fn vml_line(nodes: &[Node]) -> LineStyle {
             let name = format!("{end}arrow{name}");
             line.and_then(|n| n.attribute(name.as_str()))
         };
-        line_end(part("")?, part("width"), part("length"))
+        LineEnd::named(part("")?, part("width"), part("length"))
     });
     let stroke = Stroke {
         opacity: opacity.clamp(0.0, 1.0),
-        dash: dashes(attribute("dashstyle").unwrap_or("solid")),
+        dash: Stroke::dashes(attribute("dashstyle").unwrap_or("solid")),
         cap: line_cap(attribute("endcap")),
         ..Stroke::solid(color, width.0 as f32)
     };

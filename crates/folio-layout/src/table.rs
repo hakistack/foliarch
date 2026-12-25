@@ -502,15 +502,14 @@ impl Flow<'_, '_> {
             .or(forced.then_some(BreakKind::Page))
             .or(column.pending_break.take());
         let before = previous.space_below();
-        let mut floats = Vec::new();
         let (mut right, mut down) = (0, 0);
+        let site = &column.site;
+        let top = match site.top {
+            Some(_) => site.y,
+            None => site.y + site.closing + before,
+        };
+        let mut floats = place_frames(column, top);
         if column.allows_breaks {
-            let site = &column.site;
-            let top = match site.top {
-                Some(_) => site.y,
-                None => site.y + site.closing + before,
-            };
-            floats = place_frames(column, top);
             let own = floats.iter().filter_map(|f| f.obstacle(column.site.x, top));
             let obstacles: Vec<_> = column.site.obstacles.iter().cloned().chain(own).collect();
             let edges = geometry.iter().flatten();

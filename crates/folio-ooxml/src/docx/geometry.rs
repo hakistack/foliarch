@@ -2,12 +2,9 @@
 
 use folio_core::drawing::PathCommand;
 pub(super) use folio_core::geometry::{
-    Geometry, GeometryPath, Guides, Pen, WHOLE, arc, parameter, preset, quadratic, rectangle,
-    scaled,
+    Geometry, Guides, Pen, WHOLE, contours, numbered, preset, rectangle, scaled,
 };
 use roxmltree::Node;
-
-use PathCommand::{Close, Curve, Line, Move};
 
 /// A percentage in thousandths, or with a percent sign in Strict documents.
 pub(super) fn fraction(value: &str) -> Option<f32> {
@@ -59,21 +56,6 @@ pub(super) fn text_guides(node: Node, size: [i32; 2]) -> Option<Vec<Vec<PathComm
     Some(contours(geometry))
 }
 
-/// The contours of all paths of a shape.
-pub(super) fn contours(geometry: Geometry) -> Vec<Vec<PathCommand>> {
-    let mut out: Vec<Vec<PathCommand>> = Vec::new();
-    for path in geometry.paths {
-        for (i, step) in path.steps.into_iter().enumerate() {
-            match out.last_mut() {
-                Some(contour) if i > 0 && !matches!(step, Move(_)) => contour.push(step),
-                _ => out.push(vec![step]),
-            }
-        }
-    }
-    out.retain(|contour| contour.len() > 1);
-    out
-}
-
 /// Evaluates an outline that the document defines.
 fn read_custom(node: Node, size: [i32; 2]) -> Geometry {
     let child = |name| node.children().find(|n| n.tag_name().name() == name);
@@ -121,27 +103,10 @@ fn read_custom(node: Node, size: [i32; 2]) -> Geometry {
     }
 }
 
-/// Mirrors a path.
-pub(super) fn flip(path: &mut [PathCommand], [horizontal, vertical]: [bool; 2]) {
-    let mirror = |p: &mut [f32; 2]| {
-        if horizontal {
-            p[0] = 1.0 - p[0];
-        }
-        if vertical {
-            p[1] = 1.0 - p[1];
-        }
-    };
-    for command in path {
-        match command {
-            Move(p) | Line(p) => mirror(p),
-            Curve(a, b, c) => [a, b, c].into_iter().for_each(mirror),
-            Close => {}
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use PathCommand::Curve;
+
     use super::*;
 
     #[test]

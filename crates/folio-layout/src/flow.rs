@@ -441,7 +441,7 @@ impl Flow<'_, '_> {
             if is_last {
                 self.finish(column, &mut strips);
             }
-            for strip in strips.drain(..) {
+            for mut strip in strips.drain(..) {
                 if let Some(closing) = closing.take().filter(|_| !strip.continues) {
                     y += place_closing(closing, y, &mut placed);
                 }
@@ -477,6 +477,8 @@ impl Flow<'_, '_> {
                     }
                 }
                 closing = Some(below);
+                strip.floats.sort_by_key(Float::order);
+                let mut behind = Vec::new();
                 for mut float in strip.floats {
                     if let Some(area) = float.obstacle(column.site.x, y) {
                         if column.in_table && matches!(float.top, Top::Strip(_)) {
@@ -492,16 +494,17 @@ impl Flow<'_, '_> {
                         row.beside = true;
                         beside.push(row);
                     }
-                    let behind = float.is_behind();
-                    let mut own = float.items(0, y);
-                    for item in &mut own {
+                    let layer = match float.is_behind() {
+                        true => &mut behind,
+                        false => &mut items,
+                    };
+                    let start = layer.len();
+                    layer.append(&mut float.items(0, y));
+                    for item in &mut layer[start..] {
                         item.translate(0.0, (-y - skipped) as f32);
                     }
-                    if behind {
-                        std::mem::swap(&mut items, &mut own);
-                    }
-                    items.append(&mut own);
                 }
+                items.splice(0..0, behind);
                 y += skipped;
                 placed.push(Placed {
                     y,

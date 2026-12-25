@@ -380,14 +380,19 @@ pub(super) fn number_format(value: &str, ctx: &mut Context) -> NumberFormat {
             NumberFormat::Decimal
         }
     };
+    english_words(format, ctx);
+    format
+}
+
+/// Reports number formats with words, which are only known in English.
+pub(super) fn english_words(format: NumberFormat, ctx: &mut Context) {
     use NumberFormat::{CardinalText, Ordinal, OrdinalText};
     if matches!(format, Ordinal | CardinalText | OrdinalText) && !ctx.is_english {
         ctx.approximated(
             "docx.number-format",
-            format!("number format {value} is written in English"),
+            format!("number format {format:?} is written in English"),
         );
     }
-    format
 }
 
 /// Reads the font table.

@@ -25,6 +25,49 @@ pub enum Recolor {
     Replace([u8; 3], [u8; 4]),
 }
 
+/// Office's "washout" for watermarks, with the values of LibreOffice's
+/// watermark mode.
+const WASHOUT: Recolor = Recolor::Levels {
+    slope: 0.305_468_75,
+    offset: 216.4,
+};
+
+impl Recolor {
+    /// The changes of a shape's image: the slope of its colours, half of their
+    /// shift, and a change to grey or to black and white.
+    pub fn of_shape(gain: f32, black_level: f32, grey: Option<Self>) -> Vec<Self> {
+        let gain = gain.max(0.0);
+        let contrast = match gain <= 1.0 {
+            true => gain - 1.0,
+            false => 1.0 - 1.0 / gain,
+        };
+        let contrast = (contrast * 100.0).round();
+        let brightness = (black_level * 200.0).round();
+        let light = Self::light(brightness, contrast, grey.is_none());
+        grey.into_iter().chain(light).collect()
+    }
+
+    /// Brightness and contrast from -100 to 100. As in LibreOffice's
+    /// `Bitmap::Adjust`, Office adds half of the brightness before it applies the
+    /// contrast. In coloured images, one pair of values is Office's "washout".
+    pub fn light(brightness: f32, contrast: f32, is_colored: bool) -> Option<Self> {
+        if is_colored && (brightness, contrast) == (70.0, -70.0) {
+            return Some(WASHOUT);
+        }
+        let [brightness, contrast] = [brightness, contrast].map(|v| v.round().clamp(-100.0, 100.0));
+        if brightness == 0.0 && contrast == 0.0 {
+            return None;
+        }
+        let slope = match contrast < 0.0 {
+            true => (128.0 + 1.27 * contrast) / 128.0,
+            false => 128.0 / (128.0 - 1.27 * contrast),
+        };
+        let light = brightness * 2.55;
+        let offset = (light / 2.0 - 128.0) * slope + 128.0 + light / 2.0;
+        Some(Self::Levels { slope, offset })
+    }
+}
+
 /// Brightness of a pixel as LibreOffice computes it
 /// (`Color::GetLuminance`).
 pub fn luminance([r, g, b, _]: [u8; 4]) -> u8 {

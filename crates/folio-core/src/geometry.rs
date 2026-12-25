@@ -80,6 +80,204 @@ pub fn rectangle() -> Geometry {
     }
 }
 
+/// Name of the preset shape that has a number in VML and in the binary formats
+/// (`MSOSPT` in MS-ODRAW 2.4.24). Shapes that bend their text have none.
+pub fn numbered(number: u16) -> Option<&'static str> {
+    Some(match number {
+        1 | 75 | 201 | 202 => "rect",
+        2 => "roundRect",
+        3 => "ellipse",
+        4 => "diamond",
+        5 => "triangle",
+        6 => "rtTriangle",
+        7 => "parallelogram",
+        9 => "hexagon",
+        10 => "octagon",
+        11 => "plus",
+        12 => "star5",
+        13 | 14 => "rightArrow",
+        15 => "homePlate",
+        16 => "cube",
+        17 | 62 => "wedgeRoundRectCallout",
+        18 | 59 => "star16",
+        19 => "arc",
+        20 => "line",
+        21 => "plaque",
+        22 => "can",
+        23 => "donut",
+        32 => "straightConnector1",
+        33 => "bentConnector2",
+        34 => "bentConnector3",
+        35 => "bentConnector4",
+        36 => "bentConnector5",
+        37 => "curvedConnector2",
+        38 => "curvedConnector3",
+        39 => "curvedConnector4",
+        40 => "curvedConnector5",
+        41 | 178 => "callout1",
+        42 => "callout2",
+        43 => "callout3",
+        44 | 179 => "accentCallout1",
+        45 => "accentCallout2",
+        46 => "accentCallout3",
+        47 | 180 => "borderCallout1",
+        48 => "borderCallout2",
+        49 => "borderCallout3",
+        50 | 181 => "accentBorderCallout1",
+        51 => "accentBorderCallout2",
+        52 => "accentBorderCallout3",
+        53 => "ribbon",
+        54 => "ribbon2",
+        55 => "chevron",
+        56 => "pentagon",
+        57 => "noSmoking",
+        58 => "star8",
+        60 => "star32",
+        61 => "wedgeRectCallout",
+        63 => "wedgeEllipseCallout",
+        64 => "wave",
+        65 => "foldedCorner",
+        66 => "leftArrow",
+        67 => "downArrow",
+        68 => "upArrow",
+        69 => "leftRightArrow",
+        70 => "upDownArrow",
+        71 => "irregularSeal1",
+        72 => "irregularSeal2",
+        73 => "lightningBolt",
+        74 => "heart",
+        76 => "quadArrow",
+        77 => "leftArrowCallout",
+        78 => "rightArrowCallout",
+        79 => "upArrowCallout",
+        80 => "downArrowCallout",
+        81 => "leftRightArrowCallout",
+        82 => "upDownArrowCallout",
+        83 => "quadArrowCallout",
+        84 => "bevel",
+        85 => "leftBracket",
+        86 => "rightBracket",
+        87 => "leftBrace",
+        88 => "rightBrace",
+        89 => "leftUpArrow",
+        90 => "bentUpArrow",
+        91 => "bentArrow",
+        92 => "star24",
+        93 => "stripedRightArrow",
+        94 => "notchedRightArrow",
+        95 => "blockArc",
+        96 => "smileyFace",
+        97 => "verticalScroll",
+        98 => "horizontalScroll",
+        99 | 100 => "circularArrow",
+        101 => "uturnArrow",
+        102 => "curvedRightArrow",
+        103 => "curvedLeftArrow",
+        104 => "curvedUpArrow",
+        105 => "curvedDownArrow",
+        106 => "cloudCallout",
+        107 => "ellipseRibbon",
+        108 => "ellipseRibbon2",
+        109 => "flowChartProcess",
+        110 => "flowChartDecision",
+        111 => "flowChartInputOutput",
+        112 => "flowChartPredefinedProcess",
+        113 => "flowChartInternalStorage",
+        114 => "flowChartDocument",
+        115 => "flowChartMultidocument",
+        116 => "flowChartTerminator",
+        117 => "flowChartPreparation",
+        118 => "flowChartManualInput",
+        119 => "flowChartManualOperation",
+        120 => "flowChartConnector",
+        121 => "flowChartPunchedCard",
+        122 => "flowChartPunchedTape",
+        123 => "flowChartSummingJunction",
+        124 => "flowChartOr",
+        125 => "flowChartCollate",
+        126 => "flowChartSort",
+        127 => "flowChartExtract",
+        128 => "flowChartMerge",
+        129 => "flowChartOfflineStorage",
+        130 => "flowChartOnlineStorage",
+        131 => "flowChartMagneticTape",
+        132 => "flowChartMagneticDisk",
+        133 => "flowChartMagneticDrum",
+        134 => "flowChartDisplay",
+        135 => "flowChartDelay",
+        176 => "flowChartAlternateProcess",
+        177 => "flowChartOffpageConnector",
+        182 => "leftRightUpArrow",
+        183 => "sun",
+        184 => "moon",
+        185 => "bracketPair",
+        186 => "bracePair",
+        187 => "star4",
+        188 => "doubleWave",
+        189 => "actionButtonBlank",
+        190 => "actionButtonHome",
+        191 => "actionButtonHelp",
+        192 => "actionButtonInformation",
+        193 => "actionButtonForwardNext",
+        194 => "actionButtonBackPrevious",
+        195 => "actionButtonEnd",
+        196 => "actionButtonBeginning",
+        197 => "actionButtonReturn",
+        198 => "actionButtonDocument",
+        199 => "actionButtonSound",
+        200 => "actionButtonMovie",
+        _ => return None,
+    })
+}
+
+/// Name of the preset outlines that a shape with this number bends its text to.
+pub fn numbered_warp(number: u16) -> Option<&'static str> {
+    const NAMES: [&str; 40] = [
+        "textPlain",
+        "textStop",
+        "textTriangle",
+        "textTriangleInverted",
+        "textChevron",
+        "textChevronInverted",
+        "textRingInside",
+        "textRingOutside",
+        "textArchUp",
+        "textArchDown",
+        "textCircle",
+        "textButton",
+        "textArchUpPour",
+        "textArchDownPour",
+        "textCirclePour",
+        "textButtonPour",
+        "textCurveUp",
+        "textCurveDown",
+        "textCascadeUp",
+        "textCascadeDown",
+        "textWave1",
+        "textWave2",
+        "textDoubleWave1",
+        "textWave4",
+        "textInflate",
+        "textDeflate",
+        "textInflateBottom",
+        "textDeflateBottom",
+        "textInflateTop",
+        "textDeflateTop",
+        "textDeflateInflate",
+        "textDeflateInflateDeflate",
+        "textFadeRight",
+        "textFadeLeft",
+        "textFadeUp",
+        "textFadeDown",
+        "textSlantUp",
+        "textSlantDown",
+        "textCanUp",
+        "textCanDown",
+    ];
+    let index = number.checked_sub(136)?;
+    NAMES.get(usize::from(index)).copied()
+}
+
 /// Evaluates a preset shape of this size in twips with other values for some of
 /// its guides. `None` means that there is none with this name.
 pub fn preset(name: &str, size: [i32; 2], adjustments: Vec<(&str, &str)>) -> Option<Geometry> {
@@ -308,6 +506,196 @@ impl Pen {
     }
 }
 
+/// Draws an outline with the commands of VML, which the binary formats have too.
+pub struct VmlPen {
+    size: [f64; 2],
+    origin: [f64; 2],
+    at: [f64; 2],
+    path: GeometryPath,
+    paths: Vec<GeometryPath>,
+}
+
+impl VmlPen {
+    /// A path in a box of this size, whose top left corner is `origin`.
+    pub fn new(size: [f64; 2], origin: [f64; 2]) -> Self {
+        Self {
+            size,
+            origin,
+            at: [0.0; 2],
+            path: Self::empty(),
+            paths: Vec::new(),
+        }
+    }
+
+    fn empty() -> GeometryPath {
+        GeometryPath {
+            steps: Vec::new(),
+            fill: Some(0.0),
+            stroked: true,
+        }
+    }
+
+    /// The parts of the outline, each with its own fill and line.
+    pub fn finish(mut self) -> Vec<GeometryPath> {
+        self.end();
+        self.paths
+    }
+
+    /// Finishes a part of the outline that has its own fill and line.
+    fn end(&mut self) {
+        let path = std::mem::replace(&mut self.path, Self::empty());
+        if !path.steps.is_empty() {
+            self.paths.push(path);
+        }
+    }
+
+    fn out(&self, p: [f64; 2]) -> [f32; 2] {
+        scaled([p[0] - self.origin[0], p[1] - self.origin[1]], self.size)
+    }
+
+    fn move_to(&mut self, to: [f64; 2]) {
+        self.path.steps.push(Move(self.out(to)));
+        self.at = to;
+    }
+
+    fn line_to(&mut self, to: [f64; 2]) {
+        self.path.steps.push(Line(self.out(to)));
+        self.at = to;
+    }
+
+    fn curve_to(&mut self, [a, b, to]: [[f64; 2]; 3]) {
+        let curve = Curve(self.out(a), self.out(b), self.out(to));
+        self.path.steps.push(curve);
+        self.at = to;
+    }
+
+    /// Executes a command with its values. Angles are in parts of a degree of
+    /// 65536.
+    pub fn command(&mut self, command: &str, list: &[f64]) {
+        let points = list.as_chunks::<2>().0;
+        let after = |from: [f64; 2], by: [f64; 2]| [from[0] + by[0], from[1] + by[1]];
+        match command {
+            "m" => self.move_to(points.first().copied().unwrap_or_default()),
+            "t" => self.move_to(after(self.at, points.first().copied().unwrap_or_default())),
+            "l" => points.iter().for_each(|to| self.line_to(*to)),
+            "r" => points
+                .iter()
+                .for_each(|by| self.line_to(after(self.at, *by))),
+            "c" => points
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .for_each(|c| self.curve_to(*c)),
+            "v" => {
+                for by in points.as_chunks::<3>().0 {
+                    let from = self.at;
+                    self.curve_to(by.map(|by| after(from, by)));
+                }
+            }
+            "x" => self.path.steps.push(Close),
+            "e" => self.end(),
+            "nf" => self.path.fill = None,
+            "ns" => self.path.stroked = false,
+            "ae" | "al" => {
+                for [x, y, width, height, start, sweep] in list.as_chunks::<6>().0 {
+                    // These angles are measured upwards.
+                    let turn = |v: f64| -(v / 65536.0).to_radians();
+                    let sweep = turn(*sweep).clamp(-TAU, TAU);
+                    let radius = [*width, *height];
+                    self.arc([*x, *y], radius, turn(*start), sweep, command == "al");
+                }
+            }
+            "at" | "ar" | "wa" | "wr" => {
+                for [left, top, right, bottom, x1, y1, x2, y2] in list.as_chunks::<8>().0 {
+                    let center = [(left + right) / 2.0, (top + bottom) / 2.0];
+                    let radius = [(right - left).abs() / 2.0, (bottom - top).abs() / 2.0];
+                    let angle = |x: &f64, y: &f64| {
+                        let angle = (y - center[1]).atan2(x - center[0]);
+                        parameter(angle, radius)
+                    };
+                    let (start, end) = (angle(x1, y1), angle(x2, y2));
+                    // The first two turn counterclockwise.
+                    let sweep = match command {
+                        "at" | "ar" => -(start - end).rem_euclid(TAU),
+                        _ => (end - start).rem_euclid(TAU),
+                    };
+                    let sweep = match (sweep == 0.0, command) {
+                        (true, "at" | "ar") => -TAU,
+                        (true, _) => TAU,
+                        _ => sweep,
+                    };
+                    self.arc(center, radius, start, sweep, matches!(command, "ar" | "wr"));
+                }
+            }
+            "qx" | "qy" => {
+                for (i, to) in points.iter().enumerate() {
+                    // A quarter of an ellipse that starts along one axis and
+                    // ends along the other.
+                    let along_x = (command == "qx") == (i % 2 == 0);
+                    let ([x, y], [to_x, to_y]) = (self.at, *to);
+                    let (center, start) = match along_x {
+                        true => ([x, to_y], FRAC_PI_2.copysign(y - to_y)),
+                        false => ([to_x, y], if x < to_x { TAU / 2.0 } else { 0.0 }),
+                    };
+                    let end = match along_x {
+                        true if to_x < x => TAU / 2.0,
+                        true => 0.0,
+                        false => FRAC_PI_2.copysign(to_y - y),
+                    };
+                    let mut sweep = end - start;
+                    if sweep.abs() > FRAC_PI_2 + 0.1 {
+                        sweep -= TAU.copysign(sweep);
+                    }
+                    let radius = [(to_x - x).abs(), (to_y - y).abs()];
+                    self.arc(center, radius, start, sweep, false);
+                    self.at = *to;
+                }
+            }
+            "qb" => {
+                // Between two control points, the curve passes half way.
+                let Some((last, controls)) = points.split_last() else {
+                    return;
+                };
+                for (i, control) in controls.iter().enumerate() {
+                    let to = match controls.get(i + 1) {
+                        Some(next) => [0, 1].map(|axis| (control[axis] + next[axis]) / 2.0),
+                        None => *last,
+                    };
+                    let [a, b] = quadratic(self.at, *control, to);
+                    self.curve_to([a, b, to]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn arc(&mut self, center: [f64; 2], radius: [f64; 2], start: f64, sweep: f64, moves: bool) {
+        let from = [
+            center[0] + radius[0] * start.cos(),
+            center[1] + radius[1] * start.sin(),
+        ];
+        let apart = (from[0] - self.at[0]).hypot(from[1] - self.at[1]);
+        if moves || self.path.steps.is_empty() {
+            self.move_to(from);
+        } else if apart > 1e-6 * self.size[0] {
+            self.line_to(from);
+        }
+        let shifted = [center[0] - self.origin[0], center[1] - self.origin[1]];
+        arc(
+            shifted,
+            radius,
+            start,
+            sweep,
+            self.size,
+            &mut self.path.steps,
+        );
+        self.at = [
+            center[0] + radius[0] * (start + sweep).cos(),
+            center[1] + radius[1] * (start + sweep).sin(),
+        ];
+    }
+}
+
 /// A point as fractions of a size, kept near the shape.
 pub fn scaled([x, y]: [f64; 2], [width, height]: [f64; 2]) -> [f32; 2] {
     [x / width, y / height].map(|v| v.clamp(-1e4, 1e4) as f32)
@@ -355,6 +743,40 @@ pub fn arc(
         angle = next;
     }
     at(angle, 0.0)
+}
+
+/// The contours of all paths of a shape.
+pub fn contours(geometry: Geometry) -> Vec<Vec<PathCommand>> {
+    let mut out: Vec<Vec<PathCommand>> = Vec::new();
+    for path in geometry.paths {
+        for (i, step) in path.steps.into_iter().enumerate() {
+            match out.last_mut() {
+                Some(contour) if i > 0 && !matches!(step, Move(_)) => contour.push(step),
+                _ => out.push(vec![step]),
+            }
+        }
+    }
+    out.retain(|contour| contour.len() > 1);
+    out
+}
+
+/// Mirrors a path.
+pub fn flip(path: &mut [PathCommand], [horizontal, vertical]: [bool; 2]) {
+    let mirror = |p: &mut [f32; 2]| {
+        if horizontal {
+            p[0] = 1.0 - p[0];
+        }
+        if vertical {
+            p[1] = 1.0 - p[1];
+        }
+    };
+    for command in path {
+        match command {
+            Move(p) | Line(p) => mirror(p),
+            Curve(a, b, c) => [a, b, c].into_iter().for_each(mirror),
+            Close => {}
+        }
+    }
 }
 
 #[cfg(test)]

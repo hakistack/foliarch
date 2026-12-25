@@ -9,6 +9,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+cfb = "0.17.0"
 folio = { path = "../crates/folio" }
 folio-core = { path = "../crates/folio-core" }
 folio-image = { path = "../crates/folio-image" }
@@ -63,6 +64,13 @@ bench = false
 [[bin]]
 name = "table_text"
 path = "fuzz_targets/table_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "word_binary"
+path = "fuzz_targets/word_binary.rs"
 test = false
 doc = false
 bench = false

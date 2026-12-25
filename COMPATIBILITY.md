@@ -20,6 +20,8 @@ How close the pages come to those of LibreOffice is in
 | dotx | txt | text |
 | dotm | pdf | visual |
 | dotm | txt | text |
+| doc | pdf | visual |
+| doc | txt | text |
 | xlsx | pdf | visual |
 | xlsx | txt | text |
 | xlsm | pdf | visual |
@@ -61,17 +63,17 @@ How close the pages come to those of LibreOffice is in
 | tif | pdf | visual |
 | tif | txt | text |
 
-Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, odg, otg.
+Recognised but not readable: odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, odg, otg.
 
 ## Status
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 45 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 48 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 4 |
-| partial | Works with the listed limitations | 19 |
+| partial | Works with the listed limitations | 20 |
 | experimental | Implemented, but not compared with a reference | 1 |
-| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 4 |
+| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 5 |
 
 ## Features
 
@@ -111,6 +113,11 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, 
 | Content | Tracked changes | validated | Changes of table, section and list properties have no mark; changes inside equations are shown as accepted |
 | Content | Embedded documents (`w:altChunk`) | validated | DOCX, HTML and plain text. Web pages lose their formatting; the page size, headers and footers of an embedded document are ignored |
 | Content | Comments | missing |  |
+| Word 97 to 2003 | Text, formatting, styles, lists, right-to-left text | validated | Indents in characters count only where they are zero, as files repeat the others in twips |
+| Word 97 to 2003 | Tables and frames | validated | Space between cells and text fitted into cells are left out and reported |
+| Word 97 to 2003 | Headers, footnotes, endnotes, fields, tracked changes | validated | Page numbers and page counts are calculated; other fields show the stored result. Comments are left out and reported |
+| Word 97 to 2003 | Pictures, shapes, text boxes, WordArt, embedded objects | partial | Depth is drawn flat, and lines of several parallel ones as one. Embedded objects show their stored picture |
+| Word 97 to 2003 | Word 6 and 95 | missing | Detected and refused, as are older versions |
 | Workbooks | Cells: alignment, overflow, wrapping, shrinking, turned text | validated | Text is cut after 32,767 characters |
 | Workbooks | Number formats | validated | Names of days and months are English |
 | Workbooks | Row heights, column widths, hidden rows, columns and sheets | validated |  |

@@ -52,6 +52,14 @@ macro_rules! properties {
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
+    /// Mixes two colours, with `amount` of this one.
+    #[must_use]
+    pub fn mix(self, Self(x, y, z): Self, amount: f32) -> Self {
+        let Self(r, g, b) = self;
+        let part = |a: u8, b: u8| (f32::from(a) * amount + f32::from(b) * (1.0 - amount)).round();
+        Self(part(r, x) as u8, part(g, y) as u8, part(b, z) as u8)
+    }
+
     /// Changes hue, saturation and lightness, each from 0 to 1.
     pub fn map_hsl(self, change: impl Fn([f32; 3]) -> [f32; 3]) -> Self {
         let Self(r, g, b) = self;
@@ -434,6 +442,53 @@ pub enum BorderStyle {
     Wave,
     /// Two wavy lines.
     DoubleWave,
+}
+
+impl BorderStyle {
+    /// The style with a number in Word's binary format, whose order is that of
+    /// the names in WordprocessingML, and its total width in twips for lines of
+    /// `size` eighths of a point.
+    ///
+    /// The widths are those of `ConvertBorderWidthFromWord` in LibreOffice's
+    /// `editeng/source/items/borderline.cxx` (MPL-2.0), which has no triple and
+    /// wavy lines.
+    pub fn of_word(number: u8, size: i32) -> Option<(Self, Twips)> {
+        use BorderGap::{Large, Medium, Small};
+        // Total width per eighth of a point plus a constant.
+        let (style, factor, extra) = match number {
+            1 | 5 => (Self::Single, 1, 0),
+            2 => (Self::Single, 2, 0),
+            3 => (Self::Double, 3, 0),
+            6 => (Self::Dotted, 1, 0),
+            7 => (Self::Dashed, 1, 0),
+            8 => (Self::DotDash, 1, 0),
+            9 => (Self::DotDotDash, 1, 0),
+            10 => (Self::Triple, 5, 0),
+            // The names list the lines from the bottom or right.
+            11 => (Self::ThickThin(Small), 1, 30),
+            12 => (Self::ThinThick(Small), 1, 30),
+            13 => (Self::ThinThickThin(Small), 1, 60),
+            14 => (Self::ThickThin(Medium), 2, 0),
+            15 => (Self::ThinThick(Medium), 2, 0),
+            16 => (Self::ThinThickThin(Medium), 3, 0),
+            17 => (Self::ThickThin(Large), 1, 45),
+            18 => (Self::ThinThick(Large), 1, 45),
+            19 => (Self::ThinThickThin(Large), 2, 60),
+            20 => (Self::Wave, 3, 0),
+            21 => (Self::DoubleWave, 6, 0),
+            22 => (Self::FineDashed, 1, 0),
+            23 => (Self::DotDash, 3, 0),
+            24 => (Self::Embossed, 2, 0),
+            25 => (Self::Engraved, 2, 0),
+            26 => (Self::Outset, 2, 15),
+            27 => (Self::Inset, 2, 15),
+            _ => return None,
+        };
+        let size = if size <= 0 { 6 } else { size.min(255) };
+        let least = if style == Self::FineDashed { 20 } else { 1 };
+        let width = ((size * factor * 5 + 1) / 2 + extra).max(least);
+        Some((style, Twips(width)))
+    }
 }
 
 /// Size of the gaps in a border with lines of different width.
@@ -986,6 +1041,47 @@ pub struct TableCell {
     pub blocks: Vec<Block>,
 }
 
+impl TableCell {
+    /// Takes the line of the last paragraph mark out of the cell, if it has
+    /// nothing else in it. Returns the bookmarks of a paragraph that is gone.
+    pub fn hide_mark(&mut self) -> Vec<String> {
+        // A table keeps the line below it, and an empty cell its only one.
+        if matches!(self.blocks.as_slice(), [.., Block::Table(_), _] | [_]) {
+            return Vec::new();
+        }
+        let is_empty = |p: &Paragraph| p.runs.is_empty() && p.props.numbering == Default::default();
+        if let Some(Block::Paragraph(paragraph)) = self
+            .blocks
+            .pop_if(|b| matches!(b, Block::Paragraph(p) if is_empty(p)))
+        {
+            return paragraph.bookmarks;
+        }
+        if let Some(Block::Paragraph(paragraph)) = self.blocks.last_mut()
+            && let Some(run) = paragraph.runs.last_mut()
+            && run
+                .content
+                .pop_if(|item| matches!(item, Inline::Break(BreakKind::Line)))
+                .is_some()
+        {
+            paragraph.props.space_after = Some(ParagraphSpace::Fixed(Twips::ZERO));
+        }
+        Vec::new()
+    }
+
+    /// Adds the next cell of the row to this one, as if they had never been
+    /// divided.
+    pub fn absorb(&mut self, mut next: Self) {
+        self.grid_span += next.grid_span;
+        self.width = match (self.width, next.width) {
+            (Some(Width::Fixed(a)), Some(Width::Fixed(b))) => Some(Width::Fixed(a + b)),
+            _ => None,
+        };
+        let is_empty = |b: &Block| matches!(b, Block::Paragraph(p) if p.runs.is_empty());
+        next.blocks.retain(|block| !is_empty(block));
+        self.blocks.append(&mut next.blocks);
+    }
+}
+
 /// A table row.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableRow {
@@ -1155,6 +1251,35 @@ pub struct TextColumn {
     pub width: Twips,
     /// Gap to the next column.
     pub gap: Twips,
+}
+
+impl TextColumn {
+    /// Columns of the same width; nothing for a single one or without room.
+    pub fn equal(count: i32, gap: Twips, available: i32) -> Vec<Self> {
+        let width = available.saturating_sub(gap.0.saturating_mul(count - 1)) / count.max(1);
+        let column = Self {
+            width: Twips(width),
+            gap,
+        };
+        match count > 1 && width > 0 {
+            true => vec![column; count as usize],
+            false => Vec::new(),
+        }
+    }
+
+    /// Columns of these proportions that fill the space between the margins, as
+    /// Writer does.
+    pub fn filling(own: &[Self], available: i32) -> Option<Vec<Self>> {
+        let gaps: i64 = own.iter().rev().skip(1).map(|c| i64::from(c.gap.0)).sum();
+        let widths: i64 = own.iter().map(|c| i64::from(c.width.0)).sum();
+        let free = i64::from(available) - gaps;
+        let scale = |column: &Self| Self {
+            width: Twips((i64::from(column.width.0) * free / widths) as i32),
+            gap: column.gap,
+        };
+        let is_divided = own.len() > 1 && free > 0 && widths > 0;
+        is_divided.then(|| own.iter().map(scale).collect())
+    }
 }
 
 /// Character positions of a document grid.

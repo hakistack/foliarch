@@ -5,10 +5,10 @@ OpenDocument spreadsheets and CSV files to PDF and plain text. It also reads the
 of scanned PDF files and pictures. It is written in Rust
 and runs in one process: no LibreOffice, Microsoft Office, Java, browser or Node.js.
 
-It is an early version. It reads DOCX, DOCM, DOTX and DOTM; XLSX, XLSM, XLTX
-and XLTM; PPTX, PPTM, POTX, POTM, PPSX and PPSM; ODS and OTS, also as a
-single XML file; CSV and TSV; PDF, PNG, JPEG, TIFF, BMP and GIF. The other OpenDocument formats, RTF and the old binary
-formats are recognised but not converted. [COMPATIBILITY.md](COMPATIBILITY.md) lists what works and what does
+It is an early version. It reads DOCX, DOCM, DOTX and DOTM; DOC and DOT of Word 97 to
+2003; XLSX, XLSM, XLTX and XLTM; PPTX, PPTM, POTX, POTM, PPSX and PPSM; ODS and OTS,
+also as a single XML file; CSV and TSV; PDF, PNG, JPEG, TIFF, BMP and GIF. The other
+OpenDocument formats, RTF, XLS and PPT are recognised but not converted. [COMPATIBILITY.md](COMPATIBILITY.md) lists what works and what does
 not; [ROADMAP.md](ROADMAP.md) says what comes next.
 
 ## Command line

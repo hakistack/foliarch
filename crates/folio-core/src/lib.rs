@@ -2,11 +2,14 @@
 //! diagnostics, errors and the semantic document models.
 
 pub mod calendar;
+pub mod changes;
 pub mod chart;
 mod diagnostics;
 pub mod diagram;
 pub mod drawing;
+pub mod equation;
 mod error;
+pub mod field;
 pub mod geometry;
 mod limits;
 pub mod math;

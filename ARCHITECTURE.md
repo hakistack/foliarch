@@ -16,6 +16,7 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 | `folio-package` | ZIP containers and XML with limits for hostile files | know what the parts mean |
 | `folio-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
 | `folio-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, PresentationML, DrawingML, VML | know about pages or fonts |
+| `folio-doc` | Documents of Word 97 to 2003: streams, pieces of text, formatting, shapes | know about pages or fonts |
 | `folio-odf` | OpenDocument: styles, spreadsheets, shapes, charts | know about pages or fonts |
 | `folio-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
 | `folio-scan` | Pages that are finished: PDF files and pictures | know about fonts of the output |
@@ -33,6 +34,14 @@ bytes ──► folio-ooxml ──► WordDocument ──► folio-layout ──
 file does. Layout resolves them, because the result depends on the place: a
 table style changes the paragraphs of its cells. Properties are optional
 everywhere, and `overlay` puts one layer over another.
+
+DOCX and DOC files become the same `WordDocument`, so layout has no code for either.
+What both formats say in the same words has one reader in `folio-core`: instructions of
+fields (`field.rs`), `EQ` fields (`equation.rs`), tracked changes (`changes.rs`) and
+outlines in the language of VML (`geometry.rs`). `folio-doc` opens a file in three steps:
+`file.rs` puts the pieces of text in order and finds the formatting of every position,
+`format.rs` and `table.rs` apply its modifiers, and `body.rs` and `grid.rs` make
+paragraphs, tables and frames.
 
 ## Lengths are whole twips
 

@@ -25,6 +25,17 @@ code; [LIBREOFFICE-MAPPING.md](LIBREOFFICE-MAPPING.md) marks them. Copyright 202
 ArtCraft Team and the WordCraft contributors, MIT License or Apache License 2.0.
 Source: <https://github.com/storytold/wordcraft>.
 
+## craft-libs
+
+The reader for documents of Word 97 to 2003 in `crates/folio-doc` was written with
+[MS-DOC] and [MS-ODRAW], which Microsoft publishes, and with the crate `doc-binary` of
+this project as a guide to the structures. Copyright 2026 ArtCraft Team and the craft-libs
+contributors, MIT License or Apache License 2.0. Source:
+<https://github.com/storytold/craft-libs>.
+
+[MS-DOC]: https://learn.microsoft.com/openspecs/office_file_formats/ms-doc
+[MS-ODRAW]: https://learn.microsoft.com/openspecs/office_file_formats/ms-odraw
+
 ## ECMA-376
 
 The styles for pivot tables in `crates/folio-ooxml/src/xlsx/pivot_styles.txt` are

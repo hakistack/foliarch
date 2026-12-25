@@ -1,12 +1,17 @@
 # Roadmap
 
-State on 2026-12-24. The numbers come from [BENCHMARKS.md](BENCHMARKS.md), the
+State on 2026-12-25. The numbers come from [BENCHMARKS.md](BENCHMARKS.md), the
 state of each feature from [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Done: DOCX to PDF and text, first version
 
 Detection, import, layout, PDF and text output, command line, limits, strict
 mode, diagnostics, tests, fuzzing and the comparison with LibreOffice.
+
+## Done: DOC to PDF and text, first version
+
+Documents of Word 97 to 2003: text and its formatting, styles, lists, tables, frames,
+headers, notes, fields, tracked changes, pictures, shapes, text boxes and WordArt.
 
 ## Done: XLSX to PDF and text, first version
 
@@ -152,10 +157,28 @@ Known differences without a diagnostic:
 - In two of the documents compared with Word, a list label also makes the line
   deeper. The condition is unknown.
 
+## Next: the rest of DOC
+
+| Work | Files | Notes |
+|---|---|---|
+| Word 6 and 95 | 19 | Refused. They have another header and shorter codes, and their text has the code page of the language |
+| Encrypted documents | 3 | Refused, like all encrypted files |
+| Comments | | Reported as `doc.comment`; an option, as in DOCX |
+| Details of tables, shapes and Asian text | | Reported as `doc.table`, `doc.shape` and `doc.property` |
+
+Known differences without a diagnostic:
+
+- Bordered frames without a width are as wide as their text. LibreOffice gives them the
+  width of the column (`Bug61268`).
+- An empty line after a title keeps its own size, which the file states. LibreOffice
+  gives it that of the title in some files, so its text is lower (`60279`).
+- An `IF` field without a stored result shows nothing (`tdf43569`).
+- Tables inside headers that lie in other tables can need another page (`fdo66692-2`).
+
 ## Later
 
 1. ODT and ODP to PDF, with the same models and layout.
-2. RTF and the binary formats DOC, XLS and PPT.
+2. RTF and the binary formats XLS and PPT.
 3. Writing: DOCX and ODT from the model.
 4. Images and SVG as output, from the display list.
 5. PDF/A and tagged PDF. The layout has to keep the structure of the document.

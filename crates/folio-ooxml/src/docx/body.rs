@@ -3,67 +3,40 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use folio_core::changes::{agrees, reformat};
 use folio_core::drawing::{
     Drawing, DrawingContent, Fill, Offset, Placement, VerticalAnchor, Wrap, WrapSide,
 };
+use folio_core::field::{Field, Fields, Gate};
 use folio_core::word::{
     Alignment, Block, BorderPages, BreakKind, CellAlign, ChangeKind, EdgeTab, FieldKind, Frame,
-    GridCells, HeaderFooter, Inline, LineNumberRestart, LineNumbers, LinkTarget, Note,
-    NumberFormat, PageBorders, PageGeometry, Paragraph, ParagraphSpace, Rgb, RowHeight, Run,
-    RunProps, Section, SectionStart, Table, TableCell, TableRow, TextColumn, TextDirection,
-    VerticalMerge, Width,
+    GridCells, HeaderFooter, Inline, LineNumberRestart, LineNumbers, LinkTarget, Note, PageBorders,
+    PageGeometry, Paragraph, Rgb, RowHeight, Run, RunProps, Section, SectionStart, Table,
+    TableCell, TableRow, TextColumn, TextDirection, VerticalMerge,
 };
 use folio_core::{Limits, Result, Twips};
+use folio_image::StoredImage;
 use roxmltree::{Node, NodeId};
 
-use super::changes::{Changes, agrees, change_kind, drop_own_formatting, reformat, row_change};
+use super::changes::{Changes, change_kind, drop_own_formatting, row_change};
 use super::chart::Charts;
 use super::damaged_part;
 use super::drawing::{horizontal_anchor, vertical_anchor};
 use super::embedded::Definitions;
-use super::image::StoredImage;
 use super::linked::{PartAddress, Places};
 use super::math::is_equation;
 use super::notes::{NotePart, NoteRules};
 use super::plain_text::Surrounding;
 use super::props::{Context, FrameAttributes, merge_frames, tab_leader, width};
-use super::tables::{frame_attributes, number_format};
+use super::tables::{english_words, frame_attributes, number_format};
 use super::xml::{
     attr, child, children, find, flag, integer, is_on, is_word, length, measure, qualified_attr,
     val,
 };
 use crate::package::{Package, Relationships, parse_xml};
 
-/// A field whose end has not been reached. Fields can span paragraphs.
-#[derive(Default)]
-struct Field {
-    /// Pieces of the instruction with their formatting.
-    instruction: Vec<(String, RunProps)>,
-    /// Whether the cached result has started.
-    in_result: bool,
-    /// Set when layout computes the value, which replaces the cached result.
-    computed: Option<FieldKind>,
-    /// Set for fields that only store their result.
-    hidden: bool,
-    /// Set for fields whose instruction contains what they show.
-    is_equation: bool,
-    /// Set for tables of contents, indexes and bibliographies.
-    is_index: bool,
-    emitted: bool,
-    link: Option<Arc<LinkTarget>>,
-    /// State of a check box, which has no cached result.
-    check_box: Option<bool>,
-}
-
 /// Most items of all vector images, counted for every place that shows them.
 const MAX_IMAGE_ITEMS: usize = 10_000_000;
-
-/// What happens to content at the current position in nested fields.
-enum Gate {
-    Keep,
-    Drop,
-    Replace(FieldKind),
-}
 
 pub(crate) struct BodyReader<'p, 'a, 'x> {
     pub package: &'p mut Package<'a>,
@@ -92,7 +65,7 @@ pub(crate) struct BodyReader<'p, 'a, 'x> {
     /// Number of the note that is being read.
     pub note_label: Option<Option<Inline>>,
     pub notes: Vec<Note>,
-    fields: Vec<Field>,
+    fields: Fields,
     /// Bookmarks found between paragraphs; they belong to the next one.
     pub pending_bookmarks: Vec<String>,
     /// Whether there was a page break between paragraphs.
@@ -137,7 +110,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             note_counts: [0; 2],
             note_label: None,
             notes: Vec::new(),
-            fields: Vec::new(),
+            fields: Fields::default(),
             pending_bookmarks: Vec::new(),
             pending_break: false,
             join_next: false,
@@ -474,7 +447,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                     }
                 }
                 "fldSimple" => {
-                    self.fields.push(Field {
+                    self.fields.0.push(Field {
                         instruction: vec![(
                             attr(n, "instr").unwrap_or_default().to_owned(),
                             RunProps::default(),
@@ -521,7 +494,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             None => RunProps::default(),
         };
         // Word and LibreOffice show the links of an index as plain text.
-        if self.fields.iter().any(|f| f.is_index && f.in_result) {
+        if self.fields.in_index() {
             props.style = None;
         }
         let reformatted = child(node, "rPr")
@@ -568,7 +541,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 "sym" => {
                     let code = attr(n, "char").and_then(|c| u32::from_str_radix(c, 16).ok());
                     if let Some(c) = code.and_then(char::from_u32)
-                        && matches!(self.gate(), Gate::Keep)
+                        && matches!(self.fields.gate(), Gate::Keep)
                     {
                         let mut props = props.clone();
                         if let Some(font) = attr(n, "font") {
@@ -596,7 +569,9 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                         open = false;
                     }
                 }
-                "footnoteReference" | "endnoteReference" if matches!(self.gate(), Gate::Keep) => {
+                "footnoteReference" | "endnoteReference"
+                    if matches!(self.fields.gate(), Gate::Keep) =>
+                {
                     items.extend(self.note(n)?);
                 }
                 "footnoteRef" | "endnoteRef" => items.extend(self.note_number()),
@@ -604,14 +579,14 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                     .ctx
                     .unsupported("docx.comment", "a comment was dropped"),
                 "instrText" | "delInstrText" => {
-                    if let Some(field) = self.fields.last_mut().filter(|f| !f.in_result) {
+                    if let Some(field) = self.fields.0.last_mut().filter(|f| !f.in_result) {
                         let text = n.text().unwrap_or_default().to_owned();
                         field.instruction.push((text, props.clone()));
                     }
                 }
                 "fldChar" => {
                     match attr(n, "fldCharType") {
-                        Some("begin") => self.fields.push(Field {
+                        Some("begin") => self.fields.0.push(Field {
                             check_box: find(n, "checkBox").map(is_checked),
                             ..Default::default()
                         }),
@@ -624,7 +599,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 _ => {}
             }
             for item in items {
-                let item = match self.gate() {
+                let item = match self.fields.gate() {
                     Gate::Keep => item,
                     Gate::Drop => continue,
                     Gate::Replace(kind) => Inline::Field(kind),
@@ -642,98 +617,53 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
     }
 
     pub fn new_run(&self, props: &RunProps, link: Option<&Arc<LinkTarget>>, item: Inline) -> Run {
-        let field_link = self.fields.iter().rev().find_map(|f| f.link.as_ref());
         Run {
             props: props.clone(),
             changes: self.changes.open.clone(),
             paragraph_style: None,
-            link: field_link.or(link).cloned(),
+            link: self.fields.link().or(link).cloned(),
             content: vec![item],
         }
     }
 
     /// Whether content here is shown, and not hidden or replaced by a field.
     pub fn keeps_content(&self) -> bool {
-        let blocks = |f: &Field| !f.in_result || f.hidden || f.computed.is_some();
-        !self.fields.iter().any(blocks)
-    }
-
-    fn gate(&mut self) -> Gate {
-        let blocking = |f: &&mut Field| !f.in_result || f.hidden || f.computed.is_some();
-        match self.fields.iter_mut().find(blocking) {
-            None => Gate::Keep,
-            Some(field) => match field.computed {
-                Some(kind) if field.in_result && !field.emitted => {
-                    field.emitted = true;
-                    Gate::Replace(kind)
-                }
-                _ => Gate::Drop,
-            },
-        }
+        self.fields.keep_content()
     }
 
     fn start_result(&mut self) {
-        let Some(field) = self.fields.last_mut() else {
+        let Some(field) = self.fields.0.last_mut() else {
             return;
         };
-        field.in_result = true;
-        let pieces = field.instruction.iter().map(|(text, _)| text.as_str());
-        let tokens = instruction_tokens(&pieces.collect::<String>());
-        let mut arguments = tokens.iter().skip(1).map(String::as_str);
-        match tokens.first().map(|t| t.to_ascii_uppercase()).as_deref() {
-            Some("ASK" | "SET" | "TC" | "XE" | "RD" | "TA" | "PRIVATE") => field.hidden = true,
-            Some("EQ") => field.is_equation = true,
-            Some("TOC" | "INDEX" | "BIBLIOGRAPHY") => field.is_index = true,
-            Some("PAGE") => {
-                let format = field_format(&tokens, &mut self.ctx);
-                field.computed = Some(FieldKind::Page(format));
-            }
-            Some("NUMPAGES") => {
-                let format = field_format(&tokens, &mut self.ctx);
-                field.computed = Some(FieldKind::PageCount(format.unwrap_or_default()));
-            }
-            Some("HYPERLINK") => {
-                let mut uri = None;
-                let mut bookmark = None;
-                while let Some(argument) = arguments.next() {
-                    match argument {
-                        "\\l" => bookmark = arguments.next(),
-                        "\\o" | "\\t" => _ = arguments.next(),
-                        switch if switch.starts_with('\\') => {}
-                        address => uri = uri.or(Some(address)),
-                    }
-                }
-                let target = match (uri, bookmark) {
-                    (Some(uri), None) => Some(LinkTarget::Uri(uri.into())),
-                    (Some(uri), Some(b)) => Some(LinkTarget::Uri(format!("{uri}#{b}"))),
-                    (None, b) => b.map(|b| LinkTarget::Bookmark(b.into())),
-                };
-                field.link = target.map(Arc::new);
-            }
-            _ => {}
+        field.start_result(|name| {
+            let message = format!("field format {name} is written as decimal");
+            self.ctx.approximated("docx.field-format", message);
+        });
+        if let Some(FieldKind::Page(Some(format)) | FieldKind::PageCount(format)) = field.computed {
+            english_words(format, &mut self.ctx);
         }
     }
 
     fn end_field(&mut self, props: &RunProps, link: Option<&Arc<LinkTarget>>, out: &mut Vec<Run>) {
-        let without_result = self.fields.last().is_some_and(|f| !f.in_result);
+        let without_result = self.fields.0.last().is_some_and(|f| !f.in_result);
         if without_result {
             self.start_result();
         }
-        let Some(field) = self.fields.pop() else {
+        let Some(field) = self.fields.0.pop() else {
             return;
         };
         if let Some(checked) = field.check_box
-            && matches!(self.gate(), Gate::Keep)
+            && matches!(self.fields.gate(), Gate::Keep)
         {
             let symbol = if checked { "\u{2612}" } else { "\u{2610}" };
             out.push(self.new_run(props, link, Inline::Text(symbol.into())));
         }
-        if without_result && field.is_equation && matches!(self.gate(), Gate::Keep) {
+        if without_result && field.is_equation && matches!(self.fields.gate(), Gate::Keep) {
             self.equation_field(&field.instruction, link, out);
         }
         // A computed field without a cached result still has a value.
         if let Some(kind) = field.computed.filter(|_| !field.emitted)
-            && matches!(self.gate(), Gate::Keep)
+            && matches!(self.fields.gate(), Gate::Keep)
         {
             out.push(self.new_run(props, link, Inline::Field(kind)));
         }
@@ -834,20 +764,13 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             if removed && self.ctx.accept_changes {
                 continue;
             }
-            let mut cell = self.cell(node)?;
+            let cell = self.cell(node)?;
             let merge = child(node, "tcPr").and_then(|n| child(n, "hMerge"));
             if merge.is_some_and(|n| val(n) != Some("restart"))
                 && let Some(first) = out.cells.last_mut()
             {
                 // The older way to write a cell that spans columns.
-                first.grid_span += cell.grid_span;
-                first.width = match (first.width, cell.width) {
-                    (Some(Width::Fixed(a)), Some(Width::Fixed(b))) => Some(Width::Fixed(a + b)),
-                    _ => None,
-                };
-                let is_empty = |b: &Block| matches!(b, Block::Paragraph(p) if p.runs.is_empty());
-                cell.blocks.retain(|block| !is_empty(block));
-                first.blocks.append(&mut cell.blocks);
+                first.absorb(cell);
                 continue;
             }
             out.cells.push(cell);
@@ -883,36 +806,12 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         self.changes.mark_above = None;
         out.blocks = self.blocks(node)?;
         if child(node, "tcPr").is_some_and(|n| child(n, "hideMark").is_some_and(flag)) {
-            self.hide_mark(&mut out.blocks);
+            let bookmarks = out.hide_mark();
+            self.pending_bookmarks.extend(bookmarks);
         }
         let accepts = self.ctx.accept_changes;
         out.change = out.change.filter(|kind| !accepts && agrees(*kind, [&out]));
         Ok(out)
-    }
-
-    /// Takes the line of the last paragraph mark out of a cell, if it has
-    /// nothing else in it.
-    fn hide_mark(&mut self, blocks: &mut Vec<Block>) {
-        // A table keeps the line below it, and an empty cell its only one.
-        if matches!(blocks.as_slice(), [.., Block::Table(_), _] | [_]) {
-            return;
-        }
-        let is_empty = |p: &Paragraph| p.runs.is_empty() && p.props.numbering == Default::default();
-        if let Some(Block::Paragraph(paragraph)) =
-            blocks.pop_if(|b| matches!(b, Block::Paragraph(p) if is_empty(p)))
-        {
-            self.pending_bookmarks.extend(paragraph.bookmarks);
-            return;
-        }
-        if let Some(Block::Paragraph(paragraph)) = blocks.last_mut()
-            && let Some(run) = paragraph.runs.last_mut()
-            && run
-                .content
-                .pop_if(|item| matches!(item, Inline::Break(BreakKind::Line)))
-                .is_some()
-        {
-            paragraph.props.space_after = Some(ParagraphSpace::Fixed(Twips::ZERO));
-        }
     }
 
     fn section(&mut self, node: Node, previous: Option<&Section>) -> Result<Section> {
@@ -1098,63 +997,6 @@ fn unwrapped<'x, 'i>(parent: Node<'x, 'i>, name: &str, out: &mut Vec<Node<'x, 'i
     }
 }
 
-/// The number format that the `\*` switches of a field ask for.
-fn field_format(tokens: &[String], ctx: &mut Context) -> Option<NumberFormat> {
-    let switches = tokens.windows(2).filter(|pair| pair[0] == "\\*");
-    let mut names = switches.map(|pair| pair[1].as_str());
-    names.find_map(|name| {
-        let is_upper = name.starts_with(|c: char| c.is_ascii_uppercase());
-        // The same formats have other names in lists.
-        let format = match name.to_ascii_lowercase().as_str() {
-            "mergeformat" | "charformat" | "lower" | "upper" | "firstcap" | "caps" => return None,
-            "arabic" | "sbchar" => "decimal",
-            "roman" if is_upper => "upperRoman",
-            "roman" => "lowerRoman",
-            "alphabetic" if is_upper => "upperLetter",
-            "alphabetic" => "lowerLetter",
-            "arabicdash" => "numberInDash",
-            "ordinal" => "ordinal",
-            "cardtext" => "cardinalText",
-            "ordtext" => "ordinalText",
-            "hex" => "hex",
-            "dbchar" => "decimalFullWidth",
-            "circlenum" | "gb3" => "decimalEnclosedCircle",
-            "gb1" => "decimalEnclosedFullstop",
-            "gb2" => "decimalEnclosedParen",
-            "gb4" => "ideographEnclosedCircle",
-            "aiueo" => "aiueoFullWidth",
-            "iroha" => "irohaFullWidth",
-            "zodiac1" => "ideographTraditional",
-            "zodiac2" => "ideographZodiac",
-            "zodiac3" => "ideographZodiacTraditional",
-            "chinesenum1" => "chineseCounting",
-            "chinesenum2" => "chineseLegalSimplified",
-            "chinesenum3" => "chineseCountingThousand",
-            "koreancounting" => "koreanCounting",
-            "koreanlegal" => "koreanLegal",
-            "koreandigital" => "koreanDigital",
-            "koreandigital2" => "koreanDigital2",
-            "ganada" => "ganada",
-            "chosung" => "chosung",
-            "arabicalpha" => "arabicAlpha",
-            "arabicabjad" => "arabicAbjad",
-            "hebrew1" => "hebrew1",
-            "hebrew2" => "hebrew2",
-            "thaiarabic" => "thaiNumbers",
-            "thailetter" => "thaiLetters",
-            "hindiarabic" => "hindiNumbers",
-            "hindiletter1" => "hindiConsonants",
-            "hindiletter2" => "hindiVowels",
-            _ => {
-                let message = format!("field format {name} is written as decimal");
-                ctx.approximated("docx.field-format", message);
-                "decimal"
-            }
-        };
-        Some(number_format(format, ctx))
-    })
-}
-
 /// Number of grid columns; Word allows 63.
 fn count(n: Node) -> Option<usize> {
     let value = usize::try_from(val(n).and_then(integer)?).ok()?;
@@ -1205,29 +1047,11 @@ fn columns(n: Node, page: &PageGeometry, direction: TextDirection) -> Vec<TextCo
             })
             .take(45)
             .collect();
-        // Writer keeps the proportions, but fills the space between margins.
-        let gaps: i64 = own.iter().rev().skip(1).map(|c| i64::from(c.gap.0)).sum();
-        let widths: i64 = own.iter().map(|c| i64::from(c.width.0)).sum();
-        let free = i64::from(available) - gaps;
-        if own.len() > 1 && free > 0 {
-            let scale = |c: TextColumn| TextColumn {
-                width: Twips((i64::from(c.width.0) * free / widths) as i32),
-                gap: c.gap,
-            };
-            return own.into_iter().map(scale).collect();
+        if let Some(columns) = TextColumn::filling(&own, available) {
+            return columns;
         }
     }
-    let width = (available - gap.0.saturating_mul(count - 1)) / count;
-    match count > 1 && width > 0 {
-        true => vec![
-            TextColumn {
-                width: Twips(width),
-                gap,
-            };
-            count as usize
-        ],
-        false => Vec::new(),
-    }
+    TextColumn::equal(count, gap, available)
 }
 
 /// Position of a floating table.
@@ -1354,28 +1178,6 @@ fn break_kind(n: Node) -> BreakKind {
         _ if matches!(attr(n, "clear"), Some("all" | "left" | "right")) => BreakKind::Clear,
         _ => BreakKind::Line,
     }
-}
-
-/// Splits a field instruction at spaces outside quotation marks.
-fn instruction_tokens(instruction: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut token = String::new();
-    let mut quoted = false;
-    for c in instruction.chars() {
-        match c {
-            '"' => quoted = !quoted,
-            c if c.is_whitespace() && !quoted => {
-                if !token.is_empty() {
-                    tokens.push(std::mem::take(&mut token));
-                }
-            }
-            c => token.push(c),
-        }
-    }
-    if !token.is_empty() {
-        tokens.push(token);
-    }
-    tokens
 }
 
 /// Whether an object is a frame whose image is missing.

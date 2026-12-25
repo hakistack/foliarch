@@ -293,6 +293,59 @@ LibreOffice makes 6 pages of the first one. 200 files of the corpus chosen at ra
 
 One encrypted file is refused by Folio.
 
+## Documents of Word 97 to 2003 take a fifth of LibreOffice's time or less
+
+Measured in the same way on 2026-12-25, on another machine with 8 processors, of which 4
+were used. office2pdf does not read these documents.
+
+| Document | Pages | | Folio | LibreOffice |
+|---|---|---|---|---|
+| `60279` | 2 | Time | 0.08 s | 0.37 s |
+| | | Memory | 52 MB | 195 MB |
+| `saved-by-table` | 18 | Time | 0.09 s | 0.45 s |
+| | | Memory | 53 MB | 207 MB |
+| `53379` | 29 | Time | 0.12 s | 2.22 s |
+| | | Memory | 57 MB | 448 MB |
+| `Bug61268` | 136 | Time | 1.53 s | 53.26 s |
+| | | Memory | 126 MB | 2327 MB |
+
+LibreOffice makes 138 pages of the last one. 200 files of the corpus chosen at random:
+
+| Converter | Time | Files per second | Memory |
+|---|---|---|---|
+| Folio, 1 thread | 0.91 s | 219 | 157 MB |
+| Folio, 2 threads | 0.56 s | 357 | 165 MB |
+| Folio, 8 threads | 0.35 s | 568 | 312 MB |
+| LibreOffice, 1 process | 12.96 s | 15 | 375 MB |
+
+Folio left out one of the 200, a template whose extension `.dot` it did not know then.
+
+## Pages of old Word documents match in 19 of 20 files
+
+The corpus is 360 files with the extension `.doc` or `.dot` from the tests of
+LibreOffice, many of them damaged on purpose. Folio converts 265. The others are damaged,
+encrypted, older than Word 97 or no Word documents. The control set is 160 files from the
+tests of Apache POI (`ae74620`). Folio converts 135 of them and refuses 14 of Word 6, 95
+and 2, 3 encrypted ones and 8 that are damaged or something else.
+
+| Compared with LibreOffice, same fonts | Corpus | Control set |
+|---|---|---|
+| Files with the same number of pages | 238 of 249 (95.6%) | 127 of 135 (94.1%) |
+| Files with at least 95% of the words in place | 135 of 221 (61%) | 72 of 124 (58%) |
+| Share of words in place, mean of all files | 78.3% | 76.8% |
+| Share of all words in place | 76.4% | 32.2% |
+| Share of all words found on any page | 98.4% | 98.7% |
+
+A few long documents hold most words of the control set, and one early difference moves
+everything after it. The numbers of the control set hardly changed when its files led to
+two fixes: names of fields in other languages, and changes that authors made to the
+formatting of their own text. Since then it is no longer independent.
+
+LibreOffice itself differs from Word here, too. After a title, for example, it gives an
+empty line the size of the title in some files, although the file states another one.
+No PDF files that Word made of such documents were available, so how close Folio comes to
+Word is not known.
+
 ## Pages of OpenDocument spreadsheets match in 99 of 100 files
 
 The corpus is 822 files from the tests of LibreOffice, 42 of them in a single XML

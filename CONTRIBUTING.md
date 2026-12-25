@@ -24,7 +24,8 @@ tools/compare_reference.py core/sw/qa --work /tmp/compare
 ```
 
 For workbooks, use `core/sc/qa` and `core/chart2/qa` with `--types xlsx xlsm`. For
-presentations, use `core/sd/qa` and others with `--types pptx`.
+presentations, use `core/sd/qa` and others with `--types pptx`. For documents of Word 97 to
+2003, use `--types doc`.
 
 It needs `soffice` and `pdftotext`. The first run takes about ten minutes; later
 ones take about two, because they reuse the PDFs of LibreOffice until Folio
@@ -100,6 +101,8 @@ The target `sheet_xml` takes the XML of a worksheet, a zero byte and
 `xl/styles.xml`. A table, a pivot table and a chart can follow, each after a zero
 byte. The target `slide_xml` takes the parts of a presentation in the same way; the
 file says which. The target `open_xml` takes the content of
-an ODS file, its styles and a chart. The target `table_text` takes CSV files. The target `metafile` needs EMF, WMF,
+an ODS file, its styles and a chart. The target `word_binary` takes the streams of a DOC
+file: the lengths of `WordDocument` and the table stream in four bytes each, then both
+and `Data`. The target `table_text` takes CSV files. The target `metafile` needs EMF, WMF,
 BMP and TIFF files in `fuzz/corpus/metafile`; LibreOffice has many in `emfio/qa` and
 `vcl/qa`.

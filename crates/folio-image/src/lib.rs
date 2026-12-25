@@ -8,6 +8,7 @@ mod metafile;
 mod page;
 mod raster;
 mod recolor;
+mod stored;
 mod tiff;
 
 pub use decode::{natural_size, pixels, squares};
@@ -15,6 +16,7 @@ pub use folio_core::scan::Orientation;
 pub use page::{PageImage, page};
 pub use raster::Raster;
 pub use recolor::{Recolor, recolor};
+pub use stored::StoredImage;
 
 use std::io::Read;
 

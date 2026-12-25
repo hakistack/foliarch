@@ -3,15 +3,15 @@
 use std::collections::{BTreeMap, HashMap};
 
 use folio_core::word::{
-    Alignment, Border, BorderGap, BorderStyle, Borders, CellAlign, CellMargins, CellProps, Color,
-    Emphasis, FontHint, LineAlign, LineHeight, LineRule, Numbering, ParagraphProps, ParagraphSpace,
-    Relief, Rgb, RunProps, TabAlign, TabStop, TableLook, TableProps, TextDirection, Underline,
+    Alignment, Border, BorderStyle, Borders, CellAlign, CellMargins, CellProps, Color, Emphasis,
+    FontHint, LineAlign, LineHeight, LineRule, Numbering, ParagraphProps, ParagraphSpace, Relief,
+    Rgb, RunProps, TabAlign, TabStop, TableLook, TableProps, TextDirection, Underline,
     UnderlinePattern, VerticalAlign, Width,
 };
 use folio_core::{DiagnosticKind, Diagnostics, Twips};
 use roxmltree::{Document, Node};
 
-use super::color::{self, mix};
+use super::color;
 use super::math::MathSettings;
 use super::xml::{attr, children, find, flag, integer, is_on, length, limited, unqualified, val};
 
@@ -167,6 +167,38 @@ impl Theme {
         }
     }
 }
+
+/// Names of border styles by their number in Word's binary format.
+const BORDERS: [&str; 28] = [
+    "none",
+    "single",
+    "thick",
+    "double",
+    "",
+    "",
+    "dotted",
+    "dashed",
+    "dotDash",
+    "dotDotDash",
+    "triple",
+    "thinThickSmallGap",
+    "thickThinSmallGap",
+    "thinThickThinSmallGap",
+    "thinThickMediumGap",
+    "thickThinMediumGap",
+    "thinThickThinMediumGap",
+    "thinThickLargeGap",
+    "thickThinLargeGap",
+    "thinThickThinLargeGap",
+    "wave",
+    "doubleWave",
+    "dashSmallGap",
+    "dashDotStroked",
+    "threeDEmboss",
+    "threeDEngrave",
+    "outset",
+    "inset",
+];
 
 /// State every formatting reader needs.
 #[derive(Default)]
@@ -480,65 +512,21 @@ impl Context {
     fn border(&mut self, n: Node) -> Option<Border> {
         let style = val(n)?;
         let visible = !matches!(style, "none" | "nil");
-        // Line pattern, and total width per eighth of a point plus a constant,
-        // as in `ConvertBorderWidthFromWord` in LibreOffice's
-        // `editeng/source/items/borderline.cxx` (MPL-2.0), which has no triple
-        // and wavy lines.
-        use BorderGap::{Large, Medium, Small};
-        let (kind, factor, extra) = match style {
-            "single" | "none" | "nil" => (BorderStyle::Single, 1, 0),
-            "thick" => (BorderStyle::Single, 2, 0),
-            "double" => (BorderStyle::Double, 3, 0),
-            "triple" => (BorderStyle::Triple, 5, 0),
-            "dotted" => (BorderStyle::Dotted, 1, 0),
-            "dashed" => (BorderStyle::Dashed, 1, 0),
-            "dashSmallGap" => (BorderStyle::FineDashed, 1, 0),
-            "dotDash" => (BorderStyle::DotDash, 1, 0),
-            "dotDotDash" => (BorderStyle::DotDotDash, 1, 0),
-            // The names list the lines from the bottom or right.
-            "thinThickSmallGap" => (BorderStyle::ThickThin(Small), 1, 30),
-            "thickThinSmallGap" => (BorderStyle::ThinThick(Small), 1, 30),
-            "thinThickThinSmallGap" => (BorderStyle::ThinThickThin(Small), 1, 60),
-            "thinThickMediumGap" => (BorderStyle::ThickThin(Medium), 2, 0),
-            "thickThinMediumGap" => (BorderStyle::ThinThick(Medium), 2, 0),
-            "thinThickThinMediumGap" => (BorderStyle::ThinThickThin(Medium), 3, 0),
-            "thinThickLargeGap" => (BorderStyle::ThickThin(Large), 1, 45),
-            "thickThinLargeGap" => (BorderStyle::ThinThick(Large), 1, 45),
-            "thinThickThinLargeGap" => (BorderStyle::ThinThickThin(Large), 2, 60),
-            "threeDEmboss" => (BorderStyle::Embossed, 2, 0),
-            "threeDEngrave" => (BorderStyle::Engraved, 2, 0),
-            "outset" => (BorderStyle::Outset, 2, 15),
-            "inset" => (BorderStyle::Inset, 2, 15),
-            "wave" => (BorderStyle::Wave, 3, 0),
-            "doubleWave" => (BorderStyle::DoubleWave, 6, 0),
-            other => {
-                self.approximated(
-                    "docx.border",
-                    format!("border style {other} is drawn in a simpler style"),
-                );
-                match other {
-                    "dashDotStroked" => (BorderStyle::DotDash, 3, 0),
-                    _ => (BorderStyle::Single, 1, 0),
-                }
-            }
-        };
+        let number = BORDERS.iter().position(|name| *name == style);
+        if visible && (number.is_none() || style == "dashDotStroked") {
+            self.approximated(
+                "docx.border",
+                format!("border style {style} is drawn in a simpler style"),
+            );
+        }
         // Eighths of a point.
-        let size = match attr(n, "sz").and_then(integer).unwrap_or(0) {
-            size if size <= 0 => 6,
-            size => size.min(255),
-        };
-        let least = if kind == BorderStyle::FineDashed {
-            20
-        } else {
-            1
-        };
+        let size = attr(n, "sz").and_then(integer).unwrap_or(0);
+        let number = number.map_or(1, |number| number as u8);
+        let (kind, width) = BorderStyle::of_word(number, size).unwrap_or_default();
         let points = attr(n, "space").and_then(integer).unwrap_or(0);
         Some(Border {
             style: kind,
-            width: match visible {
-                true => Twips(((size * factor * 5 + 1) / 2 + extra).max(least)),
-                false => Twips::ZERO,
-            },
+            width: if visible { width } else { Twips::ZERO },
             color: attr(n, "color").and_then(hex).unwrap_or(Rgb(0, 0, 0)),
             space: Twips(points.clamp(0, 31) * 20),
         })
@@ -755,7 +743,7 @@ fn shading(n: Node) -> Option<Rgb> {
         _ => 1.0 / 3.0,
     };
     let color = attr(n, "color").and_then(hex).unwrap_or(Rgb(0, 0, 0));
-    Some(mix(color, fill.unwrap_or(Rgb(255, 255, 255)), share))
+    Some(color.mix(fill.unwrap_or(Rgb(255, 255, 255)), share))
 }
 
 pub(crate) fn hex(value: &str) -> Option<Rgb> {

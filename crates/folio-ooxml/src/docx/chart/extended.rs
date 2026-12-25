@@ -22,7 +22,7 @@ use super::{
     CellData, MAX_POINTS, MAX_SERIES, MAX_VALUES, Point, Reader, children, default_run, degrees,
     is_general, label_position, number, turn,
 };
-use crate::docx::color::{self, changed, mix};
+use crate::docx::color::{self, changed};
 use crate::docx::drawing::child;
 use crate::docx::paint::style_fill;
 use crate::docx::xml::{integer, is_on};
@@ -794,7 +794,7 @@ impl Reader<'_> {
 
             let mut frame = self.point_frame(source, looks);
             let base = frame.fill.as_ref().and_then(Fill::paint_color);
-            let dark = mix(base.unwrap_or(source.color), Rgb(0, 0, 0), BOX_LINE);
+            let dark = base.unwrap_or(source.color).mix(Rgb(0, 0, 0), BOX_LINE);
             let properties = child(source.node, "spPr");
             let stroke = self.stroke(properties, Some(Stroke::solid(dark, LINE)));
             frame.stroke = stroke;

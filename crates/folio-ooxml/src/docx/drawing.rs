@@ -7,19 +7,16 @@ use folio_core::drawing::{
     Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, Paint, PathCommand,
     Placement, Shape, Stroke, TextBox, VerticalAnchor, Warp, Wrap, WrapSide,
 };
-use folio_core::word::{
-    Alignment, Block, CellAlign, Inline, Paragraph, ParagraphProps, Rgb, Run, RunProps,
-    TextDirection,
-};
+use folio_core::word::{Alignment, Block, CellAlign, Inline, Rgb, RunProps, TextDirection};
 use folio_core::{Result, Twips};
-use folio_image::Recolor;
+use folio_image::{Recolor, StoredImage};
 use roxmltree::{Document, Node};
 
 use super::body::BodyReader;
 use super::color;
 use super::effects::vml_shadow;
-use super::geometry::{self, Geometry, flip, vector};
-use super::image::{StoredImage, cropped, vml_effects};
+use super::geometry::{self, Geometry, vector};
+use super::image::vml_effects;
 use super::linked::{INSETS, SharedText};
 use super::paint::{style_reference, vml_line};
 use super::plain_text::TextLook;
@@ -890,11 +887,7 @@ impl BodyReader<'_, '_, '_> {
         let mut drawing = Drawing::new(content, width, height);
         let style = css(node.attribute("style").unwrap_or_default());
         let flip = style.get("flip").copied().unwrap_or_default();
-        mirror(
-            &mut drawing,
-            ["x", "y"].map(|axis| flip.contains(axis)),
-            false,
-        );
+        drawing.mirror(["x", "y"].map(|axis| flip.contains(axis)), false);
         let rotation = style.get("rotation").copied().unwrap_or_default();
         let rotation = match rotation.strip_suffix("fd") {
             Some(parts) => parts.parse().map(|parts: f32| parts / 65536.0),
@@ -902,31 +895,7 @@ impl BodyReader<'_, '_, '_> {
         };
         let rotation = rotation.ok().filter(|v| v.is_finite()).unwrap_or(0.0) % 360.0;
         // Text in a turned VML shape stays upright.
-        let text = match &mut drawing.content {
-            DrawingContent::Shape(shape) if rotation != 0.0 => {
-                shape.text.take_if(|text| text.warp.is_none())
-            }
-            _ => None,
-        };
-        drawing.rotation = rotation;
-        if text.is_none() {
-            return Ok(drawing);
-        }
-        let label = DrawingContent::Shape(Shape {
-            outlines: Vec::new(),
-            text,
-            halos: Vec::new(),
-        });
-        let items = [drawing, Drawing::new(label, width, height)].map(|drawing| GroupItem {
-            x: Twips::ZERO,
-            y: Twips::ZERO,
-            drawing,
-        });
-        Ok(Drawing::new(
-            DrawingContent::Group(items.into()),
-            width,
-            height,
-        ))
+        Ok(drawing.turned_below_text(rotation))
     }
 
     /// The `v:shapetype` that a shape refers to.
@@ -1047,26 +1016,10 @@ impl BodyReader<'_, '_, '_> {
             }
             "oval" => geometry::preset("ellipse", size, Vec::new()),
             _ => vml_path::read(node, kind).or_else(|| {
-                let name = match number {
-                    "1" | "75" | "202" | "" => return Some(geometry::rectangle()),
-                    "2" => "roundRect",
-                    "3" => "ellipse",
-                    "4" => "diamond",
-                    "5" => "triangle",
-                    "6" => "rtTriangle",
-                    "7" => "parallelogram",
-                    "9" => "hexagon",
-                    "11" => "plus",
-                    "12" => "star5",
-                    "13" => "rightArrow",
-                    "15" => "homePlate",
-                    "20" | "32" => "line",
-                    "55" => "chevron",
-                    "66" => "leftArrow",
-                    "67" => "downArrow",
-                    "68" => "upArrow",
-                    _ => return None,
-                };
+                if number.is_empty() {
+                    return Some(geometry::rectangle());
+                }
+                let name = geometry::numbered(number.parse().ok()?)?;
                 geometry::preset(name, size, Vec::new())
             }),
         };
@@ -1233,74 +1186,13 @@ pub(crate) fn turn(drawing: &mut Drawing, object: Node) {
     // LibreOffice has text of Word in boxes that do not turn over.
     let of_word = |name: &str| name.contains("wordprocessing");
     let turns_text = !object.tag_name().namespace().is_some_and(of_word);
-    mirror(drawing, [is_set("flipH"), is_set("flipV")], turns_text);
+    drawing.mirror([is_set("flipH"), is_set("flipV")], turns_text);
     let angle: Option<i32> = attribute("rot").and_then(|v| v.parse().ok());
     let view = child(object, "spPr").and_then(camera_turn);
     let angle = (angle.unwrap_or(0) % 21_600_000) as f32 / 60_000.0;
     drawing.rotation = (angle + view.unwrap_or(0.0)) % 360.0;
 }
 
-/// Mirrors an object from left to right and from top to bottom. Text stays
-/// readable, but can turn over with the top of its shape.
-fn mirror(drawing: &mut Drawing, axes: [bool; 2], turns_text: bool) {
-    if axes == [false; 2] {
-        return;
-    }
-    if axes[0] != axes[1] {
-        drawing.rotation = -drawing.rotation;
-    }
-    let (width, height) = (drawing.width, drawing.height);
-    match &mut drawing.content {
-        DrawingContent::Picture(picture) => {
-            for (mirror, axis) in picture.mirror.iter_mut().zip(axes) {
-                *mirror ^= axis;
-            }
-        }
-        DrawingContent::Shape(shape) => {
-            if let Some(text) = shape.text.as_mut().filter(|_| turns_text) {
-                let [left, top, right, bottom] = &mut text.area;
-                if axes[0] {
-                    (*left, *right) = (1.0 - *right, 1.0 - *left);
-                }
-                if axes[1] {
-                    (*top, *bottom) = (1.0 - *bottom, 1.0 - *top);
-                    text.rotation = (text.rotation + 180.0) % 360.0;
-                }
-            }
-            let warp = shape.text.as_mut().and_then(|text| text.warp.as_mut());
-            for guide in warp.into_iter().flat_map(|warp| &mut warp.guides) {
-                flip(guide, axes);
-            }
-            for outline in &mut shape.outlines {
-                flip(&mut outline.path, axes);
-                if let Some(fill) = &mut outline.fill
-                    && let Paint::Picture(picture, _) = &mut fill.paint
-                {
-                    for (mirror, axis) in picture.mirror.iter_mut().zip(axes) {
-                        *mirror ^= axis;
-                    }
-                }
-            }
-        }
-        DrawingContent::Group(items) => {
-            for item in items {
-                if axes[0] {
-                    item.x = width - item.x - item.drawing.width;
-                }
-                if axes[1] {
-                    item.y = height - item.y - item.drawing.height;
-                }
-                mirror(&mut item.drawing, axes, turns_text);
-            }
-        }
-        DrawingContent::Canvas(canvas) => {
-            *canvas = cropped(canvas, [0.0; 4], axes).into();
-        }
-        DrawingContent::Chart(_) | DrawingContent::Table(_) | DrawingContent::Diagram(_) => {}
-    }
-}
-
-/// Paints the paths of a geometry.
 /// Two contents of the same size, the lower one first.
 fn layered(contents: [DrawingContent; 2], width: Twips, height: Twips) -> DrawingContent {
     let items = contents.map(|content| GroupItem {
@@ -1331,37 +1223,7 @@ fn word_art(text: &str, node: Node, warp: Warp) -> TextBox {
         Some("right") => Alignment::End,
         _ => Alignment::Center,
     };
-    let lines = text.trim_end().lines().map(|line| {
-        Block::Paragraph(Paragraph {
-            props: ParagraphProps {
-                alignment: Some(alignment),
-                ..Default::default()
-            },
-            runs: vec![Run {
-                props: props.clone(),
-                content: vec![Inline::Text(line.trim().to_owned())],
-                ..Default::default()
-            }],
-            ..Default::default()
-        })
-    });
-    TextBox {
-        blocks: lines.collect(),
-        before: Vec::new(),
-        continues: false,
-        area: geometry::WHOLE,
-        insets: [Twips::ZERO; 4],
-        direction: TextDirection::Horizontal,
-        stays_upright: false,
-        rotation: 0.0,
-        clips: false,
-        align: CellAlign::Center,
-        centered: false,
-        columns: None,
-        fit_height: false,
-        color: None,
-        warp: Some(warp.into()),
-    }
+    TextBox::word_art(text, &props, alignment, warp)
 }
 
 fn is_vml_object(name: &str) -> bool {

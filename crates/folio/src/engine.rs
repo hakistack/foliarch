@@ -352,13 +352,16 @@ impl Engine {
     /// Reads a document into its model, with its tracked changes.
     pub fn read_word(&self, input: &[u8]) -> Result<(WordDocument, Diagnostics)> {
         let from = Format::detect(input, self.limits())?;
-        if !from.is_word_ooxml() {
-            return Err(Error::UnsupportedConversion {
-                from: from.to_string(),
-                to: "a text document".into(),
-            });
+        if from.is_word_ooxml() {
+            return folio_ooxml::import_docx(input, self.limits(), false);
         }
-        folio_ooxml::import_docx(input, self.limits(), false)
+        if from == Format::Doc {
+            return folio_doc::import_doc(input, self.limits(), false);
+        }
+        Err(Error::UnsupportedConversion {
+            from: from.to_string(),
+            to: "a text document".into(),
+        })
     }
 
     /// Reads a workbook or a table into the model of workbooks. Of the options,
@@ -442,6 +445,9 @@ impl Engine {
         let limits = self.limits();
         if from.is_word_ooxml() {
             let (doc, found) = folio_ooxml::import_docx(input, limits, accept_changes)?;
+            Ok((Document::Word(Box::new(doc)), found))
+        } else if from == Format::Doc {
+            let (doc, found) = folio_doc::import_doc(input, limits, accept_changes)?;
             Ok((Document::Word(Box::new(doc)), found))
         } else if from.is_sheet_ooxml() {
             let (book, found) = folio_ooxml::import_xlsx(input, around, limits)?;
