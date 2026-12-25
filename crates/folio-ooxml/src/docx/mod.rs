@@ -66,8 +66,10 @@ fn read_document(
         .ok_or_else(|| Error::invalid(&main, "not a WordprocessingML document"))?;
     let relationships = package.relationships(&main)?;
 
-    let mut out = WordDocument::default();
-    out.styles.default_run = tables::word_2007_defaults();
+    let mut out = WordDocument {
+        styles: tables::template_styles(),
+        ..Default::default()
+    };
     let mut ctx = Context {
         accept_changes,
         ..Default::default()
@@ -86,6 +88,7 @@ fn read_document(
         ctx.gutter_at_top = xml::child(n, "gutterAtTop").is_some_and(xml::flag);
         ctx.accept_changes |= tables::hides_changes(n);
         ctx.before_word_2010 = out.settings.compatibility_mode < 14;
+        ctx.since_word_2013 = out.settings.compatibility_mode >= 15;
         note_rules.read(n, ctx);
         shows_background = xml::child(n, "displayBackgroundShape").is_some_and(xml::flag);
     })?;

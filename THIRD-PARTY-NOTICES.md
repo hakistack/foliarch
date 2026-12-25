@@ -18,6 +18,13 @@ LibreOffice's name is used only to describe origin and comparison. The
 LibreOffice project has not reviewed or endorsed Folio. No file of its test
 suite is part of this repository.
 
+## WordCraft
+
+Rules for lines, lists, raised text and tables in `crates/folio-layout` follow measurements of Word that this project published in its notes and
+code; [LIBREOFFICE-MAPPING.md](LIBREOFFICE-MAPPING.md) marks them. Copyright 2026
+ArtCraft Team and the WordCraft contributors, MIT License or Apache License 2.0.
+Source: <https://github.com/storytold/wordcraft>.
+
 ## ECMA-376
 
 The styles for pivot tables in `crates/folio-ooxml/src/xlsx/pivot_styles.txt` are

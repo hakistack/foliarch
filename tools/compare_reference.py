@@ -12,11 +12,17 @@ LibreOffice is only a reference here; Folio never uses it. The steps are:
 A word is in place when it is on the same page and at most 2 points away. The
 n-th occurrence of a word is compared with the n-th occurrence.
 
-Needs soffice, pdftotext and Python 3.9.
+With --pdf, the reference is a PDF beside each document, such as one that Word
+wrote, instead of LibreOffice's. Then a second summary covers the files whose PDF
+uses only fonts that have a free twin with the same widths, because every other
+font puts words elsewhere, whatever the layout does.
+
+Needs soffice, pdftotext, pdffonts and Python 3.9.
 
     cargo build --release
     tools/compare_reference.py path/to/corpus --work /tmp/compare
     tools/compare_reference.py path/to/corpus --work /tmp/sheets --types xlsx xlsm
+    tools/compare_reference.py docxide-pdf/tests/fixtures --work /tmp/word --pdf reference.pdf
 """
 
 import argparse
@@ -35,6 +41,11 @@ from xml.sax.saxutils import escape
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORD = re.compile(
     r'<word xMin="([\d.-]+)" yMin="[\d.-]+" xMax="[\d.-]+" yMax="([\d.-]+)">(.*?)</word>|<page '
+)
+# Fonts whose free twins have the same widths, and free fonts themselves.
+TWINS = re.compile(
+    "TimesNewRoman|Arial(?!Narrow|Black|Unicode|Rounded)|Calibri(?!-?Light)|CourierNew"
+    "|Symbol|Wingdings|Liberation|Carlito|Caladea|DejaVu|OpenSymbol|Noto"
 )
 TOLERANCE = 2.0
 BATCH = 40
@@ -136,6 +147,13 @@ def words(path):
     return page, found
 
 
+def has_twins(path):
+    """Whether every font of a PDF has a twin with the same widths."""
+    run = subprocess.run(["pdffonts", path], capture_output=True, errors="replace", text=True)
+    names = [line.split()[0].split("+")[-1] for line in run.stdout.splitlines()[2:] if line]
+    return bool(names) and all(TWINS.match(name) for name in names)
+
+
 def compare(name, folio, reference):
     pages, own = words(folio / f"{name}.pdf")
     expected_pages, expected = words(reference / f"{name}.pdf")
@@ -178,6 +196,27 @@ def summary(results, compared):
     }
 
 
+def reference_by_libreoffice(args, pool, results, files, reference):
+    """Converts the files with LibreOffice unless that was done before."""
+    fonts = args.work / "fonts.conf"
+    configuration = font_configuration(results)
+    if not fonts.exists() or fonts.read_text() != configuration:
+        # References made with other substitutes are not comparable.
+        for path in reference.glob("*.pdf"):
+            path.unlink()
+        fonts.write_text(configuration)
+    missing = [
+        item for item in files.items() if not (reference / f"{item[0]}.pdf").exists()
+    ]
+    batches = [missing[i : i + BATCH] for i in range(0, len(missing), BATCH)]
+    list(
+        pool.map(
+            lambda batch: convert_reference(args, args.work, reference, *batch),
+            enumerate(batches),
+        )
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("corpus", type=pathlib.Path)
@@ -185,6 +224,7 @@ def main():
     parser.add_argument("--types", nargs="+", default=["docx"], help="extensions of the files")
     parser.add_argument("--folio", default=ROOT / "target/release/folio")
     parser.add_argument("--soffice", default="soffice")
+    parser.add_argument("--pdf", help="name of the PDF beside each document to compare with")
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     args = parser.parse_args()
 
@@ -201,23 +241,12 @@ def main():
         )
         results = dict(zip(files, converted))
 
-        fonts = args.work / "fonts.conf"
-        configuration = font_configuration(results)
-        if not fonts.exists() or fonts.read_text() != configuration:
-            # References made with other substitutes are not comparable.
-            for path in reference.glob("*.pdf"):
-                path.unlink()
-            fonts.write_text(configuration)
-        missing = [
-            item for item in files.items() if not (reference / f"{item[0]}.pdf").exists()
-        ]
-        batches = [missing[i : i + BATCH] for i in range(0, len(missing), BATCH)]
-        list(
-            pool.map(
-                lambda batch: convert_reference(args, args.work, reference, *batch),
-                enumerate(batches),
-            )
-        )
+        if args.pdf:
+            for name, path in files.items():
+                if (pdf := path.with_name(args.pdf)).exists():
+                    shutil.copy(pdf, reference / f"{name}.pdf")
+        else:
+            reference_by_libreoffice(args, pool, results, files, reference)
 
         both = [
             name
@@ -225,8 +254,13 @@ def main():
             if results[name]["ok"] and (reference / f"{name}.pdf").exists()
         ]
         compared = dict(pool.map(lambda name: compare(name, folio, reference), both))
+        twins = pool.map(lambda name: has_twins(reference / f"{name}.pdf"), both)
+        with_twins = {name for name, found in zip(both, twins) if found}
 
     totals = summary(results, compared)
+    if args.pdf:
+        some = [{n: v for n, v in found.items() if n in with_twins} for found in (results, compared)]
+        totals["with_twins_of_all_fonts"] = summary(*some)
     failures = {str(files[n]): r["error"] for n, r in results.items() if not r["ok"]}
     report = {"summary": totals, "failures": failures, "files": compared}
     (args.work / "report.json").write_text(json.dumps(report, indent=1))

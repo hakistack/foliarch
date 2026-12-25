@@ -30,7 +30,8 @@ use crate::lines::Obstacle;
 /// (`HEADER_ROW_LIMIT_FOR_MSO_WORKAROUND`).
 const MAX_HEADER_ROWS: usize = 10;
 
-/// Start and end padding of cells in tables that set none.
+/// Start and end padding of cells in tables that set none, if the document has
+/// a default table style. Without one Word gives them none.
 const DEFAULT_PADDING: i32 = 108;
 
 /// Longest line of turned text that gives its row a height.
@@ -96,9 +97,9 @@ pub(crate) struct Row {
     /// Height the document asks for.
     minimum: i32,
     pub cant_split: bool,
-    /// Whether the row belongs to a floating table. As in LibreOffice, only
-    /// these avoid widows and orphans and keep the least height of a row.
-    floating: bool,
+    /// Whether its text avoids widows and orphans where a page divides it, as
+    /// since Word 2013 and in floating tables.
+    avoids_widows: bool,
     /// How far the row moves to the right, beside a floating object.
     shift: i32,
 }
@@ -106,9 +107,10 @@ pub(crate) struct Row {
 impl Row {
     /// Divides the row so that the first part is at most `available` high.
     /// Every cell with content must keep at least one line in the first part.
-    /// `anywhere` lifts the rules of `floating`, for a row higher than a page.
+    /// As measured in Word, a row keeps its least height in one piece.
+    /// `anywhere` lifts that and `avoids_widows`, for a row higher than a page.
     pub fn split(&self, available: i32, anywhere: bool) -> Option<((Self, i32), (Self, i32))> {
-        if self.floating && !anywhere && self.minimum > available {
+        if !anywhere && self.minimum > available {
             return None;
         }
         let (mut head, mut tail) = (self.clone(), self.clone());
@@ -131,7 +133,7 @@ impl Row {
             {
                 count -= 1;
             }
-            while self.floating
+            while self.avoids_widows
                 && !anywhere
                 && count > 0
                 && let Some(next) = head.lines.get(count)
@@ -447,6 +449,15 @@ impl Flow<'_, '_> {
         if table.rows.is_empty() {
             return Ok(());
         }
+        let normal = styles.is_normal_table(id);
+        let usual = if normal || styles.default_table_style.is_some() {
+            DEFAULT_PADDING
+        } else {
+            0
+        };
+        for side in [&mut props.cell_margins.start, &mut props.cell_margins.end] {
+            side.get_or_insert(Twips(usual));
+        }
 
         let regions = Regions::new(regions, &props);
         let formats: Vec<Vec<_>> = (0..table.rows.len())
@@ -458,7 +469,7 @@ impl Flow<'_, '_> {
         let edges = table_edges(table, &props, &formats);
         let first_edges = edges[0].first().copied().unwrap_or_default();
         let half_border = first_edges.start.map_or(0, |b| b.width.0 / 2);
-        let geometry = self.geometry(table, &props, column, half_border);
+        let geometry = self.geometry(table, &props, column, half_border, normal);
         // Word 2010 and earlier align the text of a floating table with its
         // position, not the border (`endTableGetTableStyle`).
         if column.floating && self.doc.settings.compatibility_mode < 15 {
@@ -520,8 +531,8 @@ impl Flow<'_, '_> {
         let mut shared_header = None;
         let mut keep_with_next = !previous.allows_break();
         for (r, (mut row, height)) in rows.into_iter().enumerate() {
-            row.floating = column.floating;
             row.shift = right;
+            row.avoids_widows = column.floating || self.doc.settings.compatibility_mode >= 15;
             let closing: Vec<_> = geometry[r]
                 .iter()
                 .zip(&edges[r])
@@ -577,6 +588,7 @@ impl Flow<'_, '_> {
         props: &TableProps,
         column: &Column,
         half_border: i32,
+        normal: bool,
     ) -> Geometry {
         let grid: Vec<i64> = table.grid.iter().map(|w| i64::from(w.0)).collect();
         let sum = |widths: &[i64]| widths.iter().sum::<i64>();
@@ -620,8 +632,30 @@ impl Flow<'_, '_> {
         let natural = sum(&grid);
         let widest = rows.iter().map(|row| sum(row)).max().unwrap_or(0);
         let natural = if natural > 0 { natural } else { widest }.max(1);
+        let old = self.doc.settings.compatibility_mode < 15;
+        // Outer margins of the first row.
+        let cells = &table.rows[0].cells;
+        let outer = [
+            cells
+                .first()
+                .and_then(|cell| cell.props.margins.start)
+                .or(props.cell_margins.start),
+            cells
+                .last()
+                .and_then(|cell| cell.props.margins.end)
+                .or(props.cell_margins.end),
+        ]
+        .map(|margin| i64::from(margin.unwrap_or_default().0));
         let width = match props.width {
-            Some(Width::Percent50(p)) if p > 0 => i64::from(column.width) * i64::from(p) / 5000,
+            Some(Width::Percent50(p)) if p > 0 => {
+                // Up to Word 2010 the text, not the border, takes the share.
+                let more = if old && !column.in_table {
+                    outer[0] + outer[1]
+                } else {
+                    0
+                };
+                (i64::from(column.width) + more) * i64::from(p) / 5000
+            }
             Some(Width::Fixed(width)) => natural.max(i64::from(width.0)),
             _ => natural,
         };
@@ -632,16 +666,11 @@ impl Flow<'_, '_> {
             _ if column.floating => 0,
             Some(Alignment::Center) => free / 2,
             Some(Alignment::End) => free,
-            // Word 2010 and earlier align the text, not the border, with the
-            // margin; later versions do so for nested tables only.
-            _ if self.doc.settings.compatibility_mode < 15 && !column.in_table => {
-                let padding = i64::from(props.cell_margins.start.map_or(DEFAULT_PADDING, |m| m.0));
-                match props.indent {
-                    Some(_) => indent - padding.max(half),
-                    None => -half,
-                }
-            }
             _ if column.in_table => indent.max(0) + half,
+            // Word 2010 and earlier align the text, not the border, with the
+            // margin, unless the table has no indent and is not based on Normal
+            // Table.
+            _ if old && (normal || props.indent.is_some()) => indent - outer[0].max(half),
             _ => indent + half,
         };
         let edge = |at: i64| (left + at * width / natural).clamp(-100_000, 100_000) as i32;
@@ -771,7 +800,7 @@ impl Flow<'_, '_> {
                     Some(RowHeight::Exact(height)) => height.0,
                     None => 0,
                 },
-                floating: false,
+                avoids_widows: false,
                 shift: 0,
                 cant_split: source.cant_split || matches!(source.height, Some(RowHeight::Exact(_))),
             });

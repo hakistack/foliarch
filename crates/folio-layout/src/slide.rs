@@ -28,6 +28,7 @@ pub fn layout_presentation<'l>(
     let started = Instant::now();
     let mut doc = WordDocument::default();
     doc.settings.no_leading = true;
+    doc.settings.word_lines = false;
     doc.settings.fixed_lines = true;
     // Spaces between words do not shrink.
     doc.settings.compatibility_mode = 14;

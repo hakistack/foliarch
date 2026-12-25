@@ -74,6 +74,7 @@ pub fn layout_workbook<'l>(
     // Text boxes and headers are laid out like text documents.
     let mut doc = WordDocument::default();
     doc.settings.no_leading = true;
+    doc.settings.word_lines = false;
     doc.styles.default_run = book.default_font.clone();
     let mut composer = Composer {
         flow: Flow {

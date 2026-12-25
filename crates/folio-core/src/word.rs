@@ -1260,6 +1260,14 @@ pub struct Style {
     pub regions: Vec<(TableRegion, TableFormat)>,
 }
 
+impl Style {
+    /// Whether it is Word's own style for tables, which goes by its name.
+    pub fn is_normal_table(&self) -> bool {
+        let named = |name| self.name.eq_ignore_ascii_case(name);
+        self.kind == StyleKind::Table && (named("Normal Table") || named("Table Normal"))
+    }
+}
+
 /// Every style of a document and its defaults.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Styles {
@@ -1267,8 +1275,12 @@ pub struct Styles {
     pub default_paragraph: ParagraphProps,
     /// Character formatting below every style.
     pub default_run: RunProps,
+    /// Whether the document itself declares the size in `default_run`.
+    pub declares_size: bool,
     /// Style of paragraphs that name none.
     pub default_paragraph_style: Option<String>,
+    /// Style of tables that name none. It is not applied to them.
+    pub default_table_style: Option<String>,
     /// Styles by identifier.
     pub by_id: HashMap<String, Style>,
 }
@@ -1290,6 +1302,12 @@ impl Styles {
         }
         chain.reverse();
         chain
+    }
+
+    /// Whether a table is based on the style that Word calls Normal Table.
+    pub fn is_normal_table(&self, id: Option<&str>) -> bool {
+        let chain = self.chain(id.or(self.default_table_style.as_deref()), StyleKind::Table);
+        chain.iter().any(|style| style.is_normal_table())
     }
 
     /// The identifier of the style a paragraph uses.
@@ -1408,6 +1426,9 @@ pub struct Settings {
     pub split_page_break_and_mark: bool,
     /// Ignore the external leading of fonts.
     pub no_leading: bool,
+    /// Whether lines break and take their height as measured in Word, not as in
+    /// spreadsheets and presentations.
+    pub word_lines: bool,
     /// Whether lines are as high as in presentations, where only the size of the
     /// text counts and not its font.
     pub fixed_lines: bool,
@@ -1469,6 +1490,7 @@ impl Default for Settings {
             default_style_wins_in_tables: false,
             split_page_break_and_mark: false,
             no_leading: false,
+            word_lines: true,
             fixed_lines: false,
             grid_in_tables: false,
             add_paragraph_spacing: false,

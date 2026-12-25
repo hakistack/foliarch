@@ -142,11 +142,15 @@ Known differences without a diagnostic:
   because the patterns of both differ.
 - LibreOffice counts the space around a hidden paragraph twice; Folio counts it
   once, so text below is higher.
-- 39 files of the corpus have another number of pages. LibreOffice moves some
+- 45 files of the corpus have another number of pages. LibreOffice moves some
   objects to the next page with their anchor that Folio keeps (`tdf115719`),
   and splits some tables at another row (`tdf119054`).
 - An object placed above its own paragraph can cover the text there
   (`floattable-negative-vert-offset`).
+- Two floating tables inside each other are up to 12 points left of where Word
+  puts them, if they keep some distances from the text.
+- In two of the documents compared with Word, a list label also makes the line
+  deeper. The condition is unknown.
 
 ## Later
 

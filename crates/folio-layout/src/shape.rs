@@ -118,6 +118,8 @@ pub(crate) struct ShapedText {
     pub glyphs: Vec<Glyph>,
     /// Width of the list label, without the separator after it.
     pub label_width: f32,
+    /// Number of atoms in the list label and its separator.
+    pub label_atoms: usize,
     /// Glyphs of tab leaders, by style and character.
     pub leaders: HashMap<(usize, char), Glyph>,
     /// Notes with the end of the text they belong to.
@@ -347,6 +349,8 @@ pub(crate) struct Shaper<'s, 'l> {
     pub leading: bool,
     /// Whether the document grid decides line heights.
     pub grid: bool,
+    /// Whether to follow the line breaks and heights measured in Word.
+    pub word_lines: bool,
     /// Whether line heights depend on the size of the text alone.
     pub fixed_lines: bool,
     /// Whether the content added next has tracked changes.
@@ -387,6 +391,32 @@ fn is_korean(c: char) -> bool {
     )
 }
 
+/// Whether Word breaks a line at `at`, if it differs from the rules of Unicode
+/// (`docs/layout-parity.md` of WordCraft, measured in Word).
+fn word_breaks(text: &str, at: usize) -> Option<bool> {
+    let mut rest = text[at..].chars();
+    let (before, after) = (text[..at].chars().next_back()?, rest.next()?);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    match (before, after) {
+        // Whatever follows a space, such as a closing bracket.
+        (' ', '\u{2060}' | '\u{FEFF}' | '\u{200B}') => None,
+        (' ', _) => (!after.is_whitespace()).then_some(true),
+        ('-', '0'..='9' | '-') => Some(true),
+        ('-', '/') => rest.next().is_some_and(char::is_alphabetic).then_some(true),
+        ('-', '«') => rest
+            .next()
+            .is_some_and(char::is_alphanumeric)
+            .then_some(true),
+        // "and/or" and web addresses stay whole, but not before Thai.
+        ('/', '\u{E00}'..='\u{E7F}') => Some(true),
+        ('/', _) => is_word(after).then_some(false),
+        ('?', _) => (after.is_ascii() && is_word(after)).then_some(false),
+        // A bracket stays with what stands before it, as in "[a][b]".
+        ('!'..=',' | '.'..='~', '(' | '[' | '{') => Some(false),
+        _ => None,
+    }
+}
+
 /// Whether an opening bracket at `at` follows a quotation mark and spaces.
 ///
 /// Older versions of Unicode's rule LB15 forbid a break there, because the
@@ -415,6 +445,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             diagnostics,
             leading,
             grid,
+            word_lines: false,
             fixed_lines: false,
             changed: false,
             text: String::new(),
@@ -444,7 +475,21 @@ impl<'s, 'l> Shaper<'s, 'l> {
 
     /// Ascent and height of an empty line with this formatting.
     pub fn line_height(&mut self, props: &RunProps) -> Result<(i32, i32)> {
-        self.font_and_height(props, None).map(|(_, height)| height)
+        let (_, height) = self.font_and_height(props, None)?;
+        Ok(match self.word_lines {
+            true => self.raised(height, props.raise.unwrap_or_default().0),
+            false => height,
+        })
+    }
+
+    /// Ascent and height of raised text. Word moves its room with it, so a line
+    /// gets higher only if it has other text or the text leaves its own room.
+    fn raised(&self, (ascent, height): (i32, i32), raise: i32) -> (i32, i32) {
+        if !self.word_lines {
+            return (ascent + raise.max(0), height + raise.abs());
+        }
+        let above = (ascent + raise).max(0);
+        (above, above + (height - ascent - raise).max(0))
     }
 
     /// The font for this formatting, which is able to draw `sample` if the
@@ -465,7 +510,13 @@ impl<'s, 'l> Shaper<'s, 'l> {
         let height = match self.fixed_lines {
             // As in `ImpEditEngine::RecalcFormatterFontMetrics`.
             true => (size as i32, (size * 1.2) as i32),
-            false => face.line_height(size, self.leading, self.grid),
+            false => match self.fonts.symbol_line(family) {
+                Some([ascent, descent]) if self.word_lines => {
+                    let ascent = (ascent * size).round() as i32;
+                    (ascent, ascent + (descent * size).round() as i32)
+                }
+                _ => face.line_height(size, self.leading, self.grid),
+            },
         };
         Ok((font, height))
     }
@@ -486,6 +537,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             _ => (1.0, 0.0),
         };
         let own_raise = props.raise.unwrap_or_default().0;
+        let (above, raised_height) = self.raised((ascent, height), own_raise);
         let emphasis = props.emphasis;
         let emphasis = emphasis.and_then(|kind| Marks::new(kind, ascent as f32, height as f32));
         let marks = emphasis.map_or(0, |marks| marks.height as i32);
@@ -519,8 +571,8 @@ impl<'s, 'l> Shaper<'s, 'l> {
             raise: raise * (1.0 - script_scale) + own_raise as f32,
             link: link.cloned(),
             changed: self.changed,
-            ascent: ascent + own_raise.max(0) + around + if is_above { marks } else { 0 },
-            height: height + own_raise.abs() + 2 * around + marks,
+            ascent: above + around + if is_above { marks } else { 0 },
+            height: raised_height + 2 * around + marks,
         });
         self.span_styles.push(SpanStyle {
             font,
@@ -823,10 +875,14 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 next = opportunities.next();
             }
             let start = atom.text.start;
-            let allowed = next == Some(start)
+            let own = if self.word_lines {
+                word_breaks(&text, start)
+            } else {
+                is_quote_then_bracket(&text, start).then_some(true)
+            };
+            let allowed = own.unwrap_or(next == Some(start))
                 && (flow.break_words || !is_in_korean_word(&text, start))
                 || flow.break_words && is_in_word(&text, start)
-                || is_quote_then_bracket(&text, start)
                 || matches!(&atom.kind, AtomKind::Piece(piece) if piece.start == Start::Operator);
             atom.break_before = (allowed || after_hyphen) && start > self.label_end;
             // A box starts and ends in the line of its text.
@@ -837,14 +893,15 @@ impl<'s, 'l> Shaper<'s, 'l> {
             after_hyphen = matches!(atom.kind, AtomKind::AutoHyphen(..));
         }
         self.space_east_asian(&text, flow, &mut atoms);
-        let label = atoms.partition_point(|atom| atom.text.end <= self.label_end);
-        let label = match &atoms[..label] {
+        let label_atoms = atoms.partition_point(|atom| atom.text.end <= self.label_end);
+        let label = match &atoms[..label_atoms] {
             [label @ .., last] if matches!(last.kind, AtomKind::Space(_)) => label,
             label => label,
         };
         let label_width = label.iter().map(|atom| atom.width).sum();
         Ok(ShapedText {
             label_width,
+            label_atoms,
             leaders,
             text: text.clone(),
             styles: self.styles,
@@ -867,7 +924,8 @@ impl<'s, 'l> Shaper<'s, 'l> {
             let atom = &atoms[i];
             let own = &text[atom.text.clone()];
             let next = atoms.get(i + 1).filter(|next| is_text(next));
-            let is_blank = matches!(atom.kind, AtomKind::Space(_)) || own == "\u{A0}";
+            let is_blank =
+                matches!(atom.kind, AtomKind::Space(_)) || !self.word_lines && own == "\u{A0}";
             let before_east_asian = is_text(atom) && next.is_some_and(stretches);
             let shares = match stretches(atom) {
                 true => 1,

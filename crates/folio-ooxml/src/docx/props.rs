@@ -181,6 +181,8 @@ pub(crate) struct Context {
     pub gutter_at_top: bool,
     /// Whether Word 2007 or older wrote the document.
     pub before_word_2010: bool,
+    /// Whether the document has the layout of Word 2013 and later.
+    pub since_word_2013: bool,
     /// Whether tracked changes are applied instead of kept.
     pub accept_changes: bool,
     /// Whether the text is in English unless it says otherwise.

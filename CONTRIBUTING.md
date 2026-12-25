@@ -33,6 +33,21 @@ substitutes fonts differently.
 Keep `report.json` from before your change and look at the files that got worse.
 LibreOffice is sometimes wrong. Then say so in a comment instead of copying it.
 
+## Comparing with Word
+
+Word documents follow Word where it differs from LibreOffice. The tests of
+docxide-pdf contain documents with the PDF files that Word made of them:
+
+```sh
+git clone --depth 1 https://github.com/sverrejb/docxide-pdf
+tools/compare_reference.py docxide-pdf/tests/fixtures --work /tmp/word --pdf reference.pdf
+```
+
+Look at the second summary, `with_twins_of_all_fonts`. It covers the files whose fonts
+have a free twin with the same widths. In the others the fonts differ, not the layout.
+Many of the documents were collected on the web and belong to others, so do not copy
+them into this repository.
+
 ## Rules
 
 - Content that Folio understands but does not draw must be reported as a

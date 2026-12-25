@@ -5,9 +5,9 @@ use std::collections::HashMap;
 
 use folio_core::Twips;
 use folio_core::word::{
-    Alignment, FontClass, FontInfo, Hyphenation, LabelSuffix, List, ListLevel, NumberFormat,
-    PageEndHyphen, ParagraphProps, RunProps, Settings, Style, StyleKind, Styles, TableFormat,
-    TableProps, TableRegion,
+    Alignment, FontClass, FontInfo, Hyphenation, LabelSuffix, LineSpacing, List, ListLevel,
+    NumberFormat, PageEndHyphen, ParagraphProps, ParagraphSpace, RunProps, Settings, Style,
+    StyleKind, Styles, TableFormat, TableProps, TableRegion,
 };
 use roxmltree::Node;
 
@@ -18,18 +18,26 @@ fn number(value: Option<&str>) -> Option<u32> {
     value.and_then(integer).and_then(|v| u32::try_from(v).ok())
 }
 
-/// Character defaults of a document that declares none. Word uses Calibri 11
-/// instead of the values in the specification.
-pub(super) fn word_2007_defaults() -> RunProps {
-    RunProps {
-        font: Some("Calibri".into()),
-        size: Some(Twips(220)),
-        size_complex: Some(Twips(220)),
+/// Styles of a document without a part for them. Word then takes those of its
+/// own template, here the one of Word 2024.
+pub(super) fn template_styles() -> Styles {
+    Styles {
+        default_run: RunProps {
+            font: Some("Aptos".into()),
+            size: Some(Twips(240)),
+            size_complex: Some(Twips(240)),
+            ..Default::default()
+        },
+        default_paragraph: ParagraphProps {
+            space_after: Some(ParagraphSpace::Fixed(Twips(160))),
+            line_height: LineSpacing::Multiple(278).into(),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
 
-/// Character defaults of a document whose declared defaults are incomplete.
+/// Character defaults of a document whose styles declare none or only some.
 fn specification_defaults() -> RunProps {
     RunProps {
         font: Some("Times New Roman".into()),
@@ -42,7 +50,7 @@ fn specification_defaults() -> RunProps {
 /// Reads the style table.
 pub(super) fn styles(root: Node, ctx: &mut Context) -> Styles {
     let mut out = Styles {
-        default_run: word_2007_defaults(),
+        default_run: specification_defaults(),
         ..Default::default()
     };
     for n in children(root) {
@@ -51,7 +59,9 @@ pub(super) fn styles(root: Node, ctx: &mut Context) -> Styles {
                 let defaults = |outer, inner| child(child(n, outer)?, inner);
                 if let Some(props) = defaults("rPrDefault", "rPr") {
                     out.default_run = specification_defaults();
-                    out.default_run.overlay(&ctx.run_props(props));
+                    let props = ctx.run_props(props);
+                    out.declares_size = props.size.is_some();
+                    out.default_run.overlay(&props);
                 }
                 if let Some(props) = defaults("pPrDefault", "pPr") {
                     out.default_paragraph = ctx.paragraph_props(props);
@@ -73,12 +83,14 @@ pub(super) fn styles(root: Node, ctx: &mut Context) -> Styles {
                         .is_some_and(|name| name == "Normal")
                 };
                 if attr(n, "default").is_some_and(|v| is_on(Some(v)))
-                    || out.default_paragraph_style.is_none() && is_normal()
+                    || kind == StyleKind::Paragraph
+                        && out.default_paragraph_style.is_none()
+                        && is_normal()
                 {
                     match kind {
                         StyleKind::Paragraph => out.default_paragraph_style = Some(id.into()),
-                        // LibreOffice applies a table style only where it is named.
-                        StyleKind::Table | StyleKind::Character => {}
+                        StyleKind::Table => out.default_table_style = Some(id.into()),
+                        StyleKind::Character => {}
                     }
                 }
                 if kind == StyleKind::Paragraph {

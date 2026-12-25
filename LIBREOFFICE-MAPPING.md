@@ -52,7 +52,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Divided words at the end of a page | `sw/source/core/text/widorp.cxx`, `WidowsAndOrphans::FindWidows`; `sw/source/writerfilter/dmapper/SettingsTable.cxx` | `pages.rs` |
 | Ruby, its place and its fields | `sw/source/core/text/pormulti.cxx`, `SwRubyPortion`; `DomainMapper_Impl::handleRubyEQField` | `ruby.rs` |
 | Lines on the document grid | `itrform2.cxx`, `SwTextFormatter::CalcRealHeight` | `lines.rs` |
-| Line break between a quotation mark and a bracket | `i18npool/source/breakiterator/data/line.txt` | `shape.rs` |
+| Line break between a quotation mark and a bracket, in workbooks and presentations | `i18npool/source/breakiterator/data/line.txt` | `shape.rs` |
 | Korean words stay whole | `i18npool/source/breakiterator/breakiterator_cjk.cxx`, `BreakIterator_CJK::getLineBreak` | `shape.rs` |
 | Punctuation past the end of a line | the same class; `i18npool/source/localedata/data/`, `LineBreakHangingCharacters`; `guess.cxx` | `lines.rs`, `shape.rs` |
 | Space between East Asian characters in justified lines | `portxt.cxx`, `lcl_AddSpace` | `shape.rs` |
@@ -153,7 +153,43 @@ algorithms. Their results were compared with LibreOffice.
 
 ## Where Folio differs on purpose
 
+Word documents follow Word where PDF files that Word wrote show other rules than
+LibreOffice's. The rules marked with W come from the notes and the code of
+[WordCraft](https://github.com/storytold/wordcraft) (`docs/layout-parity.md`),
+whose authors measured them in Word; the others were read off the same PDF files.
+[BENCHMARKS.md](BENCHMARKS.md) shows their effect. Workbooks and presentations
+keep the rules of LibreOffice for lines (`Settings::word_lines`).
+
+- Justified lines, since Word 2013: one more word fits if the spaces give up at most
+  a quarter of their width and the word with its space is at most
+  0.3337 + 0.215/n of its width too wide, where n is the number of spaces (W).
+- No-break spaces keep their width in justified lines.
+- Multiple line spacing is not rounded to percent. Below single spacing, the part
+  above the baseline shrinks in proportion.
+- Raised and lowered text takes its room along, so a line only grows if it has
+  other text too (W).
+- The label of a list item raises its line but never lowers the next one (W).
+- Lines in Symbol and Wingdings have the height of these fonts, not of the
+  substitute (W).
+- Lines break after spaces and hyphens, but not at slashes or inside addresses,
+  and not before an opening bracket that follows a letter (W).
+- Cells have side margins only if the document has a default table style. Up to Word
+  2010, the text of a table and not its border is aligned with the margin (W).
+- Rows keep their least height in one piece. Since Word 2013, and in floating
+  tables, paragraphs in cells avoid widows and orphans.
+- With `w:hideMark`, the last empty line of a cell takes no room (W).
+- Since Word 2013, the empty paragraph that ends a section below a table keeps its
+  line if the next section is on the same page.
+- A document without a part for styles has those of Word 2024: Aptos 12 with 8
+  points below. One with styles but without defaults has Times New Roman 10.
+- In tables with a style, the size of the Normal style (11 or 12 points) yields only
+  to a size that the table style or the defaults of the document declare.
+
+Other differences:
+
 - Missing fonts: [ADR 3](docs/adr/0003-substitute-fonts-by-metrics.md).
+  Without Aptos, text is in Liberation Sans, which is as wide on average, and that
+  in Aptos Display in Carlito.
 - The space around a hidden paragraph counts once.
 - Triple, thin-thick-thin and wavy borders have all their lines. LibreOffice
   draws two lines or a straight one, which are narrower.

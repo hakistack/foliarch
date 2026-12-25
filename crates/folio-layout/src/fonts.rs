@@ -54,6 +54,9 @@ const SUBSTITUTES: &[(&str, &[&str])] = &[
         &["inconsolata", "dejavusansmono", "liberationmono"],
     ),
     ("calibri", &["carlito"]),
+    // By the widths of text in 265 PDF files that Word wrote.
+    ("aptos", &["liberationsans", "arial", "arimo"]),
+    ("aptosdisplay", &["carlito", "calibri"]),
     ("cambria", &["caladea"]),
     (
         "verdana",
@@ -653,6 +656,20 @@ impl<'l> FontSet<'l> {
             return Some(font);
         }
         None
+    }
+
+    /// Ascent and descent of a line in one of Word's symbol fonts, as
+    /// fractions of the em, if another font has to draw its characters. The
+    /// fonts are not free, but their substitutes have other heights. The values
+    /// are those in PDF files that Word wrote.
+    pub(crate) fn symbol_line(&self, family: &str) -> Option<[f32; 2]> {
+        let name = normalize(family);
+        let line = match name.as_str() {
+            "symbol" => [1.005, 0.216],
+            "wingdings" => [0.899, 0.205],
+            _ => return None,
+        };
+        (!self.library.families.contains_key(&name)).then_some(line)
     }
 
     /// Finds the font for a requested family, reporting a substitution. A

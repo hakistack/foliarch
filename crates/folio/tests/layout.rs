@@ -28,6 +28,13 @@ fn pages(docx: &Docx) -> Layout<'static> {
     layout_word(&doc, &LIBRARY, engine.limits()).unwrap().0
 }
 
+/// Settings of a document with the layout of a version of Word.
+fn mode(version: u32) -> String {
+    format!(
+        r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{version}"/></w:compat>"#
+    )
+}
+
 fn cell(props: &str, text: &str) -> String {
     format!(
         r#"<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>{}</w:tc>"#,
@@ -169,7 +176,7 @@ fn a_right_tab_stop_past_the_right_indent_keeps_its_place() {
         );
         let line = |text: &str| format!("<w:r><w:t>{text}</w:t><w:tab/><w:t>12</w:t></w:r>");
         let body = format!("<w:p><w:pPr>{props}</w:pPr>{}</w:p>", line("entry"));
-        let mode = r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>"#;
+        let mode = mode(15);
         word(&lay_out(&Docx::new(body).part("settings", mode)), "12").end
     };
     assert!(close(numbers(5700), LEFT + 5700.0));
@@ -785,6 +792,15 @@ fn a_line_continues_on_the_other_side_of_an_object() {
 }
 
 #[test]
+fn a_justified_word_too_wide_for_one_side_of_an_object_goes_to_the_other() {
+    let shape = anchored(1000, r#"<wp:wrapSquare wrapText="bothSides"/>"#);
+    let props = r#"<w:pPr><w:jc w:val="both"/></w:pPr>"#;
+    let body = format!("<w:p>{props}{shape}<w:r><w:t>mmmmmmmmm and more</w:t></w:r></w:p>");
+    let words = lay_out(&Docx::new(body).part("settings", mode(15)));
+    assert!(word(&words, "mmmmmmmmm").x >= LEFT + 2999.0);
+}
+
+#[test]
 fn a_tab_crosses_an_object() {
     let shape = anchored(1000, r#"<wp:wrapSquare wrapText="bothSides"/>"#);
     let line = |position: u32| {
@@ -805,7 +821,7 @@ fn a_tab_crosses_an_object() {
 fn a_tab_stop_at_the_edge_of_the_column_ends_the_line() {
     let tabs = r#"<w:pPr><w:tabs><w:tab w:val="left" w:pos="5760"/></w:tabs></w:pPr>"#;
     let body = format!("<w:p>{tabs}<w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>");
-    let mode = r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>"#;
+    let mode = mode(15);
     let words = lay_out(&Docx::new(body).part("settings", mode));
     let (a, b) = (word(&words, "a"), word(&words, "b"));
     assert!(close(b.x, LEFT) && b.y > a.y, "{a:?} {b:?}");
@@ -1473,4 +1489,182 @@ fn an_object_without_room_below_its_anchor_does_not_cover_text() {
     let (last, anchor) = (word(&words, "l4"), word(&words, "anchor"));
     assert!(last.page == 0 && close(last.y - word(&words, "l0").y, 1600.0));
     assert!(anchor.page == 1 && anchor.y > 1440.0 + 1500.0);
+}
+
+/// Distance between the lines of `one` and `two`.
+fn pitch(docx: &Docx) -> f32 {
+    let words = lay_out(docx);
+    word(&words, "two").y - word(&words, "one").y
+}
+
+#[test]
+fn a_document_without_styles_has_those_of_words_template() {
+    let mut bare = Docx::new(p("", "one") + &p("", "two"));
+    bare.parts.clear();
+    let props = r#"<w:spacing w:after="160" w:line="278" w:lineRule="auto"/>"#;
+    let run = r#"<w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/><w:sz w:val="24"/></w:rPr>"#;
+    let body = p(props, "one") + &p(props, "two");
+    let explicit = Docx::new(body.replace("<w:r>", &format!("<w:r>{run}")));
+    assert!(close(pitch(&bare), pitch(&explicit)));
+}
+
+#[test]
+fn cells_have_side_margins_only_with_a_default_table_style() {
+    let x = |styles: &str| {
+        let row = format!("<w:tr>{}</w:tr>", cell("", "one"));
+        let docx = Docx::new(table(&row) + &p("", ""));
+        let docx = docx.part("settings", mode(15)).part("styles", styles);
+        word(&lay_out(&docx), "one").x
+    };
+    let normal = r#"<w:style w:type="table" w:default="1" w:styleId="T"><w:name w:val="Normal Table"/></w:style>"#;
+    assert!(close(x(normal), LEFT + 108.0));
+    assert!(close(x(""), LEFT));
+}
+
+#[test]
+fn a_declared_default_size_wins_over_the_normal_style_in_styled_tables() {
+    let height = |defaults: &str| {
+        let styles = format!(
+            r#"<w:docDefaults><w:rPrDefault><w:rPr>{defaults}</w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="table" w:styleId="G"><w:name w:val="Table Grid"/></w:style>"#
+        );
+        let lines = p("", "one") + &p("", "two");
+        let body = format!(
+            r#"<w:tbl><w:tblPr><w:tblStyle w:val="G"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>{lines}</w:tc></w:tr></w:tbl>"#
+        );
+        pitch(&Docx::new(body + &p("", "")).part("styles", styles))
+    };
+    let declared = height(r#"<w:sz w:val="16"/>"#);
+    let absent = height("");
+    assert!((absent / declared - 1.5).abs() < 0.02);
+}
+
+#[test]
+fn raised_text_needs_room_only_beside_other_text() {
+    let docx = |beside: &str, position: i32| {
+        let run = r#"<w:r><w:t xml:space="preserve">"#;
+        let raised = format!(
+            r#"<w:p>{run}{beside}</w:t></w:r><w:r><w:rPr><w:position w:val="{position}"/></w:rPr><w:t>raised</w:t></w:r></w:p>"#
+        );
+        Docx::new(p("", "one") + &raised + &p("", "two"))
+    };
+    let y = |docx: &Docx, text: &str| word(&lay_out(docx), text).y;
+    // Alone, it takes its room along.
+    assert!(close(pitch(&docx("", 4)), pitch(&docx("", 0))));
+    let mixed = docx("beside ", 4);
+    assert!(close(y(&mixed, "beside") - y(&mixed, "raised"), 40.0));
+    assert!(close(pitch(&mixed), pitch(&docx("beside ", 0)) + 40.0));
+}
+
+#[test]
+fn a_large_list_label_does_not_lower_the_line_below_it() {
+    let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:rPr><w:sz w:val="60"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+    let docx = |props: &str| {
+        let lines = p(props, "one").replace("</w:r>", "<w:br/><w:t>two</w:t></w:r>");
+        Docx::new(lines).part("numbering", numbering)
+    };
+    let list = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
+    assert!(close(pitch(&docx(list)), pitch(&docx(""))));
+}
+
+/// Whether the last word fits on the line of the first one, if the words, each
+/// character 120 wide, are `over` too wide for it.
+fn squeezes(text: &str, over: i32, version: u32) -> bool {
+    let width = text.chars().count() as i32 * 120 - over;
+    let props = format!(r#"<w:ind w:right="{}"/><w:jc w:val="both"/>"#, 5760 - width);
+    let font = r#"<w:r><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="20"/></w:rPr>"#;
+    let body = p(&props, &format!("{text} next line")).replace("<w:r>", font);
+    let words = lay_out(&Docx::new(body).part("settings", mode(version)));
+    close(words[0].y, word(&words, "last").y)
+}
+
+#[test]
+fn spaces_shrink_for_one_more_word_since_word_2013() {
+    // Seven spaces of 120 give up a quarter, which is 210, and the word with
+    // its space may be 600 * (0.3337 + 0.215 / 7) = 219 too wide.
+    let line = "aaaa bbbb cccc dddd eeee ffff gggg last";
+    assert!(squeezes(line, 205, 15));
+    assert!(!squeezes(line, 215, 15));
+    assert!(!squeezes(line, 20, 14));
+    // Nineteen spaces could give up 570, but the word only 207.
+    let line = format!("{}last", "a ".repeat(19));
+    assert!(squeezes(&line, 200, 15));
+    assert!(!squeezes(&line, 214, 15));
+    // A no-break space keeps its width, so that six are left with 180.
+    let line = "aaaa bbbb cccc dddd eeee ffff\u{A0}gggg last";
+    assert!(squeezes(line, 175, 15));
+    assert!(!squeezes(line, 185, 15));
+}
+
+#[test]
+fn lines_break_after_spaces_and_hyphens_but_not_inside_addresses() {
+    // The line has room for "one" and the first ten letters of the next word.
+    let divides = |word: &str| {
+        let font = r#"<w:r><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="20"/></w:rPr>"#;
+        let body = p(r#"<w:ind w:right="3900"/>"#, &format!("one {word}"));
+        let layout = pages(&Docx::new(body.replace("<w:r>", font)));
+        let runs = layout.pages[0].items.iter().filter_map(|item| match item {
+            Item::Text(run) => Some(run),
+            _ => None,
+        });
+        let runs: Vec<_> = runs.collect();
+        let first = runs.iter().filter(|run| run.y == runs[0].y);
+        first.map(|run| run.glyphs.len()).sum::<usize>() > 4
+    };
+    assert!(divides("1234-567890"));
+    assert!(!divides("either/or/both"));
+    assert!(!divides("a.b/c?d=12345"));
+    assert!(!divides("[abc][defghi]"));
+}
+
+/// How far the second row of a table is below the first one, which has a cell
+/// with `text` and an empty paragraph.
+fn first_row(hidden: &str, content: &str) -> f32 {
+    let first = format!(
+        r#"<w:tr>{}<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/>{hidden}</w:tcPr>{content}</w:tc></w:tr>"#,
+        cell("", "one")
+    );
+    let second = format!("<w:tr>{}{}</w:tr>", cell("", "two"), cell("", ""));
+    pitch(&Docx::new(table(&(first + &second)) + &p("", "")))
+}
+
+#[test]
+fn a_hidden_end_of_cell_mark_has_no_line_of_its_own() {
+    let line = first_row("", &p("", "text"));
+    let content = p("", "text") + "<w:p/>";
+    assert!(close(first_row("", &content), 2.0 * line));
+    assert!(close(first_row("<w:hideMark/>", &content), line));
+}
+
+#[test]
+fn the_end_of_a_section_keeps_a_table_off_the_next_one_since_word_2013() {
+    let distance = |version| {
+        let row = format!("<w:tr>{}</w:tr>", cell("", "one"));
+        let end = format!("<w:p><w:pPr><w:sectPr>{SECTION}</w:sectPr></w:pPr></w:p>");
+        let docx = Docx {
+            section: format!(r#"<w:type w:val="continuous"/>{SECTION}"#),
+            ..Docx::new(table(&row) + &end + &p("", "two"))
+        };
+        pitch(&docx.part("settings", mode(version)))
+    };
+    let line = pitch(&Docx::new(p("", "one") + &p("", "two")));
+    assert!(close(distance(14), line));
+    assert!(close(distance(15), 2.0 * line));
+}
+
+#[test]
+fn a_row_moves_to_the_next_page_instead_of_losing_its_height_or_leaving_a_widow() {
+    // The page has room for 380 below the first paragraph.
+    let page = |row: &str, content: &str, version| {
+        let above = p(r#"<w:spacing w:line="2500" w:lineRule="exact"/>"#, "above");
+        let row = format!("<w:tr>{row}<w:tc><w:tcPr/>{content}</w:tc></w:tr>");
+        let docx = Docx::new(above + &table(&row) + &p("", ""));
+        word(&lay_out(&docx.part("settings", mode(version))), "one").page
+    };
+    let height = r#"<w:trPr><w:trHeight w:val="600"/></w:trPr>"#;
+    let apart = p("", "one") + &p("", "two");
+    assert_eq!(page("", &apart, 15), 0);
+    assert_eq!(page(height, &apart, 14), 1);
+    let together = p("", "one").replace("</w:r>", "<w:br/><w:t>two</w:t></w:r>");
+    assert_eq!(page("", &together, 14), 0);
+    assert_eq!(page("", &together, 15), 1);
 }

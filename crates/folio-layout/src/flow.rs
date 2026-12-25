@@ -411,6 +411,7 @@ impl Flow<'_, '_> {
         let props = styles.paragraph_run_props(&styles.default_run, &ParagraphProps::default());
         let leading = !self.doc.settings.no_leading;
         let mut shaper = Shaper::new(&mut self.fonts, &mut self.diagnostics, leading, false);
+        shaper.word_lines = self.doc.settings.word_lines;
         Ok(shaper.line_height(&props)?.1)
     }
 
@@ -553,7 +554,9 @@ impl Flow<'_, '_> {
             && props.style == doc.styles.default_paragraph_style
         {
             if matches!(base.size, Some(Twips(220 | 240))) {
-                base.size = column.run.size.or(doc.styles.default_run.size);
+                let declared = doc.styles.default_run.size;
+                let declared = declared.filter(|_| doc.styles.declares_size);
+                base.size = column.run.size.or(declared).or(base.size);
             }
             if paragraph.props.alignment.is_none() && props.alignment == Some(Alignment::Start) {
                 props.alignment = column.paragraph.alignment.or(props.alignment);
@@ -650,6 +653,7 @@ impl Flow<'_, '_> {
             leading,
             grid.is_some(),
         );
+        shaper.word_lines = doc.settings.word_lines;
         shaper.fixed_lines = doc.settings.fixed_lines;
         shaper.objects = objects;
         shaper.start_with(&runs);
@@ -782,6 +786,7 @@ impl Flow<'_, '_> {
                     .0
                     .max(1) as f32,
                 compatibility_mode: doc.settings.compatibility_mode,
+                word_lines: doc.settings.word_lines,
                 rtl,
                 grid: grid.filter(|_| !column.in_table || doc.settings.grid_in_tables),
                 mark: mark_height,

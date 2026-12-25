@@ -20,9 +20,15 @@ use crate::borders::{box_items, underline_items};
 use crate::display::{Area, Glyph, GlyphRun, Group, Item, TextMode};
 use crate::shape::{Atom, AtomKind, SOFT_HYPHEN, ShapedText};
 
-/// Narrowest space, relative to its natural width, that justification in
-/// documents of Word 2013 and later may use to fit another word.
-const MIN_SPACE: f32 = 0.75;
+/// How much of their width the spaces of a justified line give up to fit another
+/// word in documents of Word 2013 and later.
+const MAX_SHRINK: f32 = 0.25;
+
+/// How much of that word, with the blanks before it, may be too wide for the
+/// line: a fixed share and another that the spaces of the line divide. WordCraft
+/// measured both in Word (`crates/layout/src/para/justify.rs`).
+const WORD_SHARE: f32 = 0.3337;
+const WORD_SHARE_PER_SPACE: f32 = 0.215;
 
 /// Narrowest space beside an object that text on its larger side only uses
 /// (`TEXT_MIN` in `sw/source/core/text/txtfly.cxx`).
@@ -131,6 +137,8 @@ pub(crate) struct LineFormat<'a> {
     pub tabs: &'a TabStops,
     pub default_tab: f32,
     pub compatibility_mode: u32,
+    /// Whether lines are as high as measured in Word, not as in Writer.
+    pub word_lines: bool,
     pub rtl: bool,
     /// Distance that line heights are multiples of.
     pub grid: Option<i32>,
@@ -173,6 +181,7 @@ impl<'a> LineFormat<'a> {
             tabs,
             default_tab: 720.0,
             compatibility_mode: 15,
+            word_lines: false,
             rtl: false,
             grid: None,
             mark,
@@ -555,33 +564,47 @@ impl LineFormat<'_> {
         };
         let shrinks = self.compatibility_mode >= 15
             && matches!(self.alignment, Alignment::Justify | Alignment::Distribute)
-            && natural.tabs.is_empty()
-            && natural.spaces > 0
-            && natural.atoms.end < shaped.atoms.len();
+            // A word that is divided anywhere has no room on any line.
+            && shaped
+                .atoms
+                .get(natural.atoms.end)
+                .is_some_and(|next| next.break_before)
+            && shaped.atoms[natural.atoms.clone()]
+                .last()
+                .is_some_and(|last| !matches!(last.kind, AtomKind::Break(_)));
         if !shrinks {
             return natural;
         }
 
-        let space = natural.space_width;
-        let slack = space * (1.0 - MIN_SPACE) * (natural.spaces + 1) as f32;
-        let whole_words = Self {
-            hyphenation: None,
-            ..*self
+        // One more word, whole even if it was divided.
+        let starts_word = |at: &usize| {
+            let whole = |atom: &Atom| !matches!(atom.kind, AtomKind::AutoHyphen(..));
+            shaped.atoms[*at].break_before && whole(&shaped.atoms[at - 1])
         };
-        let end = whole_words.fit(shaped, start, from, limit + slack);
-        if end <= natural.atoms.end {
+        let mut after = natural.atoms.end + 1..shaped.atoms.len();
+        let end = after.find(starts_word).unwrap_or(shaped.atoms.len());
+        let shrunk = self.measure(shaped, start..end, from);
+        let Some(word) = (start + 1..shrunk.visible_end).rfind(starts_word) else {
+            return natural;
+        };
+        if shrunk.tabs.len() != natural.tabs.len() {
             return natural;
         }
-        let shrunk = self.measure(shaped, start..end, from);
-        let available = limit - from;
-        let shrunk_space = space - (shrunk.width - available) / shrunk.spaces.max(1) as f32;
-        let expanded_space = space + (available - natural.width) / natural.spaces as f32;
-        // Shrinking looks worse than expanding, so expansion counts less.
-        let expansion = 1.0 + (expanded_space - space) / 1.7 / space;
-        match shrunk_space > 0.0 && expansion >= space / shrunk_space {
+        // The word together with the blanks before it.
+        let word = shrunk.width - self.measure(shaped, start..word, from).width;
+        let share = WORD_SHARE + WORD_SHARE_PER_SPACE / shrunk.spaces.max(1) as f32;
+        let room = (shrunk.space_width * shrunk.spaces as f32 * MAX_SHRINK).min(word * share);
+        match shrunk.width - (limit - from) <= room {
             true => shrunk,
             false => natural,
         }
+    }
+
+    /// Whether an atom is a blank that justification makes wider or narrower.
+    /// Word leaves no-break spaces as they are.
+    fn stretches(&self, atom: &Atom, text: &str) -> bool {
+        matches!(atom.kind, AtomKind::Space(_))
+            || !self.word_lines && &text[atom.text.clone()] == "\u{A0}"
     }
 
     /// Whether an atom ends the label of a list item on a slide, which stays on
@@ -818,7 +841,7 @@ impl LineFormat<'_> {
                 }
                 _ => cursor.advance(atom, &shaped.text),
             }
-            if stretches(atom, &shaped.text) {
+            if self.stretches(atom, &shaped.text) {
                 spaces += 1;
                 space_width += atom.width;
             }
@@ -872,7 +895,18 @@ impl LineFormat<'_> {
         let mut text_height = 0;
         let mut blank = (0, 0);
         let label = atoms.clone().find(|atom| self.is_label(shaped, *atom));
-        let atoms = label.map_or(atoms.start, |label| label + 1)..atoms.end;
+        let mut atoms = label.map_or(atoms.start, |label| label + 1)..atoms.end;
+        // In Word, the label of a list item makes only the ascent higher.
+        let mut label_ascent = 0;
+        if self.word_lines && atoms.start < shaped.label_atoms {
+            let text = shaped.label_atoms.min(atoms.end);
+            for atom in &shaped.atoms[atoms.start..text] {
+                if matches!(atom.kind, AtomKind::Glyphs(_)) {
+                    label_ascent = label_ascent.max(shaped.styles[atom.style].ascent);
+                }
+            }
+            atoms.start = text;
+        }
         for atom in &shaped.atoms[atoms] {
             let style = &shaped.styles[atom.style];
             match &atom.kind {
@@ -912,6 +946,7 @@ impl LineFormat<'_> {
             text_height = self.mark.1;
             descent = descent.max(text_height - ascent);
         }
+        ascent = ascent.max(label_ascent);
         (ascent, ascent + descent, text_height)
     }
 
@@ -936,6 +971,22 @@ impl LineFormat<'_> {
             LineSpacing::AtLeast(least) => {
                 let extra = (least.0 - height).max(0);
                 (height + extra, ascent + extra, 0)
+            }
+            LineSpacing::Multiple(multiple @ 1..240) if self.word_lines => {
+                let part = f64::from(multiple) / 240.0;
+                let less = (f64::from(text_height) * (1.0 - part)).round() as i32;
+                let ascent = (f64::from(ascent) * part).round() as i32;
+                ((height - less).max(1), ascent, 0)
+            }
+            LineSpacing::Multiple(multiple) if self.word_lines && multiple > 0 => {
+                let more = f64::from(multiple) / 240.0 - 1.0;
+                let extra = (f64::from(text_height) * more).round().min(1e6) as i32;
+                match first {
+                    // The space above a first line belongs to the paragraph
+                    // before it, so it is reported by that one's last line.
+                    true => (height, ascent, extra),
+                    false => (height + extra, ascent + extra, extra),
+                }
             }
             LineSpacing::Multiple(multiple) => {
                 let percent = match (f64::from(multiple) / 2.4).round() as i32 {
@@ -1088,7 +1139,7 @@ impl LineFormat<'_> {
                 _ if i <= last_tab && !measured.tabs.is_empty() => 0,
                 true if !is_last => atom.shares,
                 true => 0,
-                false => u8::from(stretches(atom, &shaped.text)),
+                false => u8::from(self.stretches(atom, &shaped.text)),
             };
             let gap = if is_last { 0.0 } else { atom.gap };
             let extra = stretch * f32::from(shares) + gap;
@@ -1131,10 +1182,6 @@ fn after_hanging(atoms: &[Atom], hanging: usize) -> Option<usize> {
 /// Compares in whole twips, as Writer does.
 fn fits(position: f32, limit: f32) -> bool {
     position.round() <= limit.round()
-}
-
-fn stretches(atom: &Atom, text: &str) -> bool {
-    matches!(atom.kind, AtomKind::Space(_)) || &text[atom.text.clone()] == "\u{A0}"
 }
 
 /// Automatic text colour on a background.

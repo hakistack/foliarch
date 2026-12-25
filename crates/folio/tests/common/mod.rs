@@ -16,6 +16,9 @@ const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/20
 /// A page of 6 by 4 inches with margins of one inch.
 pub const SECTION: &str = r#"<w:pgSz w:w="8640" w:h="5760"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#;
 
+/// Styles of documents that give none: Calibri 11 without spacing.
+const STYLES: &str = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style>"#;
+
 /// A DOCX file. Parts are given without their root element.
 pub struct Docx {
     pub body: String,
@@ -37,14 +40,16 @@ impl Docx {
         Self {
             body: body.into(),
             section: SECTION.into(),
-            parts: Vec::new(),
+            parts: vec![("styles", STYLES.into())],
             files: Vec::new(),
             targets: Vec::new(),
             kind: ".document.main+xml",
         }
     }
 
+    /// Adds a part, or replaces the one with this name.
     pub fn part(mut self, name: &'static str, content: impl Into<String>) -> Self {
+        self.parts.retain(|(other, _)| *other != name);
         self.parts.push((name, content.into()));
         self
     }

@@ -67,8 +67,8 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, 
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus | 44 |
-| supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 5 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 45 |
+| supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 4 |
 | partial | Works with the listed limitations | 19 |
 | experimental | Implemented, but not compared with a reference | 1 |
 | missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 4 |
@@ -88,7 +88,7 @@ Recognised but not readable: doc, odt, ott, rtf, txt, xlsb, xls, ppt, odp, otp, 
 | Text | Hyphenation | partial | In balanced columns and in rows that continue on another page, the last line can end with a divided word |
 | Text | Font substitution | partial | Unknown families get a font of the declared class. Installed fonts are preferred to those inside the document |
 | Lists | Multilevel numbering | validated | Spelled-out numbers and ordinals are always in English; counting in Hindi, Thai and Vietnamese and custom formats are written as decimal; picture bullets have the size LibreOffice gives them, whatever the size of the text |
-| Tables | Grid, merged cells, borders, shading, table styles | supported | Cell spacing is ignored, as in LibreOffice; shading patterns are drawn as one colour |
+| Tables | Grid, merged cells, borders, shading, table styles | validated | Cell spacing is ignored, as in LibreOffice; shading patterns are drawn as one colour |
 | Tables | Rows across pages, repeated headers | validated |  |
 | Tables | Floating tables | validated | In sections with several columns a floating table stays on its page, as in Word |
 | Pages | Sections, margins, gutter, headers and footers | validated | Text that is spread over the height of the page (`w:vAlign="both"`) stays at the top; vertical lines from left to right start at the right, and text from bottom to top is horizontal |

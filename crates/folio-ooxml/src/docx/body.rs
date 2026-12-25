@@ -9,8 +9,9 @@ use folio_core::drawing::{
 use folio_core::word::{
     Alignment, Block, BorderPages, BreakKind, CellAlign, ChangeKind, EdgeTab, FieldKind, Frame,
     GridCells, HeaderFooter, Inline, LineNumberRestart, LineNumbers, LinkTarget, Note,
-    NumberFormat, PageBorders, PageGeometry, Paragraph, Rgb, RowHeight, Run, RunProps, Section,
-    SectionStart, Table, TableCell, TableRow, TextColumn, TextDirection, VerticalMerge, Width,
+    NumberFormat, PageBorders, PageGeometry, Paragraph, ParagraphSpace, Rgb, RowHeight, Run,
+    RunProps, Section, SectionStart, Table, TableCell, TableRow, TextColumn, TextDirection,
+    VerticalMerge, Width,
 };
 use folio_core::{Limits, Result, Twips};
 use roxmltree::{Node, NodeId};
@@ -170,10 +171,11 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             _ => child(node, "pPr").is_some_and(|n| child(n, "sectPr").is_some()),
         };
         let ends: Vec<_> = nodes.iter().copied().filter(|n| section_node(*n)).collect();
-        let mut ends = ends.into_iter().map(|n| match n.tag_name().name() {
+        let ends = ends.into_iter().map(|n| match n.tag_name().name() {
             "sectPr" => Some(n),
             _ => child(n, "pPr").and_then(|n| child(n, "sectPr")),
         });
+        let mut ends = ends.peekable();
         self.start_note_section(ends.next().flatten());
         let mut nodes = nodes.into_iter().peekable();
         while let Some(node) = nodes.next() {
@@ -191,9 +193,14 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                     properties = child(node, "pPr").and_then(|n| child(n, "sectPr"));
                 }
                 // A paragraph that only holds the section properties is not
-                // visible, unless it is all there is.
+                // visible, unless it is all there is. Since Word 2013 it also
+                // keeps a table off the next section on the same page.
+                let next = ends.peek().copied().flatten();
+                let next = next.and_then(|n| attr(child(n, "type")?, "val"));
+                let below_table = matches!(blocks.iter().rev().nth(1), Some(Block::Table(_)));
                 if properties.is_some()
                     && blocks.len() > 1
+                    && !(below_table && next == Some("continuous") && self.ctx.since_word_2013)
                     && children(node).all(|n| n.tag_name().name() != "r")
                     && let Some(Block::Paragraph(paragraph)) =
                         blocks.pop_if(|b| matches!(b, Block::Paragraph(p) if p.runs.is_empty()))
@@ -875,9 +882,37 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         }
         self.changes.mark_above = None;
         out.blocks = self.blocks(node)?;
+        if child(node, "tcPr").is_some_and(|n| child(n, "hideMark").is_some_and(flag)) {
+            self.hide_mark(&mut out.blocks);
+        }
         let accepts = self.ctx.accept_changes;
         out.change = out.change.filter(|kind| !accepts && agrees(*kind, [&out]));
         Ok(out)
+    }
+
+    /// Takes the line of the last paragraph mark out of a cell, if it has
+    /// nothing else in it.
+    fn hide_mark(&mut self, blocks: &mut Vec<Block>) {
+        // A table keeps the line below it, and an empty cell its only one.
+        if matches!(blocks.as_slice(), [.., Block::Table(_), _] | [_]) {
+            return;
+        }
+        let is_empty = |p: &Paragraph| p.runs.is_empty() && p.props.numbering == Default::default();
+        if let Some(Block::Paragraph(paragraph)) =
+            blocks.pop_if(|b| matches!(b, Block::Paragraph(p) if is_empty(p)))
+        {
+            self.pending_bookmarks.extend(paragraph.bookmarks);
+            return;
+        }
+        if let Some(Block::Paragraph(paragraph)) = blocks.last_mut()
+            && let Some(run) = paragraph.runs.last_mut()
+            && run
+                .content
+                .pop_if(|item| matches!(item, Inline::Break(BreakKind::Line)))
+                .is_some()
+        {
+            paragraph.props.space_after = Some(ParagraphSpace::Fixed(Twips::ZERO));
+        }
     }
 
     fn section(&mut self, node: Node, previous: Option<&Section>) -> Result<Section> {

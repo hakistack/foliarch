@@ -92,6 +92,36 @@ Measured in the same way. All three converters make the same number of pages.
 | Folio, 4 threads | 0.32 s | 623 | 128 MB |
 | LibreOffice, 1 process | 44.28 s | 4.5 | 394 MB |
 
+## Word documents come closer to Word than LibreOffice's
+
+The tests of [docxide-pdf](https://github.com/sverrejb/docxide-pdf) (`a4f7f49`)
+contain 1375 documents that can be read, each with the PDF file that Word made of it.
+1096 are small tests of single rules, the others were collected on the web. A word is
+in place when it is on the same page and at most 2 points away from where Word puts it.
+
+In 612 of the 1362 documents with text, some fonts of Word have no twin here, and other
+fonts put words elsewhere whatever the layout does. The first table therefore covers the 750 documents
+with text whose fonts all have a free twin with the same widths, such as Carlito for
+Calibri.
+
+| Fonts of the same width | Folio | Folio on 2026-12-24 | WordCraft | LibreOffice |
+|---|---|---|---|---|
+| Same number of pages | 733 of 750 | 727 of 750 | 735 of 750 | 726 of 746 |
+| All words in place | 480 | 309 | 472 | 307 |
+| At least 95% of the words in place | 525 (70%) | 352 (47%) | 502 (67%) | 341 (46%) |
+| Share of words in place, mean of all files | 84.4% | 69.9% | 83.4% | 68.6% |
+
+| All documents | Folio | Folio on 2026-12-24 | WordCraft | LibreOffice |
+|---|---|---|---|---|
+| Same number of pages | 1319 of 1375 | 1310 of 1375 | 1323 of 1375 | 1301 of 1371 |
+| At least 95% of the words in place | 764 of 1362 | 505 of 1362 | 733 of 1362 | 485 of 1358 |
+| Share of words in place, mean of all files | 72.0% | 58.5% | 72.3% | 57.1% |
+
+The rules that made the difference were found with these documents, so the numbers
+show how well Folio follows them and not how well it does on others. WordCraft
+(`2ae361d`) was tuned on some of them too. Nothing here was measured on documents that
+neither had seen.
+
 ## The pages mostly match those of LibreOffice, the words less often
 
 The corpus is every DOCX file in the LibreOffice source tree: 2246 files, most
@@ -100,27 +130,24 @@ are encrypted, 4 are ODT files with the wrong name and 8 are damaged or not
 Word documents. LibreOffice also converts 2218 of the 2230.
 
 A word is in place when it is on the same page and at most 2 points away from
-where LibreOffice puts it.
+where LibreOffice puts it. LibreOffice gets the substitutes that Folio chose for
+missing fonts, as [ADR 3](docs/adr/0003-substitute-fonts-by-metrics.md) explains.
 
-| Compared with LibreOffice | Same fonts | LibreOffice's own fonts |
+| Compared with LibreOffice, same fonts | Rules of Word | Before, on 2026-12-24 |
 |---|---|---|
-| Files with the same number of pages | 2179 of 2218 (98.2%) | 2175 of 2218 (98.1%) |
-| Files with at least 95% of the words in place | 1241 of 1884 (66%) | 1171 of 1884 (62%) |
-| Share of words in place, mean of all files | 79.7% | 76.4% |
-| Share of all words in place | 56.8% | 49.1% |
-| Share of all words found on any page | 97.9% | 98.2% |
+| Files with the same number of pages | 2173 of 2218 (98.0%) | 2176 of 2218 (98.1%) |
+| Files with at least 95% of the words in place | 1163 of 1884 (62%) | 1234 of 1884 (65%) |
+| Share of words in place, mean of all files | 76.0% | 79.4% |
+| Share of all words in place | 54.5% | 56.1% |
+| Share of all words found on any page | 97.9% | 97.9% |
 
-The first column gives LibreOffice the substitutes that Folio chose for missing
-fonts, so it measures layout. The second leaves LibreOffice its own choice, as
-[ADR 3](docs/adr/0003-substitute-fonts-by-metrics.md) explains. 1884 files have
-text at all.
+The share went down on purpose: these documents now follow Word where LibreOffice does
+not. [LIBREOFFICE-MAPPING.md](LIBREOFFICE-MAPPING.md) lists the rules. Documents without
+styles or defaults, which programs write and Word does not, changed most. 1884 files
+have text at all.
 
 One early difference moves everything below it, so long documents lower the
 share of all words more than short ones do.
-
-In 1915 files Folio reports no problem and the PDFs use the same fonts. In that
-group, 1887 (98.5%) have the same number of pages, and 1150 of the 1642 with
-text (70%) have at least 95% of the words in place.
 
 ## Pages of workbooks match as often
 
@@ -428,11 +455,17 @@ and Korean words that stay whole. They are therefore no longer independent. Befo
 had the same number of pages and 108 had 95% of the words in place too, but the
 mean share was 82.4%.
 
+This was measured before Folio followed the rules of Word. With 218 files that both
+convert now, from newer versions of the same projects, the change lowered the mean share
+from 84.4% to 74.8%, and 216 files have the same number of pages before and after. Most
+files that lost have no styles, so that they get those of Word's template.
+
 ## What these numbers do not say
 
-- LibreOffice is not Word. Where LibreOffice departs from Word on purpose or by
-  mistake, Folio may be closer to Word and still count as different.
-- Nothing was compared with Word itself, because it does not run here.
+- LibreOffice is not Office. Where LibreOffice departs from Office on purpose or by
+  mistake, Folio may be closer to Office and still count as different.
+- Word documents were compared with PDF files that Word wrote, not with Word itself,
+  which does not run here. Most of the files do not name the version.
 - Both divide words by patterns of their own. In the 249 files that ask for
   automatic hyphenation, a different division moves the words after it.
 - pdftotext reports East Asian words 2 to 3 points higher in Folio's PDF than in
@@ -448,6 +481,7 @@ mean share was 82.4%.
 cargo build --release
 tools/benchmark.py a.docx b.docx --batch directory/ --office2pdf path/to/office2pdf
 tools/compare_reference.py path/to/corpus --work /tmp/compare
+tools/compare_reference.py docxide-pdf/tests/fixtures --work /tmp/word --pdf reference.pdf
 tools/compare_reference.py path/to/corpus --work /tmp/sheets --types xlsx xlsm
 tools/compare_reference.py path/to/corpus --work /tmp/slides --types pptx
 ```

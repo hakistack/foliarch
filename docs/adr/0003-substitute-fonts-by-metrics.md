@@ -24,4 +24,4 @@ have a glyph for the text.
   missing.
 - A comparison with LibreOffice would mostly measure font choice. The tool
   `tools/compare_reference.py` therefore gives LibreOffice the substitutes that
-  Folio chose. [BENCHMARKS.md](../../BENCHMARKS.md) reports both results.
+  Folio chose.
