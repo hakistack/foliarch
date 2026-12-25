@@ -9,11 +9,20 @@ script takes fixed revisions, checks them and writes what Folio looks for:
     detect.onnx                   finds the lines
     quick.onnx, quick.txt         reads them
     read.onnx, characters.txt     reads those again that were doubtful
+    hand.onnx, hand.txt           reads what still is, such as handwriting
+
+Folio trained the last one further and keeps it in a release. While that repository
+is private, set GITHUB_TOKEN, for example with `GITHUB_TOKEN=$(gh auth token)`.
+Without access, the script says so and leaves it out; Folio works without it.
 """
 
 import argparse
 import hashlib
+import json
+import os
 import pathlib
+import sys
+import urllib.error
 import urllib.request
 
 URL = "https://huggingface.co/PaddlePaddle/PP-OCRv6_{}_onnx/resolve/{}/inference.{}"
@@ -41,6 +50,12 @@ MODELS = [
         ],
     ),
 ]
+# The release with the reader for handwriting, and the SHA-256 of its files.
+HAND = "https://api.github.com/repos/hakistack/folio/releases/tags/ocr-hand-1"
+HAND_FILES = {
+    "hand.onnx": "1832d067465bc54828bbe66422f81424714efe2fa8cbc83bdd67db96f8fe516a",
+    "hand.txt": "316f83995696741b179cce9a0f889e5e16103218bf665b8d7e927609d95ad6dd",
+}
 
 
 def characters(config: str) -> str:
@@ -62,6 +77,27 @@ def characters(config: str) -> str:
     return "".join(entry + "\n" for entry in out)
 
 
+def download(request: urllib.request.Request, checksum: str) -> bytes:
+    with urllib.request.urlopen(request) as answer:
+        data = answer.read()
+    if hashlib.sha256(data).hexdigest() != checksum:
+        raise SystemExit(f"{request.full_url} is not the expected file")
+    return data
+
+
+def github(url: str, accept: str) -> urllib.request.Request:
+    request = urllib.request.Request(url, headers={"Accept": accept})
+    if token := os.environ.get("GITHUB_TOKEN"):
+        # Not for the server that GitHub sends us to.
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return request
+
+
+def write(path: pathlib.Path, data: bytes) -> None:
+    path.write_bytes(data)
+    print(f"{path}: {len(data)} bytes")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("directory", type=pathlib.Path)
@@ -70,14 +106,18 @@ def main() -> None:
     for model, revision, files in MODELS:
         for extension, checksum, name in files:
             url = URL.format(model, revision, extension)
-            with urllib.request.urlopen(url) as answer:
-                data = answer.read()
-            if hashlib.sha256(data).hexdigest() != checksum:
-                raise SystemExit(f"{url} is not the expected file")
+            data = download(urllib.request.Request(url), checksum)
             if extension == "yml":
                 data = characters(data.decode()).encode()
-            (directory / name).write_bytes(data)
-            print(f"{directory / name}: {len(data)} bytes")
+            write(directory / name, data)
+    try:
+        with urllib.request.urlopen(github(HAND, "application/vnd.github+json")) as answer:
+            assets = {asset["name"]: asset["url"] for asset in json.load(answer)["assets"]}
+    except urllib.error.HTTPError as error:
+        print(f"left out the reader for handwriting: {HAND}: {error}", file=sys.stderr)
+        return
+    for name, checksum in HAND_FILES.items():
+        write(directory / name, download(github(assets[name], "application/octet-stream"), checksum))
 
 
 if __name__ == "__main__":

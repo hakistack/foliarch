@@ -51,7 +51,7 @@ the encoding and shows every value as it is written.
 ### Scanned pages and pictures
 
 ```sh
-python3 tools/ocr_models.py models/    # once; 27 MB
+GITHUB_TOKEN=$(gh auth token) python3 tools/ocr_models.py models/    # once; 39 MB
 
 target/release/folio convert scan.pdf --ocr-models models/ -o searchable.pdf
 target/release/folio extract-text photo.jpg --ocr-models models/
@@ -62,9 +62,14 @@ are separate files, and Folio never downloads anything on its own. A searchable
 PDF keeps its pages as they are and gets invisible text over them. Text that a PDF
 already has is taken from the file, without the models.
 
+The token is for the reader of handwriting, which lies in a release of this private
+repository. Without access to it the script says so and downloads the other models,
+27 MB, which are enough for print.
+
 The networks read Latin letters with their accents, Chinese and Japanese, but not
-Cyrillic, Greek, Korean or Arabic. They read print well and handwriting only in part,
-so check names and numbers that were written by hand.
+Cyrillic, Greek, Korean or Arabic. They read print well and handwriting badly: even in
+tidy lines, about one letter in seven is wrong, and slanted notes and signatures seldom come
+out. Check names and numbers that were written by hand.
 
 ## Library
 

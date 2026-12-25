@@ -16,6 +16,8 @@ const HEIGHT: usize = 48;
 const MAX_WIDTH: usize = 3200;
 /// The next network reads a word again if one of its letters is less sure.
 const SURE_LETTER: f32 = 0.9;
+/// Words whose letters are on average less sure may be handwriting.
+const SURE_PRINT: f32 = 0.9;
 /// Words on each side of a doubtful one that are read again with it.
 const CONTEXT: usize = 1;
 /// How likely a space must be between two letters. The network often prefers
@@ -52,25 +54,49 @@ impl Reader {
     fn read_line(&self, view: &View, region: &Region) -> Result<TextLine, Error> {
         let mut words = Vec::new();
         for recognizer in &self.recognizers {
-            for (range, [from, to]) in doubtful(&words, region.width).into_iter().rev() {
-                let mut read = recognizer.read(view, &region.part(from, to))?;
-                for span in read.iter_mut().map(|word| &mut word.span) {
-                    *span = span.map(|v| v + from);
-                }
-                words.splice(range, read);
+            for (range, part) in doubtful(&words, region.width).into_iter().rev() {
+                words.splice(range, recognizer.read_part(view, region, part)?);
             }
         }
-        let letters: usize = words.iter().map(|word| word.letters).sum();
-        let sum: f32 = words.iter().map(|word| word.sum).sum();
+        // What is still doubtful may be handwriting.
+        for (range, part) in doubtful(&words, region.width).into_iter().rev() {
+            let old = &words[range.clone()];
+            if let Some(hand) = self.hand.as_ref().filter(|hand| hand.knows(old))
+                && sureness(old) < SURE_PRINT
+            {
+                let read = hand.read_part(view, region, part)?;
+                if is_better(&read, old) {
+                    words.splice(range, read);
+                }
+            }
+        }
+        let confidence = sureness(&words);
         let words = words
             .into_iter()
             .map(|Word { text, span, .. }| TextWord { text, span });
         Ok(TextLine {
             words: words.collect(),
-            confidence: sum / letters.max(1) as f32,
+            confidence,
             ..region.line()
         })
     }
+}
+
+/// How sure the letters of words are on average.
+fn sureness(words: &[Word]) -> f32 {
+    let sum: f32 = words.iter().map(|word| word.sum).sum();
+    sum / letters(words).max(1) as f32
+}
+
+/// Whether a second reading is surer. Letters that it leaves out count as not
+/// sure at all.
+fn is_better(read: &[Word], old: &[Word]) -> bool {
+    let sum: f32 = read.iter().map(|word| word.sum).sum();
+    sum / letters(read).max(letters(old)).max(1) as f32 > sureness(old)
+}
+
+fn letters(words: &[Word]) -> usize {
+    words.iter().map(|word| word.letters).sum()
 }
 
 /// Words that have to be read again, and the parts of the line where they are.
@@ -112,6 +138,31 @@ fn doubtful(words: &[Word], length: f32) -> Vec<(Range<usize>, [f32; 2])> {
 }
 
 impl Recognizer {
+    /// Whether it knows most letters of some words.
+    fn knows(&self, words: &[Word]) -> bool {
+        let mut buffer = [0; 4];
+        let characters = words.iter().flat_map(|word| word.text.chars());
+        let known = characters.filter(|letter| {
+            let letter = letter.encode_utf8(&mut buffer);
+            self.characters.iter().any(|known| known == letter)
+        });
+        2 * known.count() >= letters(words)
+    }
+
+    /// Reads what lies between two distances from the start of a line.
+    fn read_part(
+        &self,
+        view: &View,
+        line: &Region,
+        [from, to]: [f32; 2],
+    ) -> Result<Vec<Word>, Error> {
+        let mut words = self.read(view, &line.part(from, to))?;
+        for word in &mut words {
+            word.span = word.span.map(|v| v + from);
+        }
+        Ok(words)
+    }
+
     /// Reads the words of a line.
     fn read(&self, view: &View, region: &Region) -> Result<Vec<Word>, Error> {
         let width = (HEIGHT as f32 * region.width / region.height).ceil() as usize;
@@ -266,5 +317,22 @@ mod tests {
         assert_eq!(found, [(0..2, [0.0, 20.0]), (4..7, [40.0, 70.0])]);
         let found = doubtful(&words(&[0.9, 0.9, 0.5, 0.9, 0.6]), 51.0);
         assert_eq!(found, [(1..5, [10.0, 51.0])]);
+    }
+
+    #[test]
+    fn a_second_reading_wins_if_it_is_surer_and_leaves_nothing_out() {
+        let word = |text: &str, sure: f32| Word {
+            text: text.into(),
+            span: [0.0, 1.0],
+            least: sure,
+            sum: sure * text.len() as f32,
+            letters: text.len(),
+        };
+        let old = [word("al", 0.9), word("1", 0.6)];
+        assert!(is_better(&[word("al", 0.95), word("7", 0.7)], &old));
+        assert!(!is_better(&[word("al", 0.99)], &old));
+        assert!(!is_better(&[word("aal", 0.7), word("11", 0.8)], &old));
+        assert!(is_better(&[word("x", 0.1)], &[]));
+        assert!(!is_better(&[], &old));
     }
 }

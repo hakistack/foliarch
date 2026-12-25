@@ -37,11 +37,11 @@ PDF, PNG, JPEG, TIFF, BMP and GIF to text and to PDF files that can be searched.
 
 | Work | Notes |
 |---|---|
-| Handwriting | Read only in part |
+| Handwriting | Read only in part, slanted notes and signatures hardly at all. More transcribed lines like those in forms would help most |
 | Tables as tables | Rows come out with tabs between their cells; lines of cells are not used |
 | Links, forms and bookmarks of PDF files that get text | Left out and reported as `pdf.extras`; an update of the file instead of a copy of its pages would keep them |
 | HEIC and WebP | The formats of many phones |
-| The Spanish `¡` | The networks do not know it |
+| The Spanish `¡` | Only the reader for handwriting knows it, and it sees only doubtful words |
 | Marks in boxes | Some are read as letters |
 
 ## Next: the rest of PPTX

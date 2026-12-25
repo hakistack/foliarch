@@ -40,6 +40,25 @@ and the way pictures are prepared for the networks follow the configurations tha
 are published with them. Copyright PaddlePaddle Authors, Apache License 2.0. Source:
 <https://huggingface.co/PaddlePaddle>.
 
+## Training material of the reader for handwriting
+
+`hand.onnx`, in the release `ocr-hand-1`, is the small reader of PP-OCRv6 (Apache License
+2.0, see above), changed by further training. Neither the network nor this material is
+part of this repository or of a build. It learned from:
+
+| Material | Authors | Licence |
+|---|---|---|
+| [GNHK](https://github.com/GoodNotes/GNHK-dataset), training part | Alex W. C. Lee, Jonathan Chung, Marco Lee | CC BY 4.0 |
+| [Belfort](https://zenodo.org/records/8041668), without the lines that measure it | Solène Tarride, Tristan Faine, Mélodie Boillet, Harold Mouchère, Christopher Kermorvant | CC BY 4.0 |
+| [School notebooks](https://huggingface.co/datasets/ai-forever/school_notebooks_EN), training part | ai-forever | MIT |
+| [AIDA handwritten](https://huggingface.co/datasets/caveman273/aida-handwritten) | caveman273 | MIT |
+| [German handwriting](https://huggingface.co/datasets/fhswf/german_handwriting) | Fachhochschule Südwestfalen | AFL 3.0 |
+| [Handwritten names](https://www.kaggle.com/datasets/landlord/handwriting-recognition) | landlord | CC0 |
+| Sentences of [Tatoeba](https://tatoeba.org), written with fonts | Contributors of Tatoeba | CC BY 2.0 FR |
+| About 450 families of [Google Fonts](https://github.com/google/fonts) | Their designers | OFL 1.1, Apache 2.0, UFL 1.0 |
+
+The pictures were cut into lines, resized and spoiled as scanners and forms do.
+
 ## Fonts and tables inside hayro
 
 A build contains what hayro needs to read PDF files that lack it: the 14 Foxit fonts

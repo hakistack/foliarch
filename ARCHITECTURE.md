@@ -129,8 +129,9 @@ hayro and read. Several pages are read at once, and all share the threads of the
    each group of them, in any direction. A line that makes no sense and is unusually
    high, such as one with a signature over it, is divided at the surest pixels.
 2. `read.rs` cuts the lines out and lets a small network read them. A larger one reads
-   words with a doubtful letter again, together with their neighbours. Lines that make
-   little sense are also tried upside down.
+   words with a doubtful letter again, together with their neighbours. Words that
+   are still doubtful go to a third one that has learned from handwriting, and the surer
+   reading stays. Lines that make little sense are also tried upside down.
 3. `order.rs` finds the order of reading from the rectangles alone: rows of tables,
    blocks, bands and columns. The text of PDF files goes through the same step.
 

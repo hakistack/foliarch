@@ -36,6 +36,8 @@ pub struct Reader {
     detector: Network,
     /// The quick one first, if there is one.
     recognizers: Vec<Recognizer>,
+    /// Knows Latin letters and has learned from handwriting.
+    hand: Option<Recognizer>,
     /// Works on all pictures that are read at the same time.
     pool: ThreadPool,
 }
@@ -49,8 +51,8 @@ struct Recognizer {
 
 impl Reader {
     /// Loads the models from a directory: `detect.onnx`, `read.onnx` with
-    /// `characters.txt`, and, if they are there, `quick.onnx` with `quick.txt`.
-    /// All pictures share the threads.
+    /// `characters.txt`, and, if they are there, `quick.onnx` with `quick.txt`
+    /// and `hand.onnx` with `hand.txt`. All pictures share the threads.
     ///
     /// # Errors
     ///
@@ -78,10 +80,13 @@ impl Reader {
             recognizers.push(recognizer("quick.onnx", "quick.txt")?);
         }
         recognizers.push(recognizer("read.onnx", "characters.txt")?);
+        let has_hand = directory.join("hand.onnx").exists();
+        let hand = has_hand.then(|| recognizer("hand.onnx", "hand.txt"));
         let pool = ThreadPoolBuilder::new().num_threads(threads.max(1));
         Ok(Self {
             detector: network("detect.onnx")?,
             recognizers,
+            hand: hand.transpose()?,
             pool: pool.build().map_err(failure)?,
         })
     }

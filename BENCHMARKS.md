@@ -324,7 +324,8 @@ calculated, and spaces and colons do not separate fields.
 
 ## Folio reads clean scans as well as Tesseract and poor photos much better
 
-Measured on 2026-12-24 with the models of `tools/ocr_models.py` and Tesseract 5.5.0
+Measured on 2026-12-24 with the models of `tools/ocr_models.py`, without the reader for
+handwriting, and Tesseract 5.5.0
 with its most accurate models (`tessdata_best`). The pages are scans with 300 dpi from
 the tests of UNLV and ISRI: Spanish newspapers, and English letters, magazines and
 newspapers, whose text was typed by hand. What is outside of the zones with
@@ -373,7 +374,34 @@ the pages of the PDF file as pictures. Folio needs 345 MB for one page.
 
 Lines of print in Spanish, French, German, Portuguese, Polish, Chinese and Japanese
 were read with one wrong character or none, but that was one clean line each. Of Korean, Russian
-and Greek, little or nothing is read. Handwriting was not measured.
+and Greek, little or nothing is read.
+
+## Handwriting is read only in part
+
+Measured on 2026-12-25 on pictures of single lines, with and without `hand.onnx` of the
+release `ocr-hand-1`. The table shows the share of characters that are wrong: letters
+that have to be changed, added or removed, divided by the letters of the line.
+
+| Lines | | Without | With |
+|---|---|---|---|
+| 200 of IAM, English | New | 14.9% | 13.9% |
+| 200 of RIMES, French letters | New | 22.7% | 18.8% |
+| 200 of GNHK, photos of English notes | New | 28.6% | 27.3% |
+| 200 of POPP, French census | New | 90.7% | 78.7% |
+| 200 others of IAM | Chose the training step | 14.2% | 11.7% |
+| 200 others of RIMES | Chose the training step | 21.0% | 17.7% |
+| 200 others of GNHK | Chose the training step | 32.0% | 31.0% |
+| 200 of Belfort, French registers | Chose the training step | 40.5% | 26.6% |
+| 200 of English school notebooks | Chose the training step | 56.1% | 56.5% |
+
+Between 37% and 97% of the words still have a mistake. The network learned from other parts of
+GNHK, Belfort and the notebooks, so writers and paper there may be alike; it never saw
+IAM, RIMES or POPP. No lines in Spanish were measured, because none with a known text were
+at hand.
+
+Print stays as it was. With the reader for handwriting, Folio finds 98.55% of the words on
+25 of the 100 other pages above instead of 98.48%, and 98.54% on the 40 poor photos
+instead of 98.58%. The PDF file with 27 pages takes about 1 s longer.
 
 ## Text of PDF files is that of pdftotext
 

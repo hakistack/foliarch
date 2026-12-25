@@ -21,8 +21,15 @@ finds 99.02% of the words, against 99.03% with the small reader alone, in about 
 its time. Everything around the networks is Folio's own, above all the order of
 reading, which the models do not give.
 
+A fourth network reads handwriting. It is the small reader, trained further on openly
+licensed handwriting and on lines written with fonts, and reduced to 349 Latin letters
+and signs. It only sees words that are still doubtful after the small reader and whose
+letters it knows, and its reading counts only if it is surer. Used for every doubtful
+word, it harmed print. It lies in a release of the repository, because it is ours; its
+card names the training material.
+
 The models stay outside of the repository and of the binary. `tools/ocr_models.py`
-downloads fixed revisions and checks them.
+downloads fixed revisions and checks them. Folio works without the fourth.
 
 `folio-scan` reads and draws PDF files with hayro 0.7.1, because krilla uses the same
 version of its parser.
@@ -33,5 +40,5 @@ version of its parser.
   is about as fast as its accurate models and slower than its fast ones
   ([BENCHMARKS.md](../../BENCHMARKS.md)).
 - Without the models, pictures stay unread, and Folio says so.
-- What the networks cannot do, such as most handwriting, `¡`, and Cyrillic, Greek,
-  Korean and Arabic letters, needs other or retrained models.
+- What the networks cannot do, such as slanted handwriting and Cyrillic, Greek, Korean
+  and Arabic letters, needs other models or more training.
