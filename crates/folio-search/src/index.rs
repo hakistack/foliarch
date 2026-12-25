@@ -7,6 +7,7 @@ use std::sync::Arc;
 use folio_core::{Error, Result};
 
 use crate::document::{Document, Page};
+use crate::filter::Labels;
 use crate::text::{SOFT_HYPHEN, lower, words};
 use crate::vocabulary::Vocabulary;
 
@@ -36,6 +37,9 @@ pub struct Index {
     /// Which document has an id now.
     pub(crate) ids: HashMap<Arc<str>, u32>,
     pub(crate) documents: Vec<Stored>,
+    pub(crate) labels: Labels,
+    /// Numbers of the labels of all documents.
+    label_list: Vec<u32>,
     pub(crate) sections: Vec<Section>,
     /// Text of all sections.
     pub(crate) text: String,
@@ -92,8 +96,11 @@ impl Postings {
 /// A document.
 pub(crate) struct Stored {
     pub id: Arc<str>,
+    pub time: Option<i64>,
     /// Its first section. The last one is before the first of the next document.
     section: u32,
+    /// The same for its labels.
+    label: u32,
 }
 
 /// Text of a field or page.
@@ -174,9 +181,13 @@ impl Index {
         let words = document.pages.iter().flat_map(|page| &page.words);
         let length = fields.iter().map(|field| field.1.len() + 1).sum::<usize>()
             + words.map(|word| word.text.len() + 2).sum::<usize>()
-            + document.pages.len();
+            + document.pages.len()
+            + document.labels.len();
         self.reserve(length)?;
-        self.start(document.id);
+        self.start(document.id, document.time);
+        for (name, value) in &document.labels {
+            self.label(name, value);
+        }
         for (index, text) in fields {
             self.push(Place::Field(index), text, &[], 1.0);
         }
@@ -200,8 +211,8 @@ impl Index {
 
     /// Fails if there is no room for more text or another document.
     pub(crate) fn reserve(&self, length: usize) -> Result<()> {
-        // A boundary for each section counts, too.
-        let used = self.text.len() + self.sections.len();
+        // A boundary for each section counts, too, and so do labels.
+        let used = self.text.len() + self.sections.len() + self.label_list.len();
         let (limit, max) = if used.saturating_add(length) >= MAX_TEXT {
             ("text of a search index", MAX_TEXT)
         } else if self.documents.len() >= MAX_DOCUMENTS {
@@ -213,16 +224,25 @@ impl Index {
         Err(Error::LimitExceeded { limit, max })
     }
 
-    /// Starts a document. Its sections follow with [`Self::push`], and after them
-    /// the vocabulary has to settle. There has to be room for them.
-    pub(crate) fn start(&mut self, id: &str) {
+    /// Starts a document. Its labels follow with [`Self::label`] and its sections with
+    /// [`Self::push`], and after them the vocabulary has to settle. There has to be room
+    /// for them.
+    pub(crate) fn start(&mut self, id: &str, time: Option<i64>) {
         self.forget(id);
         let id: Arc<str> = id.into();
         self.ids.insert(id.clone(), self.documents.len() as u32);
         self.documents.push(Stored {
             id,
+            time,
             section: self.sections.len() as u32,
+            label: self.label_list.len() as u32,
         });
+    }
+
+    /// Adds a label to the last document.
+    pub(crate) fn label(&mut self, name: &str, value: &str) {
+        let number = self.labels.number_or_new(name, value);
+        self.label_list.push(number);
     }
 
     /// Adds a section to the last document. There are no areas, or one for each word
@@ -312,7 +332,11 @@ impl Index {
             if !self.is_current(number as u32) {
                 continue;
             }
-            index.start(&document.id);
+            index.start(&document.id, document.time);
+            for &label in self.labels_of(number as u32) {
+                let [name, value] = &self.labels.all[label as usize];
+                index.label(name, value);
+            }
             for section in self.sections_of(number as u32) {
                 let (text, areas) = self.content(section);
                 let Section { place, scale, .. } = self.sections[section];
@@ -342,6 +366,13 @@ impl Index {
         let next = self.documents.get(document as usize + 1);
         let end = next.map_or(self.sections.len(), |next| next.section as usize);
         self.documents[document as usize].section as usize..end
+    }
+
+    /// Numbers of the labels of a document.
+    pub(crate) fn labels_of(&self, document: u32) -> &[u32] {
+        let next = self.documents.get(document as usize + 1);
+        let end = next.map_or(self.label_list.len(), |next| next.label as usize);
+        &self.label_list[self.documents[document as usize].label as usize..end]
     }
 
     /// Words and boundaries of a document, and the number of the first one.

@@ -93,13 +93,15 @@ fn an_index_finds_words_with_errors_and_keeps_one_version_of_a_file() {
         (&found["total"], &found["complete"]),
         (&2.into(), &1.into())
     );
-    assert_eq!(found["hits"][0]["file"], "in/lease.docx");
+    let first = found["hits"][0]["file"].as_str().unwrap();
+    assert_eq!(Path::new(first), Path::new("in/lease.docx"));
     assert_eq!(search("-contrato madrid")["total"], 1);
 
     write(root, "in/lease.docx", "Anulado");
     std::fs::write(root.join("in/broken.docx"), "not a document").unwrap();
-    // The other files are read in spite of the broken one.
-    let output = index(&["in/broken.docx", "in/lease.docx"]);
+    // The other files are read in spite of the broken one. Another way to write a
+    // path does not make another document.
+    let output = index(&["in/broken.docx", "./in//lease.docx"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(search("arrendamiento")["total"], 0);
     assert_eq!(search("anulado")["total"], 1);
@@ -110,6 +112,64 @@ fn an_index_finds_words_with_errors_and_keeps_one_version_of_a_file() {
         text.contains("sobre Madrid") && !text.contains('\u{9b}'),
         "{text}"
     );
+}
+
+#[test]
+fn a_search_can_be_limited_to_kinds_folders_and_days() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "in/old.docx", "renta");
+    write(root, "in/deep/new.docx", "renta");
+    // A name that only starts like the folder.
+    write(root, "in/deeper/other.docx", "renta");
+    std::fs::write(root.join("in/deep/table.csv"), "renta;1\n").unwrap();
+    let set = |name: &str, day: &str| {
+        let day: jiff::civil::Date = day.parse().unwrap();
+        // The last second of the day.
+        let next = day
+            .tomorrow()
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::system());
+        let time = std::time::SystemTime::try_from(next.unwrap().timestamp()).unwrap();
+        let file = std::fs::File::options().write(true).open(root.join(name));
+        let time = time - std::time::Duration::from_secs(1);
+        file.unwrap().set_modified(time).unwrap();
+    };
+    set("in/old.docx", "2020-02-29");
+    set("in/deep/new.docx", "2024-05-06");
+    set("in/deep/table.csv", "2024-05-07");
+    set("in/deeper/other.docx", "2024-05-08");
+    assert!(
+        folio(root, &["index", "all.idx", "./in", "-r"])
+            .status
+            .success()
+    );
+    let search = |filter: &[&str]| -> Vec<String> {
+        let command = ["search", "all.idx", "renta", "--json"];
+        let output = folio(root, &[&command, filter].concat());
+        assert!(output.status.success(), "{output:?}");
+        let found: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let hits = found["hits"].as_array().unwrap().iter();
+        let names = hits.map(|hit| {
+            let file = Path::new(hit["file"].as_str().unwrap());
+            file.file_stem().unwrap().to_str().unwrap().to_owned()
+        });
+        let mut names: Vec<_> = names.collect();
+        names.sort();
+        names
+    };
+    assert_eq!(search(&["--kind", "csv"]), ["table"]);
+    assert_eq!(search(&["--kind", "csv,docx"]).len(), 4);
+    assert_eq!(search(&["--folder", "in/deep/"]), ["new", "table"]);
+    assert_eq!(search(&["--folder", "."]).len(), 4);
+    assert_eq!(search(&["--folder", "in/deep", "--kind", "docx"]), ["new"]);
+    // Both days count.
+    let days = ["--since", "2024-05-06", "--until", "2024-05-07"];
+    assert_eq!(search(&days), ["new", "table"]);
+    assert_eq!(search(&["--until", "2020-02-28"]), [""; 0]);
+    assert_eq!(search(&["--until", "2020-02-29"]), ["old"]);
+    let wrong = ["search", "all.idx", "renta", "--since", "2023-02-29"];
+    assert_eq!(folio(root, &wrong).status.code(), Some(2));
 }
 
 #[test]

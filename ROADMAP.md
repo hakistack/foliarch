@@ -40,14 +40,15 @@ PDF, PNG, JPEG, TIFF, BMP and GIF to text and to PDF files that can be searched.
 
 ## Done: searching in many documents, first version
 
-An index in one file, words with errors, phrases, excluded words, and places on scanned
-pages.
+An index in one file, words with errors, phrases, excluded words, places on scanned
+pages, and filters by folder, kind of document and day of the last change.
 
 ## Next: the rest of searching
 
 | Work | Notes |
 |---|---|
-| Filters and counts by folder, date or kind of document | The search can already refuse single documents |
+| Counts by folder, date or kind of document | The index has the labels for it |
+| Dates of documents | Filters use the day on which the file was changed. Folio does not read when a document was written |
 | Words that OCR joined or divided | Not found as one word |
 | Rare words before common ones | All words of a query count the same |
 | Pages of documents that are not scans | Their text is one field without pages |

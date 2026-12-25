@@ -9,6 +9,7 @@
 //!     id: "lease.pdf",
 //!     fields: vec![("title", "Contrato de arrendamiento")],
 //!     pages: vec![Page::from("La renta se paga en enero.")],
+//!     ..Default::default()
 //! })?;
 //!
 //! // An error, a missing accent and a word that is not finished.
@@ -35,6 +36,8 @@
 //!
 //! Words are letters and digits; everything else divides them. Case and accents do not
 //! matter, not even in phrases. Only the first 48 letters of a word count.
+//!
+//! A [`Filter`] leaves out documents by their labels, such as folders, and by their time.
 //!
 //! # Errors
 //!
@@ -75,6 +78,7 @@
 //! can still be among the wanted ones are read, as a list of numbers of words.
 
 mod document;
+mod filter;
 mod index;
 mod query;
 mod saved;
@@ -83,5 +87,6 @@ mod text;
 mod vocabulary;
 
 pub use document::{Document, Page, Word};
+pub use filter::Filter;
 pub use index::Index;
 pub use search::{Hit, PageHit, Results, Source};

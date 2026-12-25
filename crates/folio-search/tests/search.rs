@@ -4,7 +4,7 @@
 
 use folio_core::scan::{LineGap, PagePicture, ScanPage, TextLine, TextWord};
 use folio_core::{Error, Twips};
-use folio_search::{Document, Index, Page, Source, Word};
+use folio_search::{Document, Filter, Index, Page, Source, Word};
 
 /// An index of documents with a title and a page. Their ids are their numbers.
 fn index(documents: &[(&str, &str)]) -> Index {
@@ -20,6 +20,7 @@ fn add(index: &mut Index, id: &str, title: &str, page: &str) {
         id,
         fields: vec![("title", title)],
         pages: vec![Page::from(page)],
+        ..Default::default()
     };
     index.add(&document).unwrap();
 }
@@ -146,6 +147,70 @@ fn replaced_and_removed_documents_leave_nothing() {
     assert_eq!(ids(&index, "papel"), [""; 0]);
 }
 
+#[test]
+fn filters_need_a_value_of_every_label_and_a_time() {
+    let mut index = Index::new(&["title"]);
+    for (id, kind, folders, time) in [
+        ("0", "pdf", vec!["a"], Some(10)),
+        ("1", "doc", vec!["a", "a/b"], Some(20)),
+        ("2", "pdf", vec!["a", "a/b"], None),
+        ("3", "png", vec![], Some(30)),
+    ] {
+        let mut labels = vec![("kind", kind)];
+        labels.extend(folders.into_iter().map(|folder| ("folder", folder)));
+        let document = Document {
+            id,
+            fields: vec![("title", "casa blanca")],
+            labels,
+            time,
+            ..Default::default()
+        };
+        index.add(&document).unwrap();
+    }
+    let find = |index: &Index, query, labels: &[(&'static str, &[&'static str])], times| {
+        let labels = labels.iter().map(|(name, values)| (*name, values.to_vec()));
+        let filter = Filter {
+            labels: labels.collect(),
+            times,
+        };
+        let results = index.search_filtered(query, &filter, 10, 0);
+        assert_eq!(
+            (results.total, results.complete),
+            (results.hits.len(), results.total)
+        );
+        results
+            .hits
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect::<Vec<_>>()
+    };
+    let check = |index: &Index| {
+        for query in ["casa", "\"casa blanca\"", "blanca casa"] {
+            assert_eq!(find(index, query, &[], None), ["3", "2", "1", "0"]);
+            assert_eq!(
+                find(index, query, &[("kind", &["pdf", "png"])], None),
+                ["3", "2", "0"]
+            );
+            let both: [(_, &[_]); 2] = [("kind", &["pdf"]), ("folder", &["a/b"])];
+            assert_eq!(find(index, query, &both, None), ["2"]);
+            // The first time counts and the last one does not.
+            assert_eq!(find(index, query, &[], Some(10..30)), ["1", "0"]);
+            // A value belongs to its name.
+            assert_eq!(find(index, query, &[("folder", &["pdf"])], None), [""; 0]);
+            assert_eq!(find(index, query, &[("kind", &[])], None), [""; 0]);
+        }
+        // Labels are not text.
+        assert_eq!(ids(index, "pdf"), [""; 0]);
+    };
+    check(&index);
+    check(&Index::load(&index.save()).unwrap());
+    // Often enough that the index is built again in between.
+    for _ in 0..20 {
+        add(&mut index, "other", "", "papel");
+        check(&index);
+    }
+}
+
 fn line(start: [f32; 2], angle: f32, words: &[(&str, [f32; 2])]) -> TextLine {
     let words = words.iter().map(|&(text, span)| TextWord {
         text: text.into(),
@@ -192,6 +257,7 @@ fn a_hit_shows_where_the_words_are_on_a_scan() {
         id: "scan",
         fields: vec![("title", "Piso")],
         pages: pages.iter().map(Page::from).collect(),
+        ..Default::default()
     };
     index.add(&document).unwrap();
     let index = Index::load(&index.save()).unwrap();
@@ -250,6 +316,7 @@ fn snippets_stay_short_and_whole_in_long_texts() {
         id: "long",
         fields: vec![("body", &text)],
         pages: vec![page],
+        ..Default::default()
     };
     index.add(&document).unwrap();
     let hit = index.search("casa", 1, 0).hits.remove(0);
@@ -332,6 +399,7 @@ fn no_word_within_the_limits_is_missed() {
             id: &id.to_string(),
             fields: vec![],
             pages: vec![Page::from(&*text)],
+            ..Default::default()
         };
         index.add(&document).unwrap();
     }

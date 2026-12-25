@@ -2,22 +2,27 @@
 
 use std::io::IsTerminal;
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use clap::Args;
-use folio::search::{Document, Index, Page, Results, Source};
+use folio::search::{Document, Filter, Index, Page, Results, Source};
 use folio::{ConvertOptions, Engine, Format, Result, scan::Scan};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use serde_json::json;
 
-use crate::convert::find_documents;
+use crate::convert::{find_documents, parse_format};
 use crate::{EngineArgs, processors};
 
 /// Fields of a document, the most important first.
 const NAME: &str = "name";
 const TEXT: &str = "text";
+/// Names of labels.
+const KIND: &str = "kind";
+const FOLDER: &str = "folder";
 
 #[derive(Args)]
 pub(crate) struct AddToIndex {
@@ -44,6 +49,19 @@ pub(crate) struct Search {
     /// Words, "phrases in quotation marks" and -excluded words.
     #[arg(allow_hyphen_values = true)]
     query: String,
+    /// Only documents of this kind, such as pdf or docx; may be repeated.
+    #[arg(long, value_name = "FORMAT", value_parser = parse_format, value_delimiter = ',')]
+    kind: Vec<Format>,
+    /// Only documents in this directory or below it, written as it was for `index`;
+    /// may be repeated.
+    #[arg(long, value_name = "DIR")]
+    folder: Vec<PathBuf>,
+    /// Only files that were changed on this day or later, such as 2026-01-31.
+    #[arg(long, value_name = "DATE")]
+    since: Option<Date>,
+    /// Only files that were changed on this day or earlier.
+    #[arg(long, value_name = "DATE")]
+    until: Option<Date>,
     /// Documents to show.
     #[arg(short, long, default_value_t = 10, value_name = "N")]
     limit: usize,
@@ -56,6 +74,13 @@ pub(crate) struct Search {
 }
 
 /// What was read of a document.
+struct Reading {
+    format: Format,
+    /// When the file was changed, in seconds since 1970.
+    changed: Option<i64>,
+    content: Content,
+}
+
 enum Content {
     Pages(Scan),
     Text(String),
@@ -76,9 +101,9 @@ impl AddToIndex {
         let shared = Mutex::new(&mut index);
         let work = || {
             while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-                let result = read(&engine, file).and_then(|content| {
+                let result = read(&engine, file).and_then(|reading| {
                     let mut index = shared.lock().unwrap_or_else(|error| error.into_inner());
-                    add(&mut index, file, &content)
+                    add(&mut index, file, &reading)
                 });
                 if let Err(error) = result {
                     failed.store(true, Ordering::Relaxed);
@@ -124,36 +149,83 @@ fn load(path: &Path) -> Result<Index> {
     Index::load(&std::fs::read(path)?)
 }
 
-fn read(engine: &Engine, file: &Path) -> Result<Content> {
+fn read(engine: &Engine, file: &Path) -> Result<Reading> {
+    // Not every file system knows it.
+    let changed = std::fs::metadata(file)?.modified().ok();
+    let changed = changed.and_then(|time| jiff::Timestamp::try_from(time).ok());
     let input = engine.read(file)?;
     let mut options = ConvertOptions::new(Format::Txt);
     options.from = Format::from_path(file);
     let format = Format::detect_or(&input, options.from, engine.limits())?;
-    if format == Format::Pdf || format.is_picture() {
-        return Ok(Content::Pages(engine.read_scan(&input, &options)?.0));
-    }
-    let (text, _) = engine.convert(&input, &options)?;
-    Ok(Content::Text(String::from_utf8_lossy(&text).into_owned()))
+    let content = if format == Format::Pdf || format.is_picture() {
+        Content::Pages(engine.read_scan(&input, &options)?.0)
+    } else {
+        let (text, _) = engine.convert(&input, &options)?;
+        Content::Text(String::from_utf8_lossy(&text).into_owned())
+    };
+    Ok(Reading {
+        format,
+        changed: changed.map(|time| time.as_second()),
+        content,
+    })
 }
 
-fn add(index: &mut Index, file: &Path, content: &Content) -> Result<()> {
+fn add(index: &mut Index, file: &Path, reading: &Reading) -> Result<()> {
     let name = file.file_stem().unwrap_or_default().to_string_lossy();
     let mut fields = vec![(NAME, &*name)];
     let mut pages = Vec::new();
-    match content {
+    match &reading.content {
         Content::Pages(scan) => pages.extend(scan.pages.iter().map(Page::from)),
         Content::Text(text) => fields.push((TEXT, text)),
     }
+    let path = plain(file);
+    // The last one of a relative path is empty and stands for `.`.
+    let folders = path.ancestors().skip(1);
+    let folders: Vec<_> = folders.map(Path::to_string_lossy).collect();
+    let mut labels = vec![(KIND, reading.format.extension())];
+    labels.extend(folders.iter().map(|folder| (FOLDER, &**folder)));
     index.add(&Document {
-        id: &file.to_string_lossy(),
+        id: &path.to_string_lossy(),
         fields,
         pages,
+        labels,
+        time: reading.changed,
     })
+}
+
+/// A path without `.` and repeated separators, so that `./a//b` is `a/b`.
+fn plain(path: &Path) -> PathBuf {
+    let parts = path.components();
+    parts.filter(|part| *part != Component::CurDir).collect()
+}
+
+/// The second in which a day starts here.
+fn start(day: Date) -> Option<i64> {
+    let start = day.to_zoned_datetime(TimeZone::system()).ok()?;
+    Some(start.timestamp().as_second())
 }
 
 impl Search {
     pub(crate) fn run(&self) -> Result<()> {
-        let results = load(&self.index)?.search(&self.query, self.limit, self.offset);
+        let folders: Vec<_> = self.folder.iter().map(|folder| plain(folder)).collect();
+        let folders: Vec<_> = folders.iter().map(|f| f.to_string_lossy()).collect();
+        let kinds = self.kind.iter().map(|kind| kind.extension()).collect();
+        let labels = [
+            (KIND, kinds),
+            (FOLDER, folders.iter().map(|folder| &**folder).collect()),
+        ];
+        let labels = labels.into_iter();
+        let since = self.since.and_then(start);
+        let until = self.until.and_then(|day| start(day.tomorrow().ok()?));
+        let has_times = self.since.is_some() || self.until.is_some();
+        let filter = Filter {
+            labels: labels
+                .filter(|(_, values)| !Vec::is_empty(values))
+                .collect(),
+            times: has_times.then(|| since.unwrap_or(i64::MIN)..until.unwrap_or(i64::MAX)),
+        };
+        let index = load(&self.index)?;
+        let results = index.search_filtered(&self.query, &filter, self.limit, self.offset);
         match self.json {
             true => print_json(&results),
             false => print(&results, self.offset),

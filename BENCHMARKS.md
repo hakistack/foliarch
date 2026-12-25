@@ -474,6 +474,10 @@ Making this index took 1.0 s, and loading it 0.6 s. It needs 112 MB of memory an
 on disk. The `search` command loads the index every time, so a program that searches
 often should use the library.
 
+A filter costs more time than it saves, because it is checked last, for the documents
+with some of the words. A query of two words takes 0.31 ms without one and 0.74 ms with
+one (99 of 100 are below 2.6 ms). The labels of all passages add 2.8 MB to the file.
+
 The pages of the section above were read by Folio and put into an index. Then it was
 asked for words that the true text has on one page only, up to 20 for each page:
 

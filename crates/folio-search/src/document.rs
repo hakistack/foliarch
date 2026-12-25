@@ -11,6 +11,13 @@ pub struct Document<'a> {
     pub fields: Vec<(&'a str, &'a str)>,
     /// Pages in order. Those without words count, too.
     pub pages: Vec<Page<'a>>,
+    /// Names and values for a [`Filter`](crate::Filter), such as `("kind", "pdf")`. A
+    /// name can come more than once, as with a folder and those around it. Queries do
+    /// not look for them.
+    pub labels: Vec<(&'a str, &'a str)>,
+    /// When the document was written, for a filter. Any count that grows with time will
+    /// do, such as the seconds since 1970.
+    pub time: Option<i64>,
 }
 
 /// Text of a page.

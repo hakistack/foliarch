@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use crate::filter::Filter;
 use crate::index::{BOUNDARY, Index, NO_AREA, Place};
 use crate::query::{MAX_WORDS, Part, Query};
 use crate::vocabulary::{MAX_ERRORS, Match, Pattern};
@@ -84,6 +85,18 @@ impl Index {
     /// The crate says what a query can ask for and which documents are best. Of a
     /// very long query, the first 1,000 characters and 16 words are read.
     pub fn search(&self, query: &str, limit: usize, offset: usize) -> Results {
+        self.search_filtered(query, &Filter::default(), limit, offset)
+    }
+
+    /// The same among the documents that meet some conditions. The others do not count
+    /// in the results either.
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        filter: &Filter,
+        limit: usize,
+        offset: usize,
+    ) -> Results {
         let Query { wanted, excluded } = Query::read(query);
         if wanted.is_empty() {
             return Results::default();
@@ -117,6 +130,16 @@ impl Index {
                 board.add(document as usize, [0, round + 1], price, weight);
             });
             round += 1;
+        }
+
+        if *filter != Filter::default() {
+            // Last, because most documents have none of the words.
+            let meets = self.meets(filter);
+            for document in 0..self.documents.len() {
+                if board.scores[document] > 0 && !meets(document) {
+                    board.refuse(document);
+                }
+            }
         }
 
         let counts = board.counts();

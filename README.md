@@ -77,6 +77,7 @@ out. Check names and numbers that were written by hand.
 target/release/folio index archive.idx documents/ -r --ocr-models models/
 target/release/folio search archive.idx 'contrato arendamiento'
 target/release/folio search archive.idx '"lease of land" -draft' --json
+target/release/folio search archive.idx renta --folder documents/2025 --kind pdf,docx --since 2025-06-01
 ```
 
 `index` reads documents, scans and pictures into one file, and replaces those that are
@@ -85,6 +86,11 @@ letters that look alike in a scan, such as `rn` for `m`. The last word may be un
 Documents with more of the words come first. For scanned pages, `--json` also says where
 on the page each word is, in points. The rules are in the documentation of
 `folio-search`.
+
+`--folder`, `--kind`, `--since` and `--until` limit the search. A folder includes those
+in it and has to be written as it was for `index`: `documents/2025` does not find what
+was read as `/home/ana/documents`. The days are those on which the files were last
+changed, not dates in their text.
 
 A document that was deleted stays in the index; make the index anew to leave it out.
 

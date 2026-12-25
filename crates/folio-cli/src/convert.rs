@@ -60,7 +60,7 @@ pub(crate) struct Convert {
     engine: EngineArgs,
 }
 
-fn parse_format(name: &str) -> Result<Format, String> {
+pub(crate) fn parse_format(name: &str) -> Result<Format, String> {
     Format::from_extension(name).ok_or_else(|| format!("unknown format {name:?}"))
 }
 

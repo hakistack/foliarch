@@ -4,11 +4,13 @@
 //! are built again. So damaged data cannot make these lists contradict each other,
 //! and a change to the search does not change the format.
 //!
-//! All numbers are little-endian. A length of 32 bits is before each list:
+//! All numbers are little-endian. A length of 32 bits is before each list. That of the
+//! time is 0 or 1:
 //!
 //! ```text
-//! MAGIC, version, fields [name], documents [id, sections [
-//!     place, scale, text, areas [left, top, right, bottom]]], checksum
+//! MAGIC, version, fields [name], labels [name, value], documents [
+//!     id, time [seconds], labels [number], sections [
+//!         place, scale, text, areas [left, top, right, bottom]]], checksum
 //! ```
 
 use folio_core::{Error, Result};
@@ -17,7 +19,7 @@ use crate::index::{Index, MAX_FIELDS, Place, breaks};
 
 const MAGIC: &[u8] = b"folio-search";
 /// Changes with the format.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// Set in the number of a page and not in that of a field.
 const PAGE: u32 = 1 << 31;
 
@@ -31,12 +33,34 @@ impl Index {
         for name in &self.fields {
             put_text(&mut out, name);
         }
+        // Only the labels that a document still has, with numbers of their own.
+        let mut numbers = vec![None; self.labels.all.len()];
+        let mut labels = Vec::new();
+        for number in (0..self.documents.len() as u32).filter(|&number| self.is_current(number)) {
+            for &label in self.labels_of(number) {
+                numbers[label as usize].get_or_insert_with(|| {
+                    labels.push(&self.labels.all[label as usize]);
+                    labels.len() as u32 - 1
+                });
+            }
+        }
+        put(&mut out, labels.len() as u32);
+        for text in labels.into_iter().flatten() {
+            put_text(&mut out, text);
+        }
         put(&mut out, self.len() as u32);
         for (number, document) in self.documents.iter().enumerate() {
             if !self.is_current(number as u32) {
                 continue;
             }
             put_text(&mut out, &document.id);
+            put(&mut out, u32::from(document.time.is_some()));
+            out.extend(document.time.iter().flat_map(|time| time.to_le_bytes()));
+            let labels = self.labels_of(number as u32);
+            put(&mut out, labels.len() as u32);
+            for label in labels.iter().filter_map(|&label| numbers[label as usize]) {
+                put(&mut out, label);
+            }
             let sections = self.sections_of(number as u32);
             put(&mut out, sections.len() as u32);
             for section in sections {
@@ -90,13 +114,28 @@ impl Index {
         if index.fields.len() > MAX_FIELDS {
             return Err(invalid("it has too many fields"));
         }
+        let mut labels = Vec::new();
+        for _ in 0..input.number()? {
+            labels.push([input.text()?, input.text()?]);
+        }
         for _ in 0..input.number()? {
             let id = input.text()?;
             if index.ids.contains_key(id) {
                 return Err(invalid("two documents have the same id"));
             }
             index.reserve(0)?;
-            index.start(id);
+            let time = match input.number()? {
+                0 => None,
+                1 => Some(input.time()?),
+                _ => return Err(invalid("a document has two times")),
+            };
+            index.start(id, time);
+            for _ in 0..input.number()? {
+                let label = labels.get(input.number()? as usize);
+                let [name, value] = label.ok_or_else(|| invalid("a label has no name"))?;
+                index.reserve(1)?;
+                index.label(name, value);
+            }
             let mut last = None;
             for _ in 0..input.number()? {
                 let place = match input.number()? {
@@ -159,6 +198,12 @@ impl<'a> Input<'a> {
             .fold(0, |all, &byte| all << 8 | u32::from(byte)))
     }
 
+    fn time(&mut self) -> Result<i64> {
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(self.take(8)?);
+        Ok(i64::from_le_bytes(bytes))
+    }
+
     fn text(&mut self) -> Result<&'a str> {
         let length = self.number()? as usize;
         std::str::from_utf8(self.take(length)?).map_err(invalid)
@@ -190,7 +235,7 @@ fn invalid(message: impl ToString) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Document, Page, Word};
+    use crate::{Document, Filter, Page, Word};
 
     fn saved() -> Vec<u8> {
         let mut index = Index::new(&["title", "body"]);
@@ -209,6 +254,8 @@ mod tests {
                 id,
                 fields: vec![("title", title), ("body", "una casa más")],
                 pages: vec![Page::default(), Page { words }],
+                labels: vec![("kind", "pdf"), ("folder", id)],
+                time: (id != "c").then_some(-5),
             };
             index.add(&document).unwrap();
         }
@@ -226,6 +273,12 @@ mod tests {
         assert_eq!(results.hits[1].pages[0].page, 1);
         assert_eq!(results.hits[1].pages[0].areas, [[5.0, 2.0, 6.5, 4.0]]);
         assert_eq!(index.search("gone", 10, 0).total, 0);
+        let filter = Filter {
+            labels: vec![("kind", vec!["pdf"]), ("folder", vec!["b", "a", "c"])],
+            times: Some(-5..-4),
+        };
+        let results = index.search_filtered("casa", &filter, 10, 0);
+        assert_eq!((results.total, &*results.hits[0].id), (1, "a"));
     }
 
     #[test]
@@ -242,7 +295,7 @@ mod tests {
         let mut next = bytes.clone();
         next[MAGIC.len()] += 1;
         let error = Index::load(&next).err().map(|error| error.to_string());
-        assert!(error.unwrap_or_default().contains("version 2"));
+        assert!(error.unwrap_or_default().contains("version 3"));
     }
 
     #[test]
