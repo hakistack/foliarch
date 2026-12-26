@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "sdks/native"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.94"
 license = "MPL-2.0"
@@ -15,26 +15,26 @@ encoding_rs = "0.8.44"
 flate2 = "1.1.11"
 gif = "0.14.2"
 hayro = "0.7.1"
-oficrab = { path = "crates/oficrab", version = "0.1.0" }
-oficrab-art = { path = "crates/oficrab-art", version = "0.1.0" }
-oficrab-core = { path = "crates/oficrab-core", version = "0.1.0" }
-oficrab-doc = { path = "crates/oficrab-doc", version = "0.1.0" }
-oficrab-csv = { path = "crates/oficrab-csv", version = "0.1.0" }
-oficrab-calc = { path = "crates/oficrab-calc", version = "0.1.0" }
-oficrab-embed = { path = "crates/oficrab-embed", version = "0.1.0" }
-oficrab-image = { path = "crates/oficrab-image", version = "0.1.0" }
-oficrab-layout = { path = "crates/oficrab-layout", version = "0.1.0" }
-oficrab-ooxml = { path = "crates/oficrab-ooxml", version = "0.1.0" }
-oficrab-ocr = { path = "crates/oficrab-ocr", version = "0.1.0" }
-oficrab-net = { path = "crates/oficrab-net", version = "0.1.0" }
-oficrab-rtf = { path = "crates/oficrab-rtf", version = "0.1.0" }
-oficrab-odf = { path = "crates/oficrab-odf", version = "0.1.0" }
-oficrab-package = { path = "crates/oficrab-package", version = "0.1.0" }
-oficrab-ppt = { path = "crates/oficrab-ppt", version = "0.1.0" }
-oficrab-pdf = { path = "crates/oficrab-pdf", version = "0.1.0" }
-oficrab-scan = { path = "crates/oficrab-scan", version = "0.1.0" }
-oficrab-search = { path = "crates/oficrab-search", version = "0.1.0" }
-oficrab-xls = { path = "crates/oficrab-xls", version = "0.1.0" }
+oficrab = { path = "crates/oficrab", version = "=0.1.1" }
+oficrab-art = { path = "crates/oficrab-art", version = "=0.1.1" }
+oficrab-core = { path = "crates/oficrab-core", version = "=0.1.1" }
+oficrab-doc = { path = "crates/oficrab-doc", version = "=0.1.1" }
+oficrab-csv = { path = "crates/oficrab-csv", version = "=0.1.1" }
+oficrab-calc = { path = "crates/oficrab-calc", version = "=0.1.1" }
+oficrab-embed = { path = "crates/oficrab-embed", version = "=0.1.1" }
+oficrab-image = { path = "crates/oficrab-image", version = "=0.1.1" }
+oficrab-layout = { path = "crates/oficrab-layout", version = "=0.1.1" }
+oficrab-ooxml = { path = "crates/oficrab-ooxml", version = "=0.1.1" }
+oficrab-ocr = { path = "crates/oficrab-ocr", version = "=0.1.1" }
+oficrab-net = { path = "crates/oficrab-net", version = "=0.1.1" }
+oficrab-rtf = { path = "crates/oficrab-rtf", version = "=0.1.1" }
+oficrab-odf = { path = "crates/oficrab-odf", version = "=0.1.1" }
+oficrab-package = { path = "crates/oficrab-package", version = "=0.1.1" }
+oficrab-ppt = { path = "crates/oficrab-ppt", version = "=0.1.1" }
+oficrab-pdf = { path = "crates/oficrab-pdf", version = "=0.1.1" }
+oficrab-scan = { path = "crates/oficrab-scan", version = "=0.1.1" }
+oficrab-search = { path = "crates/oficrab-search", version = "=0.1.1" }
+oficrab-xls = { path = "crates/oficrab-xls", version = "=0.1.1" }
 fontdb = { version = "0.24.0", default-features = false, features = ["fs", "fontconfig"] }
 harfrust = "0.16.2"
 read-fonts = "0.47.0"
