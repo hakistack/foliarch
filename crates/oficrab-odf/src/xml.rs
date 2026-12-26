@@ -26,6 +26,8 @@ fn is_namespace(uri: &str, prefix: &str) -> bool {
         "svg" => uri == "http://www.w3.org/2000/svg",
         "xlink" => uri == "http://www.w3.org/1999/xlink",
         "dc" => uri == "http://purl.org/dc/elements/1.1/",
+        // Form fields that come from Word.
+        "field" => uri.starts_with("urn:openoffice:names:experimental:"),
         "loext" => {
             uri.starts_with("urn:org:documentfoundation:names:experimental:")
                 || uri.starts_with("http://openoffice.org/20")

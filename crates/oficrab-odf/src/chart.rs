@@ -15,7 +15,7 @@ use oficrab_core::word::{Rgb, RunProps};
 use oficrab_core::{DiagnosticKind, Diagnostics, Result, Twips};
 use roxmltree::Node;
 
-use crate::graphic::{Files, Look};
+use crate::graphic::{Files, GRAPHIC, Look};
 use crate::number::code;
 use crate::source::{Data, OwnTable, Point, Source, areas};
 use crate::style::{Chain, Styles, lists};
@@ -116,11 +116,11 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
     }
 
     fn approximated(&mut self, message: &str) {
-        self.report(DiagnosticKind::Approximated, "ods.chart", message);
+        self.report(DiagnosticKind::Approximated, "odf.chart", message);
     }
 
     fn dropped(&mut self, message: &str) {
-        self.report(DiagnosticKind::Unsupported, "ods.chart", message);
+        self.report(DiagnosticKind::Unsupported, "odf.chart", message);
     }
 
     fn style(&self, n: Node<'d, 'x>) -> Chain<'d, 'x> {
@@ -135,6 +135,7 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
         Look {
             styles: self.styles,
             chain: chain.clone(),
+            kind: GRAPHIC,
             base: self.context.base,
         }
     }
@@ -343,7 +344,8 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
                     props.overlay(&self.styles.run_props(&style));
                 }
                 let text = match piece.content {
-                    Content::Text(text) | Content::Field(_, text) => text,
+                    Content::Text(text) => text,
+                    Content::Field(field) => field.stored,
                     Content::Tab => " ".to_owned(),
                     Content::Line => {
                         lines.push(std::mem::take(&mut line));

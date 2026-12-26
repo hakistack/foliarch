@@ -479,6 +479,68 @@ charts, long names of categories stand on two lines where LibreOffice turns them
 Some files show random numbers or the current date, and LibreOffice calculates
 some formulas again. Their words can never match.
 
+## OpenDocument texts, presentations and RTF take a tenth of LibreOffice's time
+
+Measured in the same way on 2026-12-25, on a machine with 8 processors. Each time is the best of
+five.
+
+| Document | Pages | | Oficrab | LibreOffice |
+|---|---|---|---|---|
+| `tdf152307.odt` | 15 | Time | 0.07 s | 1.74 s |
+| | | Memory | 55 MB | 241 MB |
+| `CREDITS.fodt` | 77 | Time | 0.27 s | 2.19 s |
+| | | Memory | 82 MB | 286 MB |
+| `tdf120731` | 126 | Time | 0.23 s | 0.80 s |
+| | | Memory | 56 MB | 220 MB |
+| `placeholder-box-textalignment` | 10 | Time | 0.05 s | 0.40 s |
+| | | Memory | 53 MB | 190 MB |
+| `AllTransitions` | 76 | Time | 0.07 s | 0.49 s |
+| | | Memory | 54 MB | 187 MB |
+| `tdf124722.rtf` | 22 | Time | 0.09 s | 0.65 s |
+| | | Memory | 53 MB | 211 MB |
+
+LibreOffice makes 78 pages of the second one. 100 files of each kind chosen at random:
+
+| Converter | ODT | ODP | RTF |
+|---|---|---|---|
+| Oficrab, 1 thread | 0.41 s | 0.29 s | 0.25 s |
+| Oficrab, 8 threads | 0.16 s | 0.14 s | 0.12 s |
+| LibreOffice, 1 process | 5.89 s | 6.25 s | 2.86 s |
+
+Oficrab refuses 2 of these ODT files and 4 of the RTF files, which are damaged on purpose or
+encrypted.
+
+## Pages of OpenDocument texts and presentations match, their words in three quarters
+
+The corpus is the files with the extensions `.odt`, `.fodt`, `.odp`, `.fodp` and `.rtf` from the
+tests of LibreOffice: 2,087 texts, 386 presentations and 658 RTF files. The control set is one of
+each content from the tests of Apache Tika, ODF Toolkit, pandoc and odfpy: 175, 37 and 64.
+
+| Compared with LibreOffice, same fonts | ODT | ODP | RTF |
+|---|---|---|---|
+| Files with the same number of pages | 1974 of 2043 (96.6%) | 380 of 380 | 593 of 612 (96.9%) |
+| Files with at least 95% of the words in place | 1037 of 1718 (60%) | 132 of 206 (64%) | 345 of 517 (67%) |
+| Share of words in place, mean of all files | 74.0% | 74.3% | 75.9% |
+| Share of all words in place | 71.5% | 76.6% | 41.2% |
+| Share of all words found on any page | 95.8% | 97.3% | 91.5% |
+
+| Control set | ODT | ODP | RTF |
+|---|---|---|---|
+| Files with the same number of pages | 164 of 166 (98.8%) | 34 of 34 | 62 of 62 |
+| Files with at least 95% of the words in place | 120 of 150 (80%) | 12 of 30 (40%) | 31 of 57 (54%) |
+| Share of words in place, mean of all files | 91.1% | 68.5% | 73.0% |
+| Share of all words found on any page | 96.9% | 72.9% | 99.2% |
+
+A presentation has as many pages as slides, so their number proves little. Most of the RTF files
+with another number of pages are damaged on purpose. One text in Chinese has most of the words of
+the control set: Oficrab makes 648 pages of it instead of 788.
+
+The control set led to fixes, such as the usual style of objects on slides, so it is no longer
+independent. Nothing was compared with Word, so how close Oficrab comes to it in RTF files is not
+known. The LibreOffice used here has no equations: it leaves them empty, and those of Oficrab were
+looked at by eye. In four presentations of the control set LibreOffice sets letters apart, which
+pdftotext takes for other words; the letters are the same.
+
 ## Pages of CSV files match unless Oficrab keeps what Calc rewrites
 
 The corpus is 138 CSV and TSV files: 68 from the tests of LibreOffice, 47 lists of
@@ -711,4 +773,5 @@ tools/compare_reference.py docxide-pdf/tests/fixtures --work /tmp/word --pdf ref
 tools/compare_reference.py path/to/corpus --work /tmp/sheets --types xlsx xlsm
 tools/compare_reference.py path/to/corpus --work /tmp/slides --types pptx
 tools/compare_reference.py path/to/corpus --work /tmp/binary --types ppt
+tools/compare_reference.py path/to/corpus --work /tmp/texts --types odt fodt
 ```

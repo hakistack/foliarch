@@ -1,13 +1,14 @@
 //! Lays out pictures, shapes, text boxes and frames.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use oficrab_core::drawing::{
     Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, PathCommand, Placement,
-    Shape, Stroke, TextBox, VerticalAnchor, Wrap,
+    Shape, Stroke, TextBox, TextFit, VerticalAnchor, Wrap,
 };
 use oficrab_core::word::{
-    Block, Border, Borders, CellAlign, Change, Color, Frame, PageGeometry, ParagraphProps,
+    Block, Border, Borders, CellAlign, Change, Color, Frame, Inline, PageGeometry, ParagraphProps,
     RowHeight, RunProps, TextDirection,
 };
 
@@ -20,7 +21,7 @@ use crate::display::{Area, Group, Item, Outline};
 use crate::flow::{Column, Flow, Placed, paragraph_props, visible};
 use crate::halo::add_halos;
 use crate::line_ends::with_ends;
-use crate::lines::{Contour, MIN_BESIDE, MIN_BESIDE_TABLE, Obstacle};
+use crate::lines::{Contour, MIN_BESIDE, MIN_BESIDE_TABLE, Obstacle, Turn};
 
 /// Something drawn as a unit. Item positions count from its top left corner.
 #[derive(Clone, Debug, Default)]
@@ -30,6 +31,8 @@ pub(crate) struct Object {
     /// Space outside of the box that text must avoid too: left, top, right,
     /// bottom.
     pub around: [i32; 4],
+    /// Height above the baseline of the line that it is in.
+    pub raise: i32,
     /// Outline that text follows instead of the box.
     pub outline: Option<Rc<[[f32; 2]]>>,
     pub is_table: bool,
@@ -210,6 +213,8 @@ pub(crate) struct Site {
     /// the page here.
     pub top: Option<bool>,
     pub obstacles: Vec<Obstacle>,
+    /// Where a paragraph that is laid out again goes on in other columns.
+    pub turns: Vec<Turn>,
     /// The page, and the position of the canvas on it.
     pub page: Option<(PageGeometry, [i32; 2])>,
     /// Whether the canvas is the page turned for vertical lines.
@@ -250,6 +255,12 @@ impl Site {
             HorizontalAnchor::RightMargin => (page.width.0 - page.right.0, page.width.0),
         };
         (from - origin[0] - self.x, to - from)
+    }
+
+    /// Where the paper ends, on the canvas.
+    pub fn paper_end(&self) -> Option<i32> {
+        let (page, origin) = self.page.as_ref()?;
+        Some(page.height.0 - origin[1])
     }
 
     /// Top and height of what a vertical position refers to, on the canvas.
@@ -472,7 +483,7 @@ impl Flow<'_, '_> {
             .filter(|_| site.page.is_some())
             .map(|(anchor, size)| part(site.horizontal(anchor, column.width).1, size));
         let fits_text = matches!(&drawing.content, DrawingContent::Shape(shape)
-            if shape.text.as_ref().is_some_and(|text| text.fit_height));
+            if shape.text.as_ref().is_some_and(|text| text.fit == TextFit::Grow));
         let height = placement
             .and_then(|p| p.relative_height)
             .filter(|_| !fits_text)
@@ -663,7 +674,9 @@ impl Flow<'_, '_> {
                 }
                 None => None,
             };
-            if let Some(mut items) = bent {
+            if source.fit == TextFit::Zoom {
+                text = self.zoomed_text(source, [left, top, width, height], &inner)?;
+            } else if let Some(mut items) = bent {
                 for item in &mut items {
                     let [left, top] = [source.area[0], source.area[1]];
                     item.translate(left * object.width as f32, top * object.height as f32);
@@ -682,15 +695,19 @@ impl Flow<'_, '_> {
                         (lines, needed, 0)
                     }
                     false => {
+                        let blocks = match source.fit {
+                            TextFit::Shrink => self.shrunk_text(&source.blocks, depth, &inner)?,
+                            _ => source.blocks.clone(),
+                        };
                         let column = inner.clone();
-                        let (mut lines, mut needed) = self.stack(&source.blocks, &mut inner)?;
+                        let (mut lines, mut needed) = self.stack(&blocks, &mut inner)?;
                         if source.centered && inner.extent < length {
                             // Repeat with the width of the text, for its alignment.
                             let extent = inner.extent + 1;
                             shift = (length - extent) / 2;
                             inner = column;
                             inner.width = extent;
-                            (lines, needed) = self.stack(&source.blocks, &mut inner)?;
+                            (lines, needed) = self.stack(&blocks, &mut inner)?;
                         }
                         // The space below the last paragraph does not count.
                         let below = inner.previous.as_ref().map_or(0, |p| p.space_below());
@@ -707,10 +724,14 @@ impl Flow<'_, '_> {
                     free = free.max(0);
                 }
                 // The sizes in presentations already count the text.
-                let grows = source.fit_height && !self.doc.settings.fixed_lines;
-                if grows && !vertical && needed > height {
-                    object.height += needed - height;
-                    free = below;
+                let (grows, needs, spare) = match source.fit {
+                    TextFit::Grow => (!self.doc.settings.fixed_lines, needed, below),
+                    TextFit::GrowToLines => (true, needed - below, 0),
+                    _ => (false, needed, 0),
+                };
+                if grows && !vertical && needs > height {
+                    object.height += needs - height;
+                    free = spare;
                 }
                 let offset = match source.align {
                     CellAlign::Top => 0,
@@ -757,6 +778,93 @@ impl Flow<'_, '_> {
         }
         object.items.append(&mut text);
         Ok(())
+    }
+
+    /// Text in the middle of an area, `[left, top, width, height]`, that is as
+    /// large as fits.
+    fn zoomed_text(
+        &mut self,
+        source: &TextBox,
+        [left, top, width, height]: [i32; 4],
+        column: &Column,
+    ) -> Result<Vec<Item>> {
+        /// Room in which no line wraps.
+        const ROOM: i32 = 0x8000;
+        let mut inner = Column {
+            width: ROOM,
+            ..column.clone()
+        };
+        self.stack(&source.blocks, &mut inner)?;
+        // Repeat with the width of the text, for its alignment.
+        let own = inner.extent.max(1);
+        inner = Column {
+            width: own,
+            ..column.clone()
+        };
+        let (lines, needed) = self.stack(&source.blocks, &mut inner)?;
+        let part = |room: i32, own: i32| room.max(1) as f32 / own.max(1) as f32;
+        let scale = part(width, own).min(part(height, needed));
+        let middle = |start: i32, room: i32, own: i32| {
+            start as f32 + (room as f32 - own as f32 * scale) / 2.0
+        };
+        Ok(vec![Item::Group(Group {
+            transform: [
+                scale,
+                0.0,
+                0.0,
+                scale,
+                middle(left, width, own),
+                middle(top, height, needed),
+            ],
+            clip: None,
+            opacity: 1.0,
+            items: flatten(lines, 0, 0),
+        })])
+    }
+
+    /// The text with smaller letters and less space, if it needs them to fit
+    /// into a depth.
+    fn shrunk_text(
+        &mut self,
+        blocks: &Arc<[Block]>,
+        depth: i32,
+        column: &Column,
+    ) -> Result<Arc<[Block]>> {
+        /// Sizes of letters and of the space between lines in percent that are
+        /// tried one after another, those of LibreOffice
+        /// (`ImpEditEngine::ScaleContentToFitWindow`).
+        const STEPS: [[f32; 2]; 13] = [
+            [100.0, 100.0],
+            [100.0, 90.0],
+            [92.5, 90.0],
+            [85.0, 90.0],
+            [85.0, 80.0],
+            [77.5, 80.0],
+            [70.0, 80.0],
+            [62.5, 80.0],
+            [55.0, 80.0],
+            [47.5, 80.0],
+            [40.0, 80.0],
+            [32.5, 80.0],
+            [25.0, 80.0],
+        ];
+        let mut out = blocks.clone();
+        for [letters, space] in STEPS {
+            if letters < 100.0 || space < 100.0 {
+                let own = blocks.iter().map(|block| match block {
+                    Block::Paragraph(own) => Block::Paragraph(own.scaled(letters, space)),
+                    block => block.clone(),
+                });
+                out = own.collect();
+            }
+            let mut inner = column.clone();
+            let (_, needed) = self.stack(&out, &mut inner)?;
+            let below = inner.previous.as_ref().map_or(0, |p| p.space_below());
+            if needed - below <= depth {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Text in several columns, of which each is filled before the next one, and
@@ -837,6 +945,11 @@ impl Flow<'_, '_> {
     /// Lays out a frame. It waits in the column for the paragraph it is
     /// anchored to.
     pub(crate) fn frame(&mut self, frame: &Frame, column: &mut Column) -> Result<()> {
+        if column.site.page.is_some()
+            && let Some(rest) = self.page_objects(frame, column)?
+        {
+            return self.frame(&rest, column);
+        }
         let counters = self.counters.clone();
         let edges = self.frame_edges(frame);
         if frame.direction != TextDirection::Horizontal {
@@ -871,6 +984,11 @@ impl Flow<'_, '_> {
             Some(RowHeight::AtLeast(least)) => height.max(least.0),
             None => height,
         };
+        if matches!(frame.height, Some(RowHeight::Exact(_))) {
+            // Word cuts off what does not fit. Programs hide text this way.
+            let room = height - top - bottom;
+            lines.retain(|line| line.y + line.height / 2 <= room);
+        }
         let mut items = box_items([0, 0, width, height], edges.borders);
         let mut rows = Vec::new();
         if is_table && column.in_table {
@@ -892,7 +1010,41 @@ impl Flow<'_, '_> {
     }
 }
 
+/// Whether a place does not depend on where the text with the anchor is.
+fn is_on_page(placement: &Placement) -> bool {
+    placement.horizontal.0 != HorizontalAnchor::Column
+        && placement.vertical.0 != VerticalAnchor::Paragraph
+}
+
 impl Flow<'_, '_> {
+    /// Objects in a frame can have a place on the page, which does not depend
+    /// on that of the frame. Returns the frame without them if there are any.
+    fn page_objects(&mut self, frame: &Frame, column: &mut Column) -> Result<Option<Frame>> {
+        let mut rest = frame.clone();
+        let mut found = false;
+        for block in &mut rest.blocks {
+            let Block::Paragraph(paragraph) = block else {
+                continue;
+            };
+            for run in &mut paragraph.runs {
+                let own = |item: &mut Inline| match item {
+                    Inline::Drawing(d) => d.placement.as_ref().is_some_and(is_on_page),
+                    _ => false,
+                };
+                for item in run.content.extract_if(.., own) {
+                    if let Inline::Drawing(drawing) = item
+                        && let Some(placement) = drawing.placement
+                    {
+                        let object = self.draw_changed(&drawing, &run.changes, column)?;
+                        column.frames.push((object, placement));
+                        found = true;
+                    }
+                }
+            }
+        }
+        Ok(found.then_some(rest))
+    }
+
     /// Borders that all paragraphs of a frame share, which are drawn around it
     /// (`lcl_MoveBorderPropertiesToFrame`).
     fn frame_edges(&self, frame: &Frame) -> FrameEdges {

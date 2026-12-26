@@ -219,11 +219,14 @@ impl Format {
             .filter(|format| {
                 format.is_word_ooxml()
                     || *format == Self::Doc
+                    || format.is_word_odf()
+                    || *format == Self::Rtf
                     || format.is_sheet_ooxml()
                     || *format == Self::Xls
                     || format.is_slide_ooxml()
                     || *format == Self::Ppt
                     || format.is_sheet_odf()
+                    || format.is_slide_odf()
                     || format.is_table()
                     || format.is_picture()
                     || *format == Self::Pdf
@@ -244,6 +247,14 @@ impl Format {
             self,
             Self::Pptx | Self::Pptm | Self::Potx | Self::Potm | Self::Ppsx | Self::Ppsm
         )
+    }
+
+    pub(crate) fn is_word_odf(self) -> bool {
+        matches!(self, Self::Odt | Self::Ott)
+    }
+
+    pub(crate) fn is_slide_odf(self) -> bool {
+        matches!(self, Self::Odp | Self::Otp)
     }
 
     pub(crate) fn is_sheet_odf(self) -> bool {
@@ -285,6 +296,9 @@ impl Format {
             "dot" => "doc",
             "xlt" => "xls",
             "pps" | "pot" => "ppt",
+            "fodt" => "odt",
+            "fods" => "ods",
+            "fodp" => "odp",
             "jpeg" => "jpg",
             "tiff" => "tif",
             _ => extension,
@@ -393,5 +407,13 @@ mod tests {
             assert_eq!(*format as usize, i);
             assert_eq!(format!("{format:?}").to_lowercase(), *extension);
         }
+    }
+
+    #[test]
+    fn other_extensions_name_the_same_formats() {
+        for (name, format) in [("a.FODT", Format::Odt), ("b.fods", Format::Ods)] {
+            assert_eq!(Format::from_path(name), Some(format));
+        }
+        assert_eq!(Format::from_path("c.fodp"), Some(Format::Odp));
     }
 }

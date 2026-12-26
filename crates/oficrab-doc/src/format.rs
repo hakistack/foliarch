@@ -1,5 +1,6 @@
 //! Formatting of characters and paragraphs.
 
+use oficrab_core::flow::FrameProps;
 use oficrab_core::word::{
     self, Alignment, Border, BorderStyle, Color, Emphasis, FontHint, LineAlign, LineHeight,
     LineRule, ParagraphProps, ParagraphSpace, Relief, Rgb, RunProps, TabAlign, TabStop,
@@ -60,40 +61,6 @@ pub(crate) struct ParagraphMarks {
     pub sided_indents: bool,
     /// Author of a tracked change of the formatting.
     pub formatted: Option<u16>,
-}
-
-/// Position and size of a paragraph outside of the text.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct FrameProps {
-    pub x: Option<i32>,
-    pub y: Option<i32>,
-    pub width: Option<i32>,
-    /// Height, whose highest bit marks a least height.
-    pub height: Option<u16>,
-    /// Horizontal and vertical space to the text.
-    pub space: [Option<i32>; 2],
-    /// What the position counts from.
-    pub anchors: Option<u8>,
-    pub wrap: Option<u8>,
-    pub drop_cap: Option<u16>,
-    pub direction: Option<TextDirection>,
-}
-
-impl FrameProps {
-    /// Completes the properties with those of the paragraph's style.
-    pub fn or(self, style: Self) -> Self {
-        Self {
-            x: self.x.or(style.x),
-            y: self.y.or(style.y),
-            width: self.width.or(style.width),
-            height: self.height.or(style.height),
-            space: [0, 1].map(|i| self.space[i].or(style.space[i])),
-            anchors: self.anchors.or(style.anchors),
-            wrap: self.wrap.or(style.wrap),
-            drop_cap: self.drop_cap.or(style.drop_cap),
-            direction: self.direction.or(style.direction),
-        }
-    }
 }
 
 impl Context {

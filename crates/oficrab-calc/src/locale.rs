@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-/// Dates in digits for which every language has a code.
+/// Dates and times for which languages have a code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DateKind {
     /// The usual short date.
@@ -12,6 +12,18 @@ pub enum DateKind {
     ShortYear,
     /// With four digits of the year.
     LongYear,
+    /// The usual long date.
+    Long,
+    /// With the short name of the month.
+    ShortMonth,
+    /// With the name of the month.
+    Month,
+    /// With the names of the month and, short, of the day.
+    ShortDay,
+    /// With the names of the month and the day.
+    Day,
+    /// The time to the second.
+    Time,
 }
 
 /// Signs and names that a language uses in numbers and dates.
@@ -31,8 +43,7 @@ pub(crate) struct Locale {
     months: [&'static str; 2],
     /// Names of the months next to the number of a day, if they differ.
     months_of_day: &'static str,
-    /// Codes for a short date and for one with two and with four digits of the
-    /// year, separated by bars.
+    /// Codes for each [`DateKind`], separated by bars.
     dates: &'static str,
 }
 
@@ -53,7 +64,8 @@ pub(crate) const ENGLISH: &Locale = &Locale {
         "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec",
     ],
     months_of_day: "",
-    dates: "mm/dd/yy|mm/dd/yy|mm/dd/yyyy",
+    dates: "m/d/yy|mm/dd/yy|mm/dd/yyyy|dddd\", \"mmmm d, yyyy|mmm d, yyyy|mmmm d, yyyy|\
+            ddd, mmmm d, yyyy|dddd\", \"mmmm d, yyyy|hh:mm:ss AM/PM",
 };
 
 static LOCALES: LazyLock<HashMap<&str, Locale>> = LazyLock::new(|| {

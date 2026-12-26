@@ -167,6 +167,18 @@ impl<'a> Properties<'a> {
         self.values.insert(number, (value, &[]));
     }
 
+    /// Sets a property that has more than a number.
+    pub fn set_data(&mut self, number: u16, data: &'a [u8]) {
+        self.values.insert(number, (data.len() as u32, data));
+    }
+
+    /// Sets a switch: a bit of a property that says whether something is on.
+    pub fn set_switch(&mut self, number: u16, bit: u32, is_on: bool) {
+        let below = self.get(number).unwrap_or(0);
+        let own = 1 << (bit + 16) | u32::from(is_on) << bit;
+        self.set(number, joined(own, below));
+    }
+
     /// The number of a property.
     pub fn get(&self, number: u16) -> Option<u32> {
         self.values.get(&number).map(|(value, _)| *value)
@@ -364,7 +376,24 @@ pub struct Shape<'a> {
     pub members: Vec<Shape<'a>>,
 }
 
-impl Shape<'_> {
+impl<'a> Shape<'a> {
+    /// A shape that is not in the binary format, with its flips.
+    pub fn new(id: u32, kind: u16, properties: Properties<'a>, mirror: [bool; 2]) -> Self {
+        Self {
+            id,
+            kind,
+            flags: u32::from(mirror[0]) << 6 | u32::from(mirror[1]) << 7,
+            properties,
+            ..Default::default()
+        }
+    }
+
+    /// Makes it a group of shapes.
+    pub fn set_members(&mut self, members: Vec<Self>) {
+        self.flags |= 1;
+        self.members = members;
+    }
+
     /// Whether it is a group.
     pub fn is_group(&self) -> bool {
         self.flags & 1 != 0

@@ -9,7 +9,8 @@ It is an early version. It reads:
 - Excel: XLSX, XLSM, XLTX, XLTM, and XLS and XLT of Excel 97 to 2003
 - PowerPoint: PPTX, PPTM, POTX, POTM, PPSX, PPSM, and PPT, PPS and POT of PowerPoint 97
   to 2003
-- OpenDocument spreadsheets (ODS, OTS), CSV and TSV
+- OpenDocument: ODT, OTT, ODS, OTS, ODP and OTP, also as a single XML file
+- RTF, CSV and TSV
 - PDF, PNG, JPEG, TIFF, BMP and GIF
 
 ## Command line

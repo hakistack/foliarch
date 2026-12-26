@@ -11,6 +11,7 @@ pub mod equation;
 mod error;
 pub mod excel;
 pub mod field;
+pub mod flow;
 pub mod geometry;
 mod limits;
 pub mod math;

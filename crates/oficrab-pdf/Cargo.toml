@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 oficrab-core.workspace = true
 oficrab-layout.workspace = true
+imagesize.workspace = true
 krilla.workspace = true
 
 [lints]

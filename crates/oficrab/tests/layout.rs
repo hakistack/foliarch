@@ -435,6 +435,42 @@ fn footnotes_are_below_the_text_of_the_page_that_refers_to_them() {
 }
 
 #[test]
+fn a_word_can_be_divided_in_a_line_from_right_to_left() {
+    // A bracket at the start of a line stands behind the hyphen at its end.
+    let text = "(internationalization (characteristically (extraordinary ".repeat(8);
+    let settings = "<w:autoHyphenation/>";
+    let docx = Docx::new(p("<w:bidi/>", &text)).part("settings", settings);
+    let engine = Engine::builder().build();
+    let options = ConvertOptions::new(Format::Pdf);
+    assert!(engine.convert(&docx.build(), &options).is_ok());
+    assert!(
+        lay_out(&docx)
+            .iter()
+            .any(|word| word.text.contains('\u{AD}'))
+    );
+}
+
+#[test]
+fn long_footnotes_follow_each_other() {
+    let reference = |id: u32| {
+        format!(
+            r#"<w:p><w:r><w:t>t{id}</w:t></w:r><w:r><w:footnoteReference w:id="{id}"/></w:r></w:p>"#
+        )
+    };
+    let note = |id: u32| {
+        let text = p("", &words(["a", "b"][id as usize - 1], 2500));
+        format!(r#"<w:footnote w:id="{id}">{text}</w:footnote>"#)
+    };
+    let docx = Docx::new(reference(1) + &reference(2)).part("footnotes", note(1) + &note(2));
+    let found = lay_out(&docx);
+    let notes = found.iter().filter(|w| w.y < BOTTOM);
+    let notes = notes.map(|w| w.text.as_str());
+    let notes: Vec<_> = notes.filter(|w| w.starts_with(['a', 'b'])).collect();
+    let expected = words("a", 2500) + " " + &words("b", 2500);
+    assert_eq!(notes.join(" "), expected);
+}
+
+#[test]
 fn footnotes_can_be_numbered_anew_on_every_page() {
     let rules =
         r#"<w:footnotePr><w:numStart w:val="4"/><w:numRestart w:val="eachPage"/></w:footnotePr>"#;
@@ -763,6 +799,26 @@ fn page_numbers_have_the_format_of_their_field() {
     ));
     let texts: Vec<_> = found.iter().map(|w| w.text.as_str()).collect();
     assert_eq!(texts, ["first", "II", "b"]);
+}
+
+#[test]
+fn a_page_number_is_that_of_the_page_with_its_line() {
+    let field = r#"<w:fldSimple w:instr="PAGE"><w:r><w:t>9</w:t></w:r></w:fldSimple>"#;
+    let after = |start: &str| {
+        let line = format!("<w:p>{start}{field}</w:p>");
+        let found = lay_out(&Docx::new(p("", "first") + &line));
+        assert!(found[1].page == 1, "{found:?}");
+        found[1].text.clone()
+    };
+    assert_eq!(after("<w:pPr><w:pageBreakBefore/></w:pPr>"), "2");
+    assert_eq!(after(r#"<w:r><w:br w:type="page"/></w:r>"#), "2");
+    // Without a break, where the page is full.
+    let line = format!("<w:p>{field}</w:p>");
+    let found = lay_out(&Docx::new(line.repeat(60)));
+    assert!(found.last().unwrap().page > 0);
+    for word in found {
+        assert_eq!(word.text, (word.page + 1).to_string());
+    }
 }
 
 #[test]

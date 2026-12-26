@@ -1,27 +1,116 @@
-//! Puts paragraphs together to tables and frames.
+//! Puts the paragraphs of a document of Word together to tables and frames.
+//!
+//! The binary format and RTF store the content of tables as paragraphs, where
+//! marks end the cells and the rows. What a row looks like follows its content.
 
 use std::collections::BTreeSet;
 
-use oficrab_core::Twips;
-use oficrab_core::changes::agrees;
-use oficrab_core::drawing::{HorizontalAnchor, Offset, Placement, VerticalAnchor, Wrap, WrapSide};
-use oficrab_core::word::{
-    Block, ChangeKind, Frame, Paragraph, RowHeight, Table, TableCell, TableProps, TableRow,
-    TextDirection, Width,
+use crate::Twips;
+use crate::changes::agrees;
+use crate::drawing::{HorizontalAnchor, Offset, Placement, VerticalAnchor, Wrap, WrapSide};
+use crate::word::{
+    Block, CellProps, ChangeKind, Frame, Paragraph, RowHeight, Table, TableCell, TableProps,
+    TableRow, TextDirection, VerticalMerge, Width,
 };
-
-use crate::format::FrameProps;
-use crate::table::{RowPlan, TablePosition};
 
 /// Tables inside of others that are kept. Deeper ones become text.
 const MAX_DEPTH: usize = 16;
 /// Tables with more different edges have no common grid.
 const MAX_COLUMNS: usize = 512;
 
+/// Position and size of a paragraph outside of the text.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameProps {
+    /// Left edge, where some values stand for an alignment.
+    pub x: Option<i32>,
+    /// Top edge, which is alike.
+    pub y: Option<i32>,
+    /// Width.
+    pub width: Option<i32>,
+    /// Height, whose highest bit marks a least height.
+    pub height: Option<u16>,
+    /// Horizontal and vertical space to the text.
+    pub space: [Option<i32>; 2],
+    /// What the position counts from.
+    pub anchors: Option<u8>,
+    /// How text flows around it (`sprmPWr` in MS-DOC 2.6.2).
+    pub wrap: Option<u8>,
+    /// Kind of an initial in the lowest bits and its lines above them.
+    pub drop_cap: Option<u16>,
+    /// Direction of its lines.
+    pub direction: Option<TextDirection>,
+}
+
+impl FrameProps {
+    /// Completes the properties with those of the paragraph's style.
+    pub fn or(self, style: Self) -> Self {
+        Self {
+            x: self.x.or(style.x),
+            y: self.y.or(style.y),
+            width: self.width.or(style.width),
+            height: self.height.or(style.height),
+            space: [0, 1].map(|i| self.space[i].or(style.space[i])),
+            anchors: self.anchors.or(style.anchors),
+            wrap: self.wrap.or(style.wrap),
+            drop_cap: self.drop_cap.or(style.drop_cap),
+            direction: self.direction.or(style.direction),
+        }
+    }
+}
+
+/// A cell before cells are merged.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellPlan {
+    /// Formatting.
+    pub props: CellProps,
+    /// Preferred width.
+    pub width: Option<Width>,
+    /// Whether it belongs to the cell before it.
+    pub continues: bool,
+    /// Whether it belongs to the cell above.
+    pub vertical_merge: VerticalMerge,
+    /// Whether its paragraph mark takes no room.
+    pub hides_mark: bool,
+}
+
+/// Position of a table outside of the text, in the units of the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TablePosition {
+    /// What the position counts from.
+    pub anchors: u8,
+    /// Left edge.
+    pub x: i32,
+    /// Top edge.
+    pub y: i32,
+    /// Space to the text: left, top, right, bottom.
+    pub distance: [i32; 4],
+}
+
+/// What the mark of a row says about it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowPlan {
+    /// Edges of the cells from the margin of the text; one more than cells.
+    pub edges: Vec<i32>,
+    /// The cells before they are merged.
+    pub cells: Vec<CellPlan>,
+    /// Height rule.
+    pub height: Option<RowHeight>,
+    /// Do not split across pages.
+    pub cant_split: bool,
+    /// Repeat at the top of each page.
+    pub header: bool,
+    /// What the row says about its table.
+    pub table: TableProps,
+    /// Place of the table, if it is outside of the text.
+    pub position: Option<TablePosition>,
+}
+
 /// A row with its content.
 #[derive(Default)]
-pub(crate) struct Row {
+pub struct Row {
+    /// What it looks like.
     pub plan: RowPlan,
+    /// Tracked change of the whole row.
     pub change: Option<ChangeKind>,
     /// Content of the cells.
     pub cells: Vec<Vec<Block>>,
@@ -40,7 +129,7 @@ struct OpenTable {
 
 /// Collects blocks in the order of the text.
 #[derive(Default)]
-pub(crate) struct Flow {
+pub struct Flow {
     /// Blocks outside of open tables with the frames around them.
     blocks: Vec<(FrameProps, Block)>,
     /// Open tables, outermost first.
@@ -73,6 +162,7 @@ impl Flow {
         }
     }
 
+    /// Ends a cell of the table at `depth`.
     pub fn end_cell(&mut self, depth: u32) {
         if depth as usize == self.tables.len()
             && let Some(table) = self.tables.last_mut()

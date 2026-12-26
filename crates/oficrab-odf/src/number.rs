@@ -52,6 +52,66 @@ pub(crate) fn code(styles: &Styles, name: &str) -> Option<String> {
     })
 }
 
+/// Dates that Impress offers for slides, as it writes them for all languages
+/// (`aSdXMLFixedDateFormats`), and whether their order is automatic.
+const SLIDE_DATES: [(&str, bool, DateKind); 8] = [
+    (r#"dd"."mm"."yyyy"#, true, DateKind::Short),
+    (r#"dddd", "d". "mmmm yyyy"#, true, DateKind::Long),
+    (r#"dd"."mm"."yy"#, false, DateKind::ShortYear),
+    (r#"dd"."mm"."yyyy"#, false, DateKind::LongYear),
+    (r#"d". "mmm yyyy"#, false, DateKind::ShortMonth),
+    (r#"d". "mmmm yyyy"#, false, DateKind::Month),
+    (r#"ddd", "d". "mmmm yyyy"#, false, DateKind::ShortDay),
+    (r#"dddd", "d". "mmmm yyyy"#, false, DateKind::Day),
+];
+/// Its times (`aSdXMLFixedTimeFormats`), and what they look like. The first one
+/// is the usual time of the language.
+const SLIDE_TIMES: [(&str, &str); 6] = [
+    ("h:m", "hh:mm"),
+    ("h:m:s", "hh:mm:ss"),
+    ("h:m:s.00", "hh:mm:ss.00"),
+    ("h:mAM/PM", "hh:mm AM/PM"),
+    ("h:m:sAM/PM", "hh:mm:ss AM/PM"),
+    ("h:m:s.00AM/PM", "hh:mm:ss.00 AM/PM"),
+];
+
+/// The format of a date or time on a slide, and whether its language decides
+/// the order of its parts.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SlideDate(String, bool);
+
+impl SlideDate {
+    pub fn read(styles: &Styles, name: &str) -> Option<Self> {
+        let style = styles.data(name)?;
+        let is_automatic = is_true(get(style, "number:automatic-order"));
+        Some(Self(section(style), is_automatic))
+    }
+
+    /// The code in the language of a text. The formats of Impress stand for what
+    /// the language has, others for themselves.
+    pub fn code(&self, language: Option<&str>) -> String {
+        let Self(own, is_automatic) = self;
+        let language = language.unwrap_or(USUAL);
+        let time =
+            |code: &str, is_automatic: bool| match SLIDE_TIMES.iter().find(|t| t.0 == code)? {
+                ("h:m:sAM/PM", _) if is_automatic => date_code(language, DateKind::Time),
+                (_, shown) => Some(*shown),
+            };
+        let dated = SLIDE_DATES.iter().find_map(|(code, automatic, kind)| {
+            let rest = own
+                .strip_prefix(code)
+                .filter(|_| automatic == is_automatic)?;
+            let date = date_code(language, *kind)?;
+            match rest.strip_prefix(' ') {
+                Some(rest) => Some(format!("{date} {}", time(rest, false)?)),
+                None => rest.is_empty().then(|| date.to_owned()),
+            }
+        });
+        let code = dated.or_else(|| time(own, *is_automatic).map(str::to_owned));
+        localized(code.as_deref().unwrap_or(own), language)
+    }
+}
+
 /// The language of a style, such as `de-DE`.
 fn language(style: Node) -> Option<String> {
     let language = get(style, "number:language")?;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use oficrab_core::drawing::{
     Drawing, DrawingContent, Fill, Gradient, GradientShape, GradientStop, GroupItem, Halo, LineCap,
-    LineEnd, Paint, Pattern, Shape as Outlines, Stroke, TextBox, Tiling, Warp,
+    LineEnd, Paint, Pattern, Shape as Outlines, Stroke, TextBox, TextFit, Tiling, Warp,
 };
 use oficrab_core::geometry;
 use oficrab_core::word::{Alignment, Block, CellAlign, Rgb, RunProps, TextDirection};
@@ -205,7 +205,7 @@ pub fn text_box(properties: &Properties, area: [f32; 4], blocks: Arc<[Block]>) -
         },
         centered: matches!(anchor, 3..=5 | 8 | 9),
         columns: None,
-        fit_height: properties.switch(TEXT_SWITCHES, 1) == Some(true),
+        fit: TextFit::growing(properties.switch(TEXT_SWITCHES, 1) == Some(true)),
         color: None,
         warp: None,
     }

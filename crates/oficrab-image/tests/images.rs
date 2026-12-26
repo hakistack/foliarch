@@ -317,6 +317,73 @@ fn emf_plus_records_are_drawn() {
     assert_eq!(*color(items[0]), Paint::Solid(Rgb(0, 255, 0)));
 }
 
+/// A StarView metafile of 100 by 50 mm whose unit is a millimetre.
+fn svm(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let part = |version: u16, content: &[u8]| {
+        let mut out = version.to_le_bytes().to_vec();
+        out.extend((content.len() as u32).to_le_bytes());
+        out.extend(content);
+        out
+    };
+    // Millimetres, without an origin or a scale.
+    let mode = [shorts(&[2]), longs(&[0, 0, 1, 1, 1, 1]), vec![1]].concat();
+    let mut header = longs(&[0]);
+    header.extend(part(1, &mode));
+    header.extend(longs(&[100, 50, records.len() as i32]));
+    let mut out = b"VCLMTF".to_vec();
+    out.extend(part(1, &header));
+    for (kind, content) in records {
+        out.extend(kind.to_le_bytes());
+        out.extend(part(1, content));
+    }
+    out
+}
+
+#[test]
+fn starview_metafiles_are_drawn_in_their_unit() {
+    // A line colour that is off, blue as the fill, and a rectangle whose fill
+    // is black again after the state is restored.
+    let rect = (103, longs(&[10, 10, 49, 19]));
+    let file = svm(&[
+        (132, [vec![0; 4], vec![0]].concat()),
+        (133, vec![0, 0, 0, 0, 1]),
+        (139, shorts(&[2])),
+        (133, vec![255, 0, 0, 0, 1]),
+        rect.clone(),
+        (140, Vec::new()),
+        rect,
+    ]);
+    let (canvas, diagnostics) = canvas(&file);
+    assert_eq!(canvas.size, [10_000.0, 5000.0]);
+    let items = flat(&canvas.items);
+    let [first, second] = items.as_slice() else {
+        panic!("not two items: {items:?}");
+    };
+    assert_eq!(*color(first), Paint::Solid(Rgb(0, 0, 255)));
+    assert_eq!(*color(second), Paint::Solid(Rgb(0, 0, 0)));
+    let near =
+        |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() <= 100.0 && (a[1] - b[1]).abs() <= 100.0;
+    let points = corners(first);
+    assert!(near(points[0], [1000.0, 1000.0]), "{points:?}");
+    assert!(
+        points.iter().any(|p| near(*p, [5000.0, 2000.0])),
+        "{points:?}"
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    // Damage never does harm.
+    for position in 0..file.len() {
+        for value in [0, 1, 0x7F, 0xFF] {
+            let mut damaged = file.clone();
+            damaged[position] = value;
+            if let (Ok(Some(Image::Canvas(canvas))), _) = convert(&damaged) {
+                assert_finite(&canvas.items);
+            }
+        }
+        _ = convert(&file[..position]);
+    }
+}
+
 #[test]
 fn records_without_support_are_reported() {
     let (_, diagnostics) = canvas(&emf(&[record(53, &longs(&[0, 0, 0, 0]))]));

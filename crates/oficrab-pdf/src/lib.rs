@@ -35,8 +35,8 @@ use oficrab_layout::{
 
 /// Width of the outline of hollow letters, in points.
 const HOLLOW_STROKE: f32 = 0.25;
-/// Thinnest line, in points.
-const MIN_LINE: f32 = 0.05;
+/// Lines of this width, in points, or less are as thin as a device can draw.
+const HAIRLINE: f32 = 0.05;
 /// Most copies of an image that fill a shape, in each direction.
 const MAX_TILES: f32 = 100.0;
 /// Width of a square of a pattern, in points.
@@ -402,8 +402,9 @@ impl Exporter<'_, '_> {
         }
         surface.set_fill(fill);
         surface.set_stroke(shape.stroke.map(|stroke| {
-            let width = (stroke.width / 20.0).max(MIN_LINE);
+            let width = (stroke.width / 20.0).max(HAIRLINE);
             let unit = stroke.dash_unit.map_or(width, |unit| unit / 20.0);
+            let width = if width > HAIRLINE { width } else { 0.0 };
             Stroke {
                 paint: color(stroke.color).into(),
                 width,
@@ -483,6 +484,15 @@ fn pdf_metadata(source: &Metadata) -> krilla::metadata::Metadata {
 fn decode(data: &Arc<[u8]>, max_pixels: u64) -> Result<Image, String> {
     let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(data.clone());
     let blob = Data::from(blob);
+    let check = |width: u64, height: u64| match width.saturating_mul(height) <= max_pixels {
+        true => Ok(()),
+        false => Err(format!("it exceeds {max_pixels} pixels")),
+    };
+    // krilla unpacks every image but a JPEG at once, and takes the memory for
+    // the size that the file claims.
+    if let Ok(size) = imagesize::blob_size(data) {
+        check(size.width as u64, size.height as u64)?;
+    }
     let image = match &**data {
         [0x89, b'P', b'N', b'G', ..] => Image::from_png(blob, false),
         [0xFF, 0xD8, ..] => Image::from_jpeg(blob, false),
@@ -511,10 +521,8 @@ fn decode(data: &Arc<[u8]>, max_pixels: u64) -> Result<Image, String> {
         _ => Err("unknown image format".into()),
     }?;
     let (width, height) = image.size();
-    match u64::from(width) * u64::from(height) <= max_pixels {
-        true => Ok(image),
-        false => Err(format!("it exceeds {max_pixels} pixels")),
-    }
+    check(width.into(), height.into())?;
+    Ok(image)
 }
 
 /// Takes a heading and all deeper ones that follow it.

@@ -142,62 +142,11 @@ fn level(bytes: &[u8], start: usize, ctx: &mut Context) -> Option<(ListLevel, us
     Some((out, at - start))
 }
 
-/// A format of numbers (`MSONFC` in MS-OSHARED 2.2.1.3).
+/// A format of numbers by its code.
 pub(crate) fn number_format(number: u16, ctx: &mut Context) -> NumberFormat {
-    match number {
-        0 | 15 => NumberFormat::Decimal,
-        1 => NumberFormat::UpperRoman,
-        2 => NumberFormat::LowerRoman,
-        3 => NumberFormat::UpperLetter,
-        4 => NumberFormat::LowerLetter,
-        5 => NumberFormat::Ordinal,
-        6 => NumberFormat::CardinalText,
-        7 => NumberFormat::OrdinalText,
-        8 => NumberFormat::Hexadecimal,
-        9 => NumberFormat::Chicago,
-        10 | 17 | 36 | 44 => NumberFormat::IdeographDigit,
-        11 => NumberFormat::JapaneseCounting,
-        12 => NumberFormat::AiueoHalfWidth,
-        13 => NumberFormat::IrohaHalfWidth,
-        14 | 19 => NumberFormat::DecimalFullWidth,
-        16 => NumberFormat::JapaneseLegal,
-        18 | 28 => NumberFormat::DecimalInCircle,
-        20 => NumberFormat::Aiueo,
-        21 => NumberFormat::Iroha,
-        22 => NumberFormat::DecimalZero,
-        23 => NumberFormat::Bullet,
-        24 => NumberFormat::KoreanSyllable,
-        25 => NumberFormat::KoreanConsonant,
-        26 => NumberFormat::DecimalWithStop,
-        27 => NumberFormat::DecimalInParentheses,
-        29 => NumberFormat::IdeographInCircle,
-        30 => NumberFormat::Stem,
-        31 => NumberFormat::Branch,
-        32 => NumberFormat::StemAndBranch,
-        33 | 35 | 37 | 39 => NumberFormat::ChineseCounting,
-        34 => NumberFormat::TaiwaneseLegal,
-        38 => NumberFormat::ChineseLegal,
-        41 => NumberFormat::KoreanDigit,
-        42 => NumberFormat::KoreanCounting,
-        43 => NumberFormat::KoreanLegal,
-        45 => NumberFormat::HebrewNumeral,
-        46 => NumberFormat::ArabicLetter,
-        47 => NumberFormat::HebrewLetter,
-        48 => NumberFormat::ArabicAbjad,
-        // The names in the standard are the wrong way round.
-        49 => NumberFormat::HindiConsonant,
-        50 => NumberFormat::HindiVowel,
-        51 => NumberFormat::HindiDigit,
-        53 => NumberFormat::ThaiLetter,
-        54 => NumberFormat::ThaiDigit,
-        57 => NumberFormat::DecimalInDash,
-        58 => NumberFormat::LowerRussian,
-        59 => NumberFormat::UpperRussian,
-        255 => NumberFormat::None,
-        _ => {
-            let message = format!("number format {number} is written as decimal");
-            ctx.approximated("doc.number-format", message);
-            NumberFormat::Decimal
-        }
-    }
+    NumberFormat::of_word(number).unwrap_or_else(|| {
+        let message = format!("number format {number} is written as decimal");
+        ctx.approximated("doc.number-format", message);
+        NumberFormat::Decimal
+    })
 }

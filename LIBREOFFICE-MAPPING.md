@@ -8,18 +8,18 @@ without tests.
 
 | LibreOffice | Lines | Role | Oficrab |
 |---|---|---|---|
-| `sw/source/writerfilter` | 71,244 | DOCX and RTF import | `oficrab-ooxml` (DOCX) |
+| `sw/source/writerfilter` | 71,244 | DOCX and RTF import | `oficrab-ooxml` (DOCX), `oficrab-rtf` |
 | `sw` | 1,027,156 | Writer: model, layout, UI | `oficrab-core::word`, `oficrab-layout` |
 | `sw/source/filter/ww8` | 104,284 | DOC import and export | `oficrab-doc` (import) |
 | `oox` | 113,989 | DrawingML, PPTX | `oficrab-ooxml::pptx`, `oficrab-ooxml::docx::{drawing, geometry, color, plain_text, drawing_table}` |
 | `vcl` | 548,644 | Fonts, drawing, PDF export | `oficrab-layout::fonts`, `oficrab-pdf`; crates for the rest |
-| `emfio` | 9,500 | EMF and WMF import | `oficrab-image::metafile` |
+| `emfio` | 9,500 | EMF and WMF import | `oficrab-image::metafile`, also for the metafiles of `vcl` |
 | `editeng` | 84,025 | Text attributes, text in shapes | `oficrab-core::word` |
 | `sot` | 12,684 | OLE storage | crate `cfb`, for detection |
 | `filter` | 66,210 | Filter registry, assorted filters | `oficrab::format` |
 | `sc` | 833,612 | Calc: XLSX and XLS import, calculation, layout, UI | `oficrab-ooxml::xlsx`, `oficrab-xls`, `oficrab-csv`, `oficrab-core::sheet`, `oficrab-layout::sheet`; about 460 functions in `oficrab-calc` |
 | `sd` | 298,060 | Impress and Draw | `oficrab-ppt`, `oficrab-core::slide`, `oficrab-layout::slide` |
-| `xmloff` | 185,398 | ODF | `oficrab-odf`, only spreadsheets with their shapes and charts |
+| `xmloff` | 185,398 | ODF | `oficrab-odf`: texts, spreadsheets, presentations, shapes, charts |
 | `starmath` | | Equations | `oficrab-core::math`, `oficrab-ooxml::docx::math`, `oficrab-layout::math` |
 | `chart2` | | Charts | `oficrab-core::chart`, `oficrab-ooxml::docx::chart`, `oficrab-layout::chart` |
 
@@ -30,8 +30,8 @@ export; 65 of them do both. By document type: 48 text, 50 spreadsheet,
 35 presentation, 62 drawing, 29 web, master document, formula, chart and
 database, and 70 without a document service, mostly images.
 
-Oficrab replaces the import filters of the DOCX, DOC, XLSX, XLS, PPTX and PPT families and
-three filters for export (PDF from Writer, Calc and Impress), and parts of the plain text export.
+Oficrab replaces the import filters of the DOCX, DOC, XLSX, XLS, PPTX, PPT, ODT, ODS, ODP and
+RTF families and three filters for export (PDF from Writer, Calc and Impress), and parts of the plain text export.
 
 Many import filters for old formats are wrappers in `writerperfect` around
 separate C++ libraries, such as `libmwaw`, `libwps`, `libvisio`, `libcdr`,
@@ -149,6 +149,14 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Shapes on sheets, place by their cells | `sc/source/filter/xml/XMLTableShapeImportHelper.cxx`; `sc/source/core/data/drwlayer.cxx`, `ScDrawLayer::RecalcPos` | `object.rs` |
 | Outlines of shapes and their formulas | OpenDocument 1.3 Part 3, 19.145 and 19.171; `svx/source/customshapes/EnhancedCustomShape2d.cxx` | `geometry.rs` |
 | Charts of OpenDocument, their defaults | `xmloff/source/chart/SchXMLPlotAreaContext.cxx`, `SchXMLSeries2Context.cxx`, `SchXMLChartContext.cxx`; `chart2/source/model/main` | `chart.rs`, `chart/series.rs` |
+| Paragraphs, lists and tracked changes of ODT files | `xmloff/source/text/txtparai.cxx`, `txtimp.cxx`, `XMLTextImportHelper::SetStyleAndAttrs`; `XMLTextListBlockContext.cxx` | `body.rs`, `paragraph.rs`, `list.rs` |
+| What old versions of Writer did | `sw/source/filter/xml/xmlimp.cxx`, `SwXMLImport::SetConfigurationSettings` | `document.rs` |
+| Space at the top of pages, leading of fonts | `sw/source/core/layout/flowfrm.cxx`, `SwFlowFrame::CalcUpperSpace`, `HasParaSpaceAtPages`; `sw/source/core/txtnode/fntcache.cxx`, `SwFntObj::GetFontLeading` | `flow.rs`, `lines.rs` |
+| Objects on slides that name no style | `sd/source/core/stlpool.cxx`, `SdStyleSheetPool::CreateLayoutStyleSheets`; `drawdoc.cxx`, `SetDefaultStyleSheet` | `object.rs`, `slide_table.rs` |
+| Dates and times on slides | `xmloff/source/draw/XMLNumberStyles.cxx`; `editeng/source/items/flditem.cxx`, `SvxDateField` | `number.rs`, `text.rs` |
+| Metafiles of StarView | `vcl/source/filter/svm/SvmReader.cxx`; `dibtools.cxx` | `oficrab-image`: `metafile/svm.rs` |
+| Words of RTF, their groups and code pages | Rich Text Format 1.9.1; `sw/source/writerfilter/rtftok/rtfdispatchdestination.cxx`, `rtfdispatchflag.cxx`, `rtfdispatchvalue.cxx`, `rtfcharsets.cxx` | `oficrab-rtf`: `body.rs`, `format.rs`, `font.rs` |
+| Shapes of RTF files | `rtfsdrimport.cxx`, `RTFSdrImport::resolve`; names of properties in `include/svx/msdffdef.hxx` | `oficrab-rtf`: `shape.rs`, `property.rs` |
 | Table styles that every workbook knows | `sc/source/filter/oox/tablestyle.cxx` and LibreOffice's list, packed by `tools/table_styles.py` | `xlsx/table_styles.txt` |
 | Headers and footers of sheets | `sc/source/filter/oox/pagesettings.cxx`, `HeaderFooterParser` | `excel/header.rs` in `oficrab-core` |
 | Saved versions, masters and slides of PPT files | MS-PPT 2.1.2; `filter/source/msfilter/svdfppt.cxx`, `SdrPowerPointImport`, `ImportPage` | `oficrab-ppt`: `file.rs`, `lib.rs` |
@@ -316,6 +324,17 @@ In OpenDocument spreadsheets:
 - Date styles without a language keep the order of their parts.
 - A formula that `oficrab-calc` does not know leaves a cell without a stored result
   empty, which is reported.
+
+In OpenDocument texts and presentations:
+
+- LibreOffice is the reference, as most of these files come from it.
+- Pictures and embedded documents that a file only names are not fetched. They are reported.
+
+In RTF files:
+
+- Word is the reference where its rules are known from DOC and DOCX files, such as the space
+  between paragraphs and the edges of tables.
+- Equations are drawn from their markup, not from the picture beside them.
 
 In presentations:
 

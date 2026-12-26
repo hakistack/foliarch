@@ -1,4 +1,4 @@
-//! Reads image formats that the output backends do not know: Windows
+//! Reads image formats that the output backends do not know:
 //! metafiles become vector drawings, BMP and TIFF images become PNG files.
 
 mod bytes;
@@ -32,7 +32,7 @@ pub enum Image {
     File(Vec<u8>),
 }
 
-/// Reads an image in EMF, EMF+, WMF, BMP or TIFF format, also when it is
+/// Reads an image in EMF, EMF+, WMF, SVM, BMP or TIFF format, also when it is
 /// compressed with gzip, and returns `None` for any other format.
 ///
 /// Parts of a metafile that cannot be drawn are reported.

@@ -23,7 +23,7 @@ mod tables;
 mod vml_path;
 pub(crate) mod xml;
 
-use oficrab_core::word::{EmbeddedFont, List, Metadata, WordDocument};
+use oficrab_core::word::{EmbeddedFont, List, Metadata, Run, WordDocument};
 use oficrab_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use roxmltree::Node;
 
@@ -46,6 +46,23 @@ pub fn import_docx(
 ) -> Result<(WordDocument, Diagnostics)> {
     let mut embedded_left = embedded::MAX_EMBEDDED;
     read_document(bytes, limits, accept_changes, &mut embedded_left)
+}
+
+/// Reads an equation that is not in a package: an `oMath` or `oMathPara` element
+/// of Office Math Markup.
+///
+/// # Errors
+///
+/// Fails if the markup is damaged or exceeds a limit.
+pub fn equation(markup: &str, limits: &Limits) -> Result<(Vec<Run>, Diagnostics)> {
+    /// An archive without files.
+    const EMPTY: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+    let mut package = Package::open(EMPTY, limits)?;
+    let document = parse_xml("equation", markup, limits)?;
+    let mut reader = BodyReader::new(&mut package, limits, Context::default());
+    let mut runs = Vec::new();
+    reader.equation(document.root_element(), None, &mut runs)?;
+    Ok((runs, reader.ctx.diagnostics))
 }
 
 /// Reads a document, and up to `embedded_left` documents inside it.

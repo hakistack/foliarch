@@ -11,6 +11,8 @@ pub enum NumberFormat {
     Decimal,
     /// 01, 02, 03.
     DecimalZero,
+    /// The same with this many digits, such as 001, 002, 003.
+    DecimalZeros(u8),
     /// - 1 -, - 2 -, - 3 -.
     DecimalInDash,
     /// 1, 2, 3 in the width of an ideograph.
@@ -123,6 +125,63 @@ const IROHA: &str = "イロハニホヘトチリヌルヲワカヨタレソツ�
 const IROHA_HALF: &str = "ｲﾛﾊﾆﾎﾍﾄﾁﾘﾇﾙｦﾜｶﾖﾀﾚｿﾂﾈﾅﾗﾑｳヰﾉｵｸﾔﾏｹﾌｺｴﾃｱｻｷﾕﾒﾐｼヱﾋﾓｾｽﾝ";
 
 impl NumberFormat {
+    /// The format with a number in Word's binary format and in RTF (`MSONFC` in
+    /// MS-OSHARED 2.2.1.3).
+    pub fn of_word(number: u16) -> Option<Self> {
+        Some(match number {
+            0 | 15 => Self::Decimal,
+            1 => Self::UpperRoman,
+            2 => Self::LowerRoman,
+            3 => Self::UpperLetter,
+            4 => Self::LowerLetter,
+            5 => Self::Ordinal,
+            6 => Self::CardinalText,
+            7 => Self::OrdinalText,
+            8 => Self::Hexadecimal,
+            9 => Self::Chicago,
+            10 | 17 | 36 | 44 => Self::IdeographDigit,
+            11 => Self::JapaneseCounting,
+            12 => Self::AiueoHalfWidth,
+            13 => Self::IrohaHalfWidth,
+            14 | 19 => Self::DecimalFullWidth,
+            16 => Self::JapaneseLegal,
+            18 | 28 => Self::DecimalInCircle,
+            20 => Self::Aiueo,
+            21 => Self::Iroha,
+            22 => Self::DecimalZero,
+            23 => Self::Bullet,
+            24 => Self::KoreanSyllable,
+            25 => Self::KoreanConsonant,
+            26 => Self::DecimalWithStop,
+            27 => Self::DecimalInParentheses,
+            29 => Self::IdeographInCircle,
+            30 => Self::Stem,
+            31 => Self::Branch,
+            32 => Self::StemAndBranch,
+            33 | 35 | 37 | 39 => Self::ChineseCounting,
+            34 => Self::TaiwaneseLegal,
+            38 => Self::ChineseLegal,
+            41 => Self::KoreanDigit,
+            42 => Self::KoreanCounting,
+            43 => Self::KoreanLegal,
+            45 => Self::HebrewNumeral,
+            46 => Self::ArabicLetter,
+            47 => Self::HebrewLetter,
+            48 => Self::ArabicAbjad,
+            // The names in the standard are the wrong way round.
+            49 => Self::HindiConsonant,
+            50 => Self::HindiVowel,
+            51 => Self::HindiDigit,
+            53 => Self::ThaiLetter,
+            54 => Self::ThaiDigit,
+            57 => Self::DecimalInDash,
+            58 => Self::LowerRussian,
+            59 => Self::UpperRussian,
+            255 => Self::None,
+            _ => return None,
+        })
+    }
+
     /// Writes a number.
     pub fn format(self, value: u32) -> String {
         let letters = |alphabet: &str| nth_letter(alphabet, value, true);
@@ -135,6 +194,10 @@ impl NumberFormat {
         let text = match self {
             Self::Decimal => None,
             Self::DecimalZero => Some(format!("{value:02}")),
+            Self::DecimalZeros(digits) => Some(format!(
+                "{value:0width$}",
+                width = usize::from(digits.min(9))
+            )),
             Self::DecimalInDash => Some(format!("- {value} -")),
             Self::DecimalFullWidth => Some(digits(value, '０')),
             Self::DecimalInCircle => match value {

@@ -358,6 +358,12 @@ impl Engine {
         if from == Format::Doc {
             return oficrab_doc::import_doc(input, self.limits(), false);
         }
+        if from.is_word_odf() {
+            return oficrab_odf::import_odt(input, self.limits(), false);
+        }
+        if from == Format::Rtf {
+            return oficrab_rtf::import_rtf(input, self.limits(), false);
+        }
         Err(Error::UnsupportedConversion {
             from: from.to_string(),
             to: "a text document".into(),
@@ -449,6 +455,12 @@ impl Engine {
         } else if from == Format::Doc {
             let (doc, found) = oficrab_doc::import_doc(input, limits, accept_changes)?;
             Ok((Document::Word(Box::new(doc)), found))
+        } else if from.is_word_odf() {
+            let (doc, found) = oficrab_odf::import_odt(input, limits, accept_changes)?;
+            Ok((Document::Word(Box::new(doc)), found))
+        } else if from == Format::Rtf {
+            let (doc, found) = oficrab_rtf::import_rtf(input, limits, accept_changes)?;
+            Ok((Document::Word(Box::new(doc)), found))
         } else if from.is_sheet_ooxml() {
             let (book, found) = oficrab_ooxml::import_xlsx(input, around, limits)?;
             Ok((Document::Workbook(Box::new(book)), found))
@@ -463,6 +475,9 @@ impl Engine {
             Ok((Document::Presentation(Box::new(slides)), found))
         } else if from == Format::Ppt {
             let (slides, found) = oficrab_ppt::import_ppt(input, around.now, limits)?;
+            Ok((Document::Presentation(Box::new(slides)), found))
+        } else if from.is_slide_odf() {
+            let (slides, found) = oficrab_odf::import_odp(input, around, limits)?;
             Ok((Document::Presentation(Box::new(slides)), found))
         } else if from.is_table() {
             let separator = (from == Format::Tsv).then_some('\t');

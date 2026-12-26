@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 
 use oficrab_core::Twips;
+use oficrab_core::flow::FrameProps;
 use oficrab_core::word::{
     FontClass, FontInfo, ParagraphProps, RunProps, Style, StyleKind, Styles, TableFormat,
     TableProps, TableRegion,
 };
 
 use crate::bytes::{strings, u8_at, u16_at, utf16};
-use crate::format::{Context, FrameProps, ParagraphMarks, RunMarks, style_id};
+use crate::format::{Context, ParagraphMarks, RunMarks, style_id};
 use crate::sprm::sprms;
 use crate::table;
 

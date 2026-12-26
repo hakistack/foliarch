@@ -27,6 +27,7 @@ oficrab-layout = { path = "crates/oficrab-layout", version = "0.1.0" }
 oficrab-ooxml = { path = "crates/oficrab-ooxml", version = "0.1.0" }
 oficrab-ocr = { path = "crates/oficrab-ocr", version = "0.1.0" }
 oficrab-net = { path = "crates/oficrab-net", version = "0.1.0" }
+oficrab-rtf = { path = "crates/oficrab-rtf", version = "0.1.0" }
 oficrab-odf = { path = "crates/oficrab-odf", version = "0.1.0" }
 oficrab-package = { path = "crates/oficrab-package", version = "0.1.0" }
 oficrab-ppt = { path = "crates/oficrab-ppt", version = "0.1.0" }
@@ -39,6 +40,7 @@ harfrust = "0.16.2"
 read-fonts = "0.47.0"
 hypher = "0.1.8"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+imagesize = "0.14.0"
 libm = "0.2.16"
 krilla = { version = "0.8.2", default-features = false, features = ["pdf", "raster-images"] }
 png = "0.18.1"

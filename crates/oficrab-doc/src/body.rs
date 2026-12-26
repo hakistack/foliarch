@@ -7,6 +7,7 @@ use std::sync::Arc;
 use oficrab_core::changes::reformat;
 use oficrab_core::equation::Equation;
 use oficrab_core::field::{Field, Fields, Gate};
+use oficrab_core::flow::{Flow, FrameProps, Row};
 use oficrab_core::word::{
     Block, BreakKind, Change, ChangeKind, FieldKind, HeaderFooter, Inline, Note, NoteKind,
     Paragraph, ParagraphProps, Run, RunProps, Section, StyleKind,
@@ -15,13 +16,12 @@ use oficrab_core::word::{
 use crate::bytes::{Plc, strings, utf16};
 use crate::file::{DocFile, Part};
 use crate::form::{FormField, form_field};
-use crate::format::{Context, FrameProps, ParagraphMarks, RunMarks, style_id};
-use crate::grid::{Flow, Row};
+use crate::format::{Context, ParagraphMarks, RunMarks, style_id};
 use crate::section::{SectionPlan, header_stories};
 use crate::settings::{NoteRule, Restart};
 use crate::shape::Drawings;
 use crate::style::StyleSheet;
-use crate::table::RowPlan;
+use crate::table;
 
 /// Characters that stand for something else.
 const PICTURE: u16 = 0x01;
@@ -296,7 +296,7 @@ impl<'a> Reader<'a> {
         if marks.ends_row || marks.ends_inner_row {
             let is_gone = self.accept_changes && end.marks.deleted.is_some();
             let row = Row {
-                plan: RowPlan::read(lists, &mut self.ctx),
+                plan: table::row(lists, &mut self.ctx),
                 change: mark_change.map(|change| change.kind),
                 ..Default::default()
             };

@@ -1,6 +1,6 @@
 [package]
 name = "oficrab"
-description = "Native document conversion to PDF and plain text: DOCX, DOC, XLSX, XLS, PPTX, PPT, ODS, CSV, scanned PDF files and pictures"
+description = "Native document conversion to PDF and plain text: DOCX, DOC, XLSX, XLS, PPTX, PPT, ODT, ODS, ODP, RTF, CSV, scanned PDF files and pictures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,7 @@ oficrab-odf.workspace = true
 oficrab-ooxml.workspace = true
 oficrab-pdf.workspace = true
 oficrab-ppt.workspace = true
+oficrab-rtf.workspace = true
 oficrab-scan.workspace = true
 oficrab-search.workspace = true
 oficrab-xls.workspace = true

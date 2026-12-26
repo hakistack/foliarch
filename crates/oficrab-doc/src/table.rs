@@ -1,6 +1,9 @@
 //! Formatting of tables, which the mark at the end of each row has.
 
+use std::ops::{Deref, DerefMut};
+
 use oficrab_core::Twips;
+use oficrab_core::flow::{CellPlan, RowPlan, TablePosition};
 use oficrab_core::word::{
     Alignment, Border, CellAlign, CellMargins, CellProps, RowHeight, TableLook, TableProps,
     VerticalMerge, Width,
@@ -17,46 +20,31 @@ const MAX_CELLS: usize = 63;
 /// Cells that one modifier with their backgrounds describes.
 const SHADED: usize = 22;
 
-/// A cell before cells are merged.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct CellPlan {
-    pub props: CellProps,
-    pub width: Option<Width>,
-    /// Whether it belongs to the cell before it.
-    pub continues: bool,
-    pub vertical_merge: VerticalMerge,
-    /// Whether its paragraph mark takes no room.
-    pub hides_mark: bool,
+/// Reads the modifiers of a row.
+pub(crate) fn row(lists: [&[u8]; 2], ctx: &mut Context) -> RowPlan {
+    Builder::read(lists, ctx)
 }
 
-/// Position of a table outside of the text, in the units of the file.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct TablePosition {
-    /// What the position counts from.
-    pub anchors: u8,
-    pub x: i32,
-    pub y: i32,
-    /// Space to the text: left, top, right, bottom.
-    pub distance: [i32; 4],
+/// Builds a row from its modifiers.
+#[derive(Default)]
+struct Builder(RowPlan);
+
+impl Deref for Builder {
+    type Target = RowPlan;
+
+    fn deref(&self) -> &RowPlan {
+        &self.0
+    }
 }
 
-/// What the mark of a row says about it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct RowPlan {
-    /// Edges of the cells from the margin of the text; one more than cells.
-    pub edges: Vec<i32>,
-    pub cells: Vec<CellPlan>,
-    pub height: Option<RowHeight>,
-    pub cant_split: bool,
-    pub header: bool,
-    /// What the row says about its table.
-    pub table: TableProps,
-    pub position: Option<TablePosition>,
+impl DerefMut for Builder {
+    fn deref_mut(&mut self) -> &mut RowPlan {
+        &mut self.0
+    }
 }
 
-impl RowPlan {
-    /// Reads the modifiers of a row.
-    pub fn read(lists: [&[u8]; 2], ctx: &mut Context) -> Self {
+impl Builder {
+    fn read(lists: [&[u8]; 2], ctx: &mut Context) -> RowPlan {
         let mut out = Self::default();
         let all = || {
             let all = lists.into_iter().flat_map(sprms);
@@ -109,7 +97,7 @@ impl RowPlan {
         if out.table.rtl == Some(true) && all().filter_map(is_sided).last() == Some(true) {
             out.table.alignment = out.table.alignment.map(turned);
         }
-        out
+        out.0
     }
 
     /// Edges and cells (`TDefTableOperand` in MS-DOC 2.9.315).
@@ -144,7 +132,8 @@ impl RowPlan {
                 break;
             }
             self.cells.insert(i, CellPlan::default());
-            self.edges.insert(i + 1, self.edges[i]);
+            let edge = self.edges[i];
+            self.edges.insert(i + 1, edge);
             for edge in &mut self.edges[i + 1..] {
                 *edge += width;
             }

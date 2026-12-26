@@ -76,7 +76,7 @@ impl<'a> Files<'a> {
         };
         let mut drop = |reason: String| {
             let message = format!("a picture was dropped: {reason}");
-            diagnostics.report(DiagnosticKind::Unsupported, "ods.picture", message);
+            diagnostics.report(DiagnosticKind::Unsupported, "odf.picture", message);
         };
         let stored = match data {
             None if href.contains(':') => {
@@ -143,12 +143,12 @@ impl<'a> Files<'a> {
                 self.parts += count;
                 if self.parts > MAX_PARTS {
                     let message = "the document has too many vector pictures, some were dropped";
-                    diagnostics.report(DiagnosticKind::Unsupported, "ods.picture", message);
+                    diagnostics.report(DiagnosticKind::Unsupported, "odf.picture", message);
                     return Ok(None);
                 }
                 if clip.is_some() {
                     let message = "a vector picture shows as a whole, without being cropped";
-                    diagnostics.report(DiagnosticKind::Approximated, "ods.picture", message);
+                    diagnostics.report(DiagnosticKind::Approximated, "odf.picture", message);
                 }
                 DrawingContent::Canvas(canvas)
             }
@@ -193,13 +193,15 @@ fn decode(text: &str) -> Option<Vec<u8>> {
 pub(crate) struct Look<'s, 'd, 'x> {
     pub styles: &'s Styles<'d, 'x>,
     pub chain: Chain<'d, 'x>,
+    /// Elements of the styles that have the properties.
+    pub kind: &'static str,
     /// Folder of the pictures.
     pub base: &'s str,
 }
 
 impl<'d, 'x: 'd> Look<'_, 'd, 'x> {
     pub fn get(&self, name: &str) -> Option<&'d str> {
-        self.chain.get(GRAPHIC, name)
+        self.chain.get(self.kind, name)
     }
 
     fn drawn(&self, name: &str) -> Option<Node<'d, 'x>> {
@@ -230,23 +232,15 @@ impl<'d, 'x: 'd> Look<'_, 'd, 'x> {
                     let back = if is_solid { own } else { None };
                     fill.paint = Paint::Pattern(hatch(n, back.unwrap_or(Rgb(255, 255, 255))));
                     let message = "the lines of a hatch have other distances than in the document";
-                    diagnostics.report(DiagnosticKind::Approximated, "ods.hatch", message);
+                    diagnostics.report(DiagnosticKind::Approximated, "odf.hatch", message);
                 }
             }
             "bitmap" => {
-                let picture = match self.drawn("draw:fill-image-name") {
-                    Some(n) => files.stored(n, self.base, diagnostics)?,
-                    None => None,
-                };
-                match picture {
-                    Some(Stored::File(data)) => {
-                        fill.paint = self.tiles(data, diagnostics);
-                    }
-                    Some(Stored::Canvas(..)) => {
-                        let message = "a vector picture that fills a shape was dropped";
-                        diagnostics.report(DiagnosticKind::Unsupported, "ods.picture", message);
-                    }
-                    None => {}
+                if let Some(n) = self.drawn("draw:fill-image-name") {
+                    let repeat = self.get("style:repeat").unwrap_or("repeat");
+                    let place = self.get("draw:fill-image-ref-point").unwrap_or("center");
+                    let paint = self.picture(n, repeat, place, files, diagnostics)?;
+                    fill.paint = paint.unwrap_or(fill.paint);
                 }
             }
             _ => {}
@@ -268,27 +262,43 @@ impl<'d, 'x: 'd> Look<'_, 'd, 'x> {
                 _ => {
                     fill.opacity = f32::midpoint(ends[0], ends[1]);
                     let message = "a fill is equally transparent everywhere";
-                    diagnostics.report(DiagnosticKind::Approximated, "ods.opacity", message);
+                    diagnostics.report(DiagnosticKind::Approximated, "odf.opacity", message);
                 }
             }
         }
         Ok(Some(fill))
     }
 
-    fn tiles(&self, data: Arc<[u8]>, diagnostics: &mut Diagnostics) -> Paint {
+    /// The picture that an element refers to or contains, as a fill.
+    pub fn picture(
+        &self,
+        n: Node,
+        repeat: &str,
+        place: &str,
+        files: &mut Files,
+        diagnostics: &mut Diagnostics,
+    ) -> Result<Option<Paint>> {
+        let data = match files.stored(n, self.base, diagnostics)? {
+            Some(Stored::File(data)) => data,
+            Some(Stored::Canvas(..)) => {
+                let message = "a vector picture that fills a shape was dropped";
+                diagnostics.report(DiagnosticKind::Unsupported, "odf.picture", message);
+                return Ok(None);
+            }
+            None => return Ok(None),
+        };
         let natural = oficrab_image::natural_size(&data).unwrap_or([1.0; 2]);
         let picture = Picture {
             data,
             crop: [0.0; 4],
             mirror: [false; 2],
         };
-        let repeat = self.get("style:repeat").unwrap_or("repeat");
         if repeat == "stretch" {
-            return Paint::Picture(picture, None);
+            return Ok(Some(Paint::Picture(picture, None)));
         }
         if repeat == "no-repeat" {
             let message = "a picture that fills a shape is repeated";
-            diagnostics.report(DiagnosticKind::Approximated, "ods.picture", message);
+            diagnostics.report(DiagnosticKind::Approximated, "odf.picture", message);
         }
         let side = |name, natural: f32| {
             let size = self.get(name).and_then(points).map(|v| (v * 20.0) as f32);
@@ -298,14 +308,13 @@ impl<'d, 'x: 'd> Look<'_, 'd, 'x> {
             side("draw:fill-image-width", natural[0]),
             side("draw:fill-image-height", natural[1]),
         ]);
-        let place = self.get("draw:fill-image-ref-point").unwrap_or("center");
         let part = |low, high| match place {
             _ if place.contains(low) => 0.0,
             _ if place.contains(high) => 1.0,
             _ => 0.5,
         };
         tiling.align = [part("left", "right"), part("top", "bottom")];
-        Paint::Picture(picture, Some(tiling))
+        Ok(Some(Paint::Picture(picture, Some(tiling))))
     }
 
     /// The line. Without a word about it, there is one unless `is_drawn` says
@@ -470,7 +479,7 @@ fn gradient(n: Node, diagnostics: &mut Diagnostics) -> Gradient {
     };
     if !matches!(style, "linear" | "axial" | "radial") {
         let message = "a gradient in the form of a box or an ellipse is round";
-        diagnostics.report(DiagnosticKind::Approximated, "ods.gradient", message);
+        diagnostics.report(DiagnosticKind::Approximated, "odf.gradient", message);
     }
     Gradient { stops, shape }
 }
@@ -569,7 +578,7 @@ fn dash(n: Node, stroke: &mut Stroke, diagnostics: &mut Diagnostics) {
     stroke.dash_unit = Some(gap as f32 / best[1]);
     if !is_close {
         let message = "a line has other dashes than in the document";
-        diagnostics.report(DiagnosticKind::Approximated, "ods.dash", message);
+        diagnostics.report(DiagnosticKind::Approximated, "odf.dash", message);
     }
 }
 

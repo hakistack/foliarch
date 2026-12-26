@@ -7,8 +7,10 @@ Reads i18npool/source/localedata/data (MPL-2.0) and writes
 crates/oficrab-calc/src/locales.txt. Each line has the languages, the signs for
 decimals and groups, the words for before and after noon and for true and false,
 and the long and short names of days and months. The last fields have the months
-as they follow a day, where they differ, and the codes for a short date and for
-one with two and with four digits of the year.
+as they follow a day, where they differ, and codes: for a short date, for one with
+two and with four digits of the year, for the usual long date, for dates with the
+short and the long name of the month, for these with the short and the long name
+of the day, and for the time.
 """
 
 import re
@@ -51,9 +53,15 @@ def names(name, tag):
 def date_codes(name):
     """Codes for dates in digits, with the letters of English."""
     codes = {}
+    time = ""
     for item in part(name, "LC_FORMAT").findall("FormatElement"):
         code = re.sub(r"\[[^]]*\]", "", item.findtext("FormatCode") or "")
         codes.setdefault(item.get("formatindex"), code)
+        kind = [item.get(key) for key in ("usage", "type", "default")]
+        if kind == ["TIME", "medium", "true"]:
+            clock, noon, _ = re.split(r"(\w+/\w+|$)", code, maxsplit=1)
+            letters = str.maketrans("HTUMS", "hhhms")
+            time = clock.translate(letters) + ("AM/PM" if noon else "")
     # The code with four digits of the year tells the letters.
     groups = re.findall(r"(\w)(\1*)", re.sub(r'"[^"]*"', "", codes.get("21", "")))
     if sorted(len(rest) + 1 for _, rest in groups)[1:] not in ([1, 4], [2, 4]):
@@ -64,19 +72,27 @@ def date_codes(name):
     if month is None or len(set(others)) != 2:
         return ""
     names = {year: "y", month: "m", next(c for c in others if c != month): "d"}
+    after_day = part(name, "LC_CTYPE").findtext("Separators/LongDateDayOfWeekSeparator")
 
     def english(code):
         out = ""
         for text, letter in re.findall(r'("[^"]*")|(.)', code):
-            if text:
+            if letter == "N":
+                out += "N"
+            elif text:
                 out += text[1:-1] if re.fullmatch(r'"[./ -]*"', text) else text
             elif letter.isalpha():
                 out += names.get(letter, "?")
             else:
                 out += letter
-        return "" if "?" in out or "mmm" in out else out
+        after = f'"{after_day}"' if after_day else ""
+        day = lambda found: ("ddd", "dddd", "dddd" + after)[len(found[0]) - 2]
+        return "" if "?" in out else re.sub("N{2,4}", day, out)
 
-    return "|".join(english(codes.get(index, "")) for index in ("18", "20", "21"))
+    digits = [english(codes.get(index, "")) for index in ("18", "20", "21")]
+    digits = ["" if "mmm" in code else code for code in digits]
+    named = [english(codes.get(index, "")) for index in ("19", "23", "25", "29", "30")]
+    return "|".join([*digits, *named, time])
 
 
 def main():

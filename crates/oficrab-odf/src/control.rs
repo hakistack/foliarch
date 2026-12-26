@@ -3,7 +3,7 @@
 use std::f64::consts::TAU;
 
 use oficrab_core::Twips;
-use oficrab_core::drawing::{PathCommand, Shape, ShapeOutline, Stroke, TextBox};
+use oficrab_core::drawing::{PathCommand, Shape, ShapeOutline, Stroke, TextBox, TextFit};
 use oficrab_core::geometry::{WHOLE, arc, rectangle, scaled};
 use oficrab_core::word::{
     Alignment, Block, CellAlign, Inline, Paragraph, Rgb, Run, RunProps, TextDirection,
@@ -13,7 +13,7 @@ use roxmltree::Node;
 use crate::graphic::Look;
 use crate::style::Styles;
 use crate::text::alignment;
-use crate::xml::{children, color, get, is, is_true, local};
+use crate::xml::{child, children, color, get, is_true, local};
 
 const BLACK: Rgb = Rgb(0, 0, 0);
 const WHITE: Rgb = Rgb(255, 255, 255);
@@ -26,11 +26,10 @@ const MARK: f64 = 165.0;
 const SPACE: f64 = 45.0;
 
 /// The definition of a control: the element with this identifier in the forms
-/// of the sheet that contains `n`.
+/// of the sheet or document that contains `n`.
 pub(crate) fn definition<'d, 'x>(n: Node<'d, 'x>) -> Option<Node<'d, 'x>> {
     let id = get(n, "draw:control")?;
-    let table = n.ancestors().find(|n| is(*n, "table:table"))?;
-    let forms = table.children().find(|n| is(*n, "office:forms"))?;
+    let forms = n.ancestors().find_map(|n| child(n, "office:forms"))?;
     let mut all = forms.descendants();
     all.find(|n| get(*n, "form:id") == Some(id))
 }
@@ -145,7 +144,7 @@ pub(crate) fn draw(
             align,
             centered: false,
             columns: None,
-            fit_height: false,
+            fit: TextFit::Spill,
             color: Some(BLACK),
             warp: None,
         }),

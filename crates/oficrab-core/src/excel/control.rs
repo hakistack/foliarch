@@ -4,7 +4,7 @@
 //! style.
 
 use crate::Twips;
-use crate::drawing::{Fill, PathCommand, Shape, ShapeOutline, Stroke, TextBox};
+use crate::drawing::{Fill, PathCommand, Shape, ShapeOutline, Stroke, TextBox, TextFit};
 use crate::word::{Block, CellAlign, Inline, Paragraph, Rgb, Run, RunProps, TextDirection};
 
 const PIXEL: f32 = 15.0;
@@ -179,7 +179,7 @@ impl Control {
             align,
             centered: false,
             columns: None,
-            fit_height: false,
+            fit: TextFit::Spill,
             color: Some(BLACK),
             warp: None,
         })

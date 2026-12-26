@@ -62,6 +62,20 @@ pub(crate) struct Obstacle {
     pub is_table: bool,
 }
 
+/// A column that lines go on in.
+#[derive(Clone, Debug)]
+pub(crate) struct Turn {
+    /// The first line there, counted from the start of the block.
+    pub line: usize,
+    /// Where that line starts, on the canvas.
+    pub y: i32,
+    /// Where the paper ends, unless there is text above so that the line can
+    /// move to another column.
+    pub paper: Option<i32>,
+    /// What the text avoids, relative to the left edge of the first column.
+    pub areas: Vec<Obstacle>,
+}
+
 /// An outline that text follows more closely than the box around it.
 #[derive(Clone, Debug)]
 pub(crate) struct Contour {
@@ -73,6 +87,27 @@ pub(crate) struct Contour {
 }
 
 impl Obstacle {
+    /// Everything to the right of a position.
+    pub fn right_of(left: f32) -> Self {
+        let [top, right, bottom] = [f32::MIN, f32::MAX, f32::MAX];
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+            side: Some(WrapSide::Left),
+            least: 0.0,
+            contour: None,
+            own: [left, top, right, bottom],
+            is_table: false,
+        }
+    }
+
+    /// Whether this is where a column ends, and no object.
+    fn is_edge(&self) -> bool {
+        self.right == f32::MAX
+    }
+
     pub fn shifted(mut self, dx: f32, dy: f32) -> Self {
         self.left += dx;
         self.right += dx;
@@ -136,7 +171,12 @@ pub(crate) struct LineFormat<'a> {
     pub align: LineAlign,
     pub tabs: &'a TabStops,
     pub default_tab: f32,
+    /// Where the tab stops count from.
+    pub tab_origin: f32,
     pub compatibility_mode: u32,
+    /// Whether tab stops past the end of the line stand at its end, whatever the
+    /// version.
+    pub tabs_end_with_line: bool,
     /// Whether lines are as high as measured in Word, not as in Writer.
     pub word_lines: bool,
     pub rtl: bool,
@@ -180,7 +220,9 @@ impl<'a> LineFormat<'a> {
             align: LineAlign::Baseline,
             tabs,
             default_tab: 720.0,
+            tab_origin: 0.0,
             compatibility_mode: 15,
+            tabs_end_with_line: false,
             word_lines: false,
             rtl: false,
             grid: None,
@@ -312,8 +354,11 @@ struct Room {
     skip: f32,
     /// How far it has to move for more room.
     next: f32,
-    /// Start and end of the free parts; empty if the whole width is free.
+    /// Start and end of the free parts; empty if no object is in the way.
     gaps: Vec<(f32, f32)>,
+    /// By how much the column ends earlier than the one that the paragraph
+    /// goes on in.
+    cut: f32,
 }
 
 struct Measured {
@@ -331,12 +376,10 @@ struct Measured {
     limit: f32,
 }
 
-pub(crate) fn break_lines(
-    shaped: &ShapedText,
-    format: &LineFormat,
-    obstacles: &[Obstacle],
-) -> Vec<Line> {
+pub(crate) fn break_lines(shaped: &ShapedText, format: &LineFormat, turns: &[Turn]) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
+    let mut turns = turns.iter().peekable();
+    let mut obstacles = Vec::new();
     let mut start = 0;
     let mut top = 0.0;
     // Lines in a row that end with an automatic hyphen.
@@ -348,6 +391,15 @@ pub(crate) fn break_lines(
     };
     loop {
         let first = lines.is_empty();
+        let mut paper = None;
+        while let Some(turn) = turns.next_if(|turn| turn.line <= format.number + lines.len()) {
+            let dy = top - turn.y as f32;
+            paper = turn.paper.map(|end| end as f32 + dy);
+            let areas = turn.areas.iter().map(|area| area.clone().shifted(0.0, dy));
+            obstacles = areas
+                .filter(|area| area.bottom > top && area.bottom > area.top)
+                .collect();
+        }
         let from = match first {
             true => format.start + format.first_line - label_shift,
             false => format.start,
@@ -358,9 +410,25 @@ pub(crate) fn break_lines(
         let mut attempt = 0;
         let mut skip = 0.0;
         let (mut line, end) = loop {
-            let room = format.beside(obstacles, from, top, height, skip);
+            let room = format.beside(&obstacles, from, top, height, skip);
+            if let Some(end) =
+                paper.filter(|end| room.skip > 0.0 && top + room.skip + height > *end)
+            {
+                // An object that reaches past the end of the paper leaves no room
+                // in any column, and text below it would be lost.
+                obstacles.retain(|area| area.is_edge() || area.bottom + height <= end);
+                (paper, skip) = (None, 0.0);
+                continue;
+            }
             skip = room.skip;
+            let [before, after] = match format.rtl {
+                true => [room.cut, 0.0],
+                false => [0.0, room.cut],
+            };
+            let from = from + before;
             let own = LineFormat {
+                start: format.start + before,
+                end: format.end + after,
                 hyphenation: format
                     .hyphenation
                     .filter(|rule| rule.max_lines == 0 || hyphens < rule.max_lines)
@@ -382,7 +450,12 @@ pub(crate) fn break_lines(
                     partial: Some(own.column - own.end),
                     ..own
                 };
-                let from = if *low <= from { from } else { part.start };
+                let from = match *low <= from {
+                    true => from,
+                    // The indent of the first line counts from the object.
+                    false if first && parts.is_empty() => part.start + own.first_line.max(0.0),
+                    false => part.start,
+                };
                 let measured = part.next_line(shaped, end, from);
                 if measured.atoms.is_empty() && start < shaped.atoms.len() {
                     continue;
@@ -440,7 +513,8 @@ pub(crate) fn break_lines(
             break (line, end);
         };
         if end > start && matches!(shaped.atoms[end - 1].kind, AtomKind::Break(true)) {
-            let bottom = obstacles.iter().map(|o| o.bottom).fold(0.0, f32::max);
+            let objects = obstacles.iter().filter(|area| !area.is_edge());
+            let bottom = objects.map(|area| area.bottom).fold(0.0, f32::max);
             line.height = line.height.max((bottom - top).ceil() as i32);
         }
         top += line.height as f32;
@@ -481,15 +555,24 @@ impl LineFormat<'_> {
         height: f32,
         mut skip: f32,
     ) -> Room {
-        let (low, high) = (from.min(self.start), self.column - self.end);
-        // A column can be narrower than what an object must leave free.
-        let narrow = |least: f32| least.min(high - low);
         loop {
             let y = top + skip;
+            let edges = obstacles.iter().filter(|area| area.is_edge());
+            let cut = edges
+                .filter_map(|edge| edge.extent(y, y + height))
+                .map(|(left, _)| self.column - left)
+                .fold(0.0, f32::max);
+            let (mut low, mut high) = (from.min(self.start), self.column - self.end);
+            match self.rtl {
+                true => low += cut,
+                false => high -= cut,
+            }
+            // A column can be narrower than what an object must leave free.
+            let narrow = |least: f32| least.min(high - low);
             let mut blocked = Vec::new();
             let mut least = MIN_BESIDE;
             let mut next = f32::INFINITY;
-            for obstacle in obstacles {
+            for obstacle in obstacles.iter().filter(|area| !area.is_edge()) {
                 let Some((left, right)) = obstacle.extent(y, y + height) else {
                     continue;
                 };
@@ -532,6 +615,7 @@ impl LineFormat<'_> {
                 skip,
                 next: (next - top).ceil().max(skip + 1.0),
                 gaps: Vec::new(),
+                cut,
             };
             if blocked.is_empty() {
                 return room;
@@ -693,7 +777,7 @@ impl LineFormat<'_> {
                 Some(PendingTab {
                     atom: LINE_START,
                     from,
-                    stop: stop.position.0 as f32,
+                    stop: self.tab_origin + stop.position.0 as f32,
                     align: TabAlign::Decimal,
                     leader: None,
                     width: 0.0,
@@ -719,17 +803,20 @@ impl LineFormat<'_> {
         if let Some(edge) = edge {
             return self.edge_tab(cursor, atom, edge, must_fit);
         }
-        let old_word = self.compatibility_mode < 15;
+        let reaches_out = self.compatibility_mode < 15 && !self.tabs_end_with_line;
         let custom = self
             .tabs
             .active()
-            .find(|stop| stop.position.0 as f32 > x)
+            .find(|stop| self.tab_origin + stop.position.0 as f32 > x)
             .copied();
         let mut leader = custom.and_then(|stop| stop.leader);
         let mut align = custom.map_or(TabAlign::Start, |stop| stop.align);
         let mut stop = match custom {
-            Some(custom) => custom.position.0 as f32,
-            None => (x / self.default_tab).floor().max(0.0) * self.default_tab + self.default_tab,
+            Some(custom) => self.tab_origin + custom.position.0 as f32,
+            None => {
+                let passed = ((x - self.tab_origin) / self.default_tab).floor();
+                self.tab_origin + (passed.max(0.0) + 1.0) * self.default_tab
+            }
         };
         // The start indent is a stop for text in a hanging indent.
         if x < self.start && stop > self.start || (custom.is_none() && x < self.start) {
@@ -738,14 +825,14 @@ impl LineFormat<'_> {
             leader = None;
         }
         if stop > cursor.limit && custom.is_some() {
-            let in_margin = stop > self.column;
+            let in_margin = stop > self.column || self.tabs_end_with_line;
             if in_margin && align != TabAlign::Start {
                 align = TabAlign::End;
             }
             if let Some(end) = self.partial.filter(|end| stop <= *end) {
                 // The tab crosses the object, and the text goes on behind it.
                 cursor.limit = end;
-            } else if old_word {
+            } else if reaches_out {
                 // Word 2010 and earlier let tabs reach into the margin.
                 cursor.limit = stop;
             } else if !in_margin {
@@ -768,7 +855,7 @@ impl LineFormat<'_> {
         }
         // A stop at the very end of the column ends the line.
         let at_edge = stop == cursor.limit && stop >= self.column;
-        if stop >= cursor.limit && !(custom.is_some() && (old_word || at_edge)) {
+        if stop >= cursor.limit && !(custom.is_some() && (reaches_out || at_edge)) {
             if !must_fit {
                 return false;
             }
@@ -793,7 +880,10 @@ impl LineFormat<'_> {
         let (stop, align) = match tab.align {
             Alignment::Center => ((start + end) / 2.0, TabAlign::Center),
             Alignment::End => (end, TabAlign::End),
-            _ => (start, TabAlign::Start),
+            _ => {
+                let least = tab.gap.map_or(start, |gap| x + gap.0 as f32);
+                (start.max(least), TabAlign::Start)
+            }
         };
         // On slides this separates a bullet from the text, which directly follows a
         // wide one.
@@ -910,7 +1000,10 @@ impl LineFormat<'_> {
         for atom in &shaped.atoms[atoms] {
             let style = &shaped.styles[atom.style];
             match &atom.kind {
-                AtomKind::Object(object) => ascent = ascent.max(object.height),
+                AtomKind::Object(object) => {
+                    ascent = ascent.max(object.height + object.raise);
+                    descent = descent.max(-object.raise);
+                }
                 AtomKind::Piece(piece) => {
                     ascent = ascent.max(style.ascent).max(piece.ascent);
                     descent = descent.max(style.height - style.ascent).max(piece.descent);
@@ -962,11 +1055,19 @@ impl LineFormat<'_> {
         if let Some(pitch) = self.grid {
             return self.height_on_grid((ascent, height, text_height), pitch, first);
         }
+        if let LineSpacing::Leading(Twips(extra)) = self.spacing {
+            return match first {
+                true if self.on_slide => (height, ascent, 0),
+                true => (height, ascent, extra),
+                false => (height + extra, ascent + extra, extra),
+            };
+        }
         if self.on_slide {
             let (height, baseline) = self.height_on_slide(ascent, height);
             return (height, baseline, 0);
         }
         match self.spacing {
+            LineSpacing::Leading(_) => (height, ascent, 0),
             LineSpacing::Exact(exact) => (exact.0, exact.0 * 4 / 5, 0),
             LineSpacing::AtLeast(least) => {
                 let extra = (least.0 - height).max(0);
@@ -1018,6 +1119,7 @@ impl LineFormat<'_> {
         let height = match self.spacing {
             LineSpacing::Exact(exact) => exact.0,
             LineSpacing::AtLeast(least) => natural.max(least.0),
+            LineSpacing::Leading(_) => natural,
             LineSpacing::Multiple(multiple) => {
                 let height = (f64::from(natural) * f64::from(multiple) / 240.0).round();
                 let height = height.clamp(1.0, 1e6) as i32;
@@ -1043,7 +1145,7 @@ impl LineFormat<'_> {
             LineSpacing::Exact(exact) => exact.0,
             LineSpacing::AtLeast(Twips(0)) => natural,
             LineSpacing::AtLeast(least) => snapped.max(least.0),
-            LineSpacing::Multiple(_) => snapped,
+            LineSpacing::Multiple(_) | LineSpacing::Leading(_) => snapped,
         };
         let baseline = ascent + (height - natural) / 2;
         let LineSpacing::Multiple(multiple) = self.spacing else {
@@ -1333,6 +1435,8 @@ impl Painter<'_> {
                     run.text = SOFT_HYPHEN.to_string().into();
                 }
                 self.x += width;
+                // In a line from right to left, other text follows.
+                self.flush();
             }
             AtomKind::SoftHyphen(..) | AtomKind::AutoHyphen(..) | AtomKind::Break(_) => {}
             AtomKind::Tab(_) => {
@@ -1354,7 +1458,8 @@ impl Painter<'_> {
                 self.flush();
                 let area = Area {
                     x: self.x,
-                    y: self.baseline(object.height, object.height) - object.height as f32,
+                    y: self.baseline(object.height, object.height)
+                        - (object.height + object.raise) as f32,
                     width: object.width as f32,
                     height: object.height as f32,
                 };

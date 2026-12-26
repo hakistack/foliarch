@@ -825,6 +825,7 @@ dependencies = [
  "oficrab-ooxml",
  "oficrab-pdf",
  "oficrab-ppt",
+ "oficrab-rtf",
  "oficrab-scan",
  "oficrab-search",
  "oficrab-xls",
@@ -981,6 +982,7 @@ dependencies = [
 name = "oficrab-pdf"
 version = "0.1.0"
 dependencies = [
+ "imagesize",
  "krilla",
  "oficrab-core",
  "oficrab-layout",
@@ -995,6 +997,16 @@ dependencies = [
  "oficrab-calc",
  "oficrab-core",
  "oficrab-image",
+]
+
+[[package]]
+name = "oficrab-rtf"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "oficrab-art",
+ "oficrab-core",
+ "oficrab-ooxml",
 ]
 
 [[package]]

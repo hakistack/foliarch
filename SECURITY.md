@@ -14,8 +14,8 @@ private to the maintainers, not in a public issue.
   disk, so a path in an archive cannot leave a directory.
 - The models for reading pictures are only loaded from the directory you name, and
   nothing is ever downloaded.
-- XML with a DTD is refused, which rules out entity expansion and external
-  entities.
+- XML that defines entities is refused, which rules out their expansion. A DTD that a file
+  names is never read.
 - Oficrab's own crates forbid `unsafe` code ([CONTRIBUTING.md](CONTRIBUTING.md) has the
   rule). Only `sdks/native` has some, to take and return memory when another language
   calls it; it does not look into documents. Dependencies contain some, mostly for the vector instructions of processors.
@@ -31,7 +31,7 @@ private to the maintainers, not in a public issue.
 | `max_input_bytes` | 256 MiB | the input file |
 | `max_expanded_bytes` | 1 GiB | all parts read from the archive together, or the cells of a CSV file or of an OpenDocument spreadsheet at 100 bytes each plus their text, however short the file says that they repeat |
 | `max_pages` | 20,000 | pages |
-| `max_duration` | none | page layout, checked before every paragraph, table and page of a sheet |
+| `max_duration` | none | page layout, checked before every paragraph, table and page |
 | `max_container_entries` | 20,000 | files in the archive |
 | `max_xml_nodes` | 20,000,000 | one XML part |
 | `max_xml_depth` | 256 | nesting of elements |
@@ -48,8 +48,10 @@ The defaults suit a desktop. A service should lower them.
 - SmartArt without a stored drawing is dropped and reported when it has more than
   2,000 parts or needs more than 20 million steps. The largest diagram of the
   reference corpus needs 82,000.
-- `max_duration` does not stop the import, the PDF export or one very long
-  paragraph. A service should also run conversions in a process that it can
+- `max_duration` does not stop the import, the PDF export or the division of one
+  very long paragraph into lines. A paragraph with an object is laid out again for
+  each page that it goes on to, so that the time grows with the square of its pages:
+  one of 390 pages takes 2 seconds. A service should also run conversions in a process that it can
   stop, with a memory limit.
 - PDF files are read and drawn by hayro, whose authors warn that hostile files can
   take long or much memory. `max_duration` is checked before each page that is read.
@@ -74,4 +76,11 @@ an XLS file, `slide_binary` that of a PPT file, `table_text` CSV files, and `met
 images that Oficrab converts. On 2026-12-23 the first two ran for ten minutes, `metafile`
 for five, `sheet_xml` and `slide_xml` for seven, and on 2026-12-24 `open_xml` for seven.
 On 2026-12-25 `word_binary`, `workbook_binary` and `slide_binary` ran for 15 minutes
-each, in five processes. None found a crash, time-out or memory error.
+each, in five processes. None of these runs found a crash, time-out or memory error. On the
+same day `convert` ran with RTF and OpenDocument files and found two mistakes, a word divided
+in a line from right to left and a distance without limit. Two runs of 20 minutes
+in four processes followed. The first found a file that took 12 seconds although the limit
+was 5, which is now also checked before every page. The second found a picture of a few bytes
+that ended the process, because memory was taken for the size that it claims. That is
+corrected too: `max_image_pixels` is checked before a picture is unpacked. A last run of the
+same length on 2026-12-26 found nothing.

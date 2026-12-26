@@ -35,6 +35,21 @@ pages like those of a new sheet in Calc.
 Cells, styles and data styles with their languages, page styles, conditional
 formats, shapes, pictures, form controls, comments that are shown, and charts.
 
+## Done: ODT to PDF and text, first version
+
+Paragraphs, lists, tables, sections with columns, page styles with headers and footers,
+notes, fields, tracked changes, frames, shapes, charts and formulas.
+
+## Done: ODP to PDF and text, first version
+
+Masters, placeholders, outlines, tables, shapes, pictures, charts, formulas, and dates
+in many languages, one page for each slide.
+
+## Done: RTF to PDF and text, first version
+
+Text in all code pages, styles, lists of Word 95 and later, tables, sections, headers,
+notes, fields, equations, pictures and shapes.
+
 ## Done: PPTX to PDF and text, first version
 
 Masters and layouts, placeholders, lists, tables with the styles of Office,
@@ -106,11 +121,10 @@ Known differences without a diagnostic:
 | Work | Files | Notes |
 |---|---|---|
 | Hatches | | Drawn as a pattern of squares instead of lines |
-| Shapes on charts, data tables, details of 3D charts | | Reported as `ods.chart` |
+| Shapes on charts, data tables, details of 3D charts | | Reported as `odf.chart` |
 | Backgrounds and borders of pages and headers | 5 | Reported as `ods.page-look` |
 | Sparklines | 2 | |
 | Styles of pivot tables, printed lists of comments | | The cells of a pivot table are shown as stored |
-| ODT and ODP | | The reader of styles, shapes and charts is there |
 
 Known differences without a diagnostic:
 
@@ -123,6 +137,67 @@ Known differences without a diagnostic:
 - In a table from right to left, an object can start on another page (`tdf137082`).
 - Numbers below 0.000001 in the general format show fewer digits than in Calc
   (`tdf129410`).
+
+## Next: the rest of ODT
+
+The number is that of files among the 2,087 of LibreOffice's tests.
+
+| Work | Files | Notes |
+|---|---|---|
+| Comments | 55 | Left out and reported as `odt.comment` |
+| Page styles that follow each other more than once | 24 | The first two are used, reported as `odt.page-sequence` |
+| Backgrounds of sections | 23 | Left out and reported as `odt.section-look` |
+| Text along a path (Fontwork) | 19 | Stands in straight lines, reported as `odf.text-path` |
+| Names of chapters in headers | 19 | The same on all pages, reported as `odt.chapter` |
+| Encrypted documents | 8 | Refused |
+| Columns of a section inside a table or frame | 3 | Joined, reported as `odt.columns` |
+| Shadows of frames | 2 | Left out and reported as `odt.shadow` |
+| Metafiles of StarView: masks, hatches, lines of text, old containers | | Left out and reported |
+
+Known differences without a diagnostic:
+
+- Lines below notes at the end of a section, instead of the document, are missing.
+- Headings without a style look like other text.
+- Text beside an object that is nearly as high as the page can reach into the bottom margin.
+  LibreOffice moves it to the next page.
+- Files in Chinese or Japanese without their fonts have another number of pages
+  (`performance_Text1`: 648 instead of 788).
+- Some fields show the value that the file stores (`TextFieldSampleDocument`).
+
+## Next: the rest of ODP
+
+The number is that of files among the 386 of LibreOffice's tests.
+
+| Work | Files | Notes |
+|---|---|---|
+| Text along a path (Fontwork) | 15 | Stands in straight lines, reported as `odf.text-path` |
+| Solid shapes and scenes | 11 | Drawn flat, or left out as `odp.scene` |
+| Embedded media and frames | 9 | Left out and reported as `odf.object` |
+| Gradients in the form of a box or an ellipse | 5 | Drawn round, reported as `odf.gradient` |
+| Pictures as bullets | 5 | A usual sign, reported as `odf.picture-bullet` |
+| Notes and handouts | | As an option, like those of PPTX |
+
+Known differences without a diagnostic:
+
+- Lines can be closer together than in LibreOffice in files of OpenOffice 3 (`SlideTest2`).
+- Text of embedded documents is stretched with their frame.
+
+## Next: the rest of RTF
+
+The number is that of files among the 658 of LibreOffice's tests.
+
+| Work | Files | Notes |
+|---|---|---|
+| Comments | 6 | Left out and reported as `rtf.comment` |
+| Pictures of old Macs | | Left out and reported |
+| Date of printing | 1 | Left out and reported as `rtf.date` |
+
+Known differences without a diagnostic:
+
+- Nothing was compared with Word itself.
+- Files that write the format of sections inside a note that never ends get other pages
+  (`forcepoint80-1`).
+- Tables that have more cells than edges look different in LibreOffice.
 
 ## Next: the rest of XLSX
 
@@ -256,12 +331,11 @@ Known differences without a diagnostic:
 
 ## Later
 
-1. ODT and ODP to PDF, with the same models and layout.
-2. RTF.
-3. Writing: DOCX and ODT from the model.
-4. Images and SVG as output, from the display list.
-5. PDF/A and tagged PDF. The layout has to keep the structure of the document.
-6. HTTP server and libraries for Python and WebAssembly, beside the one for .NET.
+1. Drawings of OpenDocument (ODG).
+2. Writing: DOCX and ODT from the model.
+3. Images and SVG as output, from the display list.
+4. PDF/A and tagged PDF. The layout has to keep the structure of the document.
+5. HTTP server and libraries for Python and WebAssembly, beside the one for .NET.
    The one for .NET lacks search, scans with the place of every word, macOS and ARM.
 
 ## Technical debt

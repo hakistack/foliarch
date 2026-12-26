@@ -1,4 +1,4 @@
-//! Windows metafiles: EMF, EMF+ and WMF.
+//! Metafiles: EMF, EMF+ and WMF of Windows and those of StarView.
 
 mod emf;
 mod emfplus;
@@ -9,6 +9,7 @@ mod image;
 mod objects;
 mod pen;
 mod scene;
+mod svm;
 mod text;
 mod wmf;
 
@@ -71,6 +72,8 @@ fn draw(data: &[u8], kind: Kind, depth: usize, scene: &mut Scene) -> Option<Resu
         Some(emf::read(data, kind, depth, scene))
     } else if wmf::is_wmf(data) {
         Some(wmf::read(data, kind, depth, scene))
+    } else if svm::is_svm(data) {
+        Some(svm::read(data, depth, scene))
     } else {
         None
     }

@@ -120,11 +120,12 @@ pub fn decode_xml(part: &str, bytes: Vec<u8>) -> Result<String> {
     }
 }
 
-/// Parses XML without DTDs, which rules out entity expansion, and checks the
-/// depth so that recursive importers cannot exhaust the stack.
+/// Parses XML that defines no entities, which rules out their expansion, and
+/// checks the depth so that recursive importers cannot exhaust the stack. Old
+/// programs name a DTD in another file, which is never read.
 pub fn parse_xml<'x>(part: &str, xml: &'x str, limits: &Limits) -> Result<Document<'x>> {
     let options = ParsingOptions {
-        allow_dtd: false,
+        allow_dtd: !xml.contains("<!ENTITY"),
         nodes_limit: limits.max_xml_nodes,
         entity_resolver: None,
     };
@@ -208,6 +209,9 @@ mod tests {
         let limits = Limits::default();
         let bomb = r#"<!DOCTYPE a [<!ENTITY x "xxxxxxxx">]><a>&x;</a>"#;
         assert!(parse_xml("p", bomb, &limits).is_err());
+        let named = r#"<!DOCTYPE a PUBLIC "-//A//EN" "a.dtd"><a>text</a>"#;
+        assert!(parse_xml("p", named, &limits).is_ok());
+        assert!(parse_xml("p", &named.replace("text", "&x;"), &limits).is_err());
 
         let nested = |n: usize| "<a>".repeat(n) + &"</a>".repeat(n);
         assert!(parse_xml("p", &nested(limits.max_xml_depth), &limits).is_ok());

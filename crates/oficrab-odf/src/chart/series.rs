@@ -418,7 +418,8 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
                     props.overlay(&self.styles.run_props(&style));
                 }
                 let text = match piece.content {
-                    Content::Text(text) | Content::Field(_, text) => text,
+                    Content::Text(text) => text,
+                    Content::Field(field) => field.stored,
                     Content::Tab => " ".to_owned(),
                     Content::Line => {
                         lines.push(std::mem::take(&mut line));

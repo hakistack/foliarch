@@ -4,12 +4,13 @@ use std::collections::HashMap;
 
 use oficrab_core::Twips;
 use oficrab_core::word::{
-    Border, BorderStyle, Color, FontClass, FontInfo, Relief, Rgb, RunProps, Underline,
+    Border, BorderStyle, Color, Emphasis, FontClass, FontInfo, Relief, Rgb, RunProps, Underline,
     UnderlinePattern, VerticalAlign,
 };
 use roxmltree::Node;
 
 use crate::cell::USUAL;
+use crate::graphic::GRAPHIC;
 use crate::xml::{
     child, children, color, font_name, get, is, is_true, length, local, number, percent, points,
 };
@@ -29,7 +30,16 @@ pub(crate) struct Styles<'d, 'x> {
     /// Gradients, images and the like by their names.
     drawn: HashMap<&'d str, Node<'d, 'x>>,
     pub layouts: HashMap<&'d str, Node<'d, 'x>>,
+    /// Designs of the tables on slides.
+    pub templates: HashMap<&'d str, Node<'d, 'x>>,
     pub masters: Vec<Node<'d, 'x>>,
+    /// Styles of lists, and that of headings.
+    pub lists: HashMap<&'d str, Node<'d, 'x>>,
+    pub outline: Option<Node<'d, 'x>>,
+    /// How notes are numbered.
+    pub notes: Vec<Node<'d, 'x>>,
+    /// The start of a line is its left side in old documents.
+    pub start_is_left: bool,
 }
 
 /// A style with those that it inherits from, the nearest first.
@@ -41,9 +51,24 @@ pub(crate) struct Chain<'d, 'x> {
 }
 
 impl<'d, 'x: 'd> Chain<'d, 'x> {
+    /// A chain of styles without a default.
+    pub fn of(styles: Vec<Node<'d, 'x>>) -> Self {
+        Self {
+            styles,
+            has_default: false,
+        }
+    }
+
     /// The elements with properties of a kind, the nearest first.
     pub fn properties(&self, kind: &'static str) -> impl DoubleEndedIterator<Item = Node<'d, 'x>> {
-        let all = self.styles.iter().filter_map(move |n| child(*n, kind));
+        let all = self.styles.iter().filter_map(move |n| {
+            // Cells in documents of newer programs have them there.
+            let is_cell = || get(*n, "style:family") == Some("table-cell");
+            child(*n, kind).or_else(|| match kind {
+                GRAPHIC if is_cell() => child(*n, "loext:graphic-properties"),
+                _ => None,
+            })
+        });
         all.collect::<Vec<_>>().into_iter()
     }
 
@@ -91,6 +116,16 @@ impl<'d, 'x: 'd> Styles<'d, 'x> {
                 }
                 "page-layout" => drop(out.layouts.insert(name, n)),
                 "master-page" => out.masters.push(n),
+                _ if is(n, "table:table-template") => {
+                    let name = get(n, "table:name").or_else(|| get(n, "text:style-name"));
+                    out.templates.insert(name.unwrap_or_default(), n);
+                }
+                _ if is(n, "text:list-style") => drop(out.lists.insert(name, n)),
+                _ if is(n, "text:notes-configuration") => out.notes.push(n),
+                _ if is(n, "text:outline-style") => {
+                    out.outline = Some(n);
+                    out.lists.extend((!name.is_empty()).then_some((name, n)));
+                }
                 _ if local(n, "number").ends_with("-style") => drop(out.data.insert(name, n)),
                 _ if !local(n, "draw").is_empty() => drop(out.drawn.insert(name, n)),
                 _ => {}
@@ -121,6 +156,12 @@ impl<'d, 'x: 'd> Styles<'d, 'x> {
             styles,
             has_default: default.is_some(),
         }
+    }
+
+    /// All styles of a family by name, with those that they inherit from.
+    pub fn all(&self, family: &'d str) -> impl Iterator<Item = (&'d str, Chain<'d, 'x>)> {
+        let names = self.named.keys().filter(move |(own, _)| *own == family);
+        names.map(move |(_, name)| (*name, self.chain(family, Some(name))))
     }
 
     pub fn has(&self, family: &'d str, name: &'d str) -> bool {
@@ -154,9 +195,14 @@ impl<'d, 'x: 'd> Styles<'d, 'x> {
 
     /// Character formatting of a style.
     pub fn run_props(&self, chain: &Chain<'d, 'x>) -> RunProps {
+        self.run_props_over(chain, None)
+    }
+
+    /// The same for text that has a size without the style.
+    pub fn run_props_over(&self, chain: &Chain<'d, 'x>, size: Option<Twips>) -> RunProps {
         let mut out = RunProps::default();
         for n in chain.properties("style:text-properties").rev() {
-            out.overlay(&self.text_properties(n, out.size));
+            out.overlay(&self.text_properties(n, out.size.or(size)));
         }
         out
     }
@@ -219,6 +265,14 @@ impl<'d, 'x: 'd> Styles<'d, 'x> {
                 "engraved" => Relief::Engraved,
                 _ => Relief::None,
             }),
+            // The kind of mark and "above" or "below". Those below are dots.
+            emphasis: own("style:text-emphasize").map(|v| match v.split_whitespace().next() {
+                None | Some("none") => Emphasis::None,
+                _ if v.ends_with("below") => Emphasis::DotBelow,
+                Some("accent") => Emphasis::Comma,
+                Some("circle") => Emphasis::Circle,
+                Some(_) => Emphasis::Dot,
+            }),
             color,
             background: own("fo:background-color").map(self::color),
             vertical_align: position.and_then(|v| {
@@ -239,6 +293,7 @@ impl<'d, 'x: 'd> Styles<'d, 'x> {
                 .and_then(percent)
                 .map(|share| (share * 100.0).clamp(1.0, 600.0) as u16),
             kerning: own("style:letter-kerning").map(|v| v == "true"),
+            border: box_around(n),
             ..Default::default()
         }
     }
@@ -266,6 +321,20 @@ impl<'d, 'x: 'd> Styles<'d, 'x> {
         }
         out
     }
+}
+
+/// The box around characters. The model has one line for all sides.
+fn box_around(n: Node) -> Option<Border> {
+    const SIDES: [&str; 5] = ["", "-top", "-right", "-bottom", "-left"];
+    let first = |name: &str| {
+        let mut all = SIDES.iter();
+        all.find_map(|side| get(n, &format!("{name}{side}")))
+    };
+    let border = border(first("fo:border")?)?;
+    Some(Border {
+        space: first("fo:padding").and_then(length).unwrap_or_default(),
+        ..border
+    })
 }
 
 fn underline(n: Node) -> Option<Option<Underline>> {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use oficrab_core::drawing::{
     Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, Paint, PathCommand,
-    Placement, Shape, Stroke, TextBox, VerticalAnchor, Warp, Wrap, WrapSide,
+    Placement, Shape, Stroke, TextBox, TextFit, VerticalAnchor, Warp, Wrap, WrapSide,
 };
 use oficrab_core::word::{Alignment, CellAlign, Inline, Rgb, RunProps, TextDirection};
 use oficrab_core::{Result, Twips};
@@ -574,7 +574,7 @@ impl BodyReader<'_, '_, '_> {
                         gap.unwrap_or_default().max(Twips::ZERO),
                     )
                 }),
-                fit_height: fit[0] < fit[1].min(fit[2]),
+                fit: TextFit::growing(fit[0] < fit[1].min(fit[2])),
                 color,
                 blocks: shared.blocks,
                 before: shared.before,
@@ -1066,9 +1066,7 @@ impl BodyReader<'_, '_, '_> {
                 },
                 centered: false,
                 columns: None,
-                fit_height: style
-                    .get("mso-fit-shape-to-text")
-                    .is_some_and(|v| *v == "t"),
+                fit: TextFit::growing(style.get("mso-fit-shape-to-text") == Some(&"t")),
                 color: None,
                 blocks: shared.blocks,
                 before: shared.before,

@@ -25,7 +25,8 @@ tools/compare_reference.py core/sw/qa --work /tmp/compare
 
 For workbooks, use `core/sc/qa` and `core/chart2/qa` with `--types xlsx xlsm`. For
 presentations, use `core/sd/qa` and others with `--types pptx`. For documents of Word 97 to
-2003, use `--types doc`, for workbooks of Excel 97 to 2003 `--types xls`, and
+2003, use `--types doc`, for workbooks of Excel 97 to 2003 `--types xls`, for
+OpenDocument `--types odt fodt` or `--types odp fodp`, for RTF `--types rtf`, and
 for presentations of PowerPoint 97 to 2003 `--types ppt`.
 
 It needs `soffice` and `pdftotext`. The first run takes about ten minutes; later
@@ -108,8 +109,8 @@ cargo +nightly fuzz run document_xml -- -max_total_time=600
 ```
 
 Put `word/document.xml` of a few real files in `fuzz/corpus/document_xml` first. The
-target `convert` takes whole files of any format; PDF files and pictures are the most
-useful ones there, because they are not packed.
+target `convert` takes whole files of any format; PDF files, pictures, RTF and OpenDocument files
+in a single XML file are the most useful ones there, because they are not packed.
 The target `sheet_xml` takes the XML of a worksheet, a zero byte and
 `xl/styles.xml`. A table, a pivot table and a chart can follow, each after a zero
 byte. The target `slide_xml` takes the parts of a presentation in the same way; the

@@ -22,6 +22,12 @@ How close the pages come to those of LibreOffice is in
 | dotm | txt | text |
 | doc | pdf | visual |
 | doc | txt | text |
+| odt | pdf | visual |
+| odt | txt | text |
+| ott | pdf | visual |
+| ott | txt | text |
+| rtf | pdf | visual |
+| rtf | txt | text |
 | xlsx | pdf | visual |
 | xlsx | txt | text |
 | xlsm | pdf | visual |
@@ -54,6 +60,10 @@ How close the pages come to those of LibreOffice is in
 | ppsm | txt | text |
 | ppt | pdf | visual |
 | ppt | txt | text |
+| odp | pdf | visual |
+| odp | txt | text |
+| otp | pdf | visual |
+| otp | txt | text |
 | pdf | pdf | visual |
 | pdf | txt | text |
 | png | pdf | visual |
@@ -67,17 +77,17 @@ How close the pages come to those of LibreOffice is in
 | tif | pdf | visual |
 | tif | txt | text |
 
-Recognised but not readable: odt, ott, rtf, txt, xlsb, odp, otp, odg, otg.
+Recognised but not readable: txt, xlsb, odg, otg.
 
 ## Status
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 58 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 63 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 4 |
-| partial | Works with the listed limitations | 21 |
+| partial | Works with the listed limitations | 25 |
 | experimental | Implemented, but not compared with a reference | 1 |
-| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 7 |
+| missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 8 |
 
 ## Features
 
@@ -159,6 +169,16 @@ Recognised but not readable: odt, ott, rtf, txt, xlsb, odp, otp, odg, otg.
 | PowerPoint 97 to 2003 | Text of slides: levels, bullets, numbers, links | validated |  |
 | PowerPoint 97 to 2003 | Pictures, shapes, groups, tables, embedded objects | validated | Embedded objects and charts show their stored picture. PICT images are left out, and depth and parallel lines are drawn plainly; all are reported |
 | PowerPoint 97 to 2003 | Encrypted presentations, PowerPoint 95 and older | missing | Detected and refused |
+| OpenDocument texts | Paragraphs, styles, lists | validated |  |
+| OpenDocument texts | Page styles, headers, footers, sections, columns | partial | Of page styles that follow each other, the first two are used. Names of chapters in headers are the same on all pages, and backgrounds of sections are left out; all are reported |
+| OpenDocument texts | Tables | validated |  |
+| OpenDocument texts | Notes, fields, formulas, tracked changes | validated | Fields that need other files or a database show the stored text. Comments are left out and reported |
+| OpenDocument texts | Frames, pictures, shapes, charts | partial | Text along a path stands in straight lines, solid shapes are flat, and shadows of frames are left out; all are reported |
+| OpenDocument presentations | Slides with their masters, placeholders, tables and fields | partial | Text along a path stands in straight lines, scenes and media are left out, and picture bullets are plain signs; all are reported. Notes and handouts are not printed |
+| OpenDocument presentations | Encrypted documents, drawings (ODG) | missing | Detected and refused |
+| RTF | Text, code pages, formatting, styles, lists | validated |  |
+| RTF | Tables, sections, headers, notes | validated |  |
+| RTF | Fields, equations, pictures, shapes | partial | Comments, pictures of old Macs and the date of printing are left out and reported |
 | Scans | Text of PDF files | validated | In the order of reading, with tabs between the cells of a row and a form feed between pages. Hebrew and Arabic lines are turned around, but not their letters with special forms. Vertical text is not joined |
 | Scans | Text in scanned pages and pictures | partial | With the models that tools/ocr_models.py downloads; without them it is reported as unread. Latin letters, Chinese and Japanese; Cyrillic, Greek, Korean and Arabic are not read. Handwriting is read only in part, ¡ is mostly missing, and marks in boxes can come out as letters |
 | Scans | Searchable PDF files | validated | Pages keep their appearance. Links, comments, forms, bookmarks and the protection of a PDF file that gets text are left out and reported |

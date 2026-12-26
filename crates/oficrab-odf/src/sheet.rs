@@ -85,6 +85,7 @@ impl<'d, 'x: 'd> Reader<'_, 'd, 'x> {
     fn facts<'f>(&'f self, sheet: &'f str) -> Facts<'f> {
         Facts {
             sheet,
+            slide: None,
             title: self.title.as_deref(),
             around: self.around,
         }
@@ -582,13 +583,14 @@ impl<'d, 'x: 'd> Reader<'_, 'd, 'x> {
                     Content::Text(text) => text,
                     Content::Tab => "\t".to_owned(),
                     Content::Line => "\n".to_owned(),
-                    Content::Field(name, stored) => {
+                    Content::Field(field) => {
                         let facts = Facts {
                             sheet,
+                            slide: None,
                             title: self.title.as_deref(),
                             around: self.around,
                         };
-                        let text = facts.field(name, stored, &mut self.diagnostics);
+                        let text = facts.field(field, self.styles, None, &mut self.diagnostics);
                         text.unwrap_or_default()
                     }
                 };

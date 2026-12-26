@@ -9,7 +9,7 @@ parts where Word's or Writer's behaviour matters.
 | Crate | Version | Licence | Updated | Why |
 |---|---|---|---|---|
 | zip | 9.10.1 | MIT | 2026-12 | Reads and checks archives; only deflate, in pure Rust |
-| roxmltree | 0.21.3 | MIT/Apache | 2026-12 | A tree suits WordprocessingML, where meaning depends on neighbours. Refuses DTDs and limits nodes |
+| roxmltree | 0.21.3 | MIT/Apache | 2026-12 | A tree suits WordprocessingML, where meaning depends on neighbours. Refuses entities and limits nodes |
 | cfb | 0.17.0 | MIT | 2026-12 | OLE containers, to detect old and encrypted files |
 | fontdb | 0.24.0 | MIT | 2026-07 | Finds system fonts, also through fontconfig |
 | harfrust | 0.16.2 | MIT | 2026-11 | Shaping; the maintained port of HarfBuzz |
@@ -18,6 +18,7 @@ parts where Word's or Writer's behaviour matters.
 | unicode-linebreak | 0.1.5 | Apache | 2023-07 | Line break opportunities. Old, but small and stable |
 | hypher | 0.1.8 | MIT/Apache | 2026-09 | Divides words. Contains the TeX patterns with free licences for about 45 languages |
 | krilla | 0.8.2 | MIT/Apache | 2026-06 | PDF: [ADR 2](docs/adr/0002-krilla-for-pdf.md) |
+| imagesize | 0.14.0 | MIT | 2025-04 | Size of an image before krilla unpacks it; krilla already contains it |
 | png | 0.18.1 | MIT/Apache | 2026-02 | Writes converted bitmaps; krilla already contains it |
 | flate2 | 1.1.11 | MIT/Apache | 2026-11 | Unpacks EMZ and WMZ; zip already contains it |
 | tiff | 0.11.3 | MIT | 2026-02 | Reads TIFF with deflate, fax, JPEG and LZW. Refuses palettes, which `oficrab-image` works around |

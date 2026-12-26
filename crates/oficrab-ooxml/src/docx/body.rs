@@ -532,6 +532,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                         _ => Alignment::Start,
                     },
                     indented: attr(n, "relativeTo") == Some("indent"),
+                    gap: None,
                     leader: attr(n, "leader").and_then(tab_leader),
                 })),
                 "br" => items.push(Inline::Break(break_kind(n))),

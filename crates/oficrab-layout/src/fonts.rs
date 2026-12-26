@@ -65,6 +65,8 @@ const SUBSTITUTES: &[(&str, &[&str])] = &[
     ("tahoma", &["dejavusans", "liberationsans"]),
     ("segoeui", &["opensans", "dejavusans", "liberationsans"]),
     ("georgia", &["gelasio", "dejavuserif", "liberationserif"]),
+    // The same font in older programs.
+    ("starsymbol", &["opensymbol", "dejavusans"]),
     ("symbol", &["opensymbol", "dejavusans"]),
     ("wingdings", &["opensymbol", "dejavusans"]),
 ];

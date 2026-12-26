@@ -50,6 +50,17 @@ impl Slot {
 
     /// Where `strip` would start below the strips already in the column.
     pub fn position(&self, strip: &Strip, region: &Region) -> i32 {
+        let y = self.below(strip, region);
+        match (strip.based, region.base_lines) {
+            (Some(baseline), Some([first, pitch])) => {
+                y + (region.page_top + first - y - baseline).rem_euclid(pitch)
+            }
+            _ => y,
+        }
+    }
+
+    /// The same without the way to the next base line.
+    fn below(&self, strip: &Strip, region: &Region) -> i32 {
         let y = match self.strips.last() {
             Some((y, last)) => {
                 let closing = if strip.continues {
@@ -86,10 +97,7 @@ impl Slot {
             .retain(|note| note.strip.is_none_or(|strip| strip < from));
         let moved = self.strips.split_off(from);
         let strip = |(_, mut strip): (i32, Strip)| {
-            // Only its own objects are still in its way elsewhere.
-            if strip.floats.is_empty() {
-                strip.pushed = 0;
-            }
+            strip.leave_objects();
             strip
         };
         moved.into_iter().map(strip).collect()
@@ -112,6 +120,10 @@ pub(crate) struct Region {
     line: bool,
     pub top: i32,
     pub bottom: i32,
+    /// First base line below the top of the text of the page, and the distance
+    /// between them.
+    pub base_lines: Option<[i32; 2]>,
+    pub page_top: i32,
     /// Whether the document, not overflow, started the page.
     pub explicit: bool,
     /// Whether other text is above on the same page.
@@ -137,6 +149,8 @@ impl Region {
             line,
             top,
             bottom,
+            base_lines: None,
+            page_top: top,
             explicit: false,
             follows: false,
             table_parts: Vec::new(),
@@ -171,6 +185,11 @@ impl Region {
         !self.slot().is_empty() || !self.is_first_slot() || !is_start
     }
 
+    /// Whether no other column follows on the page.
+    pub fn is_last(&self) -> bool {
+        self.current + 1 == self.areas.len()
+    }
+
     /// Moves to the next column, if there is one.
     pub fn advance(&mut self) -> bool {
         let has_next = self.current + 1 < self.areas.len();
@@ -182,7 +201,7 @@ impl Region {
     pub fn skip_columns(&mut self) {
         let overflow = std::mem::take(&mut self.slot_mut().overflow);
         self.current = self.areas.len() - 1;
-        self.slot_mut().overflow.extend(overflow);
+        stack_lines(&mut self.slot_mut().overflow, overflow);
     }
 
     pub fn has_overflow(&self) -> bool {
@@ -195,10 +214,17 @@ impl Region {
     }
 
     /// Adds a strip to the current column.
-    pub fn push(&mut self, strip: Strip, notes: Vec<Placed>) {
+    pub fn push(&mut self, mut strip: Strip, notes: Vec<Placed>) {
         let y = self.slot().position(&strip, self);
+        let moved = y - self.slot().below(&strip, self);
+        strip.floats.iter_mut().for_each(|float| float.stay(moved));
         let slot = self.slot_mut();
-        slot.add_notes(Some(slot.strips.len()), notes);
+        // The rest of the notes above comes first.
+        if slot.overflow.is_empty() {
+            slot.add_notes(Some(slot.strips.len()), notes);
+        } else {
+            stack_lines(&mut slot.overflow, notes);
+        }
         slot.strips.push((y, strip));
     }
 
@@ -339,6 +365,15 @@ impl Region {
         })
         .collect()
     }
+}
+
+/// Puts stacked lines below others.
+pub(crate) fn stack_lines(lines: &mut Vec<Placed>, below: Vec<Placed>) {
+    let end = lines.last().map_or(0, |line| line.y + line.height);
+    lines.extend(below.into_iter().map(|line| Placed {
+        y: line.y + end,
+        ..line
+    }));
 }
 
 /// Divides stacked lines at a height. Positions in both parts start at zero.

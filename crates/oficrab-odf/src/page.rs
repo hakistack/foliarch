@@ -29,7 +29,7 @@ pub(crate) struct Shows {
     pub pictures: bool,
 }
 
-const ALL: Shows = Shows {
+pub(crate) const ALL: Shows = Shows {
     charts: true,
     drawings: true,
     pictures: true,

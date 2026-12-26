@@ -157,6 +157,7 @@ pub fn hang(label: &mut Run, start: Twips, first: &mut Twips, tabs: &mut TabStop
         label.content.push(Inline::EdgeTab(EdgeTab {
             align: Alignment::Start,
             indented: true,
+            gap: None,
             leader: None,
         }));
     } else if *first != Twips::ZERO {

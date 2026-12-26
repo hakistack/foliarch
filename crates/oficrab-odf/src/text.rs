@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use oficrab_calc::value_format::format_number;
 use oficrab_core::calendar::date;
 use oficrab_core::sheet::Surroundings;
 use oficrab_core::word::{
@@ -10,8 +11,10 @@ use oficrab_core::word::{
 use oficrab_core::{DiagnosticKind, Diagnostics};
 use roxmltree::Node;
 
+use crate::number::SlideDate;
+use crate::paragraph::TextLook;
 use crate::style::Styles;
-use crate::xml::{get, is, local, number};
+use crate::xml::{get, is, is_true, local, number};
 
 /// Most spaces that one element stands for.
 const MAX_SPACES: usize = 1000;
@@ -28,8 +31,19 @@ pub(crate) enum Content<'d> {
     Text(String),
     Tab,
     Line,
-    /// A field by its name, with the text that the document stores.
-    Field(&'d str, String),
+    Field(Field<'d>),
+}
+
+/// A field with the text that the document stores.
+pub(crate) struct Field<'d> {
+    pub name: &'d str,
+    pub stored: String,
+    /// Name of the number style.
+    pub format: Option<&'d str>,
+    /// Which part of a name it shows.
+    pub display: Option<&'d str>,
+    /// Whether it keeps its text.
+    pub is_fixed: bool,
 }
 
 /// The pieces of a paragraph in order. Where `collapses` is set, space between
@@ -99,12 +113,36 @@ fn collect<'d, 'x: 'd>(
         }
         "tab" => push(Content::Tab),
         "line-break" => push(Content::Line),
-        "" | "bookmark" | "bookmark-start" | "bookmark-end" | "ruby-text" | "note"
+        "" if is(n, "loext:page-name") => push(Content::Field(Field {
+            name: "page-name",
+            stored: String::new(),
+            format: None,
+            display: None,
+            is_fixed: false,
+        })),
+        "" => {
+            if let name @ ("header" | "footer" | "date-time") = local(n, "presentation") {
+                push(Content::Field(Field {
+                    name,
+                    stored: String::new(),
+                    format: None,
+                    display: None,
+                    is_fixed: false,
+                }));
+            }
+        }
+        "bookmark" | "bookmark-start" | "bookmark-end" | "ruby-text" | "note"
         | "soft-page-break" => {}
         name => {
             let stored = n.descendants().filter(Node::is_text);
             let stored = stored.filter_map(|n| n.text()).collect();
-            push(Content::Field(name, stored));
+            push(Content::Field(Field {
+                name,
+                stored,
+                format: get(n, "style:data-style-name"),
+                display: get(n, "text:display"),
+                is_fixed: is_true(get(n, "text:fixed")),
+            }));
         }
     }
     if let Some((style, link)) = inside {
@@ -114,9 +152,21 @@ fn collect<'d, 'x: 'd>(
     }
 }
 
+/// What the fields of a slide show.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct SlideFacts {
+    pub name: String,
+    pub header: String,
+    pub footer: String,
+    pub date: String,
+    /// Its format, if it is known, when the date is the present one.
+    pub date_format: Option<Option<SlideDate>>,
+}
+
 /// What fields show.
 pub(crate) struct Facts<'a> {
     pub sheet: &'a str,
+    pub slide: Option<&'a SlideFacts>,
     pub title: Option<&'a str>,
     pub around: &'a Surroundings<'a>,
 }
@@ -125,10 +175,50 @@ impl Facts<'_> {
     /// Text of a field, or the reason why it is not known.
     pub fn field(
         &self,
-        name: &str,
-        stored: String,
+        field: Field,
+        styles: &Styles,
+        language: Option<&str>,
         diagnostics: &mut Diagnostics,
     ) -> Option<String> {
+        let Field { name, stored, .. } = field;
+        if let Some(slide) = self.slide {
+            return match name {
+                "header" => Some(slide.header.clone()),
+                "footer" => Some(slide.footer.clone()),
+                "page-name" => Some(slide.name.clone()),
+                "file-name" => {
+                    let known = self.around.file_name.map(|name| match field.display {
+                        Some("name") => name.rsplit_once('.').map_or(name, |(name, _)| name),
+                        _ => name,
+                    });
+                    Some(known.map_or(stored, str::to_owned))
+                }
+                "date-time" | "date" | "time" => {
+                    let (format, stored) = match name {
+                        "date-time" => (slide.date_format.clone(), slide.date.clone()),
+                        _ if field.is_fixed => (None, stored),
+                        _ => {
+                            let format = field.format.unwrap_or_default();
+                            (Some(SlideDate::read(styles, format)), stored)
+                        }
+                    };
+                    let Some(format) = format else {
+                        return Some(stored);
+                    };
+                    let shown = format.zip(self.around.now).map(|(format, now)| {
+                        let days = now.days() as f64 + f64::from(now.seconds()) / 86_400.0;
+                        format_number(&format.code(language), days, false)
+                    });
+                    Some(shown.unwrap_or_else(|| {
+                        let message = "a date is not the present one, because its format or the \
+                                       time is not known";
+                        diagnostics.report(DiagnosticKind::Approximated, "odp.date", message);
+                        stored
+                    }))
+                }
+                _ => Some(stored),
+            };
+        }
         let mut missing = |code, what: &str| {
             let message = format!("{what} was left out, because it is not known");
             diagnostics.report(DiagnosticKind::Unsupported, code, message);
@@ -138,18 +228,18 @@ impl Facts<'_> {
             "sheet-name" => Some(self.sheet.to_owned()),
             "title" => match self.title.or(self.around.file_name) {
                 Some(title) => Some(title.to_owned()),
-                None => missing("ods.field-file-name", "the name of the file"),
+                None => missing("odf.field-file-name", "the name of the file"),
             },
             "file-name" => match self.around.file_name {
                 Some(name) => Some(name.to_owned()),
-                None => missing("ods.field-file-name", "the name of the file"),
+                None => missing("odf.field-file-name", "the name of the file"),
             },
             "date" => match self.around.now {
                 Some(now) => {
                     let (year, month, day) = date(now.days());
                     Some(format!("{month:02}/{day:02}/{year}"))
                 }
-                None => missing("ods.field-date", "the date or time of printing"),
+                None => missing("odf.field-date", "the date or time of printing"),
             },
             "time" => match self.around.now {
                 Some(now) => {
@@ -159,7 +249,7 @@ impl Facts<'_> {
                     let hour = (hour + 11) % 12 + 1;
                     Some(format!("{hour:02}:{minute:02}:{second:02} {half}"))
                 }
-                None => missing("ods.field-date", "the date or time of printing"),
+                None => missing("odf.field-date", "the date or time of printing"),
             },
             _ => Some(stored),
         }
@@ -186,36 +276,56 @@ pub(crate) fn paragraph<'d, 'x: 'd>(
     out.props.alignment = own
         .get("style:paragraph-properties", "fo:text-align")
         .and_then(alignment);
+    out.runs = runs(n, styles, &mark, facts, diagnostics);
+    out
+}
+
+/// Reads the text of a paragraph whose formatting is `mark`.
+pub(crate) fn runs<'d, 'x: 'd>(
+    n: Node<'d, 'x>,
+    styles: &Styles<'d, 'x>,
+    mark: &RunProps,
+    facts: &Facts,
+    diagnostics: &mut Diagnostics,
+) -> Vec<Run> {
+    let usual = TextLook {
+        own: mark.clone(),
+        size: mark.size.unwrap_or_default(),
+    };
+    let mut out = Vec::new();
     for piece in pieces(n, true) {
-        let mut props = mark.clone();
-        if let Some(name) = piece.style {
-            let style = styles.chain("text", Some(name)).without_default();
-            props.overlay(&styles.run_props(&style));
-        }
+        let props = usual.with(styles, piece.style).own;
         let content = match piece.content {
             Content::Text(text) if text.is_empty() => continue,
             Content::Text(text) => Inline::Text(text),
             Content::Tab => Inline::Tab,
             Content::Line => Inline::Break(BreakKind::Line),
-            Content::Field("page-number", _) => Inline::Field(FieldKind::Page(None)),
-            Content::Field("page-count", _) => {
-                Inline::Field(FieldKind::PageCount(NumberFormat::Decimal))
-            }
-            Content::Field(name, stored) => match facts.field(name, stored, diagnostics) {
-                Some(text) => Inline::Text(text),
-                None => continue,
+            Content::Field(field) => match field.name {
+                "page-number" => Inline::Field(FieldKind::Page(None)),
+                "page-count" => Inline::Field(FieldKind::PageCount(NumberFormat::Decimal)),
+                _ => match facts.field(field, styles, props.language.as_deref(), diagnostics) {
+                    Some(text) if text.is_empty() => continue,
+                    Some(text) => Inline::Text(text),
+                    None => continue,
+                },
             },
         };
-        out.runs.push(Run {
+        out.push(Run {
             props,
-            link: piece
-                .link
-                .map(|uri| Arc::new(LinkTarget::Uri(uri.to_owned()))),
+            link: piece.link.map(|address| Arc::new(target(address))),
             content: vec![content],
             ..Default::default()
         });
     }
     out
+}
+
+/// Where an address leads. Those of slides start with a number sign.
+pub(crate) fn target(address: &str) -> LinkTarget {
+    match address.strip_prefix('#') {
+        Some(name) => LinkTarget::Bookmark(name.to_owned()),
+        None => LinkTarget::Uri(address.to_owned()),
+    }
 }
 
 pub(crate) fn alignment(value: &str) -> Option<Alignment> {

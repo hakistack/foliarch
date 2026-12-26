@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use oficrab_core::drawing::{
     Drawing, DrawingContent, GroupItem, LineEnd, PathCommand, Shape, ShapeOutline, Stroke, TextBox,
+    TextFit,
 };
 use oficrab_core::geometry::{Geometry, GeometryPath, WHOLE, arc, preset, rectangle, scaled};
 use oficrab_core::sheet::{
@@ -18,11 +19,13 @@ use crate::chart;
 use crate::control;
 use crate::formula;
 use crate::geometry::{plain, read, view_box};
-use crate::graphic::{Files, Look};
+use crate::graphic::{Files, GRAPHIC, Look};
+use crate::math;
 use crate::page::Shows;
+use crate::shape_text::ShapeText;
 use crate::source::Source;
-use crate::style::{Styles, degrees};
-use crate::text::{Facts, alignment, paragraph, paragraphs};
+use crate::style::{Chain, Styles, degrees};
+use crate::text::Facts;
 use crate::xml::{child, children, get, is, is_true, local, number, points};
 
 /// Deepest nesting of groups.
@@ -30,7 +33,7 @@ const MAX_DEPTH: usize = 32;
 /// Most cells that are counted to find where an object starts.
 const MAX_STEPS: usize = 10_000;
 /// Interior of shapes for which the document gives none.
-const FILL: Rgb = Rgb(0x72, 0x9F, 0xCF);
+pub(crate) const FILL: Rgb = Rgb(0x72, 0x9F, 0xCF);
 /// Space between the edges of a shape and its text: left, top, right, bottom.
 const PADDING: [Twips; 4] = [Twips(142), Twips(71), Twips(142), Twips(71)];
 /// Extra room on the sides that text without line breaks can grow to.
@@ -38,6 +41,9 @@ const ROOM: Twips = Twips(0x4000);
 /// Twips in a point, and in 1/100 mm.
 const POINT: f64 = 20.0;
 const HUNDREDTH: f64 = 1440.0 / 2540.0;
+
+/// Space around the text of a frame in documents without a style for frames.
+const FRAME_PADDING: Twips = Twips(85);
 
 /// Reads the drawings of a sheet.
 pub(crate) struct Objects<'a, 'f, 'd, 'x> {
@@ -47,15 +53,26 @@ pub(crate) struct Objects<'a, 'f, 'd, 'x> {
     pub sheet: usize,
     pub facts: Facts<'a>,
     pub shows: Shows,
+    /// Whether they are in a text document, where shapes have no common styles
+    /// and no usual space around their text.
+    pub in_text: bool,
+    /// Distance between the usual tab stops, if the document sets one.
+    pub default_tab: Option<Twips>,
+    /// Whether space between paragraphs adds up.
+    pub adds_spacing: bool,
+    /// Colour of the page behind the objects.
+    pub back: Option<Rgb>,
+    /// Name of the master page of a slide.
+    pub master: &'a str,
     pub files: &'a mut Files<'f>,
     pub diagnostics: &'a mut Diagnostics,
 }
 
 /// An object with its place. Lengths are in twips and count from the cell or
 /// the sheet that it belongs to.
-struct Placed {
+pub(crate) struct Placed {
     /// Left, top, width and height without the rotation.
-    area: [f64; 4],
+    pub area: [f64; 4],
     /// Degrees, clockwise around the middle.
     rotation: f64,
     content: DrawingContent,
@@ -63,7 +80,7 @@ struct Placed {
 }
 
 impl Placed {
-    fn drawing(self) -> Drawing {
+    pub fn drawing(self) -> Drawing {
         let [_, _, width, height] = self.area.map(twips);
         let mut out = Drawing::new(self.content, width, height);
         out.rotation = self.rotation as f32;
@@ -72,7 +89,7 @@ impl Placed {
     }
 
     /// The area whose width and height a turned object has at least about.
-    fn outer(&self) -> [f64; 4] {
+    pub fn outer(&self) -> [f64; 4] {
         let [x, y, width, height] = self.area;
         match (45.0..135.0).contains(&self.rotation.rem_euclid(180.0)) {
             true => {
@@ -84,7 +101,7 @@ impl Placed {
     }
 }
 
-fn twips(value: f64) -> Twips {
+pub(crate) fn twips(value: f64) -> Twips {
     Twips(value.round().clamp(-1e8, 1e8) as i32)
 }
 
@@ -166,7 +183,7 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
         Ok(out.into_iter().map(|(_, object)| object).collect())
     }
 
-    fn dropped(&mut self, code: &'static str, message: impl Into<String>) {
+    pub fn dropped(&mut self, code: &'static str, message: impl Into<String>) {
         self.diagnostics
             .report(DiagnosticKind::Unsupported, code, message);
     }
@@ -178,15 +195,55 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
 
     fn look(&self, n: Node<'d, 'x>) -> Look<'a, 'd, 'x> {
         let name = get(n, "draw:style-name");
+        let mut chain = self.styles.chain("graphic", name);
+        let own = chain.without_default().styles;
+        let has_parent = |n: &Node| get(*n, "style:parent-style-name").is_some();
+        if !self.master.is_empty() && !own.last().is_some_and(|n| own.len() > 1 || has_parent(n)) {
+            // `SdDrawDocument::CreateLayoutTemplates`: objects on slides that
+            // name no style have this one.
+            let usual = self.styles.chain("graphic", Some("standard"));
+            chain = Chain::of([own, usual.styles].concat());
+        }
+        if let Some(name) = get(n, "presentation:style-name") {
+            let named = |name: &str| {
+                let own = self.styles.named("presentation", name)?;
+                get(own, "style:name")
+            };
+            let name = named(name).or_else(|| {
+                let kind = match get(n, "presentation:class")? {
+                    "outline" => "outline1",
+                    class => class,
+                };
+                named(&format!("{}-{kind}", self.master))
+            });
+            // Placeholders share the usual properties of other shapes.
+            let usual = self.styles.chain("graphic", None);
+            chain = self.styles.chain("presentation", name);
+            chain.styles.extend(usual.styles);
+        }
+        if self.in_text && !is(n, "draw:frame") {
+            let is_own = |n: &Node| get(*n, "style:parent-style-name").is_some();
+            if chain.styles.first().is_some_and(is_own) {
+                let own = chain.styles[0];
+                let usual = chain.styles.last().copied();
+                let usual = usual.filter(|n| is(*n, "style:default-style"));
+                chain = Chain::of([own].into_iter().chain(usual).collect());
+            }
+        }
         Look {
             styles: self.styles,
-            chain: self.styles.chain("graphic", name),
+            chain,
+            kind: GRAPHIC,
             base: "",
         }
     }
 
-    fn object(&mut self, n: Node<'d, 'x>, depth: usize) -> Result<Option<Placed>> {
+    /// Reads one drawing; `None` if it does not show.
+    pub fn object(&mut self, n: Node<'d, 'x>, depth: usize) -> Result<Option<Placed>> {
         let look = self.look(n);
+        if is_true(get(n, "presentation:placeholder")) {
+            return Ok(None);
+        }
         let is_printed = look.get("style:print-content") != Some("false")
             && !matches!(get(n, "draw:display"), Some("none" | "screen"));
         if !is_printed {
@@ -235,7 +292,7 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
                     control::draw(n, definition, &look, self.styles, [own[2], own[3]])
                 });
                 let Some(shape) = shape else {
-                    self.dropped("ods.control", "a form control was dropped");
+                    self.dropped("odf.control", "a form control was dropped");
                     return Ok(None);
                 };
                 DrawingContent::Shape(shape)
@@ -261,7 +318,7 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
                 }
                 None => {
                     let message = format!("a drawing of the type {kind} was dropped");
-                    self.dropped("ods.drawing", message);
+                    self.dropped("odf.drawing", message);
                     return Ok(None);
                 }
             },
@@ -350,17 +407,17 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
                 }
                 if shape.text.is_some() {
                     let message = "the text of a shape that leans stands upright";
-                    self.approximated("ods.lean", message);
+                    self.approximated("odf.lean", message);
                 }
             }
-            _ => self.approximated("ods.lean", "a picture that leans stands upright"),
+            _ => self.approximated("odf.lean", "a picture that leans stands upright"),
         }
     }
 
     fn group(&mut self, n: Node<'d, 'x>, depth: usize) -> Result<Option<Placed>> {
         if depth >= MAX_DEPTH {
             self.dropped(
-                "ods.drawing",
+                "odf.drawing",
                 "groups inside of too many groups were dropped",
             );
             return Ok(None);
@@ -419,19 +476,76 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
                 halos: look.halos(),
             })));
         }
+        if let Some(own) = child(n, "table:table") {
+            let table = self.table(own, area)?;
+            return Ok(Some(DrawingContent::Table(table.into())));
+        }
+        let Some(content) = self.object_or_picture(n, look, area)? else {
+            return Ok(None);
+        };
+        // They have neither a fill nor a line unless their own style says so
+        // (`OleProperties` in LibreOffice).
+        let look = &Look {
+            chain: Chain::of(look.chain.styles.iter().take(1).copied().collect()),
+            ..*look
+        };
+        let shows = |name| look.get(name).is_some_and(|value| value != "none");
+        if self.in_text || !shows("draw:fill") && !shows("draw:stroke") {
+            return Ok(Some(content));
+        }
+        // The area behind it.
+        let fill = match shows("draw:fill") {
+            true => look.fill(FILL, self.files, self.diagnostics)?,
+            false => None,
+        };
+        let line = look.stroke(false, self.diagnostics);
+        let back = DrawingContent::Shape(Shape {
+            outlines: rectangle().outlines(fill.as_ref(), (line, [None; 2])),
+            text: None,
+            halos: Vec::new(),
+        });
+        let [_, _, width, height] = area.map(twips);
+        let items = [back, content].map(|content| GroupItem {
+            x: Twips::ZERO,
+            y: Twips::ZERO,
+            drawing: Drawing::new(content, width, height),
+        });
+        Ok(Some(DrawingContent::Group(items.into())))
+    }
+
+    fn object_or_picture(
+        &mut self,
+        n: Node<'d, 'x>,
+        look: &Look<'a, 'd, 'x>,
+        area: [f64; 4],
+    ) -> Result<Option<DrawingContent>> {
         let object = child(n, "draw:object");
         if let Some(object) = object
             && let Some(content) = self.chart(object)?
         {
             return Ok(self.shows.charts.then_some(content));
         }
+        if let Some(object) = object
+            && self.shows.pictures
+            && let Some(content) = self.formula(object)?
+        {
+            return Ok(Some(content));
+        }
         if !self.shows.pictures {
             return Ok(None);
         }
         let clip = look.get("fo:clip").and_then(clip);
+        // Several files can show the same thing, of which the first one that can
+        // be read counts.
+        let mut missing = Diagnostics::default();
         for image in children(Some(n), "draw:image") {
-            let picture = self.files.picture(image, "", clip, self.diagnostics)?;
-            let Some(mut picture) = picture else { continue };
+            let mut found = Diagnostics::default();
+            let picture = self.files.picture(image, "", clip, &mut found)?;
+            let Some(mut picture) = picture else {
+                missing.extend(found);
+                continue;
+            };
+            self.diagnostics.extend(found);
             if let DrawingContent::Picture(picture) = &mut picture {
                 let mirror = look.get("style:mirror").unwrap_or("none");
                 picture.mirror = [mirror.contains("horizontal"), mirror.contains("vertical")];
@@ -445,16 +559,17 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
                 && is_plain("draw:gamma", &["100%", "1"]))
             {
                 let message = "a picture is shown without its changes of colours";
-                self.approximated("ods.picture-colors", message);
+                self.approximated("odf.picture-colors", message);
             }
             return Ok(Some(picture));
         }
+        self.diagnostics.extend(missing);
         let has_image = child(n, "draw:image").is_some();
         if !has_image && area[2] > 0.0 {
             let inside = n.children().find(|n| !local(*n, "draw").is_empty());
             let kind = inside.map_or("frame", |n| local(n, "draw"));
             let message = format!("an embedded object of the type {kind} was dropped");
-            self.dropped("ods.object", message);
+            self.dropped("odf.object", message);
         }
         Ok(None)
     }
@@ -508,10 +623,54 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
             Err(error) => {
                 let message = format!("an embedded object was left out: {error}");
                 let kind = DiagnosticKind::Malformed;
-                self.diagnostics.report(kind, "ods.damaged-part", message);
+                self.diagnostics.report(kind, "odf.damaged-part", message);
                 Ok(None)
             }
         }
+    }
+
+    /// The formula that `draw:object` contains or refers to.
+    fn formula(&mut self, n: Node) -> Result<Option<DrawingContent>> {
+        /// Size of the letters where the formula gives none, in points.
+        const USUAL: f32 = 12.0;
+        if let Some(math) = math::find(n) {
+            let size = Twips::from_points(USUAL);
+            return Ok(Some(math::draw(math, size)));
+        }
+        let href = get(n, "xlink:href").unwrap_or_default();
+        let Some(package) = &mut self.files.package else {
+            return Ok(None);
+        };
+        if href.is_empty() || href.contains(':') {
+            return Ok(None);
+        }
+        let base = normalize(href);
+        let part = format!("{base}/content.xml");
+        // The chart reader has reported it if it is damaged.
+        let Ok(Some(content)) = package.read_xml(&part) else {
+            return Ok(None);
+        };
+        let Ok(content) = parse_xml(&part, &content, self.files.limits) else {
+            return Ok(None);
+        };
+        let Some(math) = math::find(content.root_element()) else {
+            return Ok(None);
+        };
+        let part = format!("{base}/settings.xml");
+        let settings = package.read_xml(&part).ok().flatten();
+        let settings = settings.as_deref().unwrap_or_default();
+        let settings = parse_xml(&part, settings, self.files.limits).ok();
+        let size = settings.and_then(|doc| {
+            let mut all = doc.descendants();
+            let own = all.find(|n| {
+                n.attributes()
+                    .any(|a| a.name() == "name" && a.value() == "BaseFontHeight")
+            })?;
+            own.text()?.trim().parse::<f32>().ok()
+        });
+        let size = size.filter(|size| (1.0..=500.0).contains(size));
+        let size = Twips::from_points(size.unwrap_or(USUAL));
+        Ok(Some(math::draw(math, size)))
     }
 
     // Shapes
@@ -561,7 +720,7 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
                 paths.push([end, moved(end, distance + distance.signum() * over)]);
             }
             let message = "the lines of a dimension have other distances than in the document";
-            self.approximated("ods.measure", message);
+            self.approximated("odf.measure", message);
         }
         let all = || paths.iter().flatten();
         let edge = |axis: usize, end: fn(f64, f64) -> f64| {
@@ -597,10 +756,10 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
                     return Ok(None);
                 };
                 if is_true(get(own, "draw:extrusion")) {
-                    self.approximated("ods.extrusion", "a solid shape is drawn flat");
+                    self.approximated("odf.extrusion", "a solid shape is drawn flat");
                 }
                 if is_true(get(own, "draw:text-path")) {
-                    self.approximated("ods.text-path", "bent text stands in straight lines");
+                    self.approximated("odf.text-path", "bent text stands in straight lines");
                 }
                 read(own, size.map(|side| (side / HUNDREDTH).max(1.0)))
             }
@@ -656,9 +815,17 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
             let line = [place(x, y), place(near[0], near[1])];
             outlines.push(line_outline(line, stroke, ends));
         }
+        let mut text = self.text(n, look, inside);
+        if let (Some(text), Some(own)) = (&mut text, child(n, "draw:enhanced-geometry")) {
+            // Positive angles turn counterclockwise, and what is upside down
+            // has its text like that, too.
+            let angle = degrees(own, "draw:text-rotate-angle").unwrap_or(0.0);
+            let half = is_true(get(own, "draw:mirror-vertical"));
+            text.rotation = (if half { 180.0 } else { 0.0 } - angle).rem_euclid(360.0) as f32;
+        }
         Ok(Some(Shape {
             outlines,
-            text: self.text(n, look, inside),
+            text,
             halos: look.halos(),
         }))
     }
@@ -670,34 +837,83 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
         look: &Look<'a, 'd, 'x>,
         area: [f32; 4],
     ) -> Option<TextBox> {
-        let paragraph_property = |name| look.chain.get("style:paragraph-properties", name);
-        let mut base = RunProps {
-            font: Some("Liberation Sans".to_owned()),
-            size: Some(Twips(200)),
-            ..Default::default()
-        };
-        base.overlay(&self.styles.run_props(&look.chain));
-        let usual = paragraph_property("fo:text-align").and_then(alignment);
-        let mut blocks = Vec::new();
-        for n in paragraphs(n) {
-            let mut own = paragraph(n, self.styles, &base, &self.facts, self.diagnostics);
-            own.props.alignment = own.props.alignment.or(usual);
-            blocks.push(own);
-        }
-        let mut runs = blocks.iter().flat_map(|own| &own.runs);
-        let is_blank = runs.all(|run| {
-            let mut content = run.content.iter();
-            content.all(|part| matches!(part, Inline::Text(text) if text.trim().is_empty()))
-        });
-        if is_blank {
+        let mut inside = n.descendants().filter(|n| local(*n, "text") == "p");
+        if let Some(only) = inside.next()
+            && !only.has_children()
+            && inside.next().is_none()
+        {
             return None;
         }
+        let out = self.text_box(n, look, area);
+        let runs = |block: &Block| match block {
+            Block::Paragraph(own) => own.runs.iter().all(|run| {
+                let mut content = run.content.iter();
+                content.all(|part| matches!(part, Inline::Text(text) if text.trim().is_empty()))
+            }),
+            _ => false,
+        };
+        (!out.blocks.iter().all(runs)).then_some(out)
+    }
+
+    /// The text of a shape or a cell, also if it is empty.
+    pub fn text_box(
+        &mut self,
+        n: Node<'d, 'x>,
+        look: &Look<'a, 'd, 'x>,
+        area: [f32; 4],
+    ) -> TextBox {
+        let paragraph_property = |name| look.chain.get("style:paragraph-properties", name);
+        // What a fill looks like does not matter much here.
+        let mut found = Diagnostics::default();
+        let fill = look.fill(FILL, self.files, &mut found).ok().flatten();
+        let reader = ShapeText {
+            styles: self.styles,
+            chain: &look.chain,
+            text_style: get(n, "draw:text-style-name")
+                .or_else(|| get(n.parent_element()?, "draw:text-style-name")),
+            is_text_style_usual: self.in_text,
+            base: RunProps {
+                font: Some("Liberation Sans".to_owned()),
+                size: Some(Twips(200)),
+                ..Default::default()
+            },
+            default_tab: self.default_tab,
+            adds_spacing: self.adds_spacing,
+            back: match &fill {
+                Some(fill) => fill.color(),
+                None => self.back,
+            },
+            facts: &self.facts,
+        };
+        let blocks = reader.read(n, self.diagnostics);
+        let padding = |look: &Look, side: &str| {
+            let own = look.get(&format!("fo:padding-{side}"));
+            let own = own.or_else(|| look.get("fo:padding")).and_then(points)?;
+            Some(twips(own * POINT))
+        };
+        // `SdXMLCustomShapeContext`: the text of such a shape is in a frame,
+        // which has the usual style of frames.
+        let parent = look.chain.attribute("style:parent-style-name");
+        let is_framed = self.in_text
+            && is(n, "draw:custom-shape")
+            && parent.is_some_and(|name| name.starts_with("Frame"));
+        let frame = Look {
+            styles: self.styles,
+            chain: self.styles.chain("graphic", Some("Frame")),
+            kind: GRAPHIC,
+            base: "",
+        };
         let mut sides = PADDING.iter().zip(["left", "top", "right", "bottom"]);
         let mut insets: [Twips; 4] = std::array::from_fn(|_| {
             let (usual, side) = sides.next().unwrap_or((&PADDING[0], "left"));
-            let own = look.get(&format!("fo:padding-{side}"));
-            let own = own.or_else(|| look.get("fo:padding")).and_then(points);
-            own.map_or(*usual, |own| twips(own * POINT))
+            let usual = match self.in_text {
+                true if is_framed => padding(&frame, side).unwrap_or(FRAME_PADDING),
+                true => Twips::ZERO,
+                // Only the style of new shapes has space around the text.
+                false if self.facts.slide.is_some() => Twips::ZERO,
+                false => *usual,
+            };
+            padding(look, side).unwrap_or(usual)
         });
         let direction = match look
             .get("style:writing-mode")
@@ -710,7 +926,9 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
         let place = look.get("draw:textarea-horizontal-align");
         let centered = place == Some("center");
         let grows = is_true(look.get("draw:auto-grow-width"));
-        if look.get("fo:wrap-option") == Some("no-wrap") || grows {
+        // Lines in frames for text and in cells always wrap.
+        let is_box = is(n, "draw:text-box") || is(n, "table:table-cell");
+        if look.get("fo:wrap-option") == Some("no-wrap") && !is_box || grows {
             let (start, end) = match direction {
                 TextDirection::Horizontal => (0, 2),
                 TextDirection::Up => (3, 1),
@@ -727,7 +945,7 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
             }
         }
         let blocks: Vec<_> = blocks.into_iter().map(Block::Paragraph).collect();
-        Some(TextBox {
+        TextBox {
             blocks: blocks.into(),
             before: Vec::new(),
             continues: false,
@@ -744,11 +962,25 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
             },
             centered,
             columns: None,
-            fit_height: false,
+            fit: fit(look),
             color: None,
             warp: None,
-        })
+        }
     }
+}
+
+/// Whether text changes its size to fit its shape. Two properties say so.
+fn fit(look: &Look) -> TextFit {
+    for n in look.chain.properties(look.kind) {
+        let own = [get(n, "draw:fit-to-size"), get(n, "style:shrink-to-fit")];
+        match own {
+            [Some("true" | "all"), _] => return TextFit::Zoom,
+            [Some("shrink-to-fit"), _] | [_, Some("true")] => return TextFit::Shrink,
+            [None, None] => {}
+            _ => return TextFit::Spill,
+        }
+    }
+    TextFit::Spill
 }
 
 type Found = Result<Option<oficrab_core::chart::Chart>>;
@@ -849,7 +1081,7 @@ fn matrix(text: &str) -> Option<Matrix> {
 }
 
 /// The parts that `fo:clip` cuts off in points: left, top, right and bottom.
-fn clip(value: &str) -> Option<[f64; 4]> {
+pub(crate) fn clip(value: &str) -> Option<[f64; 4]> {
     let inside = value.trim().strip_prefix("rect(")?.strip_suffix(')')?;
     let sides = inside.split([' ', ',']).filter(|part| !part.is_empty());
     let mut sides = sides.map(|side| points(side).unwrap_or(0.0));

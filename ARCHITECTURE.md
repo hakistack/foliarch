@@ -14,13 +14,14 @@ bytes ──► oficrab-ooxml ──► WordDocument ──► oficrab-layout �
 |---|---|---|
 | `oficrab-core` | Models of documents, workbooks and presentations, outlines of preset shapes, units, limits, errors, diagnostics | read or write any format |
 | `oficrab-package` | ZIP containers and XML with limits for hostile files | know what the parts mean |
-| `oficrab-image` | Metafiles as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
+| `oficrab-image` | Metafiles of Windows and StarView as vector drawings; BMP and TIFF as PNG | know about documents, pages or fonts |
 | `oficrab-ooxml` | OPC packages, WordprocessingML, SpreadsheetML, PresentationML, DrawingML, VML | know about pages or fonts |
 | `oficrab-doc` | Documents of Word 97 to 2003: streams, pieces of text, formatting, shapes | know about pages or fonts |
 | `oficrab-xls` | Workbooks of Excel 97 to 2003: records, formulas, formats, charts | know about pages or fonts |
 | `oficrab-ppt` | Presentations of PowerPoint 97 to 2003: saved versions, masters, styles, text | know about pages or fonts |
 | `oficrab-art` | What binary Office files share: drawings and their pictures, title and author | know which program wrote the file |
-| `oficrab-odf` | OpenDocument: styles, spreadsheets, shapes, charts | know about pages or fonts |
+| `oficrab-odf` | OpenDocument: styles, texts, spreadsheets, presentations, shapes, charts | know about pages or fonts |
+| `oficrab-rtf` | RTF: groups, code pages, formatting, tables, shapes | know about pages or fonts |
 | `oficrab-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
 | `oficrab-scan` | Pages that are finished: PDF files and pictures | know about fonts of the output |
 | `oficrab-ocr` | Text in pictures: finding lines, reading them, their order | know about documents or files |
@@ -43,13 +44,24 @@ file does. Layout resolves them, because the result depends on the place: a
 table style changes the paragraphs of its cells. Properties are optional
 everywhere, and `overlay` puts one layer over another.
 
-DOCX and DOC files become the same `WordDocument`, so layout has no code for either.
-What both formats say in the same words has one reader in `oficrab-core`: instructions of
+DOCX, DOC, RTF and ODT files become the same `WordDocument`, so layout has no code for any
+of them. What several formats say in the same words has one reader in `oficrab-core`: instructions of
 fields (`field.rs`), `EQ` fields (`equation.rs`), tracked changes (`changes.rs`) and
 outlines in the language of VML (`geometry.rs`). `oficrab-doc` opens a file in three steps:
 `file.rs` puts the pieces of text in order and finds the formatting of every position,
-`format.rs` and `table.rs` apply its modifiers, and `body.rs` and `grid.rs` make
-paragraphs, tables and frames.
+`format.rs` and `table.rs` apply its modifiers, and `body.rs` makes paragraphs. Tables and
+frames come from `oficrab-core::flow`, which RTF files share, as both formats only mark where
+cells and rows end.
+
+`oficrab-rtf` reads a file once from start to end with a stack of open groups (`body.rs`).
+Each group keeps the formatting that its words change. Drawings become the records that
+`oficrab-art` reads, and equations the markup that `oficrab-ooxml` reads.
+
+An ODT file names a style for almost everything. `oficrab-odf` turns named styles into styles
+of the model and automatic ones into direct formatting (`paragraph.rs`), and master pages into
+sections (`master.rs`). Frames get a place that counts from the page, the paragraph or the
+character (`anchor.rs`). Where Writer and Word disagree, settings of the model say which rule
+holds instead of naming the program, as for spreadsheets.
 
 ## Lengths are whole twips
 
@@ -134,6 +146,10 @@ A shape on a slide looks for each property in itself, in its own style, in the
 placeholder of the layout and in that of the master. Text looks in the run, the
 paragraph, the lists of the shape and of both placeholders, and at last in the
 styles of the master and the presentation (`docx/plain_text.rs`).
+
+ODP files become the same `Presentation`, one slide for each page and one `SlideLayout` for each
+master and the fields it shows (`presentation.rs`). Their shapes and charts have the reader
+that spreadsheets use (`object.rs`).
 
 PPT files become the same `Presentation`. Every save adds the parts that it changed to the
 end of such a file, so `oficrab-ppt` first finds the newest version of each (`file.rs`). A

@@ -1,18 +1,29 @@
 //! OpenDocument import.
 
+mod anchor;
+mod body;
 mod cell;
 mod chart;
 mod condition;
 mod control;
+mod document;
 mod formula;
 mod geometry;
 mod graphic;
+mod list;
+mod master;
+mod math;
 mod number;
 mod object;
 mod page;
+mod paragraph;
+mod presentation;
+mod shape_text;
 mod sheet;
+mod slide_table;
 mod source;
 mod style;
+mod table;
 mod text;
 mod xml;
 
@@ -32,6 +43,9 @@ use self::source::Source;
 use self::style::{Styles, lists};
 use self::text::Facts;
 use self::xml::{child, children, get, is, local, number};
+
+pub use self::document::import_odt;
+pub use self::presentation::import_odp;
 
 const CONTENT: &str = "content.xml";
 const STYLES: &str = "styles.xml";
@@ -127,7 +141,7 @@ pub fn import_ods(
     let date_1904 = start == Some("1904-01-01");
     if !matches!(start, None | Some("1899-12-30" | "1904-01-01")) {
         let message = "dates that count from another day than usual can be wrong";
-        diagnostics.report(DiagnosticKind::Approximated, "ods.null-date", message);
+        diagnostics.report(DiagnosticKind::Approximated, "odf.null-date", message);
     }
 
     let usual = cell_styles.chain("table-cell", Some(USUAL));
@@ -220,10 +234,16 @@ pub fn import_ods(
             sheet: index,
             facts: Facts {
                 sheet: &sheet.name,
+                slide: None,
                 title: out.metadata.title.as_deref(),
                 around,
             },
             shows: *shows,
+            in_text: false,
+            default_tab: None,
+            adds_spacing: false,
+            back: None,
+            master: "",
             files: &mut files,
             diagnostics: &mut diagnostics,
         };
@@ -248,7 +268,7 @@ fn optional<'x>(
         Some(Err(error @ Error::LimitExceeded { .. })) => Err(error),
         Some(Err(error)) => {
             let message = format!("{part} was left out: {error}");
-            diagnostics.report(DiagnosticKind::Malformed, "ods.damaged-part", message);
+            diagnostics.report(DiagnosticKind::Malformed, "odf.damaged-part", message);
             Ok(None)
         }
     }

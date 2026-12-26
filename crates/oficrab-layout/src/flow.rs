@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use oficrab_core::drawing::{Fill, Placement};
 use oficrab_core::word::{
-    Alignment, Block, Border, Borders, BreakKind, Color, FieldKind, Inline, LabelSuffix, LineAlign,
-    NoteKind, Numbering, Paragraph, ParagraphProps, ParagraphSpace, Rgb, Run, RunProps, StyleKind,
-    WordDocument,
+    Alignment, BaseLines, Block, Border, Borders, BreakKind, Color, EdgeTab, FieldKind, Inline,
+    LabelSuffix, LineAlign, LineSpacing, NoteKind, Numbering, Paragraph, ParagraphProps,
+    ParagraphSpace, Rgb, Run, RunProps, StyleKind, WordDocument,
 };
 use oficrab_core::{Diagnostics, Result, Twips};
 
@@ -20,11 +20,11 @@ use crate::changes;
 use crate::display::{Area, Item};
 use crate::drawing::{Float, Object, Site, Top};
 use crate::fonts::FontSet;
-use crate::lines::{Line, LineFormat, break_lines};
+use crate::lines::{Line, LineFormat, Turn, break_lines};
 use crate::numbering::{Counters, Label};
 use crate::ruby::RubyFormat;
 use crate::shape::{Cells, FieldValues, Shaper, TextFlow};
-use crate::table::Row;
+use crate::table::{Cut, Row};
 
 /// A place that links and the outline can refer to.
 #[derive(Clone, Debug)]
@@ -70,6 +70,8 @@ pub(crate) struct Strip {
     pub notes: Vec<usize>,
     /// Distance from the top to the baseline, for a line that gets a number.
     pub baseline: Option<i32>,
+    /// The same, for a line that stands on the base lines of the page.
+    pub based: Option<i32>,
     /// Objects anchored to the strip.
     pub floats: Vec<Float>,
     /// Whether an automatic page break may come before the strip.
@@ -79,6 +81,8 @@ pub(crate) struct Strip {
     /// Whether the strip belongs to the same table or bordered box as the
     /// strip above it, which then leaves out its closing lines.
     pub continues: bool,
+    /// Whether the first item is the background of the space above.
+    pub fills: bool,
     pub closing: Closing,
     /// Table header to repeat when the strip starts a page.
     pub header: Option<Rc<Vec<Strip>>>,
@@ -98,6 +102,8 @@ pub(crate) struct Previous {
     /// Page or column break at the end of the block.
     pub page_break: Option<BreakKind>,
     boxed: Option<(Borders, [i32; 2])>,
+    /// Its background and the edges of it, if it has no borders.
+    shade: Option<(Rgb, [i32; 2])>,
     /// Definition of the list the block belongs to.
     list: Option<u32>,
     /// The same, if its space below is automatic.
@@ -120,10 +126,12 @@ impl Strip {
             marks: Vec::new(),
             notes: Vec::new(),
             baseline: None,
+            based: None,
             floats: Vec::new(),
             can_break: false,
             force_break: None,
             continues: false,
+            fills: false,
             closing: Closing::default(),
             header: None,
             hyphen: None,
@@ -138,8 +146,21 @@ impl Strip {
         }
     }
 
+    /// Adapts the strip to another column, where only its own objects are still
+    /// in its way.
+    pub fn leave_objects(&mut self) {
+        if self.floats.is_empty() {
+            self.pushed = 0;
+        }
+    }
+
     /// Adapts the strip to being the first on a page.
     pub fn trim_top(&mut self) {
+        if std::mem::take(&mut self.fills)
+            && let Content::Items(items) = &mut self.content
+        {
+            items.remove(0);
+        }
         let leading = std::mem::take(&mut self.leading);
         if leading > 0
             && let Content::Items(items) = &mut self.content
@@ -321,30 +342,37 @@ impl Placed {
         self.row.as_ref().is_some_and(|nested| nested.continues)
     }
 
-    /// Divides a row so that the first part ends above `bottom`. The second
-    /// part keeps its lower end.
-    pub fn split(&self, bottom: i32, anywhere: bool) -> Option<(Self, Self)> {
+    /// Finds where to divide a row so that the first part ends above `bottom`.
+    pub fn cuts(&self, bottom: i32, anywhere: bool) -> Option<Vec<Cut>> {
         let nested = self.row.as_ref().filter(|nested| !nested.row.cant_split)?;
         let room = bottom - self.y - nested.closing.height;
-        let ((head, head_height), (tail, tail_height)) = nested.row.split(room, anywhere)?;
+        nested.row.cuts(room, anywhere)
+    }
+
+    /// Takes the first part off a row. The second part keeps its lower end.
+    pub fn divide(&mut self, cuts: Vec<Cut>) -> Option<Self> {
+        let nested = *self.row.take()?;
+        let ((head, head_height), (tail, tail_height)) = nested.row.divide(cuts);
         let part = |row: Row, height, continues| Self {
             height,
             notes: row.notes().collect(),
             row: Some(Box::new(NestedRow {
                 row,
+                left: nested.left,
                 continues,
-                ..NestedRow::clone(nested)
+                closing: nested.closing.clone(),
             })),
             items: Vec::new(),
             marks: Vec::new(),
-            ..self.clone()
+            ..*self
         };
         let mut head = part(head, head_height, nested.continues);
         head.close();
         let mut tail = part(tail, tail_height, true);
         tail.y = self.y + self.height - tail_height;
         tail.starts = Some(0);
-        Some((head, tail))
+        *self = tail;
+        Some(head)
     }
 }
 
@@ -415,6 +443,24 @@ impl Flow<'_, '_> {
         Ok(shaper.line_height(&props)?.1)
     }
 
+    /// Place of the first of the base lines and the distance between them
+    /// (`SwPageFrame::ComputeRegister`).
+    pub fn base_lines(&mut self, own: &BaseLines) -> Result<[i32; 2]> {
+        let leading = !self.doc.settings.no_leading;
+        let mut shaper = Shaper::new(&mut self.fonts, &mut self.diagnostics, leading, false);
+        shaper.word_lines = self.doc.settings.word_lines;
+        let (ascent, height) = shaper.line_height(&own.run)?;
+        let [first, pitch] = match own.spacing {
+            LineSpacing::Exact(exact) => [exact.0 * 4 / 5, exact.0],
+            LineSpacing::AtLeast(least) => {
+                [(least.0 - height).max(0) + ascent, height.max(least.0)]
+            }
+            LineSpacing::Multiple(share) => [ascent, height * share.max(120) / 240],
+            LineSpacing::Leading(space) => [ascent, height.saturating_add(space.0)],
+        };
+        Ok([first, pitch.max(20)])
+    }
+
     /// Stacks blocks without page breaks and returns their total height.
     pub fn stack(&mut self, blocks: &[Block], column: &mut Column) -> Result<(Vec<Placed>, i32)> {
         let mut strips = Vec::new();
@@ -424,6 +470,7 @@ impl Flow<'_, '_> {
         // A cell also contains the objects that its text flows around.
         let mut lowest = 0;
         let mut beside = Vec::new();
+        let is_top = column.previous.is_none();
         for (i, block) in blocks.iter().enumerate() {
             // A cell must end with a paragraph; after a table it takes no space.
             let after_table = column.previous.as_ref().is_some_and(|p| p.is_table);
@@ -435,7 +482,7 @@ impl Flow<'_, '_> {
             if !skip {
                 column.site.y = y;
                 column.site.closing = closing.as_ref().map_or(0, |c| c.height);
-                column.site.top = placed.is_empty().then_some(true);
+                column.site.top = (is_top && placed.is_empty()).then_some(true);
                 self.block(block, column, &mut strips)?;
             }
             if is_last {
@@ -445,7 +492,7 @@ impl Flow<'_, '_> {
                 if let Some(closing) = closing.take().filter(|_| !strip.continues) {
                     y += place_closing(closing, y, &mut placed);
                 }
-                y += match placed.is_empty() {
+                y += match is_top && placed.is_empty() {
                     true => strip.top_before,
                     false => strip.before,
                 };
@@ -617,7 +664,10 @@ impl Flow<'_, '_> {
                         changed_anchor |= !changes.is_empty();
                         anchored.push((object, placement));
                     }
-                    None => objects.push_back(Rc::new(object)),
+                    None => {
+                        let raise = drawing.raise.0;
+                        objects.push_back(Rc::new(Object { raise, ..object }));
+                    }
                 }
             }
         }
@@ -657,7 +707,7 @@ impl Flow<'_, '_> {
             grid.is_some(),
         );
         shaper.word_lines = doc.settings.word_lines;
-        shaper.fixed_lines = doc.settings.fixed_lines;
+        shaper.fixed_lines = props.fixed_lines.unwrap_or(doc.settings.fixed_lines);
         shaper.objects = objects;
         shaper.start_with(&runs);
         shaper.equations = equations;
@@ -676,7 +726,15 @@ impl Flow<'_, '_> {
             changes::mark(&mut props, &paragraph.mark_change);
             let separator = match level.suffix {
                 LabelSuffix::Tab if !label.renumbered => Some(Inline::Tab),
-                LabelSuffix::Tab | LabelSuffix::Space => Some(Inline::Text(" ".into())),
+                LabelSuffix::Gap(gap) if !label.renumbered => Some(Inline::EdgeTab(EdgeTab {
+                    align: Alignment::Start,
+                    indented: true,
+                    gap: Some(gap),
+                    leader: None,
+                })),
+                LabelSuffix::Tab | LabelSuffix::Space | LabelSuffix::Gap(_) => {
+                    Some(Inline::Text(" ".into()))
+                }
                 LabelSuffix::Nothing => None,
             };
             let text = match bullet {
@@ -752,59 +810,60 @@ impl Flow<'_, '_> {
         let own = floats
             .iter()
             .filter_map(|float| float.obstacle(site.x, top));
-        // From the canvas to the column and the first line.
-        let text_top = (top + spacing.inset(&frame)) as f32;
-        let obstacles: Vec<_> = site
-            .obstacles
-            .iter()
-            .cloned()
-            .chain(own)
-            .map(|area| area.shifted(-site.x as f32, -text_top))
-            .filter(|area| area.bottom > 0.0)
-            .collect();
-        let mut lines = break_lines(
-            &shaped,
-            &LineFormat {
-                column: column.width as f32,
-                start: start as f32,
-                end: end as f32,
-                first_line: first_line as f32,
-                // Nothing moves away from the grid.
-                alignment: match props.alignment.unwrap_or_default() {
-                    Alignment::Justify if cells.is_some_and(|cells| cells.snaps) => {
-                        Alignment::Start
-                    }
-                    alignment => alignment,
-                },
-                label_alignment: label_alignment.unwrap_or_default(),
-                align: props.line_align.unwrap_or(match column.upright {
-                    true => LineAlign::Center,
-                    false => LineAlign::Baseline,
-                }),
-                spacing: props.line_height.spacing(),
-                tabs: &props.tabs,
-                default_tab: props
-                    .default_tab
-                    .unwrap_or(doc.settings.default_tab)
-                    .0
-                    .max(1) as f32,
-                compatibility_mode: doc.settings.compatibility_mode,
-                word_lines: doc.settings.word_lines,
-                rtl,
-                grid: grid.filter(|_| !column.in_table || doc.settings.grid_in_tables),
-                mark: mark_height,
-                background: background.or(column.background).or(page),
-                in_table: column.in_table,
-                decimal_symbol: doc.settings.decimal_symbol,
-                no_justify_before_break: doc.settings.no_justify_before_break,
-                hyphenation,
-                barred: &column.barred,
-                number: column.lines,
-                partial: None,
-                on_slide: doc.settings.fixed_lines,
+        let first = Turn {
+            line: 0,
+            y: top + spacing.inset(&frame),
+            paper: site.paper_end().filter(|_| site.top.is_some()),
+            areas: site.obstacles.iter().cloned().chain(own).collect(),
+        };
+        let mut turns = vec![first];
+        turns.extend(site.turns.iter().cloned());
+        for area in turns.iter_mut().flat_map(|turn| &mut turn.areas) {
+            *area = area.clone().shifted(-site.x as f32, 0.0);
+        }
+        let format = LineFormat {
+            column: column.width as f32,
+            start: start as f32,
+            end: end as f32,
+            first_line: first_line as f32,
+            // Nothing moves away from the grid.
+            alignment: match props.alignment.unwrap_or_default() {
+                Alignment::Justify if cells.is_some_and(|cells| cells.snaps) => Alignment::Start,
+                alignment => alignment,
             },
-            &obstacles,
-        );
+            label_alignment: label_alignment.unwrap_or_default(),
+            align: props.line_align.unwrap_or(match column.upright {
+                true => LineAlign::Center,
+                false => LineAlign::Baseline,
+            }),
+            spacing: props.line_height.spacing(),
+            tabs: &props.tabs,
+            default_tab: props
+                .default_tab
+                .unwrap_or(doc.settings.default_tab)
+                .0
+                .max(1) as f32,
+            tab_origin: match doc.settings.tabs_from_indent {
+                true => start as f32,
+                false => 0.0,
+            },
+            compatibility_mode: doc.settings.compatibility_mode,
+            tabs_end_with_line: doc.settings.tabs_end_with_line,
+            word_lines: doc.settings.word_lines,
+            rtl,
+            grid: grid.filter(|_| !column.in_table || doc.settings.grid_in_tables),
+            mark: mark_height,
+            background: background.or(column.background).or(page),
+            in_table: column.in_table,
+            decimal_symbol: doc.settings.decimal_symbol,
+            no_justify_before_break: doc.settings.no_justify_before_break,
+            hyphenation,
+            barred: &column.barred,
+            number: column.lines,
+            partial: None,
+            on_slide: doc.settings.fixed_lines,
+        };
+        let mut lines = break_lines(&shaped, &format, &turns);
         // A changed paragraph mark also counts for the line that follows it.
         if let Some(line) = lines.last_mut() {
             line.changed |= paragraph.mark_change.is_some();
@@ -899,7 +958,8 @@ impl Flow<'_, '_> {
         {
             let first = parts.remove(0);
             breaks.remove(0);
-            if column.section_start {
+            // A frame above stays on its page.
+            if column.section_start || !column.frames.is_empty() {
                 self.paragraph(&first, column, out)?;
                 column.section_start = false;
             } else {
@@ -921,6 +981,9 @@ impl Flow<'_, '_> {
         }
         for (part, before) in parts.iter().zip(breaks) {
             column.pending_break = before.or(column.pending_break);
+            if before == Some(BreakKind::Page) {
+                column.fields.page = column.fields.page.saturating_add(1);
+            }
             self.paragraph(part, column, out)?;
         }
         if let Some(previous) = &mut column.previous {
@@ -986,6 +1049,8 @@ impl Flow<'_, '_> {
             false => (own_collapsed - previous.after).max(0),
         };
         let boxed = frame.has_borders().then(|| (props.borders.clone(), edges));
+        let shade = frame.background.filter(|_| boxed.is_none());
+        let shade = shade.map(|color| (color, edges));
         Spacing {
             before,
             top_before,
@@ -993,6 +1058,8 @@ impl Flow<'_, '_> {
             joined: boxed.is_some() && boxed == previous.boxed,
             after: size(props.space_after),
             boxed,
+            fills: before > 0 && shade.is_some() && shade == previous.shade,
+            shade,
             list,
         }
     }
@@ -1017,6 +1084,7 @@ impl Flow<'_, '_> {
         let keep_lines = props.keep_lines == Some(true);
         let widow_control = props.widow_control != Some(false);
         let numbered = column.allows_breaks && props.no_line_numbers != Some(true);
+        let is_based = props.on_base_lines == Some(true);
         let trailing = lines.last().map_or(0, |line| line.trailing);
         let count = lines.len();
         let own_break = props.page_break_before == Some(true);
@@ -1039,6 +1107,10 @@ impl Flow<'_, '_> {
                 item.translate(0.0, inset as f32);
                 item
             }));
+            let fills = first && spacing.fills;
+            if fills && let Some((color, [left, right])) = spacing.shade {
+                items.insert(0, rect(left, -between, right - left, between, color));
+            }
             let mut notes = Vec::new();
             for note in line.notes {
                 match self.doc.notes.get(note).map(|note| note.kind) {
@@ -1062,6 +1134,7 @@ impl Flow<'_, '_> {
                 marks: std::mem::take(&mut marks),
                 notes,
                 baseline: numbered.then_some(inset + line.baseline),
+                based: is_based.then_some(inset + line.baseline),
                 floats: std::mem::take(&mut floats),
                 can_break: match first {
                     true => previous.allows_break(),
@@ -1069,6 +1142,7 @@ impl Flow<'_, '_> {
                 },
                 force_break: force_break.take(),
                 continues: !first || joined,
+                fills,
                 closing: match i + 1 == count {
                     true => frame.closing(),
                     false => Closing::default(),
@@ -1086,6 +1160,7 @@ impl Flow<'_, '_> {
             keep_next: props.keep_next == Some(true),
             page_break: None,
             boxed: spacing.boxed,
+            shade: spacing.shade,
             auto_after: (props.space_after == Some(ParagraphSpace::Auto)).then_some(spacing.list),
             list: spacing.list,
             is_table: false,
@@ -1104,6 +1179,9 @@ struct Spacing {
     /// Whether the paragraph continues the box of the one above.
     joined: bool,
     boxed: Option<(Borders, [i32; 2])>,
+    shade: Option<(Rgb, [i32; 2])>,
+    /// Whether the background also covers the space above.
+    fills: bool,
     list: Option<u32>,
 }
 
@@ -1192,7 +1270,7 @@ fn place_closing(closing: Closing, y: i32, out: &mut Vec<Placed>) -> i32 {
     height
 }
 
-fn has_page_break(paragraph: &Paragraph) -> bool {
+pub(crate) fn has_page_break(paragraph: &Paragraph) -> bool {
     let mut content = paragraph.runs.iter().flat_map(|run| &run.content);
     content.any(|item| matches!(item, Inline::Break(BreakKind::Page | BreakKind::Column)))
 }

@@ -416,7 +416,7 @@ fn charts_take_their_values_from_the_cells() {
 }
 
 #[test]
-fn other_open_documents_are_recognised_and_refused() {
+fn open_documents_are_told_apart_by_their_type() {
     let book = Ods::new("", &row("", &text("", "x"))).build();
     let detect = |document: &str| Format::detect(document.as_bytes(), &Limits::default());
     assert_eq!(detect(&book).unwrap(), Format::Ods);
@@ -427,9 +427,10 @@ fn other_open_documents_are_recognised_and_refused() {
     assert_eq!(detect(&template).unwrap(), Format::Ots);
     let letter = book.replace("opendocument.spreadsheet\"", "opendocument.text\"");
     assert_eq!(detect(&letter).unwrap(), Format::Odt);
+    let drawing = book.replace("opendocument.spreadsheet\"", "opendocument.graphics\"");
     let refused = Engine::builder()
         .build()
-        .convert(letter.as_bytes(), &ConvertOptions::new(Format::Pdf));
+        .convert(drawing.as_bytes(), &ConvertOptions::new(Format::Pdf));
     assert!(matches!(refused, Err(Error::UnsupportedConversion { .. })));
 }
 

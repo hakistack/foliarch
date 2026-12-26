@@ -291,6 +291,8 @@ pub enum LineSpacing {
     AtLeast(Twips),
     /// Exactly this, clipping taller text.
     Exact(Twips),
+    /// Natural height, with this between lines.
+    Leading(Twips),
 }
 
 /// What the height of a line means.
@@ -302,6 +304,8 @@ pub enum LineRule {
     AtLeast,
     /// Fixed height.
     Exact,
+    /// Space between lines.
+    Leading,
 }
 
 properties! {
@@ -321,6 +325,7 @@ impl From<LineSpacing> for LineHeight {
             LineSpacing::Multiple(multiple) => (Twips(multiple), LineRule::Multiple),
             LineSpacing::AtLeast(least) => (least, LineRule::AtLeast),
             LineSpacing::Exact(exact) => (exact, LineRule::Exact),
+            LineSpacing::Leading(space) => (space, LineRule::Leading),
         };
         Self {
             height: Some(height),
@@ -338,6 +343,7 @@ impl LineHeight {
             Some(LineRule::Exact) => LineSpacing::Exact(size),
             _ if height < Twips::ZERO => LineSpacing::Exact(size),
             Some(LineRule::AtLeast) => LineSpacing::AtLeast(size),
+            Some(LineRule::Leading) => LineSpacing::Leading(size),
             Some(LineRule::Multiple) | None => LineSpacing::Multiple(height.0),
         }
     }
@@ -623,6 +629,11 @@ properties! {
         rtl: Option<bool>,
         /// Leave the lines out of the numbering of lines.
         no_line_numbers: Option<bool>,
+        /// Move the lines down to the next of [`Section::base_lines`].
+        on_base_lines: Option<bool>,
+        /// Whether lines are as high as in PowerPoint, where only the size of the
+        /// text counts and not its font. Otherwise the document decides.
+        fixed_lines: Option<bool>,
     }
 }
 
@@ -634,6 +645,8 @@ pub struct EdgeTab {
     pub align: Alignment,
     /// Whether the edges are those of the paragraph.
     pub indented: bool,
+    /// Least width of a tab to the start that never begins a line.
+    pub gap: Option<Twips>,
     /// Character that fills the space.
     pub leader: Option<char>,
 }
@@ -819,6 +832,40 @@ pub struct Paragraph {
     pub bookmarks: Vec<String>,
     /// Content.
     pub runs: Vec<Run>,
+}
+
+impl Paragraph {
+    /// The same with a share of the size of its letters and of the space between
+    /// its lines, in percent. Letters get sizes in whole points.
+    #[must_use]
+    pub fn scaled(&self, letters: f32, space: f32) -> Self {
+        const POINT: f32 = 20.0;
+        let part = |length: Twips| Twips((length.0 as f32 * space / 100.0).round() as i32);
+        let letter = |size: Twips| {
+            let points = (size.0 as f32 / POINT).round() * letters / 100.0;
+            Twips((points.round().max(1.0) * POINT) as i32)
+        };
+        let scale = |props: &mut RunProps| {
+            props.size = props.size.map(letter);
+            props.size_complex = props.size_complex.map(letter);
+            let raise = |raise: Twips| Twips((raise.0 as f32 * letters / 100.0).round() as i32);
+            props.raise = props.raise.map(raise);
+        };
+        let mut out = self.clone();
+        for gap in [&mut out.props.space_before, &mut out.props.space_after] {
+            if let Some(ParagraphSpace::Fixed(length)) = gap {
+                *length = part(*length);
+            }
+        }
+        let line = &mut out.props.line_height;
+        *line = LineHeight {
+            height: Some(part(line.height.unwrap_or(Twips(240)))),
+            rule: line.rule.or(Some(LineRule::Multiple)),
+        };
+        scale(&mut out.mark);
+        out.runs.iter_mut().for_each(|run| scale(&mut run.props));
+        out
+    }
 }
 
 /// A table or cell width.
@@ -1317,6 +1364,29 @@ pub enum LineNumberRestart {
     Never,
 }
 
+/// Room for headers and footers in documents where it is part of the page
+/// format. By default they only take what their content needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MarginRoom {
+    /// Space between a header that needs more than the top margin and the text.
+    pub header_gap: Twips,
+    /// The same above a footer.
+    pub footer_gap: Twips,
+    /// Least height of footers, whose content starts at the top.
+    pub footer_height: Twips,
+}
+
+/// A box around headers or footers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarginBox {
+    /// Colours.
+    pub fill: Option<Fill>,
+    /// Borders: left, top, right and bottom.
+    pub borders: [Option<Border>; 4],
+    /// Space inside of them, in the same order.
+    pub padding: [Twips; 4],
+}
+
 /// Content that shares page formatting.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Section {
@@ -1351,8 +1421,54 @@ pub struct Section {
     pub headers: HeaderFooter,
     /// Footers, with inheritance from the previous section applied.
     pub footers: HeaderFooter,
+    /// Room for both.
+    pub margin_room: MarginRoom,
+    /// Boxes around the headers and the footers.
+    pub margin_boxes: [MarginBox; 2],
+    /// Whether its columns are filled one after the other, whatever the
+    /// settings say.
+    pub fills_columns: bool,
+    /// The line above notes, if it is not as in Word.
+    pub note_line: Option<NoteLine>,
+    /// Text whose lines, from the top of the page, give the places for those
+    /// of paragraphs that ask for it.
+    pub base_lines: Option<BaseLines>,
+    /// What its pages are painted with, instead of the background of the
+    /// document.
+    pub background: Option<PageFill>,
+    /// Format of the pages after the first, if it is another one. It has no
+    /// content.
+    pub following: Option<Box<Section>>,
     /// Content.
     pub blocks: Vec<Block>,
+}
+
+/// Text that gives places for the lines of others, so that they match in
+/// columns and on both sides of a sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BaseLines {
+    /// Character formatting.
+    pub run: RunProps,
+    /// Line spacing.
+    pub spacing: LineSpacing,
+}
+
+/// What pages are painted with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageFill {
+    /// Colours.
+    pub fill: Fill,
+    /// Space that stays free at the edges: top, right, bottom and left.
+    pub insets: [Twips; 4],
+}
+
+/// An object with a place on a page of a certain number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageObject {
+    /// Position of the page in the document, from 1.
+    pub page: u32,
+    /// The object.
+    pub drawing: Arc<Drawing>,
 }
 
 /// What a style applies to.
@@ -1491,6 +1607,8 @@ pub enum LabelSuffix {
     Tab,
     /// Space.
     Space,
+    /// Room up to the indent of the text, at least this wide.
+    Gap(Twips),
     /// Nothing.
     Nothing,
 }
@@ -1541,6 +1659,11 @@ pub struct Settings {
     pub compatibility_mode: u32,
     /// Distance between default tab stops.
     pub default_tab: Twips,
+    /// Whether tab stops count from the start indent of the paragraph instead of
+    /// the margin.
+    pub tabs_from_indent: bool,
+    /// Whether tab stops past the end of a line stand at its end.
+    pub tabs_end_with_line: bool,
     /// Whether even pages have their own headers and footers.
     pub even_and_odd_headers: bool,
     /// Let the default paragraph style decide the font size in tables even
@@ -1581,6 +1704,23 @@ pub struct Settings {
     pub text_beside_divided_tables: bool,
 }
 
+/// A line between the text of a page and its footnotes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NoteLine {
+    /// Space above.
+    pub before: Twips,
+    /// Space below.
+    pub after: Twips,
+    /// Thickness, which is zero for no line.
+    pub width: Twips,
+    /// Length in percent of the width of the text.
+    pub length: u8,
+    /// Position between the margins.
+    pub align: Alignment,
+    /// Colour.
+    pub color: Rgb,
+}
+
 /// How words are divided at the end of lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hyphenation {
@@ -1611,6 +1751,8 @@ impl Default for Settings {
         Self {
             compatibility_mode: 12,
             default_tab: Twips(720),
+            tabs_from_indent: false,
+            tabs_end_with_line: false,
             even_and_odd_headers: false,
             default_style_wins_in_tables: false,
             split_page_break_and_mark: false,
@@ -1776,6 +1918,8 @@ pub struct WordDocument {
     pub notes: Vec<Note>,
     /// Authors of tracked changes, in the order of their first change.
     pub change_authors: Vec<String>,
+    /// Objects that belong to a page instead of a paragraph.
+    pub page_objects: Vec<PageObject>,
     /// Sections in order.
     pub sections: Vec<Section>,
 }

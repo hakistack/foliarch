@@ -170,10 +170,10 @@ fn formats_are_detected_by_content() {
     template.kind = ".template.main+xml";
     assert_eq!(detect(&template.build()).unwrap(), Format::Dotx);
 
-    let odt = "application/vnd.oasis.opendocument.text";
-    let odt = zip(vec![("mimetype".into(), odt)]);
-    assert_eq!(detect(&odt).unwrap(), Format::Odt);
-    let result = engine().convert(&odt, &to(Format::Pdf));
+    let odg = "application/vnd.oasis.opendocument.graphics";
+    let odg = zip(vec![("mimetype".into(), odg)]);
+    assert_eq!(detect(&odg).unwrap(), Format::Odg);
+    let result = engine().convert(&odg, &to(Format::Pdf));
     assert!(matches!(result, Err(Error::UnsupportedConversion { .. })));
 
     let archive = zip(vec![("readme.txt".into(), "hello")]);
@@ -256,6 +256,25 @@ fn limits_stop_conversions() {
     };
     let result = with_limits(three).convert(&input, &to(Format::Pdf));
     assert_eq!(result.unwrap().1.pages, Some(3));
+}
+
+/// A picture of a few bytes must not take the memory for the size it claims.
+#[test]
+fn pictures_with_a_huge_size_are_left_out() {
+    // 2,000,000 by 2,000,000 pixels, and 16,777,216 by 16,777,215.
+    let png: &[u8] = b"\x89PNG\r\n\x1A\n\0\0\0\rIHDR\0\x1E\x84\x80\0\x1E\x84\x80\x08\x02\0\0\0{%c\x9B\0\0\0\0IDAT5\xAF\x06\x1E";
+    let webp: &[u8] =
+        b"RIFF\x24\0\0\0WEBPVP8X\x0A\0\0\0\0\0\0\0\xFF\xFF\xFF\xFE\xFF\xFFVP8L\x05\0\0\0\x2F\0\0\0\0\0";
+    for (name, data) in [("word/media/a.png", png), ("word/media/a.webp", webp)] {
+        let target = name.trim_start_matches("word/");
+        let picture = format!(
+            r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="{target}"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        );
+        let input = Docx::new(picture).target("image", name, data).build();
+        let (_, report) = engine().convert(&input, &to(Format::Pdf)).unwrap();
+        let mut messages = report.diagnostics.iter().map(|own| own.message.as_ref());
+        assert!(messages.any(|own: &str| own.contains("exceeds")), "{name}");
+    }
 }
 
 /// Damages a document in many ways. Errors are fine; panics are not.

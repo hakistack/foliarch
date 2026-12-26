@@ -1,6 +1,8 @@
 //! Reader for the tables of DrawingML, which are objects on slides.
 
-use oficrab_core::drawing::{DrawingContent, Fill, Table, TableCell, TableLine, TableRow, TextBox};
+use oficrab_core::drawing::{
+    DrawingContent, Fill, Table, TableCell, TableLine, TableRow, TextBox, TextFit,
+};
 use oficrab_core::word::{CellAlign, Rgb, TextDirection};
 use oficrab_core::{Result, Twips};
 use roxmltree::{Document, Node};
@@ -468,7 +470,7 @@ impl BodyReader<'_, '_, '_> {
                 },
                 centered: attribute("anchorCtr").is_some_and(|v| is_on(Some(v))),
                 columns: None,
-                fit_height: false,
+                fit: TextFit::Spill,
                 color: None,
                 warp: None,
             },

@@ -8,7 +8,9 @@ mod connect;
 mod solve;
 
 use oficrab_core::diagram::{Diagram, DiagramText, NOMINAL_SIZE, TextLevel, TextTurn};
-use oficrab_core::drawing::{Drawing, DrawingContent, GroupItem, PathCommand, Shape, TextBox};
+use oficrab_core::drawing::{
+    Drawing, DrawingContent, GroupItem, PathCommand, Shape, TextBox, TextFit,
+};
 use oficrab_core::geometry::{Geometry, WHOLE, preset, rectangle};
 use oficrab_core::word::{Block, BreakKind, CellAlign, Inline, ParagraphSpace, TabStop, TabStops};
 use oficrab_core::{DiagnosticKind, Result, Twips};
@@ -349,7 +351,7 @@ impl Solver<'_, '_, '_, '_> {
                 },
                 centered: text.centered,
                 columns: None,
-                fit_height: false,
+                fit: TextFit::Spill,
                 color: None,
                 warp: None,
             }),

@@ -10,21 +10,26 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use oficrab_core::drawing::{Offset, PathCommand, Placement, VerticalAnchor};
+use oficrab_core::drawing::{Fill, Offset, PathCommand, Placement, VerticalAnchor};
 use oficrab_core::word::{
-    Block, Border, BorderPages, BreakKind, CellAlign, GridCells, HeaderFooter, LineNumberRestart,
-    LineNumbers, PageEndHyphen, PageGeometry, ParagraphProps, Rgb, RunProps, Section, SectionStart,
-    TextDirection, WordDocument,
+    Alignment, Block, Border, BorderPages, BreakKind, CellAlign, FieldKind, GridCells,
+    HeaderFooter, Inline, LineNumberRestart, LineNumbers, MarginBox, NoteLine, PageEndHyphen,
+    PageGeometry, PageObject, Paragraph, ParagraphProps, Rgb, Run, RunProps, Section, SectionStart,
+    TextColumn, TextDirection, WordDocument,
 };
-use oficrab_core::{Diagnostics, Error, Limits, Result, Twips};
+use oficrab_core::{DiagnosticKind, Diagnostics, Error, Limits, Result, Twips};
 
 use crate::borders::box_items;
-use crate::columns::{Area, Region, TablePart, split_lines};
+use crate::columns::{Area, Region, TablePart, split_lines, stack_lines};
 use crate::display::{self, Destination, Heading, Item, Layout, Outline, Page};
 use crate::drawing::{Float, Object, Site, turned, turned_page};
-use crate::flow::{Column, Content, Flow, Mark, Placed, Strip, place_frames, rect, visible};
+use crate::flow::{
+    Column, Content, Flow, Mark, Placed, Previous, Strip, has_page_break, place_frames, rect,
+    visible,
+};
 use crate::fonts::{FontLibrary, FontSet};
 use crate::halo::PIXEL_BUDGET;
+use crate::lines::{Obstacle, Turn};
 use crate::numbering::Counters;
 use crate::shape::{Cells, FieldValues};
 use replay::{Replay, blocks_with_objects};
@@ -48,6 +53,11 @@ pub fn layout_word<'l>(
     let mut page_count = 0;
     let mut notes_before = HashMap::new();
     let started = Instant::now();
+    let has_floats = !doc.page_objects.is_empty()
+        || doc
+            .sections
+            .iter()
+            .any(|section| blocks_with_objects(section) > 0);
     // The number of pages and the notes on each are known only after layout,
     // and showing them can change the layout, so repeat until it settles.
     for attempt in 0.. {
@@ -73,10 +83,14 @@ pub fn layout_word<'l>(
             page_notes: (0, 0),
             notes_before: HashMap::new(),
             separator: 0,
+            note_line: None,
+            last_note: None,
+            kept: Vec::new(),
             carried: Vec::new(),
             next_line: 1,
             divided: None,
             replay: Replay::default(),
+            has_floats,
             started,
         };
         paginator.document()?;
@@ -112,6 +126,8 @@ struct OpenPage {
     front: Vec<(i64, Vec<Item>)>,
     /// Text of finished regions.
     body: Vec<Item>,
+    /// Objects that belong to the page itself.
+    objects: Vec<Float>,
     /// Size and margins, which depend on the side of the sheet.
     geometry: PageGeometry,
     align: CellAlign,
@@ -119,6 +135,13 @@ struct OpenPage {
     /// Direction of the lines. If they are vertical, all positions outside of
     /// `page` are on the turned page.
     direction: TextDirection,
+}
+
+impl OpenPage {
+    /// Where the text starts without columns.
+    fn left(&self) -> i32 {
+        (self.geometry.left + self.geometry.gutter).0
+    }
 }
 
 struct Paginator<'d, 'l> {
@@ -136,6 +159,12 @@ struct Paginator<'d, 'l> {
     notes_before: HashMap<usize, u32>,
     /// Space between text and footnotes.
     separator: i32,
+    /// The line in it, if it is not as in Word.
+    note_line: Option<NoteLine>,
+    /// The last paragraph of the footnotes that were laid out last.
+    last_note: Option<Previous>,
+    /// The paragraphs right above that stay with the next one.
+    kept: Vec<Repeat<'d>>,
     /// Lines of footnotes that go on in the next column.
     carried: Vec<Placed>,
     /// Number of the next line.
@@ -144,12 +173,14 @@ struct Paginator<'d, 'l> {
     divided: Option<DividedTable>,
     /// Objects that cover text above their anchors.
     replay: Replay,
+    /// Whether the document has any objects outside the text flow.
+    has_floats: bool,
     started: Instant,
 }
 
 /// What it takes to lay out a paragraph again.
-struct Repeat<'b> {
-    block: &'b Block,
+struct Repeat<'d> {
+    block: &'d Block,
     /// State before the paragraph.
     column: Column,
     counters: Counters,
@@ -171,7 +202,8 @@ impl<'d> Paginator<'d, '_> {
     fn document(&mut self) -> Result<()> {
         let doc = self.flow.doc;
         let mut previous = None;
-        self.separator = self.flow.empty_line_height()?;
+        let usual_separator = self.flow.empty_line_height()?;
+        let mut fills_columns = false;
         for (index, section) in doc.sections.iter().enumerate() {
             let same_page = section.start == SectionStart::Continuous
                 && self.open.as_ref().is_some_and(|open| {
@@ -188,22 +220,28 @@ impl<'d> Paginator<'d, '_> {
                     SectionStart::OddPage if !odd => self.next_number += 1,
                     _ => {}
                 }
+                self.note_line = section.note_line;
+                self.separator = section.note_line.map_or(usual_separator, |line| {
+                    (line.before + line.after + line.width).0
+                });
                 self.open_page(section, true, true)?;
             } else if let Some(open) = &mut self.open {
                 let mut geometry = page_geometry(doc, section, open.number);
                 if section.direction != TextDirection::Horizontal {
-                    geometry = turned_page(&geometry);
+                    geometry = sideways_page(&geometry, section.direction);
                 }
                 let areas = areas(section, &geometry);
                 if areas.len() > 1
                     || open.region.areas != areas
                     || open.line_numbers != section.line_numbers
                 {
-                    let balance = !doc.settings.no_column_balance;
+                    let balance = !doc.settings.no_column_balance && !fills_columns;
                     let (top, bottom) = open.region.balance(balance, self.separator);
                     self.finish_region()?;
                     if let Some(open) = &mut self.open {
+                        let page = (open.region.base_lines, open.region.page_top);
                         open.region = Region::new(areas, section.column_line, top, bottom);
+                        (open.region.base_lines, open.region.page_top) = page;
                         // Space above the first paragraph stays.
                         open.region.explicit = top == geometry.top.0.abs();
                         open.region.follows = true;
@@ -211,6 +249,7 @@ impl<'d> Paginator<'d, '_> {
                     }
                 }
             }
+            fills_columns = section.fills_columns;
             if let Some(numbers) = &section.line_numbers
                 && numbers.restart == LineNumberRestart::Section
             {
@@ -253,6 +292,7 @@ impl<'d> Paginator<'d, '_> {
                     && let Some(from) = self.replay.rewind(page, first)
                 {
                     column = self.restore(&from);
+                    self.kept.clear();
                     i = from.block;
                     start = Some(from);
                     continue;
@@ -285,37 +325,70 @@ impl<'d> Paginator<'d, '_> {
                 self.next_column(section, false)?;
             }
         }
-        self.close_page()
+        self.close_page()?;
+        let pages = self.pages.len() as u32;
+        if doc.page_objects.iter().any(|own| own.page > pages) {
+            let message = "an object with a place on a page that does not exist was dropped";
+            self.flow.diagnostics.report(
+                DiagnosticKind::Unsupported,
+                "layout.page-object",
+                message,
+            );
+        }
+        Ok(())
+    }
+
+    fn check_time(&self) -> Result<()> {
+        match self.limits.max_duration {
+            Some(max) if self.started.elapsed() > max => Err(Error::LimitExceeded {
+                limit: "max_duration (milliseconds)",
+                max: max.as_millis() as u64,
+            }),
+            _ => Ok(()),
+        }
     }
 
     /// Lays out a block and adds it to the page.
-    fn block(&mut self, block: &Block, column: &mut Column, section: &'d Section) -> Result<()> {
-        if let Some(max) = self.limits.max_duration
-            && self.started.elapsed() > max
-        {
-            return Err(Error::LimitExceeded {
-                limit: "max_duration (milliseconds)",
-                max: max.as_millis() as u64,
-            });
-        }
+    fn block(&mut self, block: &'d Block, column: &mut Column, section: &'d Section) -> Result<()> {
+        self.check_time()?;
         let mut strips = Vec::new();
         column.lines = 0;
-        let moves_words = self.flow.doc.settings.hyphenation.is_some_and(|rule| {
-            rule.at_page_end != PageEndHyphen::Allowed && matches!(block, Block::Paragraph(_))
+        let is_paragraph = matches!(block, Block::Paragraph(_));
+        let moves_words = is_paragraph
+            && self
+                .flow
+                .doc
+                .settings
+                .hyphenation
+                .is_some_and(|rule| rule.at_page_end != PageEndHyphen::Allowed);
+        let widths = |columns: &[TextColumn]| columns.windows(2).any(|c| c[0].width != c[1].width);
+        let may_change = is_paragraph && (self.has_floats || widths(&section.columns));
+        let own = match block {
+            Block::Paragraph(paragraph) => Some(paragraph),
+            _ => None,
+        };
+        let shows_page = own.is_some_and(|paragraph| {
+            let mut content = paragraph.runs.iter().flat_map(|run| &run.content);
+            content.any(|item| matches!(item, Inline::Field(FieldKind::Page(_))))
         });
+        let is_divided = own.is_some_and(has_page_break);
+        // How many pages after this one the paragraph starts.
+        let mut later = 0;
         let mut repeat = None;
         for attempt in 0.. {
             self.set_site(column, section);
+            column.fields.page = column.fields.page.saturating_add(later);
             // Objects shape the text only where the text ends up, so a block
             // that moves is laid out again.
             let objects = !column.site.obstacles.is_empty() || !column.frames.is_empty();
-            let saved = (attempt == 0 && (objects || block.has_floats()))
+            let saved = (attempt == 0 && (objects || shows_page || block.has_floats()))
                 .then(|| (column.clone(), self.flow.counters.clone()));
             column.displaced = false;
-            let before = moves_words.then(|| (column.clone(), self.flow.counters.clone()));
+            let before =
+                (moves_words || may_change).then(|| (column.clone(), self.flow.counters.clone()));
             self.flow.block(block, column, &mut strips)?;
             repeat = before
-                .filter(|_| strips.iter().any(|strip| strip.hyphen.is_some()))
+                .filter(|_| may_change || strips.iter().any(|strip| strip.hyphen.is_some()))
                 .map(|(column, counters)| Repeat {
                     block,
                     column,
@@ -323,18 +396,46 @@ impl<'d> Paginator<'d, '_> {
                     strips: strips.len(),
                 });
             if let Some((before, counters)) = saved
-                && column.displaced
-                && strips.first().is_some_and(|first| self.moves(first))
+                && let Some(first) = strips.first()
             {
-                *column = before;
-                self.flow.counters = counters;
-                strips.clear();
-                self.next_column(section, false)?;
-                continue;
+                let moves = self.moves(first);
+                let region = self.open.as_mut().map(|open| &mut open.region);
+                let ended = first
+                    .force_break
+                    .zip(region)
+                    .filter(|(kind, region)| region.can_end(*kind));
+                if column.displaced && (moves || ended.is_some()) {
+                    *column = before;
+                    self.flow.counters = counters;
+                    strips.clear();
+                    let is_forced = ended.is_some();
+                    if let Some((BreakKind::Page, region)) = ended {
+                        region.skip_columns();
+                    }
+                    self.next_column(section, is_forced)?;
+                    continue;
+                }
+                let is_last = |open: &OpenPage| open.region.is_last();
+                if shows_page
+                    && (moves && self.open.as_ref().is_some_and(is_last)
+                        || !is_divided && self.breaks(first))
+                {
+                    *column = before;
+                    self.flow.counters = counters;
+                    strips.clear();
+                    later = 1;
+                    continue;
+                }
             }
             break;
         }
-        self.add_all(strips, repeat, section)
+        self.add_all(strips, &mut repeat, section)?;
+        let keeps = |column: &Column| column.previous.as_ref().is_some_and(|p| !p.allows_break());
+        match repeat.filter(|_| keeps(column)) {
+            Some(repeat) => self.kept.push(repeat),
+            None => self.kept.clear(),
+        }
+        Ok(())
     }
 
     /// Whether a strip will start a new column.
@@ -347,6 +448,13 @@ impl<'d> Paginator<'d, '_> {
             && strip.force_break.is_none()
             && strip.height + strip.closing.height
                 > open.region.text_bottom(self.separator) - slot.position(strip, &open.region)
+    }
+
+    /// Whether the document asks for a new page before a strip.
+    fn breaks(&self, strip: &Strip) -> bool {
+        let region = self.open.as_ref().map(|open| &open.region);
+        strip.force_break == Some(BreakKind::Page)
+            && region.is_some_and(|region| region.can_end(BreakKind::Page))
     }
 
     /// Tells a column where its next strip goes.
@@ -371,10 +479,16 @@ impl<'d> Paginator<'d, '_> {
                 .obstacles()
                 .into_iter()
                 .chain(self.replay.obstacles(self.pages.len()))
+                .chain(
+                    open.objects
+                        .iter()
+                        .filter_map(|own| own.obstacle(open.left(), 0)),
+                )
                 .collect(),
             page: Some((open.geometry, [0, 0])),
             cell: None,
             turned: open.direction != TextDirection::Horizontal,
+            turns: Vec::new(),
         };
     }
 
@@ -541,7 +655,7 @@ impl<'d> Paginator<'d, '_> {
         for note in notes {
             page.slot_mut().add_notes(None, note.lines);
         }
-        page.slot_mut().overflow.extend(overflow);
+        stack_lines(&mut page.slot_mut().overflow, overflow);
         if end > top {
             let object = Object {
                 width: table.width,
@@ -602,9 +716,7 @@ impl<'d> Paginator<'d, '_> {
     }
 
     fn note_line(&self, width: i32) -> Item {
-        let (length, thickness) = NOTE_LINE;
-        let y = self.separator * 6 / 10;
-        rect(0, y, length.min(width), thickness, Rgb(0, 0, 0))
+        note_line(self.note_line, width, self.separator)
     }
 
     /// Lines of the footnotes that a strip refers to, one below the other.
@@ -618,6 +730,9 @@ impl<'d> Paginator<'d, '_> {
         };
         let fields = self.fields(section, open.number);
         let width = open.region.area().width;
+        // Paragraphs of different notes have the space of other neighbours.
+        let above = self.last_note.take();
+        let mut previous = above.filter(|_| !open.region.slot().notes.is_empty());
         let counters = std::mem::take(&mut self.flow.counters);
         let mut lines = Vec::new();
         let mut height = 0;
@@ -625,38 +740,178 @@ impl<'d> Paginator<'d, '_> {
         for note in notes {
             let mut column = Column::new(width, fields);
             column.upright = open.direction.is_upright();
-            let (mut own, own_height) = self.flow.stack(&doc.notes[note].blocks, &mut column)?;
+            column.previous = previous;
+            let (mut own, _) = self.flow.stack(&doc.notes[note].blocks, &mut column)?;
             own.iter_mut().for_each(|line| line.y += height);
+            height = own.last().map_or(height, |line| line.y + line.height);
             lines.append(&mut own);
-            height += own_height;
+            previous = column.previous;
         }
+        self.last_note = previous;
         self.flow.counters = counters;
         Ok(lines)
     }
 
     /// Adds a strip, moving to a new column or page when it does not fit.
     fn add(&mut self, strip: Strip, section: &'d Section) -> Result<()> {
-        self.add_all(vec![strip], None, section)
+        self.add_all(vec![strip], &mut None, section)
     }
 
     /// Adds the strips of a block, which `repeat` lays out again.
     fn add_all(
         &mut self,
         strips: Vec<Strip>,
-        mut repeat: Option<Repeat>,
+        repeat: &mut Option<Repeat<'d>>,
         section: &'d Section,
     ) -> Result<()> {
         let mut queue = VecDeque::from(strips);
         while let Some(explicit) = self.fill(&mut queue, section)? {
             if !explicit
-                && let Some(repeat) = &mut repeat
+                && let Some(repeat) = repeat
                 && self.move_divided_word(repeat, &mut queue)?
             {
                 continue;
             }
             self.next_column(section, explicit)?;
+            if !explicit && let Some(repeat) = repeat {
+                self.go_on(repeat, &mut queue, section)?;
+            }
         }
         Ok(())
+    }
+
+    /// Lays out a paragraph again whose rest goes to the current column, if
+    /// objects or the width change the lines there.
+    fn go_on(
+        &mut self,
+        repeat: &mut Repeat<'d>,
+        queue: &mut VecDeque<Strip>,
+        section: &'d Section,
+    ) -> Result<()> {
+        let Some(kept) = repeat.strips.checked_sub(queue.len()) else {
+            return self.go_on_together(repeat, queue, section);
+        };
+        let Some(top) = self.open.as_ref().map(|open| {
+            let region = &open.region;
+            region.slot().end(region.top)
+        }) else {
+            return Ok(());
+        };
+        let mut next = repeat.column.clone();
+        self.set_site(&mut next, section);
+        let own = &repeat.column.site;
+        let is_same = next.width == repeat.column.width
+            && next.site.obstacles.is_empty()
+            && own.obstacles.is_empty()
+            && own.turns.is_empty()
+            && !repeat.block.has_floats();
+        if is_same {
+            return Ok(());
+        }
+        if kept == 0 {
+            next.site.turns.clear();
+            repeat.column = next;
+        } else {
+            let column = &mut repeat.column;
+            let site = &mut column.site;
+            let dx = (site.x - next.site.x) as f32;
+            let paper = next.site.paper_end();
+            let areas = next.site.obstacles.into_iter();
+            let mut areas: Vec<_> = areas.map(|area| area.shifted(dx, 0.0)).collect();
+            let edge = |width: i32| Obstacle::right_of((site.x + width) as f32);
+            if next.width < column.width {
+                areas.push(edge(next.width));
+            } else if next.width > column.width {
+                let before = edge(column.width);
+                for turn in &mut site.turns {
+                    turn.areas.push(before.clone());
+                }
+                site.obstacles.push(before);
+                column.width = next.width;
+            }
+            // The first line of a column has no space above.
+            let leading = queue.front().map_or(0, |strip| strip.leading);
+            site.turns.push(Turn {
+                line: kept,
+                y: top - leading,
+                paper,
+                areas,
+            });
+        }
+        let mut strips = self.lay_out_again(repeat)?;
+        *queue = strips.split_off(kept.min(strips.len())).into();
+        Ok(())
+    }
+
+    /// The same for a paragraph that takes along the ones above, which stay with
+    /// it.
+    fn go_on_together(
+        &mut self,
+        repeat: &mut Repeat<'d>,
+        queue: &mut VecDeque<Strip>,
+        section: &'d Section,
+    ) -> Result<()> {
+        let mut above = queue.len() - repeat.strips;
+        let mut from = self.kept.len();
+        while above > 0 {
+            let Some(own) = from.checked_sub(1).map(|i| &self.kept[i]) else {
+                return Ok(());
+            };
+            from -= 1;
+            if own.strips >= above {
+                break;
+            }
+            above -= own.strips;
+        }
+        let mut moved = self.kept.split_off(from).into_iter();
+        let Some(mut first) = moved.next() else {
+            return Ok(());
+        };
+        let mut out: VecDeque<_> = queue.drain(..above).collect();
+        self.go_on(&mut first, &mut out, section)?;
+        self.kept.push(first);
+        for mut own in moved {
+            self.follow(&mut own, &mut out, section)?;
+            self.kept.push(own);
+        }
+        self.follow(repeat, &mut out, section)?;
+        *queue = out;
+        Ok(())
+    }
+
+    /// Lays out a paragraph again below strips that wait for the current column.
+    fn follow(
+        &mut self,
+        repeat: &mut Repeat<'d>,
+        above: &mut VecDeque<Strip>,
+        section: &'d Section,
+    ) -> Result<()> {
+        self.set_site(&mut repeat.column, section);
+        let site = &mut repeat.column.site;
+        if let Some(open) = &self.open {
+            for strip in above.iter() {
+                site.y = match site.top.take() {
+                    Some(_) => open.region.slot().position(strip, &open.region),
+                    None if strip.continues => site.y,
+                    None => site.y + site.closing + strip.before,
+                } + strip.height;
+                site.closing = strip.closing.height;
+            }
+        }
+        above.extend(self.lay_out_again(repeat)?);
+        Ok(())
+    }
+
+    /// Lays out a paragraph again after a change to the state before it.
+    fn lay_out_again(&mut self, repeat: &mut Repeat) -> Result<Vec<Strip>> {
+        let counters = repeat.counters.clone();
+        let counters = std::mem::replace(&mut self.flow.counters, counters);
+        let mut column = repeat.column.clone();
+        let mut strips = Vec::new();
+        self.flow.block(repeat.block, &mut column, &mut strips)?;
+        self.flow.counters = counters;
+        repeat.strips = strips.len();
+        Ok(strips)
     }
 
     /// Avoids a divided word at the end of the column, before the strips in the
@@ -680,6 +935,9 @@ impl<'d> Paginator<'d, '_> {
         };
         let at = slot.strips.len() - 1;
         let rule = self.flow.doc.settings.hyphenation;
+        if rule.is_some_and(|rule| rule.at_page_end == PageEndHyphen::Allowed) {
+            return Ok(false);
+        }
         if rule.is_some_and(|rule| rule.at_page_end == PageEndHyphen::MovesLine) {
             if last.can_break && at > slot.repeated {
                 let moved = slot.take_from(at);
@@ -687,16 +945,14 @@ impl<'d> Paginator<'d, '_> {
             }
             return Ok(false);
         }
+        if repeat.column.barred.contains(&line) {
+            // The word is wider than the column.
+            return Ok(false);
+        }
         slot.take_from(at);
         repeat.column.barred.push(line);
         let kept = repeat.strips - queue.len() - 1;
-        let counters = repeat.counters.clone();
-        let counters = std::mem::replace(&mut self.flow.counters, counters);
-        let mut column = repeat.column.clone();
-        let mut strips = Vec::new();
-        self.flow.block(repeat.block, &mut column, &mut strips)?;
-        self.flow.counters = counters;
-        repeat.strips = strips.len();
+        let mut strips = self.lay_out_again(repeat)?;
         *queue = strips.split_off(kept.min(strips.len())).into();
         Ok(true)
     }
@@ -739,7 +995,9 @@ impl<'d> Paginator<'d, '_> {
 
             let y = region.slot().position(&strip, region);
             let available = region.text_bottom(separator) - y - strip.closing.height;
-            let extra = footnotes.last().map_or(0, |last| {
+            // Notes start below the rest of those above, in a later column.
+            let waits = !footnotes.is_empty() && region.has_overflow();
+            let extra = footnotes.last().filter(|_| !waits).map_or(0, |last| {
                 let space = if region.slot().notes.is_empty() {
                     separator
                 } else {
@@ -747,7 +1005,7 @@ impl<'d> Paginator<'d, '_> {
                 };
                 last.y + last.height + space
             });
-            if strip.height + extra <= available {
+            if !waits && strip.height + extra <= available {
                 if !strip.floats.is_empty() {
                     self.replay.placed = Some(self.pages.len());
                     let covers = region.covers(&strip.floats, y);
@@ -774,10 +1032,13 @@ impl<'d> Paginator<'d, '_> {
                 }
             } else if let Content::Row(row) = &strip.content
                 && (is_first || !row.cant_split)
-                && let Some((head, tail)) = row
-                    .split(available - extra, false)
-                    .or_else(|| row.split(available - extra, true).filter(|_| is_first))
+                && let Some(cuts) = row
+                    .cuts(available - extra, false)
+                    .or_else(|| row.cuts(available - extra, true).filter(|_| is_first))
+                && let Content::Row(row) =
+                    std::mem::replace(&mut strip.content, Content::Items(Vec::new()))
             {
+                let (head, tail) = row.divide(cuts);
                 let part = |(row, height): (_, i32)| Strip {
                     height,
                     content: Content::Row(Box::new(row)),
@@ -810,6 +1071,7 @@ impl<'d> Paginator<'d, '_> {
                 from = found.unwrap_or(from);
             }
             let moved = slot.take_from(from);
+            strip.leave_objects();
             queue.push_front(strip);
             for strip in moved.into_iter().rev() {
                 queue.push_front(strip);
@@ -822,7 +1084,8 @@ impl<'d> Paginator<'d, '_> {
     /// Moves on to the next column, which may be on a new page.
     fn next_column(&mut self, section: &'d Section, explicit: bool) -> Result<()> {
         if let Some(open) = &mut self.open {
-            self.carried.append(&mut open.region.slot_mut().overflow);
+            let overflow = std::mem::take(&mut open.region.slot_mut().overflow);
+            stack_lines(&mut self.carried, overflow);
             if open.region.advance() {
                 self.place_carried();
                 return Ok(());
@@ -853,12 +1116,17 @@ impl<'d> Paginator<'d, '_> {
     }
 
     fn open_page(&mut self, section: &'d Section, first: bool, explicit: bool) -> Result<()> {
+        self.check_time()?;
         if self.pages.len() >= self.limits.max_pages {
             return Err(Error::LimitExceeded {
                 limit: "max_pages",
                 max: self.limits.max_pages as u64,
             });
         }
+        let section = match &section.following {
+            Some(following) if !first => &**following,
+            _ => section,
+        };
         let number = self.next_number;
         self.next_number = number.saturating_add(1);
         let pick = |variants: &'d HeaderFooter| {
@@ -881,41 +1149,50 @@ impl<'d> Paginator<'d, '_> {
         let left = (geometry.left + geometry.gutter).0;
         let width = geometry.width.0 - left - geometry.right.0;
         let mut items = Vec::new();
-        items.extend(self.flow.doc.background.clone().map(|fill| {
-            let page = display::Area {
-                x: 0.0,
-                y: 0.0,
-                width: geometry.width.0 as f32,
-                height: height as f32,
+        let background = match (&section.background, &self.flow.doc.background) {
+            (Some(own), _) => Some((own.fill.clone(), own.insets)),
+            (None, usual) => usual.clone().map(|fill| (fill, [Twips::ZERO; 4])),
+        };
+        items.extend(background.map(|(fill, [top, right, bottom, left])| {
+            let is_back = self.flow.doc.settings.mirror_margins && number.is_multiple_of(2);
+            let (start, end) = if is_back {
+                (right, left)
+            } else {
+                (left, right)
             };
-            let corners = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(PathCommand::Line);
-            let path = [PathCommand::Move([0.0; 2])].into_iter().chain(corners);
-            let outline = Outline {
-                path: path.chain([PathCommand::Close]).collect(),
-                fill: Some(fill),
-                stroke: None,
-            };
-            Item::Path(page, outline)
+            let edges = [start.0, top.0, (geometry.width - end).0, height - bottom.0];
+            painted(edges, fill)
         }));
         let fields = self.fields(section, number);
         // Lists in headers do not count along with those in the body.
         let counters = std::mem::take(&mut self.flow.counters);
-        let mut stack = |blocks: Option<&'d Arc<Vec<Block>>>, y: i32| -> Result<_> {
-            let mut column = Column::new(width, fields);
-            column.site.page = Some((*geometry, [left, y]));
-            match blocks {
-                Some(blocks) => self.flow.stack(blocks, &mut column).map(Some),
-                None => Ok(None),
-            }
+        let boxes = &section.margin_boxes;
+        let insets = [0, 1].map(|i: usize| {
+            let own = &boxes[i];
+            std::array::from_fn::<i32, 4, _>(|side| {
+                let border = own.borders[side].map_or(0, |border| border.width.0);
+                own.padding[side].0 + border
+            })
+        });
+        let mut stack = |blocks: Option<&'d Arc<Vec<Block>>>, inset: [i32; 4], y| -> Result<_> {
+            let mut column = Column::new(width - inset[0] - inset[2], fields);
+            column.site.page = Some((*geometry, [left + inset[0], y + inset[1]]));
+            let Some(blocks) = blocks else {
+                return Ok(None);
+            };
+            let (strips, used) = self.flow.stack(blocks, &mut column)?;
+            Ok(Some((strips, used + inset[1] + inset[3])))
         };
-        let header = stack(header, geometry.header.0)?;
+        let header = stack(header, insets[0], geometry.header.0)?;
         // A footer grows upwards, so its position follows from its height.
-        let footer_y = |used: i32| height - geometry.footer.0 - used.max(MIN_HEADER);
-        let mut laid_footer = stack(footer, footer_y(0))?;
+        let room = section.margin_room;
+        let least = room.footer_height.0.max(MIN_HEADER);
+        let footer_y = |used: i32| height - geometry.footer.0 - used.max(least);
+        let mut laid_footer = stack(footer, insets[1], footer_y(0))?;
         if let Some((_, used)) = laid_footer
             && footer.is_some_and(|blocks| blocks.iter().any(Block::has_floats))
         {
-            laid_footer = stack(footer, footer_y(used))?;
+            laid_footer = stack(footer, insets[1], footer_y(used))?;
         }
         self.flow.counters = counters;
 
@@ -924,17 +1201,21 @@ impl<'d> Paginator<'d, '_> {
         if let Some((strips, used)) = header {
             let y = geometry.header.0;
             if geometry.top.0 >= 0 {
-                top = top.max(y + used.max(MIN_HEADER));
+                top = top.max(y + used.max(MIN_HEADER) + room.header_gap.0);
             }
-            place(strips, left, y, &mut items);
+            let end = top - room.header_gap.0;
+            items.extend(margin_box(&boxes[0], [left, y, left + width, end]));
+            place(strips, left + insets[0][0], y + insets[0][1], &mut items);
         }
         let mut bottom = height - geometry.bottom.0.abs();
         if let Some((strips, used)) = laid_footer {
             let y = footer_y(used);
             if geometry.bottom.0 >= 0 {
-                bottom = bottom.min(y);
+                bottom = bottom.min(y - room.footer_gap.0);
             }
-            place(strips, left, y, &mut items);
+            let end = height - geometry.footer.0;
+            items.extend(margin_box(&boxes[1], [left, y, left + width, end]));
+            place(strips, left + insets[1][0], y + insets[1][1], &mut items);
         }
         items.extend(page_borders(section, geometry, first));
         let mut body = *geometry;
@@ -942,12 +1223,16 @@ impl<'d> Paginator<'d, '_> {
             // Now the header and footer decide where the lines start and end.
             body.top = Twips(top);
             body.bottom = Twips(height - bottom);
-            body = turned_page(&body);
+            body = sideways_page(&body, section.direction);
             (top, bottom) = (body.top.0, body.height.0 - body.bottom.0);
         }
         let areas = areas(section, &body);
+        let objects = self.page_objects(section, &body, number, top)?;
         let mut region = Region::new(areas, section.column_line, top, bottom);
         region.explicit = explicit;
+        if let Some(own) = &section.base_lines {
+            region.base_lines = Some(self.flow.base_lines(own)?);
+        }
         self.open = Some(OpenPage {
             page: Page {
                 width: geometry.width,
@@ -963,9 +1248,48 @@ impl<'d> Paginator<'d, '_> {
             behind: Vec::new(),
             front: Vec::new(),
             body: Vec::new(),
+            objects,
         });
         self.place_carried();
         self.continue_table(None, section)
+    }
+
+    /// Lays out the objects that belong to the page that is being opened.
+    fn page_objects(
+        &mut self,
+        section: &Section,
+        geometry: &PageGeometry,
+        number: u32,
+        top: i32,
+    ) -> Result<Vec<Float>> {
+        let page = self.pages.len() as u32 + 1;
+        let all = self.flow.doc.page_objects.iter();
+        let own = all.filter(|own| own.page == page);
+        let run = |own: &PageObject| Run {
+            content: vec![Inline::Drawing(own.drawing.clone())],
+            ..Default::default()
+        };
+        let runs: Vec<_> = own.map(run).collect();
+        if runs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let block = Block::Paragraph(Paragraph {
+            runs,
+            ..Default::default()
+        });
+        let left = geometry.left + geometry.gutter;
+        let width = (geometry.width - left - geometry.right).0;
+        let mut column = Column::new(width, self.fields(section, number));
+        column.site = Site {
+            x: left.0,
+            y: top,
+            page: Some((*geometry, [0, 0])),
+            turned: section.direction != TextDirection::Horizontal,
+            ..Default::default()
+        };
+        let mut strips = Vec::new();
+        self.flow.block(&block, &mut column, &mut strips)?;
+        Ok(strips.into_iter().flat_map(|strip| strip.floats).collect())
     }
 
     /// Turns the strips of the current region into items of the page.
@@ -973,13 +1297,16 @@ impl<'d> Paginator<'d, '_> {
         let index = self.pages.len();
         let separator = self.separator;
         let mode = self.flow.doc.settings.compatibility_mode;
+        let style = self.note_line;
         let Some(open) = &mut self.open else {
             return Ok(());
         };
+        let from_left = open.direction == TextDirection::UprightFromLeft;
         // Numbers of lines, with their right end and baseline.
         let mut numbers = Vec::new();
         let empty = Region::new(open.region.areas.clone(), false, 0, 0);
         let region = std::mem::replace(&mut open.region, empty);
+        (open.region.base_lines, open.region.page_top) = (region.base_lines, region.page_top);
         open.body.extend(region.lines(separator));
         let parts = region.table_parts.into_iter().flat_map(|part| {
             let order = part.float.order();
@@ -993,15 +1320,8 @@ impl<'d> Paginator<'d, '_> {
             let x = area.x;
             let mut y = region.bottom - slot.notes_height(separator);
             if !slot.notes.is_empty() {
-                let (length, thickness) = NOTE_LINE;
-                let color = Rgb(0, 0, 0);
-                let line = rect(
-                    x,
-                    y + separator * 6 / 10,
-                    length.min(area.width),
-                    thickness,
-                    color,
-                );
+                let mut line = note_line(style, area.width, separator);
+                line.translate(x as f32, y as f32);
                 text.push(line);
                 y += separator;
             }
@@ -1010,11 +1330,17 @@ impl<'d> Paginator<'d, '_> {
                 place(note.lines, x, y, &mut text);
                 y += height;
             }
-            self.carried.extend(slot.overflow);
+            stack_lines(&mut self.carried, slot.overflow);
 
+            // Where the backgrounds of the rows above end.
+            let mut floor = 0;
             let mut strips = slot.strips.into_iter().enumerate().peekable();
             while let Some((i, (y, strip))) = strips.next() {
                 let height = strip.height;
+                let y = match from_left {
+                    true => open.geometry.height.0 - y - height,
+                    false => y,
+                };
                 for float in strip.floats {
                     let layer = if float.is_behind_body(mode) {
                         &mut open.behind
@@ -1023,9 +1349,21 @@ impl<'d> Paginator<'d, '_> {
                     };
                     layer.push((float.order(), float.items(x, y)));
                 }
+                let start = text.len();
                 let (items, marks, notes) = match strip.content {
                     Content::Items(items) => (items, strip.marks, strip.notes),
-                    Content::Row(row) => row.render(height),
+                    Content::Row(row) => {
+                        if !strip.continues {
+                            floor = start;
+                        }
+                        let count = row.backgrounds();
+                        let row = row.render(height);
+                        add_items(row.0, x, y, &mut text);
+                        // Text of a merged cell can reach into this row.
+                        text[floor..start + count].rotate_right(count);
+                        floor += count;
+                        (Vec::new(), row.1, row.2)
+                    }
                 };
                 add_items(items, x, y, &mut text);
                 if !strips.peek().is_some_and(|(_, (_, next))| next.continues) {
@@ -1111,6 +1449,15 @@ impl<'d> Paginator<'d, '_> {
         let Some(mut open) = self.open.take() else {
             return Ok(());
         };
+        let mode = self.flow.doc.settings.compatibility_mode;
+        let left = open.left();
+        for float in std::mem::take(&mut open.objects) {
+            let layer = match float.is_behind_body(mode) {
+                true => &mut open.behind,
+                false => &mut open.front,
+            };
+            layer.push((float.order(), float.items(left, 0)));
+        }
         let mut page = open.page;
         // Stable, so that objects of the same order keep the text's order.
         open.behind.sort_by_key(|(order, _)| *order);
@@ -1130,6 +1477,35 @@ impl<'d> Paginator<'d, '_> {
     }
 }
 
+/// Draws the box around a header or footer: left, top, right and bottom.
+fn margin_box(own: &MarginBox, edges: [i32; 4]) -> Vec<Item> {
+    let [left, top, right, bottom] = edges;
+    let fill = own
+        .fill
+        .clone()
+        .map(|fill| painted([left, top, right, bottom], fill));
+    let borders = box_items(edges, own.borders);
+    fill.into_iter().chain(borders).collect()
+}
+
+/// A rectangle from its left, top, right and bottom edge.
+fn painted([left, top, right, bottom]: [i32; 4], fill: Fill) -> Item {
+    let area = display::Area {
+        x: left as f32,
+        y: top as f32,
+        width: (right - left) as f32,
+        height: (bottom - top) as f32,
+    };
+    let corners = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(PathCommand::Line);
+    let path = [PathCommand::Move([0.0; 2])].into_iter().chain(corners);
+    let outline = Outline {
+        path: path.chain([PathCommand::Close]).collect(),
+        fill: Some(fill),
+        stroke: None,
+    };
+    Item::Path(area, outline)
+}
+
 /// Whether the first rows of a table that have to stay together, or a part of
 /// the last of them, fit into a height. Only a row that is higher than the page
 /// is divided against its settings.
@@ -1145,7 +1521,35 @@ fn can_start(rows: &[Strip], room: i32, page: i32) -> bool {
     let room = room - above.iter().map(|row| row.height).sum::<i32>();
     last.height + last.closing.height <= room
         || matches!(&last.content, Content::Row(row)
-            if (!row.cant_split || last.height > page) && row.split(room, false).is_some())
+            if (!row.cant_split || last.height > page) && row.cuts(room, false).is_some())
+}
+
+/// The line above notes, relative to the space of height `separator` that it is
+/// in.
+fn note_line(style: Option<NoteLine>, width: i32, separator: i32) -> Item {
+    let Some(style) = style else {
+        let (length, thickness) = NOTE_LINE;
+        let y = separator * 6 / 10;
+        return rect(0, y, length.min(width), thickness, Rgb(0, 0, 0));
+    };
+    let length = width * i32::from(style.length.min(100)) / 100;
+    let x = match style.align {
+        Alignment::Center => (width - length) / 2,
+        Alignment::End => width - length,
+        _ => 0,
+    };
+    rect(x, style.before.0, length, style.width.0, style.color)
+}
+
+/// The page as its vertical lines see it. Lines from the left are laid out from
+/// the right and mirrored in the end.
+fn sideways_page(page: &PageGeometry, direction: TextDirection) -> PageGeometry {
+    let mut page = *page;
+    if direction == TextDirection::UprightFromLeft {
+        let left = page.left + page.gutter;
+        (page.left, page.right, page.gutter) = (page.right, left, Twips::ZERO);
+    }
+    turned_page(&page)
 }
 
 /// Size and margins of a page, with its margins exchanged on the back of a

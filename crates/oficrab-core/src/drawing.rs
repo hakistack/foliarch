@@ -25,6 +25,9 @@ pub struct Drawing {
     /// Space that thick lines, shadows and corners of a turned object take
     /// outside of its box: left, top, right, bottom.
     pub overflow: [Twips; 4],
+    /// Height of its lower edge above the line of the text, for an object in
+    /// the text.
+    pub raise: Twips,
     /// Alternative text.
     pub description: Option<String>,
     /// Position of a floating object; `None` places it in the line.
@@ -72,6 +75,7 @@ impl Drawing {
             height,
             rotation: 0.0,
             overflow: [Twips::ZERO; 4],
+            raise: Twips::ZERO,
             description: None,
             placement: None,
             wrap_outline: None,
@@ -764,6 +768,33 @@ pub struct TableLine {
     pub double: bool,
 }
 
+/// How a text and its box get along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextFit {
+    /// Text that is too long goes on outside of the box.
+    #[default]
+    Spill,
+    /// The shape gets as high as its text.
+    Grow,
+    /// The shape gets as high as its text without the space below its last
+    /// paragraph.
+    GrowToLines,
+    /// The text is drawn as large as the box allows, without wrapping.
+    Zoom,
+    /// Letters get smaller until the text fits.
+    Shrink,
+}
+
+impl TextFit {
+    /// For formats that only say whether the shape grows.
+    pub fn growing(grows: bool) -> Self {
+        match grows {
+            true => Self::Grow,
+            false => Self::Spill,
+        }
+    }
+}
+
 /// Text inside a shape.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBox {
@@ -796,8 +827,8 @@ pub struct TextBox {
     pub centered: bool,
     /// Number of columns and the space between them, if there are several.
     pub columns: Option<(u32, Twips)>,
-    /// Whether the shape gets as high as its text.
-    pub fit_height: bool,
+    /// What happens if the text and the box have different sizes.
+    pub fit: TextFit,
     /// Colour of text that sets none.
     pub color: Option<Rgb>,
     /// Outlines that the text is bent to, instead of standing in lines.
@@ -834,7 +865,7 @@ impl TextBox {
             align: CellAlign::Center,
             centered: false,
             columns: None,
-            fit_height: false,
+            fit: TextFit::Spill,
             color: None,
             warp: Some(warp.into()),
         }

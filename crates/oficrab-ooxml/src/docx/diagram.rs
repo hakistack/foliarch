@@ -657,6 +657,7 @@ fn arrange_paragraph(
         content.push(Inline::EdgeTab(EdgeTab {
             align: Alignment::Start,
             indented: true,
+            gap: None,
             leader: None,
         }));
     } else {
