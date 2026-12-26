@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use oficrab_art::bytes::{i16_at, u8_at, u16_at, u32_at};
 use oficrab_core::Twips;
 use oficrab_core::excel::{
-    THEME_COLORS, built_in, indexed_color, line_of, mixed, pattern_share, tinted,
+    LINES, PATTERNS, THEME_COLORS, built_in, indexed_color, line_of, mixed, pattern_share, tinted,
 };
 use oficrab_core::sheet::{CellFormat, CellValue, HorizontalAlign, Indent, VerticalPlace};
 use oficrab_core::word::{
@@ -19,45 +19,6 @@ const MAX_FORMATS: usize = 65_536;
 
 const BLACK: Rgb = Rgb(0, 0, 0);
 const WHITE: Rgb = Rgb(255, 255, 255);
-
-/// Names of lines in XLSX files, from number 1 on.
-const LINES: [&str; 13] = [
-    "thin",
-    "medium",
-    "dashed",
-    "dotted",
-    "thick",
-    "double",
-    "hair",
-    "mediumDashed",
-    "dashDot",
-    "mediumDashDot",
-    "dashDotDot",
-    "mediumDashDotDot",
-    "slantDashDot",
-];
-
-/// Names of fill patterns in XLSX files, from number 1 on.
-const PATTERNS: [&str; 18] = [
-    "solid",
-    "mediumGray",
-    "darkGray",
-    "lightGray",
-    "darkHorizontal",
-    "darkVertical",
-    "darkDown",
-    "darkUp",
-    "darkGrid",
-    "darkTrellis",
-    "lightHorizontal",
-    "lightVertical",
-    "lightDown",
-    "lightUp",
-    "lightGrid",
-    "lightTrellis",
-    "gray125",
-    "gray0625",
-];
 
 /// The theme of Office 2007 to 2010, which newer formats refer to, in the order
 /// of their numbers.

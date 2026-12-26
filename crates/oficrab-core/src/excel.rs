@@ -61,6 +61,45 @@ pub fn tinted(color: Rgb, tint: f32) -> Rgb {
     }
 }
 
+/// Names of lines in XLSX files, from number 1 on.
+pub const LINES: [&str; 13] = [
+    "thin",
+    "medium",
+    "dashed",
+    "dotted",
+    "thick",
+    "double",
+    "hair",
+    "mediumDashed",
+    "dashDot",
+    "mediumDashDot",
+    "dashDotDot",
+    "mediumDashDotDot",
+    "slantDashDot",
+];
+
+/// Names of fill patterns in XLSX files, from number 1 on.
+pub const PATTERNS: [&str; 18] = [
+    "solid",
+    "mediumGray",
+    "darkGray",
+    "lightGray",
+    "darkHorizontal",
+    "darkVertical",
+    "darkDown",
+    "darkUp",
+    "darkGrid",
+    "darkTrellis",
+    "lightHorizontal",
+    "lightVertical",
+    "lightDown",
+    "lightUp",
+    "lightGrid",
+    "lightTrellis",
+    "gray125",
+    "gray0625",
+];
+
 /// Share in 128ths of the pattern colour in what LibreOffice fills cells with
 /// instead of a pattern.
 pub fn pattern_share(name: &str) -> i32 {

@@ -252,6 +252,15 @@ fn numbers_follow_their_format_and_never_lose_digits() {
     // What is left at its start is narrower than one of them.
     let start = word(&book.words(), "5").x - LEFT - 20.0;
     assert!((0.0..56.0).contains(&start), "{start}");
+
+    // Signs for a number without room are not filled.
+    let narrow = r#"<cols><col min="1" max="1" width="8"/></cols>"#;
+    let book = Xlsx {
+        numbers: r#"<numFmt numFmtId="170" formatCode="&quot;amount&quot;* 0"/>"#,
+        formats: r#"<xf numFmtId="170"/>"#,
+        ..Xlsx::new(narrow, &row("", &number(1, "1234567")), SETUP)
+    };
+    assert_eq!(book.words()[0].text, "###");
 }
 
 #[test]

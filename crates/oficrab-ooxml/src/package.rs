@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 use oficrab_core::{Limits, Result};
-use oficrab_package::normalize;
 pub(crate) use oficrab_package::parse_xml;
+use oficrab_package::{decode_xml, normalize};
 use roxmltree::Node;
+
+use crate::xlsx::binary::{self, Facts};
 
 const REL_TRANSITIONAL: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
@@ -26,25 +28,49 @@ pub(crate) struct Relationship {
 pub(crate) type Relationships = HashMap<String, Relationship>;
 
 /// A container whose parts refer to each other.
-pub(crate) struct Package<'a>(oficrab_package::Package<'a>);
+pub(crate) struct Package<'a> {
+    parts: oficrab_package::Package<'a>,
+    /// What the binary parts of XLSB files need to know about others.
+    pub facts: Facts,
+}
 
 impl<'a> Deref for Package<'a> {
     type Target = oficrab_package::Package<'a>;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.parts
     }
 }
 
 impl DerefMut for Package<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+        &mut self.parts
     }
 }
 
 impl<'a> Package<'a> {
     pub fn open(bytes: &'a [u8], limits: &'a Limits) -> Result<Self> {
-        oficrab_package::Package::open(bytes, limits).map(Self)
+        Ok(Self {
+            parts: oficrab_package::Package::open(bytes, limits)?,
+            facts: Facts::default(),
+        })
+    }
+
+    /// Reads a part as XML text, into which those of XLSB files are translated.
+    pub fn read_xml(&mut self, part: &str) -> Result<Option<String>> {
+        let bytes = self.read(part)?;
+        bytes.map(|bytes| self.decode(part, bytes)).transpose()
+    }
+
+    /// Makes XML text of the content of a part.
+    pub fn decode(&mut self, part: &str, bytes: Vec<u8>) -> Result<String> {
+        match binary::is_binary(&bytes) {
+            true => {
+                let limits = self.limits();
+                self.facts.translate(part, &bytes, limits)
+            }
+            false => decode_xml(part, bytes),
+        }
     }
 
     /// Reads the relationships of `part`; the empty name means the package.

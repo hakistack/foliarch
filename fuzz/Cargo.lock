@@ -966,6 +966,7 @@ dependencies = [
  "oficrab-core",
  "oficrab-image",
  "oficrab-package",
+ "oficrab-xls",
  "roxmltree",
 ]
 

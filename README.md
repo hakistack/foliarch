@@ -6,7 +6,7 @@ of scanned PDF files and pictures. It is written in Rust
 and runs in one process: no LibreOffice, Microsoft Office, Java, browser or Node.js.
 
 It is an early version. It reads DOCX, DOCM, DOTX and DOTM; DOC and DOT of Word 97 to
-2003; XLSX, XLSM, XLTX and XLTM; XLS and XLT of Excel 97 to 2003; PPTX, PPTM, POTX,
+2003; XLSX, XLSM, XLTX, XLTM and XLSB; XLS and XLT of Excel 97 to 2003; PPTX, PPTM, POTX,
 POTM, PPSX and PPSM; PPT, PPS and POT of PowerPoint 97 to 2003; ODT, OTT, ODS, OTS,
 ODP, OTP, ODG and OTG, also as a single XML file (FODT, FODS, FODP, FODG); RTF; CSV and TSV;
 PDF, PNG, JPEG, TIFF, BMP and GIF. [COMPATIBILITY.md](COMPATIBILITY.md)

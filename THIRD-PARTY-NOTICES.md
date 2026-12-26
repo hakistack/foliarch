@@ -34,8 +34,11 @@ The readers for files of Word, Excel and PowerPoint 97 to 2003 in `crates/oficra
 contributors, MIT License or Apache License 2.0. Source:
 <https://github.com/storytold/craft-libs>.
 
+The reader for binary workbooks (XLSB) in `crates/oficrab-ooxml` was written with [MS-XLSB].
+
 [MS-DOC]: https://learn.microsoft.com/openspecs/office_file_formats/ms-doc
 [MS-XLS]: https://learn.microsoft.com/openspecs/office_file_formats/ms-xls
+[MS-XLSB]: https://learn.microsoft.com/openspecs/office_file_formats/ms-xlsb
 [MS-PPT]: https://learn.microsoft.com/openspecs/office_file_formats/ms-ppt
 [MS-ODRAW]: https://learn.microsoft.com/openspecs/office_file_formats/ms-odraw
 

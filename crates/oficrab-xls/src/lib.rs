@@ -7,7 +7,7 @@
 
 mod chart;
 mod condition;
-mod formula;
+pub mod formula;
 mod functions;
 mod link;
 mod object;

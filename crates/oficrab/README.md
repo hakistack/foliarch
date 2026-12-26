@@ -6,10 +6,10 @@ in one process: no LibreOffice, Microsoft Office, Java, browser or Node.js.
 It is an early version. It reads:
 
 - Word: DOCX, DOCM, DOTX, DOTM, and DOC and DOT of Word 97 to 2003
-- Excel: XLSX, XLSM, XLTX, XLTM, and XLS and XLT of Excel 97 to 2003
+- Excel: XLSX, XLSM, XLTX, XLTM, XLSB, and XLS and XLT of Excel 97 to 2003
 - PowerPoint: PPTX, PPTM, POTX, POTM, PPSX, PPSM, and PPT, PPS and POT of PowerPoint 97
   to 2003
-- OpenDocument: ODT, OTT, ODS, OTS, ODP and OTP, also as a single XML file
+- OpenDocument: ODT, OTT, ODS, OTS, ODP, OTP, ODG and OTG, also as a single XML file
 - RTF, CSV and TSV
 - PDF, PNG, JPEG, TIFF, BMP and GIF
 

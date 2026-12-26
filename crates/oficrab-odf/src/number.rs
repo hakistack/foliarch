@@ -1,6 +1,7 @@
 //! Reader for number styles, which become format codes such as `#,##0.00`.
 
 use oficrab_calc::value_format::{DateKind, date_code, localized};
+use oficrab_core::chart::is_date_format;
 use oficrab_core::word::Rgb;
 use roxmltree::Node;
 
@@ -48,8 +49,17 @@ pub(crate) fn code(styles: &Styles, name: &str) -> Option<String> {
     let language = language(style).filter(|tag| tag != USUAL);
     Some(match language {
         Some(language) => localized(&code, &language),
-        None => code,
+        None => usual_code(&code),
     })
+}
+
+/// A code in the usual language. Dates name it, as Excel counts the first days
+/// differently.
+pub(crate) fn usual_code(code: &str) -> String {
+    match is_date_format(code) {
+        true => localized(code, USUAL),
+        false => code.to_owned(),
+    }
 }
 
 /// Dates that Impress offers for slides, as it writes them for all languages

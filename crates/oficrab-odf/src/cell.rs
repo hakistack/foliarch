@@ -8,7 +8,7 @@ use oficrab_core::word::RunProps;
 use oficrab_core::{DiagnosticKind, Diagnostics, Twips};
 use roxmltree::Node;
 
-use crate::number::{code, is_truth};
+use crate::number::{code, is_truth, usual_code};
 use crate::style::{Chain, Styles, border, degrees};
 use crate::xml::{child, color, get, length};
 
@@ -78,7 +78,7 @@ impl<'s, 'd, 'x: 'd> Formats<'s, 'd, 'x> {
             _ => "",
         };
         if own && !is_truth && !number.is_empty() {
-            number.clone_into(&mut format.number);
+            format.number = usual_code(number);
         }
         // Excel centres them, unlike LibreOffice.
         let is_value = is_truth || matches!(kind, Kind::Truth | Kind::Error);

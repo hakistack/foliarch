@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
+use harfrust::{Buffer, Direction, Feature, Tag};
 use hypher::Lang;
 use oficrab_core::word::{
     Border, BreakKind, Color, EdgeTab, FieldKind, FontHint, Hyphenation, Inline, LinkTarget,
@@ -1089,7 +1089,6 @@ impl<'s, 'l> Shaper<'s, 'l> {
         glyphs: &mut Vec<Glyph>,
     ) {
         let face = &self.fonts.get(font).face;
-        let shaper = ShaperFont::new(&face.font);
         let size = self.styles[style].size.max(1.0);
         let stretch = self.styles[style].stretch;
         let spacing = self.span_styles[style].spacing;
@@ -1115,10 +1114,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
                 false => Direction::LeftToRight,
             });
             buffer.guess_segment_properties();
-            let options = ShapeOptions::new().features(&features);
-            // Only an unset direction or a foreign plan can fail here.
-            let shaped = harfrust::shape(&shaper, buffer, options);
-            debug_assert!(shaped.is_ok());
+            self.fonts.shape(font, buffer, &features);
         };
         let em = face.units_per_em;
 

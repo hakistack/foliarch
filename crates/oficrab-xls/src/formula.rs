@@ -1,5 +1,6 @@
 //! Formulas, which are stored in reverse Polish notation (MS-XLS 2.5.198), as
-//! text like that in XLSX files.
+//! text like that in XLSX files. XLSB files store them with more room for rows,
+//! columns and texts (MS-XLSB 2.5.98).
 
 use oficrab_core::sheet::column_name;
 
@@ -11,8 +12,9 @@ const MAX_TEXT: usize = 32_768;
 /// Most values in a constant array.
 const MAX_ARRAY: usize = 65_536;
 
-const LAST_ROW: u32 = 0xFFFF;
-const LAST_COLUMN: u32 = 0xFF;
+/// The last row and column of a sheet, and of one in XLSB files.
+const LAST: [u32; 2] = [0xFFFF, 0xFF];
+const LAST_WIDE: [u32; 2] = [0xF_FFFF, 0x3FFF];
 
 /// Operators with two operands, from number 3 on.
 const OPERATORS: [&str; 15] = [
@@ -21,30 +23,48 @@ const OPERATORS: [&str; 15] = [
 
 /// Whose sheets and names a reference means.
 #[derive(Default)]
-pub(crate) struct Book {
+pub struct Book {
     /// Whether it is this workbook itself.
     pub is_own: bool,
     /// Whether it stands for functions that were added to Excel.
     pub is_addin: bool,
+    /// Names in it.
     pub names: Vec<String>,
+}
+
+/// A table that formulas refer to.
+pub struct Table {
+    /// The number that formulas use.
+    pub id: u32,
+    /// The name.
+    pub name: String,
+    /// The headings.
+    pub columns: Vec<String>,
 }
 
 /// What formulas refer to by number.
 #[derive(Default)]
-pub(crate) struct Links {
+pub struct Links {
+    /// Whether the formulas are those of an XLSB file.
+    pub is_wide: bool,
     /// Names of all sheets, whatever their kind.
     pub sheets: Vec<String>,
     /// Names in the workbook.
     pub names: Vec<String>,
+    /// Workbooks, this one among them.
     pub books: Vec<Book>,
     /// Number of a book, and its first and last sheet.
     pub places: Vec<[u16; 3]>,
+    /// Tables of all sheets.
+    pub tables: Vec<Table>,
 }
 
 /// The tokens of a formula, and the values of arrays in it.
 #[derive(Clone, Copy)]
-pub(crate) struct Tokens<'a> {
+pub struct Tokens<'a> {
+    /// The tokens.
     pub main: &'a [u8],
+    /// Values that do not fit into them.
     pub extra: &'a [u8],
 }
 
@@ -55,6 +75,7 @@ impl<'a> Tokens<'a> {
         Self::split(bytes.get(2..)?, len.into())
     }
 
+    /// Divides content after `len` bytes.
     pub fn split(bytes: &'a [u8], len: usize) -> Option<Self> {
         let (main, extra) = bytes.split_at_checked(len)?;
         Some(Self { main, extra })
@@ -73,7 +94,7 @@ impl<'a> Tokens<'a> {
 
 /// How references are stored.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Form {
+pub enum Form {
     /// Those to other sheets are positions.
     Cell,
     /// Those to other sheets are distances where they are relative.
@@ -81,7 +102,7 @@ pub(crate) enum Form {
 }
 
 /// The name of an error by its number.
-pub(crate) fn error_name(code: u8) -> Option<&'static str> {
+pub fn error_name(code: u8) -> Option<&'static str> {
     Some(match code {
         0x00 => "#NULL!",
         0x07 => "#DIV/0!",
@@ -114,19 +135,25 @@ struct Corner {
     row: u32,
     column: u32,
     moves: [bool; 2],
+    last: [u32; 2],
 }
 
 impl Corner {
     /// `base` is given if the relative parts are distances from there.
-    fn new(row: u16, column: u16, base: Option<(u32, u32)>) -> Self {
+    fn new(row: u32, column: u16, base: Option<(u32, u32)>, last: [u32; 2]) -> Self {
         let moves = [column & 0x8000 != 0, column & 0x4000 != 0];
-        let (mut row, mut column) = (u32::from(row), u32::from(column & 0xFF));
+        let (mut row, mut column) = (row & last[0], u32::from(column) & last[1]);
         if let Some(base) = base {
             // Distances to the left or up go around the edge of the sheet.
-            row = (row + u32::from(moves[0]) * base.0) & LAST_ROW;
-            column = (column + u32::from(moves[1]) * base.1) & LAST_COLUMN;
+            row = (row + u32::from(moves[0]) * base.0) & last[0];
+            column = (column + u32::from(moves[1]) * base.1) & last[1];
         }
-        Self { row, column, moves }
+        Self {
+            row,
+            column,
+            moves,
+            last,
+        }
     }
 
     fn row(&self) -> String {
@@ -146,10 +173,10 @@ impl Corner {
 
 fn area(first: Corner, last: Corner) -> String {
     match () {
-        () if first.row == 0 && last.row == LAST_ROW => {
+        () if first.row == 0 && last.row == last.last[0] => {
             format!("{}:{}", first.column(), last.column())
         }
-        () if first.column == 0 && last.column == LAST_COLUMN => {
+        () if first.column == 0 && last.column == last.last[1] => {
             format!("{}:{}", first.row(), last.row())
         }
         () => format!("{}:{}", first.cell(), last.cell()),
@@ -188,6 +215,76 @@ impl Links {
         names.get(index).map(String::as_str)
     }
 
+    /// The cells of a table that a formula means, or an error if there are none.
+    fn table(&self, reader: &mut Reader) -> Option<String> {
+        reader.skip(2);
+        let flags = reader.u16()?;
+        let id = reader.u32()?;
+        let columns = [reader.u16()?, reader.u16()?];
+        match flags >> 12 & 3 {
+            0 => {}
+            // In another workbook.
+            2 => return None,
+            _ => return Some("#REF!".to_owned()),
+        }
+        let table = self.tables.iter().find(|table| table.id == id)?;
+        let column = |index: u16| {
+            let name = table.columns.get(usize::from(index))?;
+            let mut out = String::from("[");
+            for c in name.chars() {
+                if matches!(c, '[' | ']' | '#' | '\'') {
+                    out.push('\'');
+                }
+                out.push(c);
+            }
+            Some(out + "]")
+        };
+        let rows = flags >> 2 & 0x1F;
+        let names = [
+            (1, "[#All]"),
+            (2, "[#Headers]"),
+            // This is usual, unless there are others.
+            (4, if rows == 4 { "" } else { "[#Data]" }),
+            (8, "[#Totals]"),
+            (0x10, "[#This Row]"),
+        ];
+        let names = names.into_iter().filter(|(bit, _)| rows & bit != 0);
+        let mut parts: Vec<_> = names.map(|(_, name)| name.to_owned()).collect();
+        parts.retain(|part| !part.is_empty());
+        match flags & 3 {
+            0 => {}
+            1 => parts.push(column(columns[0])?),
+            _ => parts.push(format!("{}:{}", column(columns[0])?, column(columns[1])?)),
+        }
+        let name = &table.name;
+        Some(match parts.as_slice() {
+            [] => format!("{name}[]"),
+            [part] if flags & 3 != 2 => format!("{name}{part}"),
+            _ => format!("{name}[{}]", parts.join(",")),
+        })
+    }
+
+    fn corner(&self, reader: &mut Reader, base: Option<(u32, u32)>) -> Option<Corner> {
+        Some(match self.is_wide {
+            true => Corner::new(reader.u32()?, reader.u16()?, base, LAST_WIDE),
+            false => Corner::new(reader.u16()?.into(), reader.u16()?, base, LAST),
+        })
+    }
+
+    fn corners(&self, reader: &mut Reader, base: Option<(u32, u32)>) -> Option<String> {
+        let mut row = || match self.is_wide {
+            true => reader.u32(),
+            false => reader.u16().map(u32::from),
+        };
+        let [top, bottom] = [row()?, row()?];
+        let [left, right] = [reader.u16()?, reader.u16()?];
+        let last = if self.is_wide { LAST_WIDE } else { LAST };
+        Some(area(
+            Corner::new(top, left, base, last),
+            Corner::new(bottom, right, base, last),
+        ))
+    }
+
     /// The text of a formula without the equals sign. `base` is the cell that it
     /// belongs to. There is none for formulas about other files and for
     /// damaged ones.
@@ -218,7 +315,9 @@ impl Links {
                 0x15 => format!("({})", stack.pop()?),
                 // An argument that was left out.
                 0x16 => String::new(),
+                0x17 if self.is_wide => quoted(&wide_text(&mut main)?),
                 0x17 => quoted(&main.short_text()?),
+                0x18 if self.is_wide && main.u8()? == 0x19 => self.table(&mut main)?,
                 0x19 => {
                     let flags = main.u8()?;
                     let value = main.u16()?;
@@ -236,8 +335,8 @@ impl Links {
                 0x1E => main.u16()?.to_string(),
                 0x1F => number(float(&mut main)?)?,
                 0x20 => {
-                    main.skip(7);
-                    array(&mut extra)?
+                    main.skip(if self.is_wide { 14 } else { 7 });
+                    array(&mut extra, self.is_wide)?
                 }
                 0x21 | 0x22 => {
                     let count = match kind {
@@ -253,17 +352,20 @@ impl Links {
                 }
                 0x24 | 0x2C => {
                     let base = (kind == 0x2C).then_some(base);
-                    corner(&mut main, base)?.cell()
+                    self.corner(&mut main, base)?.cell()
                 }
                 0x25 | 0x2D => {
                     let base = (kind == 0x2D).then_some(base);
-                    corners(&mut main, base)?
+                    self.corners(&mut main, base)?
                 }
                 // What follows was calculated before.
                 0x26 => {
                     main.skip(6);
-                    let count = extra.u16()?;
-                    extra.skip(usize::from(count) * 8);
+                    let size = match self.is_wide {
+                        true => (extra.u32()? as usize).saturating_mul(16),
+                        false => usize::from(extra.u16()?) * 8,
+                    };
+                    extra.skip(size);
                     continue;
                 }
                 0x27 | 0x28 => {
@@ -275,11 +377,12 @@ impl Links {
                     continue;
                 }
                 0x2A | 0x2B | 0x3C | 0x3D => {
+                    let [cell, place] = if self.is_wide { [6, 2] } else { [4, 2] };
                     main.skip(match kind {
-                        0x2A => 4,
-                        0x2B => 8,
-                        0x3C => 6,
-                        _ => 10,
+                        0x2A => cell,
+                        0x2B => cell * 2,
+                        0x3C => cell + place,
+                        _ => cell * 2 + place,
                     });
                     "#REF!".to_owned()
                 }
@@ -290,8 +393,8 @@ impl Links {
                 0x3A | 0x3B => {
                     let sheets = self.sheets_of(main.u16()?)?;
                     let own = match kind {
-                        0x3A => corner(&mut main, outer)?.cell(),
-                        _ => corners(&mut main, outer)?,
+                        0x3A => self.corner(&mut main, outer)?.cell(),
+                        _ => self.corners(&mut main, outer)?,
                     };
                     match sheets {
                         Some(sheets) => sheets + &own,
@@ -315,18 +418,6 @@ fn float(reader: &mut Reader) -> Option<f64> {
     Some(f64::from_bits(u64::from(high) << 32 | u64::from(low)))
 }
 
-fn corner(reader: &mut Reader, base: Option<(u32, u32)>) -> Option<Corner> {
-    Some(Corner::new(reader.u16()?, reader.u16()?, base))
-}
-
-fn corners(reader: &mut Reader, base: Option<(u32, u32)>) -> Option<String> {
-    let [top, bottom, left, right] = [reader.u16()?, reader.u16()?, reader.u16()?, reader.u16()?];
-    Some(area(
-        Corner::new(top, left, base),
-        Corner::new(bottom, right, base),
-    ))
-}
-
 /// Calls a function with the operands on the stack, by default as many as it
 /// always has.
 fn call(id: u16, count: Option<usize>, stack: &mut Vec<String>) -> Option<String> {
@@ -347,11 +438,22 @@ fn call(id: u16, count: Option<usize>, stack: &mut Vec<String>) -> Option<String
     Some(format!("{name}({})", arguments.join(",")))
 }
 
+/// Reads a text of an XLSB file.
+fn wide_text(reader: &mut Reader) -> Option<String> {
+    let count = usize::from(reader.u16()?);
+    Some(String::from_utf16_lossy(&reader.characters(count, true)))
+}
+
 /// Reads a constant array.
-fn array(reader: &mut Reader) -> Option<String> {
-    let columns = usize::from(reader.u8()?) + 1;
-    let rows = usize::from(reader.u16()?) + 1;
-    if columns * rows > MAX_ARRAY {
+fn array(reader: &mut Reader, is_wide: bool) -> Option<String> {
+    let (rows, columns) = match is_wide {
+        true => (reader.u32()? as usize, reader.u32()? as usize),
+        false => {
+            let columns = usize::from(reader.u8()?) + 1;
+            (usize::from(reader.u16()?) + 1, columns)
+        }
+    };
+    if rows == 0 || columns == 0 || columns.saturating_mul(rows) > MAX_ARRAY {
         return None;
     }
     let mut lines = Vec::new();
@@ -360,6 +462,15 @@ fn array(reader: &mut Reader) -> Option<String> {
         for _ in 0..columns {
             let kind = reader.u8()?;
             values.push(match kind {
+                0 if is_wide => number(float(reader)?)?,
+                1 if is_wide => quoted(&wide_text(reader)?),
+                2 if is_wide => if reader.u8()? == 0 { "FALSE" } else { "TRUE" }.to_owned(),
+                4 if is_wide => {
+                    let code = reader.u8()?;
+                    reader.skip(3);
+                    error_name(code)?.to_owned()
+                }
+                _ if is_wide => return None,
                 1 => number(float(reader)?)?,
                 2 => quoted(&reader.text()?),
                 _ => {
@@ -404,6 +515,7 @@ mod tests {
                 [1, 0, 0],
                 [2, 0, 0],
             ],
+            ..Default::default()
         }
     }
 

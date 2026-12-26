@@ -116,6 +116,8 @@ impl Paging<'_, '_> {
                 right,
                 bottom,
             };
+            // Finding out that there is nothing takes time, too.
+            (self.check)(out.len())?;
             let mut left_is_empty = false;
             for columns in &columns {
                 let area = part(*columns);

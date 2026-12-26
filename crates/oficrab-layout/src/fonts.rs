@@ -1,5 +1,6 @@
 //! Font discovery, matching, substitution and metrics.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -7,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::display::Glyph;
 use crate::math_font::MathFont;
 use fontdb::{Database, ID, Source};
-use harfrust::Font;
+use harfrust::{Buffer, Feature, Font, ShapeOptions, ShapePlan, ShapePlanKey, ShaperFont};
 use oficrab_core::word::{FontClass, FontInfo};
 use oficrab_core::{DiagnosticKind, Diagnostics, Error, Result};
 use read_fonts::TableProvider;
@@ -573,6 +574,9 @@ pub struct FontSet<'l> {
     math: HashMap<String, MathFont>,
     /// What the document says about its fonts.
     declared: HashMap<String, FontInfo>,
+    /// What shaping prepares for a font, script, language and features, which
+    /// takes longer than shaping a word.
+    plans: RefCell<HashMap<FontId, Vec<ShapePlan>>>,
 }
 
 impl<'l> FontSet<'l> {
@@ -586,12 +590,35 @@ impl<'l> FontSet<'l> {
             fallbacks: HashMap::new(),
             math: HashMap::new(),
             declared,
+            plans: RefCell::default(),
         }
     }
 
     /// The font behind a handle.
     pub fn get(&self, id: FontId) -> &DocumentFont {
         &self.fonts[id.0]
+    }
+
+    /// Shapes text whose direction is set. The features apply to all of it.
+    pub(crate) fn shape(&self, id: FontId, buffer: &mut Buffer, features: &[Feature]) {
+        let font = &self.get(id).face.font;
+        let (script, direction) = (buffer.script(), buffer.direction());
+        let mut plans = self.plans.borrow_mut();
+        let plans = plans.entry(id).or_default();
+        let key = ShapePlanKey::new(font, script, direction)
+            .language(buffer.language())
+            .features(features);
+        let index = plans.iter().position(|plan| key.matches(plan));
+        let index = index.unwrap_or_else(|| {
+            let language = buffer.language();
+            plans.push(ShapePlan::new(font, direction, script, language, features));
+            plans.len() - 1
+        });
+        let options = ShapeOptions::new().features(features);
+        let options = options.plan(Some(&plans[index]));
+        // Only an unset direction or a foreign plan can fail here.
+        let shaped = harfrust::shape(&ShaperFont::new(font), buffer, options);
+        debug_assert!(shaped.is_ok());
     }
 
     /// Fonts in the order of their first use.

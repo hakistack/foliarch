@@ -380,7 +380,7 @@ impl Composer<'_, '_> {
         let wraps = format.wraps() && !is_value;
         let shrinks = format.shrink && !wraps && !is_repeated;
         let merge = grid.merge(row, column);
-        let (mut runs, fill) = runs(book, cell, format);
+        let (mut runs, mut fill) = runs(book, cell, format);
         if let CellValue::Rich(_) = cell.value
             && let Some(font) = shown.look().and_then(|look| look.font.as_ref())
         {
@@ -482,6 +482,7 @@ impl Composer<'_, '_> {
                 _ => None,
             };
             runs[0].0 = shorter.unwrap_or_else(|| TOO_WIDE.to_owned());
+            fill = None;
             text = self.text(&runs, shape)?;
             missing = text.width + left + right - area.width;
         } else if missing > 0.0 && !(merge.is_some() || is_value || wraps || is_repeated || shrinks)

@@ -335,9 +335,9 @@ fn cells(root: Node, sheet: &mut Sheet, book: &Book, ctx: &mut Context) -> Vec<M
                 match kind {
                     // The result is known.
                     _ if value != CellValue::Empty => {}
+                    _ if is_empty_text => value = CellValue::Text("".into()),
                     // Without a formula, the cell is just empty.
                     "normal" if text.is_empty() => {}
-                    _ if is_empty_text => value = CellValue::Text("".into()),
                     "dataTable" => uncalculated("a data table", ctx),
                     _ if text.is_empty() => uncalculated("a shared formula that is missing", ctx),
                     _ if filled + count > MAX_SHARED && area.is_some() => {

@@ -107,6 +107,13 @@ patterns, number formats, paper sizes, references, codes in headers, the cells b
 chart, and how form controls look. `oficrab-xls` turns stored formulas back into text like
 that in XLSX files, so that `oficrab-calc` has one parser.
 
+An XLSB file is an XLSX file whose workbook, sheets, styles, shared strings, tables and pivot
+tables are records instead of XML. `oficrab-ooxml` writes such a part as the XML that says the
+same (`xlsx/binary`) and gives it to the readers for XLSX files, so that conditions, page
+setup, tables and sparklines have one reader. That costs memory for the XML, as an XLSX file
+does. The formulas are nearly those of XLS files, which is why `oficrab-ooxml` uses the
+formula reader of `oficrab-xls`.
+
 Word, Excel and PowerPoint keep drawings in the same records. `oficrab-art` reads them for all
 three and asks its caller, a `Host`, for what differs: the text of a shape and the objects of
 the program.

@@ -396,6 +396,54 @@ test, 92.9% of the words of the corpus were in place instead of 87.2%. No PDF fi
 Excel made of such workbooks were available, so how close Oficrab comes to Excel is not
 known. The files of Apache POI led to some fixes, so that they are no independent control.
 
+## Binary workbooks take a sixth to a half of LibreOffice's time
+
+XLSB files, measured in the same way on 2026-12-26 on the machine with 8 processors, best of
+5 runs. office2pdf does not read them. The files come from public repositories on GitHub.
+
+| Workbook | Pages | | Oficrab | LibreOffice |
+|---|---|---|---|---|
+| `charts` | 1 | Time | 0.07 s | 0.42 s |
+| | | Memory | 55 MB | 210 MB |
+| `multisheet_paginated` | 30 | Time | 0.10 s | 0.49 s |
+| | | Memory | 55 MB | 193 MB |
+| `10x10000` | 186 | Time | 0.66 s | 1.51 s |
+| | | Memory | 73 MB | 240 MB |
+| `65K_Records_Data` | 4098 | Time | 8.48 s | 20.45 s |
+| | | Memory | 754 MB | 982 MB |
+
+100 files chosen at random, among them some of the largest:
+
+| Converter | Time | Files per second | Memory |
+|---|---|---|---|
+| Oficrab, 1 thread | 45.72 s | 2.2 | 2610 MB |
+| Oficrab, 2 threads | 34.54 s | 2.9 | 2774 MB |
+| Oficrab, 8 threads | 32.88 s | 3.0 | 3234 MB |
+| LibreOffice, 1 process | 178.25 s | 0.6 | 2960 MB |
+
+More threads help little here, because one workbook has 15,144 pages and takes about 30 s
+and 2.5 GB alone.
+
+## Pages of binary workbooks match in 97 of 100 files of one set and 93 of the other
+
+The first set is 123 files from the tests of LibreOffice, Apache POI, calamine, Apache Tika
+and ExcelDataReader. Oficrab converts 122. The second is 462 files that a search on GitHub
+found. Some of them have the names of files in the first set. Oficrab converts 457. Of the
+six that it refuses, two have a damaged record for their sheets and four do not say what
+their parts are.
+
+| Compared with LibreOffice, same fonts | Tests of readers | GitHub |
+|---|---|---|
+| Files with the same number of pages | 116 of 120 (96.7%) | 423 of 454 (93.2%) |
+| Files with at least 95% of the words in place | 53 of 105 (50%) | 158 of 425 (37%) |
+| Share of words in place, mean of all files | 72.8% | 62.2% |
+| Share of all words in place | 94.1% | 48.3% |
+| Share of all words found on any page | 98.5% | 97.2% |
+
+Both sets led to fixes, so that neither is an independent control. LibreOffice does not draw
+the data bars, colour scales, icons, table styles and sparklines of these files; Oficrab does,
+which was only checked by eye. No PDF files that Excel made of them were available.
+
 ## Presentations of PowerPoint 97 to 2003 take a fourth to a fortieth of LibreOffice's time
 
 Measured in the same way on 2026-12-25 on the machine with 8 processors, best of 5 runs.

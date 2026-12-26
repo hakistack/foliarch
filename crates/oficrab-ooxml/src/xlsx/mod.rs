@@ -1,5 +1,6 @@
-//! XLSX import.
+//! XLSX and XLSB import.
 
+pub(crate) mod binary;
 mod condition;
 mod control;
 mod drawing;
@@ -15,7 +16,7 @@ use std::rc::Rc;
 use oficrab_calc::Missing;
 use oficrab_core::excel::{Source, apply_name};
 use oficrab_core::sheet::{CellValue, Sheet, Surroundings, Workbook};
-use oficrab_core::{Diagnostics, Error, Limits, Result};
+use oficrab_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 
 use self::sheet::Book;
 use self::styles::{Styles, items};
@@ -26,7 +27,7 @@ use crate::docx::xml::{find, integer, is_on, qualified_attr};
 use crate::docx::{damaged_part, metadata, read_optional};
 use crate::package::{Package, main_part, parse_xml};
 
-/// Reads an XLSX file into the model of spreadsheets.
+/// Reads an XLSX or XLSB file into the model of spreadsheets.
 ///
 /// Formulas keep the results that the document stores. Those without one are
 /// calculated.
@@ -40,9 +41,13 @@ pub fn import_xlsx(
     let mut package = Package::open(bytes, limits)?;
     let root = package.relationships("")?;
     let main = main_part(&root).ok_or_else(|| Error::invalid("_rels/.rels", "no workbook"))?;
-    let xml = package
-        .read_xml(&main)?
+    let bytes = package
+        .read(&main)?
         .ok_or_else(|| Error::invalid(&main, "the part is missing"))?;
+    if binary::is_binary(&bytes) {
+        find_tables(&mut package, &main)?;
+    }
+    let xml = package.decode(&main, bytes)?;
     let doc = parse_xml(&main, &xml, limits)?;
     let workbook = doc.root_element();
     let list = child(workbook, "sheets")
@@ -185,11 +190,30 @@ pub fn import_xlsx(
     for (sheet, (objects, sparklines)) in out.sheets.iter_mut().zip(all) {
         (sheet.objects, sheet.sparklines) = (objects, sparklines);
     }
-    let diagnostics = reader.ctx.diagnostics;
+    let mut diagnostics = reader.ctx.diagnostics;
+    for what in std::mem::take(&mut package.facts.damage) {
+        let message = format!("{what} is damaged and was left out");
+        diagnostics.report(DiagnosticKind::Malformed, "xlsx.damaged-record", message);
+    }
     out.default_font = styles.default_font;
     out.formats = styles.formats;
     out.fonts = styles.fonts;
     Ok((out, diagnostics))
+}
+
+/// Finds the tables of an XLSB file. Its formulas refer to them by number, also
+/// those of names, which are in the first part.
+fn find_tables(package: &mut Package, main: &str) -> Result<()> {
+    let sheets = package.relationships(main)?;
+    for sheet in sheets.values().filter(|r| r.kind == "worksheet") {
+        let related = package.relationships(&sheet.target)?;
+        for table in related.values().filter(|r| r.kind == "table") {
+            if let Some(bytes) = package.read(&table.target)? {
+                package.facts.add_table(&bytes);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Content of a sheet that can need the cells of others.

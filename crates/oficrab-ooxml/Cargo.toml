@@ -11,6 +11,7 @@ oficrab-calc.workspace = true
 oficrab-core.workspace = true
 oficrab-image.workspace = true
 oficrab-package.workspace = true
+oficrab-xls.workspace = true
 roxmltree.workspace = true
 
 [dev-dependencies]

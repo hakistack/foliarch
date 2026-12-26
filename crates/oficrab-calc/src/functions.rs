@@ -1,6 +1,6 @@
 //! The functions of formulas.
 
-use oficrab_core::calendar::{EPOCH_1904, date, first_of_month};
+use oficrab_core::calendar::{EPOCH_1904, date, excel_date, first_of_month};
 use oficrab_core::sheet::{CellRange, Comparison, MAX_COLUMNS, MAX_ROWS};
 
 use crate::bessel::bessel;
@@ -968,16 +968,8 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
             false => Err(Value::error("#NUM!")),
         }
     };
-    // Excel has a 29th of February 1900 and calls day 0, which is also what an
-    // empty cell counts as, the 0th of January.
-    let calendar = |i: usize| {
-        day(i).map(|day| match day {
-            0 => (1900, 1, 0),
-            1..60 => date(day + 1),
-            60 => (1900, 2, 29),
-            _ => date(day),
-        })
-    };
+    // Day 0 is also what an empty cell counts as.
+    let calendar = |i: usize| day(i).map(excel_date);
     // The first day of a month that is counted from the year 0.
     let first_day = |months: i64| {
         let first = first_of_month(months.div_euclid(12), months.rem_euclid(12) as u32 + 1);

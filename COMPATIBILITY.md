@@ -36,6 +36,8 @@ How close the pages come to those of LibreOffice is in
 | xltx | txt | text |
 | xltm | pdf | visual |
 | xltm | txt | text |
+| xlsb | pdf | visual |
+| xlsb | txt | text |
 | xls | pdf | visual |
 | xls | txt | text |
 | ods | pdf | visual |
@@ -81,13 +83,13 @@ How close the pages come to those of LibreOffice is in
 | tif | pdf | visual |
 | tif | txt | text |
 
-Recognised but not readable: txt, xlsb.
+Recognised but not readable: txt.
 
 ## Status
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 63 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, and Word documents with PDF files that Word wrote | 65 |
 | supported | Implemented and compared with LibreOffice on the reference corpus; no test of its own | 4 |
 | partial | Works with the listed limitations | 26 |
 | experimental | Implemented, but not compared with a reference | 1 |
@@ -152,6 +154,8 @@ Recognised but not readable: txt, xlsb.
 | Workbooks | Pivot tables | partial | Shown with the cells that the file stores; the style follows ECMA-376 and was not compared with Excel; a table that does not list its rows and columns has no style |
 | Workbooks | Comments in cells | missing | Reported if the sheet asks to print them |
 | Workbooks | CSV and TSV | validated | Recognised by the name of the file or by an option. Values are shown as written, so formulas have no result. The separator can be a tab, semicolon, bar or comma, or any that a first line `sep=` names. Without a byte order mark, text that is not UTF-8 is read as Windows-1252 |
+| Excel, binary (XLSB) | Cells, formats, formulas, tables, page setup | validated | The same as XLSX files, whose readers it uses. Macro sheets are left out and reported |
+| Excel, binary (XLSB) | Conditional formats | validated | Rules about the average with standard deviations are left out and reported. Sparklines, which come with the same records, were only checked by eye |
 | Excel 97 to 2003 | Cells, formats, formulas, merged cells, column widths | validated | Cells show the stored result. Formulas are calculated only if a program wrote the whole workbook without results |
 | Excel 97 to 2003 | Page setup, headers and footers, print areas | validated | Comments are left out, and reported if the sheet asks to print them |
 | Excel 97 to 2003 | Pictures, shapes, text boxes, form controls | validated | ActiveX controls and embedded objects show their stored picture. Objects that Excel 95 left behind are reported |

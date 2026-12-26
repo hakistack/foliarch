@@ -48,6 +48,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sheet_records"
+path = "fuzz_targets/sheet_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "sheet_xml"
 path = "fuzz_targets/sheet_xml.rs"
 test = false

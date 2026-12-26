@@ -26,6 +26,17 @@ pub fn date(days: i64) -> (i64, u32, u32) {
     (year, month as u32, day as u32)
 }
 
+/// The same as Excel has it, which knows a 29th of February 1900 and calls day
+/// 0 the 0th of January.
+pub fn excel_date(days: i64) -> (i64, u32, u32) {
+    match days {
+        0 => (1900, 1, 0),
+        1..60 => date(days + 1),
+        60 => (1900, 2, 29),
+        _ => date(days),
+    }
+}
+
 /// Number of days up to the first day of a month.
 pub fn first_of_month(year: i64, month: u32) -> i64 {
     let year = year - i64::from(month <= 2);

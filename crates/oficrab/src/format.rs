@@ -239,7 +239,10 @@ impl Format {
     }
 
     pub(crate) fn is_sheet_ooxml(self) -> bool {
-        matches!(self, Self::Xlsx | Self::Xlsm | Self::Xltx | Self::Xltm)
+        matches!(
+            self,
+            Self::Xlsx | Self::Xlsm | Self::Xltx | Self::Xltm | Self::Xlsb
+        )
     }
 
     pub(crate) fn is_slide_ooxml(self) -> bool {

@@ -166,15 +166,25 @@ pub fn show_number(code: &str, value: f64, date_1904: bool) -> Shown {
 
 /// `digits` limits numbers in the general format.
 fn show_with(code: &str, value: f64, date_1904: bool, digits: u8) -> Shown {
-    let (locale, code) = language(code);
-    let (section, value) = section(code, value);
+    let (locale, own) = language(code);
+    // Formats with a language are from other programs than Excel.
+    let day = match own.len() == code.len() {
+        true => calendar::excel_date,
+        false => calendar::date,
+    };
+    let (section, value) = section(own, value);
     let tokens = tokens(&section);
     let text = if tokens.iter().any(|t| matches!(t, Token::Date(..))) {
         let epoch = if date_1904 { EPOCH_1904 } else { 0 };
         let days = value + epoch as f64;
         // Office knows the years up to 9999.
         match (0.0..2_958_466.0).contains(&days) {
-            true => date(&tokens, days, epoch, locale),
+            true => {
+                // Only Japanese writes the year of the emperor without a name.
+                let has_era = section.contains("-411]")
+                    || tokens.iter().any(|t| matches!(t, Token::Date('g', ..)));
+                date(&tokens, days, epoch, has_era, day, locale)
+            }
             false => localize(rounded(value, digits), locale),
         }
     } else {
@@ -441,7 +451,7 @@ fn tokens(section: &str) -> Vec<Token> {
             'G' | 'g' if section_rest(&mut chars, "eneral") => Token::General,
             'A' | 'a' if dates && section_rest(&mut chars, "m/pm") => Token::Noon(true),
             'A' | 'a' if dates && section_rest(&mut chars, "/p") => Token::Noon(false),
-            _ if dates && matches!(lower, 'y' | 'm' | 'd' | 'h' | 's' | 'g' | 'e') => {
+            _ if dates && matches!(lower, 'y' | 'm' | 'd' | 'h' | 's' | 'g' | 'e' | 'b') => {
                 let mut count = 1;
                 while chars.next_if(|c| c.eq_ignore_ascii_case(&lower)).is_some() {
                     count += 1;
@@ -797,7 +807,16 @@ fn grouped(digits: &str, sign: &str) -> String {
 }
 
 /// Formats a date and time. Times that have elapsed count from the day `epoch`.
-fn date(tokens: &[Token], days: f64, epoch: i64, locale: &Locale) -> String {
+///
+/// `date` gives the year, month and day of a number of days.
+fn date(
+    tokens: &[Token],
+    days: f64,
+    epoch: i64,
+    has_era: bool,
+    date: fn(i64) -> (i64, u32, u32),
+    locale: &Locale,
+) -> String {
     // Places after the seconds.
     let point = tokens
         .windows(2)
@@ -813,7 +832,7 @@ fn date(tokens: &[Token], days: f64, epoch: i64, locale: &Locale) -> String {
     let parts = (days * 86_400.0 * unit as f64).round() as i64;
     let (seconds, part) = (parts.div_euclid(unit), parts.rem_euclid(unit));
     let (day_number, time) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
-    let (year, month, day) = calendar::date(day_number);
+    let (year, month, day) = date(day_number);
     let weekday = |is_short| locale.day((day_number + 6).rem_euclid(7) as usize, is_short);
     let has_day = tokens
         .iter()
@@ -826,7 +845,6 @@ fn date(tokens: &[Token], days: f64, epoch: i64, locale: &Locale) -> String {
         false => hour,
     };
     // Years of the Japanese emperors.
-    let has_era = tokens.iter().any(|t| matches!(t, Token::Date('g', ..)));
     let reign = ERAS.iter().rfind(|(first, _)| *first <= (year, month, day));
     let (first, names) = reign.copied().unwrap_or(ERAS[0]);
     let year_of_era = year - first.0 + 1;
@@ -846,6 +864,9 @@ fn date(tokens: &[Token], days: f64, epoch: i64, locale: &Locale) -> String {
         match token {
             Token::Date('g', count, _) => out += era(count.min(&3) - 1),
             Token::Date('e', count, _) if has_era => out += &two(year_of_era, *count),
+            // Buddhist years.
+            Token::Date('b', 1 | 2, _) => out += &two((year + 543) % 100, 2),
+            Token::Date('b', ..) => out += &(year + 543).to_string(),
             Token::Date('y', 1 | 2, _) => out += &two(year % 100, 2),
             Token::Date('y' | 'e', ..) => out += &year.to_string(),
             Token::Date('h', _, true) => out += &(elapsed / 3600).to_string(),
@@ -958,6 +979,17 @@ mod tests {
             ("[$-411]ge.m.d", 43_585.0, "H31.4.30"),
             ("[$-411]gge.m.d", 43_586.0, "令1.5.1"),
             ("e/m/d", 45_440.0, "2024/5/28"),
+            ("m/d/yyyy", 0.0, "1/0/1900"),
+            ("m/d/yyyy", 59.0, "2/28/1900"),
+            ("m/d/yyyy", 60.0, "2/29/1900"),
+            ("m/d/yyyy", 61.0, "3/1/1900"),
+            ("e", 43_585.0, "2019"),
+            ("[$-411]e", 43_585.0, "31"),
+            ("[$-411]ggge", 43_586.0, "令和1"),
+            ("\"Year \"bbbb", 45_306.25, "Year 2567"),
+            ("bb/mm/dd", 45_306.0, "67/01/15"),
+            ("0\\e", 43_585.25, "43585e"),
+            ("0.00E+00", 43_585.25, "4.36E+04"),
         ];
         for (code, value, expected) in cases {
             assert_eq!(format_number(code, value, false), expected, "{code}");
@@ -980,6 +1012,7 @@ mod tests {
             ("pl-PL", "d mmmm", 45_351.0, "29 lutego"),
             ("pl-PL", "mmmm", 45_351.0, "luty"),
             ("en-XX", "0.0", 0.5, "0.5"),
+            ("en-US", "m/d/yyyy", 0.0, "12/30/1899"),
             ("xx", "0.0", 0.5, "0.5"),
         ];
         for (language, code, value, expected) in cases {

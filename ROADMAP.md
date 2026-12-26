@@ -19,6 +19,10 @@ Cells with their formats, styles of tables and pivot tables, conditional formats
 charts with the types of Office 2016, sparklines, shapes, pictures and controls, on pages that are divided as
 in Calc.
 
+## Done: XLSB to PDF and text, first version
+
+Binary workbooks of Excel 2007 and later, with everything that Oficrab shows of XLSX files.
+
 ## Done: XLS to PDF and text, first version
 
 Workbooks of Excel 97 to 2003: cells with their formats, formulas, conditional formats,
@@ -241,6 +245,18 @@ Known differences without a diagnostic:
 - Text is sorted and compared letter by letter, not by the rules of a language.
 - The printed area does not grow for the shadow of an object
   (`ConditionalFormattingSamples`).
+
+## Next: the rest of XLSB
+
+What is left of XLSX is also left of XLSB. Besides:
+
+- Macro sheets are left out and reported as `xlsx.sheet-kind`. LibreOffice prints them.
+- Whether icons are in reverse order follows the files that Excel wrote. The
+  specification of the bit says the opposite.
+- Some programs write formulas without results. They mark them to be calculated and store
+  an empty text, 0 or `#N/A`. If a sheet has nothing else, Oficrab calculates its formulas.
+- The parts of a file take about 20 times their unpacked size in memory. A workbook with
+  131 MB of records needed 2.5 GB.
 
 ## Next: the rest of DOCX
 

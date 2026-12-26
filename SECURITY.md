@@ -67,9 +67,10 @@ The defaults suit a desktop. A service should lower them.
 
 ## Tests
 
-`cargo test` converts damaged and truncated documents. `fuzz/` has ten targets for
+`cargo test` converts damaged and truncated documents. `fuzz/` has eleven targets for
 `cargo fuzz`: `convert` takes whole files, `document_xml` the main part of a document,
-`sheet_xml` a worksheet with its styles, a table and a pivot table, `slide_xml` a slide
+`sheet_xml` a worksheet with its styles, a table and a pivot table, `sheet_records` the
+same parts of a binary workbook, `slide_xml` a slide
 with its layout, master and SmartArt, `open_xml` an OpenDocument spreadsheet with its
 styles and a chart, `word_binary` the streams of a DOC file, `workbook_binary` that of
 an XLS file, `slide_binary` that of a PPT file, `table_text` CSV files, and `metafile`
@@ -84,3 +85,9 @@ was 5, which is now also checked before every page. The second found a picture o
 that ended the process, because memory was taken for the size that it claims. That is
 corrected too: `max_image_pixels` is checked before a picture is unpacked. A last run of the
 same length on 2026-12-26 found nothing.
+
+On the same day `sheet_records` ran in five processes. A first run found a nearly empty
+sheet that took too long, because the time was not checked while pages without content were
+searched. A second one found an area in a column that no sheet has, which stopped builds
+that check for overflow. Both are corrected. A last run of 15 minutes, with 50,614 inputs,
+found nothing.

@@ -17,7 +17,7 @@ without tests.
 | `editeng` | 84,025 | Text attributes, text in shapes | `oficrab-core::word` |
 | `sot` | 12,684 | OLE storage | crate `cfb`, for detection |
 | `filter` | 66,210 | Filter registry, assorted filters | `oficrab::format` |
-| `sc` | 833,612 | Calc: XLSX and XLS import, calculation, layout, UI | `oficrab-ooxml::xlsx`, `oficrab-xls`, `oficrab-csv`, `oficrab-core::sheet`, `oficrab-layout::sheet`; about 460 functions in `oficrab-calc` |
+| `sc` | 833,612 | Calc: XLSX, XLSB and XLS import, calculation, layout, UI | `oficrab-ooxml::xlsx`, `oficrab-xls`, `oficrab-csv`, `oficrab-core::sheet`, `oficrab-layout::sheet`; about 460 functions in `oficrab-calc` |
 | `sd` | 298,060 | Impress and Draw | `oficrab-ppt`, `oficrab-core::slide`, `oficrab-layout::slide` |
 | `xmloff` | 185,398 | ODF | `oficrab-odf`: texts, spreadsheets, presentations, drawings, shapes, charts |
 | `starmath` | | Equations | `oficrab-core::math`, `oficrab-ooxml::docx::math`, `oficrab-layout::math` |
@@ -30,7 +30,7 @@ export; 65 of them do both. By document type: 48 text, 50 spreadsheet,
 35 presentation, 62 drawing, 29 web, master document, formula, chart and
 database, and 70 without a document service, mostly images.
 
-Oficrab replaces the import filters of the DOCX, DOC, XLSX, XLS, PPTX, PPT, ODT, ODS, ODP,
+Oficrab replaces the import filters of the DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP,
 ODG and RTF families and three filters for export (PDF from Writer, Calc, Impress and Draw), and parts of the plain text export.
 
 Many import filters for old formats are wrappers in `writerperfect` around
@@ -129,6 +129,7 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Kinds of fields by number | `ww8/fields.cxx`, `GetEnglishFieldName`; checked with the fields in the files of both corpora | `oficrab-doc`: `body.rs` |
 | Shapes of DOC, XLS and PPT files, their fills, lines and colours | MS-ODRAW; `filter/source/msfilter/msdffimp.cxx`, `MSO_CLR_ToColor`; `ww8graf.cxx` | `oficrab-art`; `oficrab-doc`: `shape.rs` |
 | Shared formulas, stored results, settings of sheets in XLS files | MS-XLS; `sc/source/filter/excel/impop.cxx`, `excform8.cxx`, `xiview.cxx` | `oficrab-xls`: `formula.rs`, `sheet.rs` |
+| Records of XLSB files | MS-XLSB; numbers of records in `sc/source/filter/inc/biffhelper.hxx` | `oficrab-ooxml`: `xlsx/binary.rs`, `xlsx/binary/` |
 | Page setup of XLS files | `sc/source/filter/excel/xipage.cxx` | `oficrab-xls`: `page.rs` |
 | Objects and form controls of XLS files | `sc/source/filter/excel/xiescher.cxx` | `oficrab-xls`: `object.rs` |
 | Charts of XLS files and their automatic colours and lines | `sc/source/filter/excel/xichart.cxx`, `xlchart.cxx` | `oficrab-xls`: `chart.rs`, `chart/axis.rs`, `chart/series.rs` |
@@ -319,6 +320,13 @@ In workbooks:
 - Form controls have a plain style. The lines of sparklines have the width that
   the file asks for, which LibreOffice draws much thinner.
 - A workbook without styles has the font Calibri of 11 points, as in Excel.
+- Dates before March 1900 are those of Excel, which has a 29 February 1900 and calls
+  day 0 the 0 January. A 0 in the format of a date shows `1/0/1900`, in LibreOffice
+  `12/30/1899`.
+- Buddhist and Japanese years follow the code (`bbbb`, `[$-411]e`). LibreOffice shows
+  the letters or the year of another calendar.
+- XLSB files show colour scales, data bars, icons, sparklines and the styles of tables.
+  LibreOffice leaves them out.
 
 In OpenDocument spreadsheets:
 

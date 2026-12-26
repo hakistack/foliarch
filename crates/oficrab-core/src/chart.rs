@@ -857,19 +857,27 @@ pub enum LabelPlace {
 
 /// Whether a number format shows a date or a time.
 pub fn is_date_format(code: &str) -> bool {
-    let section = code.split(';').next().unwrap_or_default();
-    let mut chars = section.chars();
+    let mut chars = code.chars();
+    // Letters for years of other calendars, unless a number follows the code.
+    let mut has_year = false;
+    let mut has_digits = false;
     while let Some(c) = chars.next() {
         match c {
             '"' => drop(chars.by_ref().find(|c| *c == '"')),
             '[' => drop(chars.by_ref().find(|c| *c == ']')),
             '\\' | '_' | '*' => drop(chars.next()),
-            'E' | 'G' | 'e' | 'g' if section.eq_ignore_ascii_case("general") => return false,
+            // Other values can look differently.
+            ';' => break,
+            'G' | 'g' if chars.as_str().to_ascii_lowercase().starts_with("eneral") => {
+                has_digits = true;
+            }
             'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' => return true,
+            'e' | 'E' | 'g' | 'G' | 'b' | 'B' => has_year = true,
+            '0' | '#' | '?' | '@' => has_digits = true,
             _ => {}
         }
     }
-    false
+    has_year && !has_digits
 }
 
 #[cfg(test)]
@@ -880,7 +888,20 @@ mod tests {
     fn letters_in_literals_do_not_make_a_date() {
         assert!(is_date_format("m/d/yyyy"));
         assert!(is_date_format("[$-40E]mmm\\-yy;@"));
-        for code in ["General", "0\\d", "#,##0\"days\"", "[Red]0.00", "0%"] {
+        assert!(is_date_format("[$-411]ggge"));
+        assert!(is_date_format("bbbb"));
+        assert!(is_date_format("[$-de-DE;all]dd.mm.yy"));
+        assert!(!is_date_format("0;yy"));
+        for code in [
+            "General",
+            "0\\d",
+            "#,##0\"days\"",
+            "[Red]0.00",
+            "0%",
+            "0.0E+0",
+            "[Blue]General",
+            "0 g",
+        ] {
             assert!(!is_date_format(code), "{code}");
         }
     }

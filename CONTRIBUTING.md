@@ -113,7 +113,9 @@ target `convert` takes whole files of any format; PDF files, pictures, RTF and O
 in a single XML file are the most useful ones there, because they are not packed.
 The target `sheet_xml` takes the XML of a worksheet, a zero byte and
 `xl/styles.xml`. A table, a pivot table and a chart can follow, each after a zero
-byte. The target `slide_xml` takes the parts of a presentation in the same way; the
+byte. The target `sheet_records` takes the parts of an XLSB file: five lengths with two bytes
+each, then the workbook, the styles, the shared strings, a table, a pivot table and the
+sheet. The target `slide_xml` takes the parts of a presentation in the same way; the
 file says which. The target `open_xml` takes the content of
 an ODS file, its styles and a chart. The target `word_binary` takes the streams of a DOC
 file: the lengths of `WordDocument` and the table stream in four bytes each, then both
