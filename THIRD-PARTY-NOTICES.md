@@ -232,6 +232,7 @@ texts are in the packages on <https://crates.io>. This list was written with
 | pulp | 0.22.3 | MIT |
 | pulp-wasm-simd-flag | 0.1.1 | MIT |
 | pxfm | 0.2.3 | BSD-3-Clause OR Apache-2.0 |
+| qrcode | 0.15.0 | MIT OR Apache-2.0 |
 | quick-error | 2.0.1 | MIT/Apache-2.0 |
 | quote | 1.0.47 | MIT OR Apache-2.0 |
 | r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |

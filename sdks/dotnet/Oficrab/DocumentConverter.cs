@@ -10,6 +10,8 @@ namespace Oficrab;
 /// </summary>
 public sealed class DocumentConverter : IDisposable
 {
+    private static readonly Lazy<DocumentConverter> LazyShared = new(() => new());
+
     private readonly EngineHandle engine;
 
     /// <summary>Creates a converter.</summary>
@@ -48,6 +50,9 @@ public sealed class DocumentConverter : IDisposable
         }
         Native.FreeBuffer(report);
     }
+
+    /// <summary>The one that <see cref="Documents.Document.ToPdf"/> uses.</summary>
+    internal static DocumentConverter Shared => LazyShared.Value;
 
     /// <summary>Converts a document in memory.</summary>
     /// <param name="document">Content of the file.</param>
@@ -95,6 +100,60 @@ public sealed class DocumentConverter : IDisposable
         return Run([], options, to, input, output).Report;
     }
 
+    /// <summary>
+    /// Makes a PDF file of a document that is described in code, with the fonts and limits of
+    /// this converter.
+    /// </summary>
+    /// <param name="document">The document.</param>
+    /// <exception cref="OficrabException">
+    /// The document cannot be laid out, for example because content has no room.
+    /// </exception>
+    public PdfResult CreatePdf(Documents.Document document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var (content, images) = document.Write();
+        Native.WriteDocument(
+            engine,
+            ref MemoryMarshal.GetReference(content.Span),
+            (nuint)content.Length,
+            images,
+            (nuint)images.Length,
+            out var output,
+            out var found);
+        var (bytes, report) = Read(output, found);
+        return new PdfResult(
+            bytes,
+            report.Pages ?? 0,
+            TimeSpan.FromMilliseconds(report.Milliseconds),
+            Diagnostics(report));
+    }
+
+    /// <summary>Draws a page of a PDF file as a PNG image.</summary>
+    /// <param name="pdf">Content of the PDF file.</param>
+    /// <param name="page">The page, from 1.</param>
+    /// <param name="dotsPerInch">
+    /// Its resolution. A page of more than 100 million pixels gets a lower one.
+    /// </param>
+    /// <exception cref="OficrabException">
+    /// It is no PDF file, it is encrypted, or it has no such page.
+    /// </exception>
+    public byte[] DrawPage(ReadOnlySpan<byte> pdf, int page = 1, float dotsPerInch = 150)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(page);
+        var request = JsonSerializer.SerializeToUtf8Bytes(
+            new PageMessage(page - 1, dotsPerInch),
+            Messages.Default.PageMessage);
+        Native.DrawPage(
+            engine,
+            request,
+            (nuint)request.Length,
+            ref MemoryMarshal.GetReference(pdf),
+            (nuint)pdf.Length,
+            out var output,
+            out var found);
+        return Read(output, found).Output;
+    }
+
     /// <summary>Frees the fonts and models. Conversions that are running still finish.</summary>
     public void Dispose() => engine.Dispose();
 
@@ -127,6 +186,18 @@ public sealed class DocumentConverter : IDisposable
             (nuint)document.Length,
             out var content,
             out var found);
+        var (bytes, report) = Read(content, found);
+        return (bytes, new ConversionReport(
+            report.From!,
+            to,
+            report.Pages,
+            TimeSpan.FromMilliseconds(report.Milliseconds),
+            Diagnostics(report)));
+    }
+
+    /// <summary>Takes over what a call returned, and throws if it failed.</summary>
+    private static (byte[] Output, ReportMessage Report) Read(NativeBuffer content, NativeBuffer found)
+    {
         byte[] bytes;
         ReportMessage report;
         try
@@ -142,12 +213,7 @@ public sealed class DocumentConverter : IDisposable
         {
             throw Failure(report);
         }
-        return (bytes, new ConversionReport(
-            report.From!,
-            to,
-            report.Pages,
-            TimeSpan.FromMilliseconds(report.Milliseconds),
-            Diagnostics(report)));
+        return (bytes, report);
     }
 
     private static ReportMessage ReadReport(NativeBuffer buffer)

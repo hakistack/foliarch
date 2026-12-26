@@ -235,10 +235,21 @@ Three rules differ from Word (`Settings::cells_are_boxes`). Cells keep their own
 above and below, as boxes do that stand side by side, while Word gives all cells of a row
 the largest ones. A table in a cell repeats its header on every page, while in converted
 documents only tables do that are not in others. And a page does not end between two rows if
-a line or picture of a merged cell crosses from one to the other.
+a line or picture of a merged cell crosses from one to the other. If such rows are together
+higher than a page, they grow until each ends below the line that starts in it
+(`table::loosened`), so that a page can end between them.
+
+Charts go through the layout of charts in Office documents. QR codes and barcodes are
+outlines, so they stay sharp in print.
 
 A table of contents needs the pages of the headings, which it can move. The document is laid
 out until they stay the same, at most five times, and otherwise reported.
+
+Other languages send a document as one JSON object and the images as one block of bytes
+(`sdks/native/src/document.rs`), so a table costs no call per cell. A name that the library
+does not know is an error, because the package and its library always have the same version.
+The preview of the .NET library makes the PDF again after a change and shows its pages as
+pictures, which `Engine::draw_page` draws.
 
 ## Differences are data
 

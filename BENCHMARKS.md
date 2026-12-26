@@ -801,20 +801,25 @@ The documents are the examples of `oficrab-pdf`.
 
 | Document | Pages | Time | Size |
 |---|---|---|---|
-| Letter | 1 | 1.1 ms | 14 KB |
-| Invoice with 12 items | 1 | 3.9 ms | 25 KB |
-| Invoice with 300 items | 10 | 37 ms | 76 KB |
-| Invoice with 3,000 items | 130 | 420 ms | 606 KB |
+| Letter | 1 | 1.2 ms | 14 KB |
+| Invoice with 12 items | 1 | 3.0 ms | 25 KB |
+| Invoice with 300 items | 10 | 36 ms | 67 KB |
+| Invoice with 3,000 items | 130 | 407 ms | 520 KB |
 | Report with a table of contents | 10 | 21 ms | 48 KB |
-| Statement with 4,200 rows | 96 | 531 ms | 703 KB |
-| Catalogue with 24 images | 3 | 12 ms | 57 KB |
+| Statement with 4,200 rows | 96 | 538 ms | 698 KB |
+| Catalogue with 24 images | 3 | 12 ms | 58 KB |
+
+From C#, similar invoices with 12, 300 and 3,000 items take 4.6, 46 and 481 ms, with their
+description.
 
 They were not compared with other generators. Of 4,000 random documents with one level of
 boxes, rows, lists and tables, 3,992 were laid out with every word once and on its page. The
-other eight were refused, because a box had no room. With boxes in boxes in boxes on small
-pages, no text was lost either, but in 87 of 1,118 documents a part was drawn below the end
-of the page, mostly in merged cells higher than a page. That is reported as
-`document.overflow`.
+other eight were refused, because a box had no room. With charts, codes, round corners, heights
+and layers, 3,772 of 4,000 were laid out and 228 refused. One of the 3,772 had words below the
+end of a page, which `document.overflow` reports. With boxes in boxes in boxes on small pages,
+534 of 1,130 had room, and all of these kept every word on its page.
+
+A reader of barcodes (zxing-cpp) read all of 400 random QR codes and barcodes.
 
 ## Text of PDF files is that of pdftotext
 

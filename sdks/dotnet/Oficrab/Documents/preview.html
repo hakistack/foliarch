@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Preview</title>
+<style>
+  :root { color-scheme: light dark; --bar: light-dark(#fff, #23272e); --back: light-dark(#e6e9ed, #15181c);
+    --text: light-dark(#1f2630, #e4e8ee); --quiet: light-dark(#667080, #98a2b0); --rule: light-dark(#d5dae0, #353b44); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--back); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 16px; height: 44px;
+    padding: 0 16px; background: var(--bar); border-bottom: 1px solid var(--rule); white-space: nowrap; }
+  #facts { flex: 1; overflow: hidden; text-overflow: ellipsis; color: var(--quiet); font-variant-numeric: tabular-nums; }
+  #zoom { display: flex; align-items: center; gap: 4px; }
+  output { width: 48px; text-align: center; font-variant-numeric: tabular-nums; }
+  button { width: 28px; height: 28px; border: 1px solid var(--rule); border-radius: 6px; background: none;
+    color: inherit; font: inherit; cursor: pointer; }
+  button:hover { background: var(--back); }
+  a { color: inherit; }
+  :focus-visible { outline: 2px solid #2f7fd6; outline-offset: 2px; }
+  main { display: flex; flex-direction: column; align-items: safe center; gap: 16px; padding: 16px; overflow-x: auto; }
+  main img { display: block; flex: none; background: #fff; box-shadow: 0 1px 4px #0003; }
+  aside { position: sticky; bottom: 0; max-height: 45vh; overflow: auto; border-top: 1px solid var(--rule);
+    background: var(--bar); padding: 10px 16px; }
+  aside pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, monospace; }
+  #error { border-top: 3px solid #c93636; }
+  [hidden] { display: none !important; }
+</style>
+<header>
+  <span id="facts" role="status">Connecting</span>
+  <span id="zoom">
+    <button id="smaller" aria-label="Zoom out">&minus;</button>
+    <output id="scale">100%</output>
+    <button id="larger" aria-label="Zoom in">+</button>
+  </span>
+  <a id="file" href="/document.pdf" target="_blank">Open PDF</a>
+</header>
+<main></main>
+<aside id="notes" hidden><pre></pre></aside>
+<aside id="error" role="alert" hidden><pre></pre></aside>
+<script>
+  const find = id => document.getElementById(id);
+  const main = document.querySelector("main");
+  const scales = [25, 50, 75, 100, 125, 150, 200, 300];
+  let scale = Number(localStorage.getItem("scale")) || 100;
+  let state = { id: "", version: -1, pages: 0 };
+
+  // A new picture replaces the old one when it is complete, so that nothing flickers or moves.
+  function draw(page, holder) {
+    const density = Math.min(devicePixelRatio * scale / 100, 6);
+    const next = new Image();
+    next.alt = `Page ${page}`;
+    next.onload = () => {
+      if (holder.wanted !== next) return;
+      next.style.width = next.naturalWidth * scale / 100 / density + "px";
+      holder.replaceChildren(next);
+      holder.style.minHeight = "";
+    };
+    holder.wanted = next;
+    next.src = `/page.png?page=${page}&dpi=${Math.round(96 * density)}&of=${state.id}-${state.version}`;
+  }
+
+  // Only pages near the window are drawn.
+  const watcher = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      entry.target.isNear = entry.isIntersecting;
+      if (entry.isIntersecting && entry.target.isOld) refresh(entry.target);
+    }
+  }, { rootMargin: "1000px" });
+
+  function refresh(holder) {
+    holder.isOld = !holder.isNear;
+    if (holder.isNear) draw([...main.children].indexOf(holder) + 1, holder);
+  }
+
+  function show() {
+    find("scale").textContent = `${scale}%`;
+    while (main.children.length > state.pages) main.lastChild.remove();
+    while (main.children.length < state.pages) {
+      const holder = document.createElement("div");
+      const known = main.querySelector("img");
+      holder.style.minHeight = (known?.height || 1000 * scale / 100) + "px";
+      main.append(holder);
+      watcher.observe(holder);
+    }
+    [...main.children].forEach(refresh);
+  }
+
+  function zoom(step) {
+    const at = scales.findIndex(own => own >= scale);
+    const part = scrollY / document.documentElement.scrollHeight;
+    const next = scales[Math.min(Math.max(at + step, 0), scales.length - 1)];
+    for (const image of main.querySelectorAll("img")) {
+      image.style.width = image.offsetWidth * next / scale + "px";
+    }
+    scale = next;
+    localStorage.setItem("scale", scale);
+    scrollTo(0, part * document.documentElement.scrollHeight);
+    show();
+  }
+  find("smaller").onclick = () => zoom(-1);
+  find("larger").onclick = () => zoom(1);
+
+  function tell(id, text) {
+    find(id).hidden = !text;
+    find(id).firstChild.textContent = text ?? "";
+  }
+
+  async function follow() {
+    while (true) {
+      try {
+        const answer = await fetch(`/state?id=${state.id}&version=${state.version}`);
+        const next = await answer.json();
+        if (next.id === state.id && next.version === state.version) continue;
+        state = next;
+        const pages = `${next.pages} ${next.pages === 1 ? "page" : "pages"}`;
+        find("facts").textContent = next.error
+          ? "The code has an error. These are the last pages that worked."
+          : `${pages}, made in ${next.milliseconds.toFixed(0)} ms`;
+        tell("error", next.error);
+        tell("notes", next.error ? "" : next.diagnostics.join("\n"));
+        if (!next.error) show();
+      } catch {
+        // The program is not running, or is about to run again.
+        find("facts").textContent = "Waiting for the program";
+        state.id = "";
+        await new Promise(done => setTimeout(done, 500));
+      }
+    }
+  }
+  follow();
+</script>
+</html>

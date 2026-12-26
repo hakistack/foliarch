@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 oficrab.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 # Other languages can only call C functions with pointers, which safe code cannot

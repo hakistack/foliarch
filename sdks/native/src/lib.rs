@@ -11,6 +11,12 @@
 //! void oficrab_convert(const void *engine, const uint8_t *request, size_t request_len,
 //!                      const uint8_t *input, size_t input_len,
 //!                      Buffer *output, Buffer *report);
+//! void oficrab_write_document(const void *engine, const uint8_t *document,
+//!                             size_t document_len, const uint8_t *images,
+//!                             size_t images_len, Buffer *output, Buffer *report);
+//! void oficrab_draw_page(const void *engine, const uint8_t *request, size_t request_len,
+//!                        const uint8_t *pdf, size_t pdf_len,
+//!                        Buffer *output, Buffer *report);
 //! void oficrab_engine_free(void *engine);
 //! void oficrab_buffer_free(Buffer buffer);
 //! ```
@@ -22,9 +28,14 @@
 //! `accept_changes`, `file_name`, `folder` and `now`. With `input_path` and
 //! `output_path` it converts a file, and `input` and `output` stay empty.
 //!
-//! A report has `ok`. If it is true, `from`, `to`, `pages` and `milliseconds` follow,
-//! otherwise `error` and `message`. Both have `diagnostics`.
+//! A document for `oficrab_write_document` is described in `document.rs`. A request to
+//! draw a page as PNG has its number from 0 as `page`, and `dots_per_inch`.
+//!
+//! A report has `ok`. If it is true, `from`, `to`, `pages` and `milliseconds` follow, as
+//! far as the function knows them, otherwise `error` and `message`. Both have
+//! `diagnostics`.
 
+mod document;
 mod request;
 
 use std::ptr;
@@ -102,6 +113,42 @@ unsafe fn give(place: *mut Buffer, content: Vec<u8>) {
     }
 }
 
+/// What an engine does with a request and its input: the output and the report, or a
+/// report about what went wrong.
+type Work = fn(&Engine, &[u8], &[u8]) -> Result<(Vec<u8>, Value), Value>;
+
+/// Runs some work for a caller.
+///
+/// # Safety
+///
+/// `engine` has to be null or come from [`oficrab_engine_new`], and it must not be freed
+/// during the call. `request` and `input` are pointers with their lengths, as for
+/// [`bytes`]. `output` and `report` have to be as for [`give`].
+unsafe fn run(
+    work: Work,
+    engine: *const Engine,
+    request: (*const u8, usize),
+    input: (*const u8, usize),
+    output: *mut Buffer,
+    report: *mut Buffer,
+) {
+    // SAFETY: the caller vouches that the engine is null or alive. An engine is only
+    // read, and it is `Sync`, so that other threads can use it.
+    let engine = unsafe { engine.as_ref() };
+    // SAFETY: the caller vouches for the pointers and the lengths.
+    let (request, input) = unsafe { (bytes(request.0, request.1), bytes(input.0, input.1)) };
+    let work = || match engine {
+        Some(engine) => work(engine, request, input),
+        None => Err(request::failure("internal", "there is no engine")),
+    };
+    let (content, found) = guarded(work).unwrap_or_else(|found| (Vec::new(), found));
+    // SAFETY: the caller vouches for the pointers.
+    unsafe {
+        give(output, content);
+        give(report, found.to_string().into_bytes());
+    }
+}
+
 /// Creates an engine. Returns null if the settings are wrong; `report` says why.
 ///
 /// # Safety
@@ -143,21 +190,59 @@ pub unsafe extern "C" fn oficrab_convert(
     output: *mut Buffer,
     report: *mut Buffer,
 ) {
-    // SAFETY: the caller vouches that the engine is null or alive. An engine is only
-    // read, and it is `Sync`, so that other threads can use it.
-    let engine = unsafe { engine.as_ref() };
-    // SAFETY: the caller vouches for the pointers and the lengths.
-    let (request, input) = unsafe { (bytes(request, request_len), bytes(input, input_len)) };
-    let work = || match engine {
-        Some(engine) => request::convert(engine, request, input),
-        None => Err(request::failure("internal", "there is no engine")),
-    };
-    let (content, found) = guarded(work).unwrap_or_else(|found| (Vec::new(), found));
-    // SAFETY: the caller vouches for the pointers.
+    let [request, input] = [(request, request_len), (input, input_len)];
+    // SAFETY: the caller vouches for the same.
+    unsafe { run(request::convert, engine, request, input, output, report) };
+}
+
+/// Makes a PDF file of a document that is described in JSON. `images` has the files that
+/// the document shows, one after the other.
+///
+/// # Safety
+///
+/// As for [`oficrab_convert`], with the document as request and the images as input.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oficrab_write_document(
+    engine: *const Engine,
+    document: *const u8,
+    document_len: usize,
+    images: *const u8,
+    images_len: usize,
+    output: *mut Buffer,
+    report: *mut Buffer,
+) {
+    let [document, images] = [(document, document_len), (images, images_len)];
+    // SAFETY: the caller vouches for the same.
     unsafe {
-        give(output, content);
-        give(report, found.to_string().into_bytes());
-    }
+        run(
+            request::write_document,
+            engine,
+            document,
+            images,
+            output,
+            report,
+        )
+    };
+}
+
+/// Draws a page of a PDF file as PNG.
+///
+/// # Safety
+///
+/// As for [`oficrab_convert`], with the PDF file as input.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oficrab_draw_page(
+    engine: *const Engine,
+    request: *const u8,
+    request_len: usize,
+    pdf: *const u8,
+    pdf_len: usize,
+    output: *mut Buffer,
+    report: *mut Buffer,
+) {
+    let [request, pdf] = [(request, request_len), (pdf, pdf_len)];
+    // SAFETY: the caller vouches for the same.
+    unsafe { run(request::draw_page, engine, request, pdf, output, report) };
 }
 
 /// Frees an engine.

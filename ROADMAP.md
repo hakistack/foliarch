@@ -82,14 +82,15 @@ questions find passages that say the same in other words or another language.
 ## Done: PDF documents from code, first version
 
 Pages, headers and footers, styles, texts, images, links, lists, tables, boxes, parts side
-by side and tables of contents, in Rust.
+by side, tables of contents, charts, QR codes, barcodes and layers for whole pages, in Rust and
+in the library for .NET, which also has a preview that follows changes in the code.
 
 ## Next: the rest of documents from code
 
 In this order:
 
-1. The same in the library for .NET, with charts, QR codes and barcodes, and a preview
-   that follows changes in the code.
+1. What everyday documents still miss: pages of different sizes in one document, content that
+   is turned or scaled, content on top of other content inside of a box, and shadows.
 2. Templates: Word documents with fields, repeated rows and parts that depend on data. Sheets
    and slides inside of a document.
 3. PDF/A, PDF/UA and electronic invoices (Factur-X). The layout has to keep what is a
@@ -97,9 +98,9 @@ In this order:
 4. Existing PDF files: joining, dividing, stamping, encrypting, signing, forms.
 
 Known limits: a table in a cell over several rows does not repeat its header where a page
-ends between those rows. Such a cell that is higher than a page can lose boxes at the end of
-the page, which is reported as `document.overflow`. Boxes have no round corners or shadows,
-and nothing can lie over other content. All pages have the same size, header and footer.
+ends between those rows. Content that cannot be divided and is higher than its page is cut
+off, which is reported as `document.overflow`. All pages have the same size. Only the first
+one can have another header and footer.
 
 ## Next: the rest of searching
 

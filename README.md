@@ -164,15 +164,19 @@ let invoice = Document::new()
             .row(["Paper", "$4.00"]),
     );
 let fonts = FontLibrary::new(true, &[""; 0])?;
-let (pdf, diagnostics) = invoice.pdf(&fonts, &Limits::default())?;
+let pdf = invoice.pdf(&fonts, &Limits::default())?;
+std::fs::write("invoice.pdf", pdf.bytes)?;
 ```
 
-There are texts, images, lists, tables, boxes, parts side by side, links and a table of
-contents, all of which can be inside of each other. Tables repeat their header on every
-page. Content without room at the sides is an error, and content that a page cuts off is
-reported. Two examples
-show whole documents: `cargo run -p oficrab-pdf --example invoice` and `--example gallery`.
-The library for .NET does not have this yet.
+There are texts, images, lists, tables, charts, QR codes and barcodes, boxes with round
+corners, parts side by side, links and a table of contents. Boxes, parts, lists and tables can
+hold each other. Tables repeat their header on every page, and a watermark can lie behind or in
+front of all pages. Content without room at the sides is an error, and content that a page cuts
+off is reported. Two examples show whole documents:
+`cargo run -p oficrab-pdf --example invoice` and `--example gallery`.
+
+The library for .NET has the same, with tables from lists of objects and a preview that
+follows changes in the code: [its README](sdks/dotnet/README.md) shows how.
 
 ## Oficrab says what it could not do
 

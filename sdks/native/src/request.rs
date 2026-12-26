@@ -1,12 +1,14 @@
 //! What settings, requests and reports in JSON mean.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oficrab::{
     ConvertOptions, DiagnosticKind, Diagnostics, Engine, Error, Format, Limits, Moment, Report,
 };
 use serde_json::{Value, json};
+
+use crate::document::Document;
 
 /// A report about something that did not work.
 pub(crate) fn failure(error: &str, message: &str) -> Value {
@@ -130,16 +132,66 @@ pub(crate) fn convert(
     };
     match done {
         Ok((output, report)) => Ok((output, success(&report))),
-        Err(error) => Err(json!({
-            "ok": false,
-            "error": kind(&error),
-            "message": error.to_string(),
-            "diagnostics": match &error {
-                Error::Strict(found) => list(found),
-                _ => json!([]),
-            },
-        })),
+        Err(error) => Err(failed(&error)),
     }
+}
+
+/// Makes a PDF file of a document. Returns it and the report.
+pub(crate) fn write_document(
+    engine: &Engine,
+    document: &[u8],
+    images: &[u8],
+) -> Result<(Vec<u8>, Value), Value> {
+    let started = Instant::now();
+    let document: Document = serde_json::from_slice(document).map_err(|e| wrong(&e.to_string()))?;
+    let document = document.build(images).map_err(|message| wrong(&message))?;
+    let pdf = engine
+        .write_document(&document)
+        .map_err(|error| failed(&error))?;
+    let report = json!({
+        "ok": true,
+        "to": "pdf",
+        "pages": pdf.pages,
+        "milliseconds": started.elapsed().as_secs_f64() * 1000.0,
+        "diagnostics": list(&pdf.diagnostics),
+    });
+    Ok((pdf.bytes, report))
+}
+
+/// Draws the page of a PDF file that a request asks for. Returns a PNG file and the
+/// report.
+pub(crate) fn draw_page(
+    engine: &Engine,
+    request: &[u8],
+    pdf: &[u8],
+) -> Result<(Vec<u8>, Value), Value> {
+    let started = Instant::now();
+    let all = read(request, &["page", "dots_per_inch"])?;
+    let page = member(&all, "page", |page| usize::try_from(page.as_u64()?).ok())?;
+    let density = member(&all, "dots_per_inch", Value::as_f64)?;
+    let png = engine
+        .draw_page(pdf, page.unwrap_or(0), density.unwrap_or(96.0) as f32)
+        .map_err(|error| failed(&error))?;
+    let report = json!({
+        "ok": true,
+        "to": "png",
+        "milliseconds": started.elapsed().as_secs_f64() * 1000.0,
+        "diagnostics": [],
+    });
+    Ok((png, report))
+}
+
+/// A report about an error of the engine.
+fn failed(error: &Error) -> Value {
+    json!({
+        "ok": false,
+        "error": kind(error),
+        "message": error.to_string(),
+        "diagnostics": match error {
+            Error::Strict(found) => list(found),
+            _ => json!([]),
+        },
+    })
 }
 
 fn success(report: &Report) -> Value {

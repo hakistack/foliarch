@@ -34,7 +34,8 @@ parts where Word's or Writer's behaviour matters.
 | libm | 0.2.16 | MIT | 2026 | The error, gamma and Bessel functions for statistics in workbooks; the standard library has none on stable Rust |
 | jiff | 1.1.1 | Unlicense/MIT | 2026-12 | The local time, for the command line only; the standard library knows no time zones |
 | tempfile | 3.27.0 | MIT/Apache | 2026-03 | Atomic output |
-| thiserror, clap, serde_json | | MIT/Apache | 2026 | Errors, arguments, JSON output |
+| qrcode | 0.15.0 | MIT/Apache | 2026 | The squares of QR codes. No `unsafe` code, and without its default features no other crates. Oficrab draws them itself |
+| thiserror, clap, serde, serde_json | | MIT/Apache | 2026 | Errors, arguments, JSON; `serde` reads the documents that other languages send |
 
 ## Considered and not used
 
@@ -57,6 +58,7 @@ parts where Word's or Writer's behaviour matters.
 | ocrs | | MIT/Apache | Reads pictures on rten with models of its own, which know no accents: 79.6% of the words of the test pages |
 | rusto | | Apache | PP-OCRv6 on another runtime. The words are as good as Oficrab's, but only two thirds are in the order of reading |
 | tesseract (bindings) | 5 | Apache | Needs the native library. Oficrab finds as many words on clean pages and far more on poor photos (BENCHMARKS.md) |
+| barcoders | | MIT/Apache | Barcodes. Code 128 and the EAN family need a table and a check digit each, which `document/code.rs` has |
 | pdfium-render | 0.9.8 | MIT/Apache | Needs the native PDFium library |
 
 ## Candidates for later phases

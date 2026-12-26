@@ -10,14 +10,15 @@ use std::rc::Rc;
 use oficrab_core::drawing::{PathCommand, Stroke, WrapSide};
 use oficrab_core::word::{
     Alignment, Block, Border, Borders, BreakKind, CellAlign, CellProps, ParagraphProps, Rgb,
-    RowHeight, RunProps, StyleKind, Table, TableFormat, TableProps, TableRegion, TableRow,
-    TextDirection, VerticalMerge, Width,
+    RoundBox, RowHeight, RunProps, StyleKind, Table, TableFormat, TableProps, TableRegion,
+    TableRow, TextDirection, VerticalMerge, Width,
 };
 use oficrab_core::{Result, Twips};
 
 use crate::borders::border_items;
+use crate::canvas::UNIT;
 use crate::changes;
-use crate::display::{Area, Item, Outline};
+use crate::display::{Area, Group, Item, Outline};
 use crate::drawing::Site;
 use crate::drawing::sideways;
 use crate::flow::{
@@ -33,6 +34,10 @@ const MAX_HEADER_ROWS: usize = 10;
 /// Start and end padding of cells in tables that set none, if the document has
 /// a default table style. Without one Word gives them none.
 const DEFAULT_PADDING: i32 = 108;
+
+/// How often the heights of rows are found again because lines of merged cells
+/// join more of them than a page has room for.
+const MAX_PASSES: usize = 32;
 
 /// Longest line of turned text that gives its row a height.
 const MAX_TURNED_LINE: i32 = 5760;
@@ -64,6 +69,9 @@ struct RowCell {
     from: i32,
     to: i32,
     background: Option<Rgb>,
+    round: Option<RoundBox>,
+    /// Whether the box starts and ends in this row, unless a page divides it.
+    is_whole: [bool; 2],
     start: Option<Border>,
     end: Option<Border>,
     /// Top border of the row and cell margin.
@@ -82,6 +90,103 @@ struct RowCell {
     offset: i32,
     /// Diagonal lines.
     diagonals: Vec<Item>,
+}
+
+impl RowCell {
+    /// Its background and line in a row of this height.
+    fn round_box(&self, round: RoundBox, height: i32) -> Item {
+        let width = round.line.map_or(0, |(width, _)| width.0) as f32;
+        let half = width / 2.0;
+        let [left, right] = [self.from as f32 + half, self.to as f32 - half];
+        // The line does not close where the box goes on.
+        let [top, bottom] = [0.0, height as f32];
+        let edge = |is_whole: bool| if is_whole { half } else { 0.0 };
+        let (top, bottom) = (
+            top + edge(self.is_whole[0]),
+            bottom - edge(self.is_whole[1]),
+        );
+        let most = (right - left).min(bottom - top) / 2.0;
+        let radius = (round.radius.0 as f32 - half).min(most).max(0.0);
+        let [upper, lower] = self.is_whole.map(|is| if is { radius } else { 0.0 });
+
+        use PathCommand::{Close, Curve, Line, Move};
+        // Distance of the control points of a quarter of a circle from its ends.
+        let bow = |radius: f32| radius * (1.0 - 0.552_285);
+        let (up, low) = (bow(upper), bow(lower));
+        // From the lower left over the top to the lower right, and back.
+        let over = [
+            Move([left, bottom - lower]),
+            Line([left, top + upper]),
+            Curve([left, top + up], [left + up, top], [left + upper, top]),
+            Line([right - upper, top]),
+            Curve([right - up, top], [right, top + up], [right, top + upper]),
+            Line([right, bottom - lower]),
+        ];
+        let back = [
+            Curve(
+                [right, bottom - low],
+                [right - low, bottom],
+                [right - lower, bottom],
+            ),
+            Line([left + lower, bottom]),
+            Curve(
+                [left + low, bottom],
+                [left, bottom - low],
+                [left, bottom - lower],
+            ),
+            Close,
+        ];
+        let whole = [&over[..], &back[..]].concat();
+        let stroke = round
+            .line
+            .map(|(width, color)| Stroke::solid(color, width.0 as f32));
+        let fill = self.background.map(Into::into);
+        let path = |path: &[PathCommand], fill, stroke| {
+            Item::Path(
+                UNIT,
+                Outline {
+                    path: path.into(),
+                    fill,
+                    stroke,
+                },
+            )
+        };
+        if self.is_whole == [true; 2] || stroke.is_none() {
+            return path(&whole, fill, stroke);
+        }
+        let mut line = Vec::new();
+        if self.is_whole[0] {
+            line.extend(over);
+        } else {
+            line.extend([
+                Move([left, top]),
+                Line([left, bottom - lower]),
+                Move([right, top]),
+                Line([right, bottom - lower]),
+            ]);
+        }
+        if self.is_whole[1] {
+            line.extend(&back[..3]);
+        }
+        Item::Group(Group {
+            transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            clip: None,
+            opacity: 1.0,
+            items: vec![path(&whole, fill, None), path(&line, None, stroke)],
+        })
+    }
+}
+
+/// How far a page may go to divide a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Division {
+    /// Only where rows and paragraphs allow it.
+    Usual,
+    /// Between any lines, for a row higher than a page.
+    Anywhere,
+    /// Also below a line that is itself higher than the page, which cuts it off
+    /// but not what follows it.
+    Forced,
 }
 
 /// Where a page divides the content of a cell.
@@ -116,6 +221,8 @@ pub(crate) struct Row {
     /// ends there.
     pub joined: bool,
     pub cant_split: bool,
+    /// Whether its cells are boxes, as in documents that code describes.
+    are_boxes: bool,
     /// Whether its text avoids widows and orphans where a page divides it, as
     /// since Word 2013 and in floating tables.
     avoids_widows: bool,
@@ -127,9 +234,9 @@ impl Row {
     /// Finds where to divide the row so that the first part is at most
     /// `available` high. Every cell with content must keep at least one line in
     /// the first part. As measured in Word, a row keeps its least height in one
-    /// piece. `anywhere` lifts that and `avoids_widows`, for a row higher than a
-    /// page.
-    pub fn cuts(&self, available: i32, anywhere: bool) -> Option<Vec<Cut>> {
+    /// piece, and avoids widows, only in the usual `division`.
+    pub fn cuts(&self, available: i32, division: Division) -> Option<Vec<Cut>> {
+        let anywhere = division != Division::Usual;
         if !anywhere && self.minimum > available {
             return None;
         }
@@ -164,7 +271,7 @@ impl Row {
             let first = cell.repeated;
             let through = |lines: &[Placed], at: usize, first: usize| {
                 let line = lines.get(at).filter(|_| at >= first)?;
-                line.cuts(bottom, anywhere, at == first)
+                line.cuts(bottom, division, at == first)
             };
             let through_line = through(text, lines_above, first);
             let through_row = through(rows, rows_above, 0);
@@ -172,7 +279,7 @@ impl Row {
             if lines_above <= first && through_line.is_none() {
                 lines_above = 0;
             }
-            let cut = Cut {
+            let mut cut = Cut {
                 lines: lines_above,
                 rows: rows_above,
                 through_line,
@@ -183,9 +290,12 @@ impl Row {
                 let is_lower = |line: &Placed| line.y > cell.top + line.starts.unwrap_or(0);
                 let waits = anywhere && cell.lines.first().is_some_and(is_lower);
                 if lines_above == 0 && rows_above == 0 && !parts && !waits {
-                    return None;
+                    if division != Division::Forced {
+                        return None;
+                    }
+                    cut.lines = (first + 1).min(text.len());
                 }
-                remains = true;
+                remains |= cut.lines < text.len() || rows_above < rows.len();
             }
             cuts.push(cut);
         }
@@ -193,7 +303,7 @@ impl Row {
     }
 
     /// Height of the smallest part that can be at the top of a page with this
-    /// much room, as `cuts` finds it with `anywhere`.
+    /// much room, as `cuts` finds it with [`Division::Anywhere`].
     pub fn least(&self, room: i32) -> i32 {
         let cells = self.cells.iter().map(|cell| {
             let around = cell.top + cell.bottom;
@@ -248,10 +358,12 @@ impl Row {
             end_above(&mut rows, &mut rest, cut.through_row, room);
             above.append(&mut rows);
             let mut upper = RowCell {
+                is_whole: [cell.is_whole[0], false],
                 lines: above,
                 diagonals: std::mem::take(&mut cell.diagonals),
                 ..*cell
             };
+            cell.is_whole[0] = false;
             let firsts = cell.lines.first().into_iter().chain(rest.first());
             let shift = firsts.map(|line| line.y - cell.top - line.starts.unwrap_or(0));
             if let Some(shift) = shift.min() {
@@ -303,19 +415,36 @@ impl Row {
 
     /// Backgrounds of cells, which are the first items of the drawn row.
     pub fn backgrounds(&self) -> usize {
-        let cells = self.cells.iter();
-        cells.filter(|cell| cell.background.is_some()).count()
+        self.painted(0).len()
+    }
+
+    /// The backgrounds in a row of this height.
+    fn painted(&self, height: i32) -> Vec<Item> {
+        let mut items = Vec::new();
+        let mut cells = self.cells.iter().peekable();
+        while let Some(cell) = cells.next() {
+            if let Some(round) = cell.round {
+                items.push(cell.round_box(round, height));
+            } else if let Some(color) = cell.background {
+                let mut to = cell.to;
+                // Viewers show a light line between areas that only touch.
+                while self.are_boxes
+                    && let Some(next) = cells.next_if(|next| {
+                        next.from == to && next.background == Some(color) && next.round.is_none()
+                    })
+                {
+                    to = next.to;
+                }
+                items.push(rect(cell.from, 0, to - cell.from, height, color));
+            }
+        }
+        items
     }
 
     pub fn render(self, height: i32) -> (Vec<Item>, Vec<Mark>, Vec<usize>) {
         let notes = self.notes().collect();
-        let mut items = Vec::new();
+        let mut items = self.painted(height);
         let mut marks = Vec::new();
-        for cell in &self.cells {
-            if let Some(color) = cell.background {
-                items.push(rect(cell.from, 0, cell.to - cell.from, height, color));
-            }
-        }
         let mut verticals = Vec::new();
         for (i, cell) in self.cells.iter().enumerate() {
             let neighbour = i.checked_sub(1).and_then(|i| self.cells[i].end);
@@ -575,6 +704,7 @@ impl Flow<'_, '_> {
         inner.grid = column.grid;
         inner.cells = column.cells;
         inner.upright = column.upright;
+        inner.room = column.room;
         let known = |id: &&str| styles.by_id.contains_key(*id);
         let id = table.props.style.as_deref().filter(known);
         inner.has_table_style = id.is_some();
@@ -891,6 +1021,8 @@ impl Flow<'_, '_> {
                     from,
                     to,
                     background,
+                    round: format.cell.round,
+                    is_whole: [true; 2],
                     start: visible(edges[r][c].start),
                     end: visible(edges[r][c].end),
                     top: own[0],
@@ -922,6 +1054,7 @@ impl Flow<'_, '_> {
                     paragraph: format.paragraph.clone(),
                     run: format.run.clone(),
                     bar: inner.bar - from - left,
+                    room: inner.room.map(|room| room - own[0] - own[1]),
                     site: Site {
                         cell: Some([left, own[0], both - left]),
                         ..Default::default()
@@ -965,6 +1098,7 @@ impl Flow<'_, '_> {
                     None => 0,
                 },
                 joined: false,
+                are_boxes,
                 avoids_widows: false,
                 shift: 0,
                 cant_split: source.cant_split || matches!(source.height, Some(RowHeight::Exact(_))),
@@ -1006,15 +1140,107 @@ impl Flow<'_, '_> {
                 }
             }
         }
-        for r in 0..rows.len() {
-            for (c, (_, height)) in contents[r].iter().enumerate() {
-                let (last, at) = lowest(r, c);
-                if last > r && !is_exact(last) {
-                    let covered: i32 = heights[r..=last].iter().sum();
-                    let margins = rows[r].cells[c].top + rows[last].cells[at].bottom;
-                    heights[last] += (margins + height - covered).max(0);
+        // Gives the last row of merged cells the height that their content needs.
+        let merge = |heights: &mut [i32]| {
+            for r in 0..rows.len() {
+                for (c, (_, height)) in contents[r].iter().enumerate() {
+                    let (last, at) = lowest(r, c);
+                    if last > r && !is_exact(last) {
+                        let covered: i32 = heights[r..=last].iter().sum();
+                        let margins = rows[r].cells[c].top + rows[last].cells[at].bottom;
+                        heights[last] += (margins + height - covered).max(0);
+                    }
                 }
             }
+        };
+        // How far the content of a cell moves down in the rows that it covers.
+        let place = |rows: &[Row],
+                     heights: &[i32],
+                     loose: &[bool],
+                     r: usize,
+                     c: usize,
+                     lines: &[Placed],
+                     height: i32| {
+            let (last, at) = lowest(r, c);
+            let total: i32 = heights[r..=last].iter().sum();
+            let top = rows[r].cells[c].top;
+            let free = (total - top - height - rows[last].cells[at].bottom).max(0);
+            let align = match formats[r][c].cell.align.unwrap_or_default() {
+                // As in `SwCellFrame::Format`.
+                _ if first_beside(lines) < lines.len() => CellAlign::Top,
+                _ if last > r && loose[r..=last].contains(&true) => CellAlign::Top,
+                align => align,
+            };
+            let moved = match align {
+                CellAlign::Top => 0,
+                CellAlign::Center => free / 2,
+                CellAlign::Bottom => free,
+            };
+            (align, moved)
+        };
+        let mut loose = vec![false; rows.len()];
+        if let Some(room) = inner.room.filter(|_| are_boxes) {
+            let least = heights.clone();
+            let merged: Vec<Merged> = (0..rows.len())
+                .flat_map(|r| (0..rows[r].cells.len()).map(move |c| (r, c)))
+                .filter_map(|(r, c)| {
+                    let (last, at) = lowest(r, c);
+                    (last > r).then(|| Merged {
+                        rows: [r, last],
+                        cell: c,
+                        margins: [rows[r].cells[c].top, rows[last].cells[at].bottom],
+                        lines: &contents[r][c].0,
+                        height: contents[r][c].1,
+                    })
+                })
+                .collect();
+            let headers = table.rows.iter().take_while(|row| row.header).count();
+            merge(&mut heights);
+            // Rows that stay with the one above them.
+            let mut kept = vec![false; rows.len()];
+            for r in 1..rows.len() {
+                kept[r] = first_paragraph_props(self, &table.rows[r - 1], inner)
+                    .is_some_and(|props| props.keep_next == Some(true));
+            }
+            for _ in 0..MAX_PASSES {
+                let mut joined = kept.clone();
+                for own in &merged {
+                    let [r, last] = own.rows;
+                    let (_, moved) =
+                        place(&rows, &heights, &loose, r, own.cell, own.lines, own.height);
+                    let (mut row, mut above) = (r, moved + own.margins[0]);
+                    for line in own.lines {
+                        while row < last && line.y + above >= heights[row] {
+                            above -= heights[row];
+                            row += 1;
+                        }
+                        let mut end = line.y + above + line.height - heights[row];
+                        for below in row + 1..=last {
+                            joined[below] |= end > 0;
+                            end -= heights[below];
+                        }
+                    }
+                }
+                let room = room - heights[..headers].iter().sum::<i32>();
+                let mut from = 0;
+                let mut changed = false;
+                while from < rows.len() {
+                    let more = joined[from + 1..].iter().take_while(|joined| **joined);
+                    let end = from + 1 + more.count();
+                    let is_new = end > from + 1 && loose[from..end].contains(&false);
+                    if is_new && heights[from..end].iter().sum::<i32>() > room {
+                        loose[from..end].fill(true);
+                        changed = true;
+                    }
+                    from = end;
+                }
+                if !changed {
+                    break;
+                }
+                heights = loosened(&least, &loose, &merged);
+            }
+        } else {
+            merge(&mut heights);
         }
 
         for cell in turned {
@@ -1117,20 +1343,9 @@ impl Flow<'_, '_> {
 
         for (r, content) in contents.into_iter().enumerate() {
             for (c, (lines, height)) in content.into_iter().enumerate() {
-                let (last, at) = lowest(r, c);
-                let total: i32 = heights[r..=last].iter().sum();
+                let last = last_row(r, c);
                 let top = rows[r].cells[c].top;
-                let free = (total - top - height - rows[last].cells[at].bottom).max(0);
-                let align = match formats[r][c].cell.align.unwrap_or_default() {
-                    // As in `SwCellFrame::Format`.
-                    _ if first_beside(&lines) < lines.len() => CellAlign::Top,
-                    align => align,
-                };
-                let moved = match align {
-                    CellAlign::Top => 0,
-                    CellAlign::Center => free / 2,
-                    CellAlign::Bottom => free,
-                };
+                let (align, moved) = place(&rows, &heights, &loose, r, c, &lines, height);
                 let offset = moved + top;
                 let end = end_of(&lines).unwrap_or(0);
                 let from = geometry[r][c].0;
@@ -1176,6 +1391,57 @@ impl Flow<'_, '_> {
         }
         Ok(rows.into_iter().zip(heights).collect())
     }
+}
+
+/// A cell over several rows.
+struct Merged<'p> {
+    /// Its first and last row.
+    rows: [usize; 2],
+    /// Its place in the first row.
+    cell: usize,
+    /// Its margins at the top and bottom.
+    margins: [i32; 2],
+    lines: &'p [Placed],
+    height: i32,
+}
+
+/// Heights of rows, where the loose ones do not end within a line of a merged
+/// cell. A page can then end between them. Lines of merged cells join the rows
+/// that they lie in, which is no good if those are higher than a page.
+fn loosened(least: &[i32], loose: &[bool], merged: &[Merged]) -> Vec<i32> {
+    let mut heights = Vec::with_capacity(least.len());
+    let mut waiting = merged.iter().peekable();
+    // Cells that go on in the row, with the distance of their lines from its top.
+    let mut open: Vec<(&Merged, &[Placed], i32)> = Vec::new();
+    for (row, least) in least.iter().enumerate() {
+        while let Some(own) = waiting.next_if(|own| own.rows[0] == row) {
+            open.push((own, own.lines, own.margins[0]));
+        }
+        let ends = open.iter().filter(|(own, ..)| own.rows[1] == row);
+        let ends = ends.map(|(own, _, above)| above + own.height + own.margins[1]);
+        let mut height = ends.fold(*least, i32::max);
+        open.retain(|(own, ..)| own.rows[1] > row);
+        let mut is_within = loose[row];
+        while std::mem::take(&mut is_within) {
+            for (_, lines, above) in &mut open {
+                while let [line, rest @ ..] = *lines
+                    && line.y + *above < height
+                {
+                    let end = line.y + *above + line.height;
+                    is_within |= end > height;
+                    height = height.max(end);
+                    *lines = rest;
+                }
+            }
+        }
+        for (_, lines, above) in &mut open {
+            *above -= height;
+            let passed = lines.iter().take_while(|line| line.y + *above < 0).count();
+            *lines = &lines[passed..];
+        }
+        heights.push(height);
+    }
+    heights
 }
 
 fn table_edges(table: &Table, props: &TableProps, formats: &[Vec<CellFormat>]) -> Vec<Vec<Edges>> {

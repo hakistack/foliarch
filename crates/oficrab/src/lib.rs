@@ -14,6 +14,9 @@
 //!
 //! [`Format::conversions`] lists what the engine can do. Every difference
 //! from the source that the engine knows of is in [`Report::diagnostics`].
+//!
+//! The module [`document`] describes new documents in code, such as invoices and
+//! reports, and [`Engine::write_document`] makes PDF files of them.
 
 mod engine;
 mod format;
@@ -26,4 +29,5 @@ pub use oficrab_core::{
 };
 pub use oficrab_embed::Embedder;
 pub use oficrab_layout as layout;
+pub use oficrab_pdf::document;
 pub use oficrab_search as search;

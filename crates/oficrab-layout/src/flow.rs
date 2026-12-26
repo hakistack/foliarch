@@ -24,7 +24,7 @@ use crate::lines::{Line, LineFormat, Turn, break_lines};
 use crate::numbering::{Counters, Label};
 use crate::ruby::RubyFormat;
 use crate::shape::{Cells, FieldValues, Shaper, TextFlow};
-use crate::table::{Cut, Row};
+use crate::table::{Cut, Division, Row};
 
 /// A place that links and the outline can refer to.
 #[derive(Clone, Debug)]
@@ -237,6 +237,8 @@ pub(crate) struct Column {
     pub extent: i32,
     /// How far a floating table starts to the left of its position.
     pub outdent: i32,
+    /// Height that a page has for the content, if it is in the body.
+    pub room: Option<i32>,
 }
 
 impl Column {
@@ -266,6 +268,7 @@ impl Column {
             lines: 0,
             extent: 0,
             outdent: 0,
+            room: None,
         }
     }
 }
@@ -384,15 +387,15 @@ impl Placed {
     }
 
     /// Finds where to divide a row so that the first part ends above `bottom`.
-    /// One that has to stay whole is only divided where `anywhere` allows it and
-    /// no other line of its cell is above it, so that moving it does not help.
-    pub fn cuts(&self, bottom: i32, anywhere: bool, is_first: bool) -> Option<Vec<Cut>> {
+    /// One that has to stay whole is not divided in the usual way, and only if no
+    /// other line of its cell is above it, so that moving it does not help.
+    pub fn cuts(&self, bottom: i32, division: Division, is_first: bool) -> Option<Vec<Cut>> {
         let nested = self.row.as_ref()?;
-        if nested.row.cant_split && !(anywhere && is_first) {
+        if nested.row.cant_split && (division == Division::Usual || !is_first) {
             return None;
         }
         let room = bottom - self.y - nested.closing.height;
-        nested.row.cuts(room, anywhere)
+        nested.row.cuts(room, division)
     }
 
     /// Height of the smallest part that can be at the top of a page with this

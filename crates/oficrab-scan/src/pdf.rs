@@ -45,11 +45,7 @@ const CELL_GAP: f64 = 1.2;
 /// Otherwise the picture of the page is read.
 pub fn import_pdf(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Result<Scan> {
     let file: Arc<[u8]> = bytes.into();
-    let pdf = Pdf::new(Arc::new(file.clone())).map_err(|error| match error {
-        LoadPdfError::Decryption(DecryptionError::PasswordProtected) => Error::Encrypted,
-        LoadPdfError::Decryption(_) => Error::invalid("pdf", "its encryption is damaged"),
-        LoadPdfError::Invalid => Error::invalid("pdf", "it is damaged"),
-    })?;
+    let pdf = open(file.clone())?;
     let pages = pdf.pages();
     if pages.len() > limits.max_pages {
         return Err(too_many_pages(limits));
@@ -91,6 +87,9 @@ pub fn import_pdf(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Res
         read_pages(&mut scan, &waiting, reader, limits, |_, index| {
             let page = &pages[index];
             let density = densities[index];
+            let density = density.map_or(USUAL_DENSITY, |density| {
+                density.clamp(*DENSITY.start(), *DENSITY.end())
+            });
             let picture = picture(page, density, &cache, &settings, limits)?;
             let twips = page.render_dimensions().0 * 20.0 / picture.width as f32;
             Ok((picture, twips))
@@ -99,16 +98,54 @@ pub fn import_pdf(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Res
     Ok(scan)
 }
 
-/// Draws a page.
+fn open(file: Arc<[u8]>) -> Result<Pdf> {
+    Pdf::new(Arc::new(file)).map_err(|error| match error {
+        LoadPdfError::Decryption(DecryptionError::PasswordProtected) => Error::Encrypted,
+        LoadPdfError::Decryption(_) => Error::invalid("pdf", "its encryption is damaged"),
+        LoadPdfError::Invalid => Error::invalid("pdf", "it is damaged"),
+    })
+}
+
+/// Draws a page of a PDF file, counted from 0, and returns a PNG file. A page that
+/// would have more pixels than the limit gets fewer dots per inch.
+pub fn draw_page(
+    bytes: &[u8],
+    page: usize,
+    dots_per_inch: f32,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
+    if !(dots_per_inch.is_finite() && dots_per_inch > 0.0) {
+        return Err(Error::invalid(
+            "pdf page",
+            "it cannot have such a resolution",
+        ));
+    }
+    let pdf = open(bytes.into())?;
+    let pages = pdf.pages();
+    let Some(page) = pages.get(page) else {
+        let count = pages.len();
+        return Err(Error::invalid(
+            "pdf page",
+            format!("there is no page {}, only {count}", page.saturating_add(1)),
+        ));
+    };
+    let settings = InterpreterSettings::default();
+    let cache = RenderCache::new();
+    let picture = picture(page, dots_per_inch / 72.0, &cache, &settings, limits)?;
+    picture
+        .to_png()
+        .map_err(|message| Error::invalid("pdf page", message))
+}
+
+/// Draws a page with this many dots per point.
 fn picture<'a>(
     page: &'a Page<'a>,
-    density: Option<f32>,
+    density: f32,
     cache: &RenderCache<'a>,
     settings: &InterpreterSettings,
     limits: &Limits,
 ) -> Result<Raster> {
     let (width, height) = page.render_dimensions();
-    let density = density.map_or(USUAL_DENSITY, |v| v.clamp(*DENSITY.start(), *DENSITY.end()));
     // A picture that fits exactly stays sharp.
     let most = (limits.max_image_pixels as f32 / (width * height).max(1.0)).sqrt();
     let longest = f32::from(u16::MAX) / width.max(height).max(1.0);

@@ -22,6 +22,26 @@ internal static class Native
         out NativeBuffer output,
         out NativeBuffer report);
 
+    [DllImport(Library, EntryPoint = "oficrab_write_document")]
+    internal static extern void WriteDocument(
+        EngineHandle engine,
+        ref byte document,
+        nuint documentLength,
+        byte[] images,
+        nuint imagesLength,
+        out NativeBuffer output,
+        out NativeBuffer report);
+
+    [DllImport(Library, EntryPoint = "oficrab_draw_page")]
+    internal static extern void DrawPage(
+        EngineHandle engine,
+        byte[] request,
+        nuint requestLength,
+        ref byte pdf,
+        nuint pdfLength,
+        out NativeBuffer output,
+        out NativeBuffer report);
+
     [DllImport(Library, EntryPoint = "oficrab_engine_free")]
     internal static extern void FreeEngine(nint engine);
 
@@ -81,6 +101,16 @@ internal sealed record RequestMessage(
     string? InputPath,
     string? OutputPath);
 
+internal sealed record PageMessage(int Page, float DotsPerInch);
+
+internal sealed record PreviewMessage(
+    string Id,
+    int Version,
+    int Pages,
+    string? Error,
+    double Milliseconds,
+    string[] Diagnostics);
+
 internal sealed record ReportMessage(
     bool Ok,
     string? From,
@@ -95,5 +125,7 @@ internal sealed record DiagnosticMessage(string Kind, string Code, string Messag
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower)]
 [JsonSerializable(typeof(SettingsMessage))]
 [JsonSerializable(typeof(RequestMessage))]
+[JsonSerializable(typeof(PageMessage))]
+[JsonSerializable(typeof(PreviewMessage))]
 [JsonSerializable(typeof(ReportMessage))]
 internal sealed partial class Messages : JsonSerializerContext;

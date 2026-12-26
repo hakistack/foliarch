@@ -7,10 +7,11 @@
 
 use std::sync::LazyLock;
 
+use oficrab_core::drawing::PathCommand;
 use oficrab_layout::{GlyphRun, Item};
 use oficrab_pdf::document::{
-    Cell, Column, Contents, Document, Element, FontLibrary, Image, Limits, List, Page, Panel, Rgb,
-    Row, Span, Table, Text,
+    Cell, Chart, Code, Column, Contents, Correction, Document, Element, FontLibrary, Image, Layer,
+    Limits, List, Page, Panel, Rgb, Row, Span, Table, Text,
 };
 
 static FONTS: LazyLock<FontLibrary> = LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
@@ -374,6 +375,30 @@ fn content_higher_than_a_page_goes_on_even_if_it_should_stay_together() {
 }
 
 #[test]
+fn a_box_beside_several_rows_goes_on_after_the_end_of_the_page() {
+    let page = Page::new(400.0, 300.0).margins(50.0, 50.0);
+    let lines = || (0..50).map(|line| format!("n{line}."));
+    let boxed = Panel::new().padding(5.0, 5.0).round(8.0).with_all(lines());
+    // One that no page has room for does not take what follows it along.
+    let huge = Panel::new().with(Text::new("A").size(400.0)).with("after.");
+    for (content, expected) in [
+        (boxed, lines().collect()),
+        (huge.round(8.0), vec!["after.".to_owned()]),
+    ] {
+        let mut table = Table::new([Column::fill(), Column::fill()]);
+        table = table.row([Cell::new(content).rows(3), "b0".into()]);
+        table = table.rows([["b1"], ["b2"]]).row(["c0", "c1"]);
+        let pages = pages(&Document::new().page(page).with(table));
+        let words = pages.iter().flatten().filter(|(text, ..)| text != "A");
+        let words = words.inspect(|(text, _, y)| assert!(*y < 250.0, "{text} at {y}"));
+        let words: Vec<_> = words.map(|(text, ..)| text.clone()).collect();
+        let (boxed, beside): (Vec<_>, Vec<_>) = words.into_iter().partition(|w| w.ends_with('.'));
+        assert_eq!(boxed, expected);
+        assert_eq!(beside, ["b0", "b1", "b2", "c0", "c1"]);
+    }
+}
+
+#[test]
 fn space_between_elements_disappears_where_a_page_ends() {
     let page = Page::new(300.0, 300.0).margins(50.0, 50.0);
     let card = |name: String| Panel::new().padding(20.0, 0.0).keep_together().with(name);
@@ -467,6 +492,206 @@ fn images_keep_their_proportions_and_stay_in_their_place() {
     assert!(error(Image::new(*b"no image")).contains("not a PNG"));
 }
 
+/// Items with those inside of groups, in drawing order.
+fn all(items: &[Item]) -> Vec<&Item> {
+    let inner = items.iter().flat_map(|item| match item {
+        Item::Group(group) => all(&group.items),
+        item => vec![item],
+    });
+    inner.collect()
+}
+
+/// What each page says, in drawing order.
+fn drawn(document: &Document) -> Vec<Vec<String>> {
+    let (layout, _) = document.layout(&FONTS, &Limits::default()).unwrap();
+    let page = |items: &[Item]| {
+        let texts = all(items).into_iter().filter_map(|item| match item {
+            Item::Text(run) => Some(written(run)),
+            _ => None,
+        });
+        texts.filter(|text| !text.is_empty()).collect()
+    };
+    layout.pages.iter().map(|own| page(&own.items)).collect()
+}
+
+/// Which squares are dark in a code that is `count` squares wide, in a line
+/// `part` of the way down.
+fn squares(code: Code, count: usize, part: f32) -> String {
+    let document = Document::new().with(code.width(count as f32 * 2.0));
+    let (layout, _) = document.layout(&FONTS, &Limits::default()).unwrap();
+    let outline = all(&layout.pages[0].items).into_iter().find_map(|item| {
+        let Item::Path(_, outline) = item else {
+            return None;
+        };
+        Some(outline.path.clone())
+    });
+    let outline = outline.unwrap();
+    // Four corners and the end.
+    let bars = outline.chunks(5).map(|bar| match bar {
+        [PathCommand::Move(from), _, PathCommand::Line(to), ..] => (*from, *to),
+        _ => panic!("{bar:?} is no rectangle"),
+    });
+    let bars: Vec<_> = bars.collect();
+    let bottom = bars.iter().map(|(_, to)| to[1]).fold(0.0, f32::max);
+    let y = bottom * part;
+    let is_dark = |i: usize| {
+        let x = i as f32 * 2.0 + 1.0;
+        let has = |(from, to): &([f32; 2], [f32; 2])| {
+            (from[0]..to[0]).contains(&x) && (from[1]..to[1]).contains(&y)
+        };
+        bars.iter().any(has)
+    };
+    (0..count)
+        .map(|i| if is_dark(i) { '1' } else { '0' })
+        .collect()
+}
+
+#[test]
+fn barcodes_have_the_bars_of_another_encoder() {
+    // The bars are those that zxing-cpp 3 writes.
+    let cases = [
+        (
+            Code::ean_13("401234512345"),
+            [11, 7],
+            "10100011010110011001001101111010011101011100101010110011011011001000010101110010011101\
+             010000101",
+        ),
+        (
+            Code::upc_a("036000291452"),
+            [9, 9],
+            "10100011010111101010111100011010001101000110101010110110011101001100110101110010011101\
+             101100101",
+        ),
+        (
+            Code::ean_8("9638507"),
+            [7, 7],
+            "1010001011010111101111010110111010101001110111001010001001011100101",
+        ),
+        (
+            Code::code_128("1234abcd567890"),
+            [10, 10],
+            "11010011100101100111001000101100010111101110100101100001001000011010000101100100\
+             0010011010111011110111000101101100001010011011110110110000100101100011101011",
+        ),
+    ];
+    for (code, [before, after], bars) in cases {
+        let expected = format!("{}{bars}{}", "0".repeat(before), "0".repeat(after));
+        assert_eq!(squares(code, expected.len(), 0.5), expected);
+    }
+}
+
+#[test]
+fn a_qr_code_has_its_marks_in_three_corners_and_an_empty_edge() {
+    // 21 squares and four on each side.
+    let row = |y: usize| {
+        let part = (y as f32 + 0.5) / 25.0;
+        squares(Code::qr("HELLO").correction(Correction::Low), 29, part)
+    };
+    let mark = ["1111111", "1000001", "1011101", "1011101", "1011101"];
+    for (y, expected) in mark.into_iter().enumerate() {
+        let row = row(y + 4);
+        assert_eq!(&row[..12], format!("0000{expected}0"));
+        assert_eq!(&row[17..], format!("0{expected}0000"));
+    }
+    let lowest = row(24);
+    assert_eq!(&lowest[..12], "000011111110");
+    assert_eq!(row(3), "0".repeat(29));
+}
+
+#[test]
+fn codes_that_nobody_can_read_are_errors() {
+    assert!(error(Code::ean_13("4012345123457")).contains("has to be 6"));
+    assert!(error(Code::ean_13("12345")).contains("12 digits, or 13"));
+    assert!(error(Code::upc_a("03600029145x")).contains("11 digits"));
+    assert!(error(Code::code_128("piña")).contains("without accents"));
+    assert!(error(Code::code_128("")).contains("Code 128"));
+    assert!(error(Code::code_128("A".repeat(200))).contains("width of"));
+    assert!(error(Code::qr("a").width(8.0)).contains("width of 12 points"));
+    assert!(error(Code::qr("a".repeat(5000))).contains("too much text"));
+    assert!(error(Code::ean_8("9638507").height(6.0)).contains("too low"));
+}
+
+#[test]
+fn charts_show_names_and_numbers() {
+    let chart = Chart::columns(["North", "South"])
+        .title("Orders")
+        .series("2025", [1200.0, 900.0])
+        .series("2026", [Some(1500.0), None])
+        .labels();
+    let text = drawn(&Document::new().with(chart.clone())).concat();
+    for expected in [
+        "Orders", "North", "South", "2025", "2026", "1,200", "900", "1,500",
+    ] {
+        assert!(
+            text.iter().any(|own| own == expected),
+            "{expected}: {text:?}"
+        );
+    }
+    let text = drawn(&Document::new().with(chart.without_legend().format("$0.0"))).concat();
+    assert!(!text.iter().any(|own| own == "2026"));
+    assert!(text.iter().any(|own| own == "$1500.0"), "{text:?}");
+    for (code, expected) in [
+        ("$0.0 M", "$2.5 M"),
+        ("0.0 \"MW\" d", "2.5 MW d"),
+        ("[Red]0.00E+00", "2.50E+00"),
+        ("General km/h", "2.5 km/h"),
+    ] {
+        let chart = Chart::columns(["a"]).series("s", [2.5]).labels();
+        let text = drawn(&Document::new().with(chart.format(code))).concat();
+        assert!(text.iter().any(|own| own == expected), "{code}: {text:?}");
+    }
+    let pie = Chart::pie(["a", "b"]).series("", [1.0, 3.0]).labels();
+    let text = drawn(&Document::new().with(pie.clone())).concat();
+    assert!(text.iter().any(|own| own == "75%"), "{text:?}");
+
+    assert!(error(pie.series("", [1.0, 2.0])).contains("one series"));
+    let short = Chart::lines(["a", "b"]).series("s", [1.0]);
+    assert!(error(short).contains("1 values for 2 categories"));
+    assert!(error(Chart::bars(["a"]).height(5.0)).contains("no room"));
+}
+
+#[test]
+fn layers_are_behind_and_in_front_of_every_page() {
+    let document = Document::new()
+        .behind(Layer::new(Text::new("below")).turn(-45.0))
+        .in_front("above")
+        .header("header")
+        .first_header("first")
+        .footer("footer")
+        .with("one")
+        .with(Element::PageBreak)
+        .with("two");
+    let expected = [
+        ["below", "first", "footer", "one", "above"],
+        ["below", "header", "footer", "two", "above"],
+    ];
+    assert_eq!(drawn(&document), expected);
+    let without = document.first_header(Panel::new());
+    assert_eq!(drawn(&without)[0], ["below", "footer", "one", "above"]);
+}
+
+#[test]
+fn boxes_are_as_high_as_asked() {
+    let boxed = |panel: Panel| panel.border(2.0, Rgb(0, 0, 0)).padding(10.0, 10.0);
+    let panels = [
+        boxed(Panel::new().height(100.0)).with("a"),
+        boxed(Panel::new().height(100.0).round(5.0)).with("a"),
+        // It has no room for less.
+        boxed(Panel::new().height(1.0)).padding(47.0, 0.0),
+    ];
+    for panel in panels {
+        let document = Document::new().gap(0.0).with(panel.clone()).with("below");
+        let single = Document::new().with("below");
+        let moved = place(&pages(&document)[0], "below")[1] - place(&pages(&single)[0], "below")[1];
+        assert!((moved - 100.0).abs() < 13.0, "{moved} for {panel:?}");
+    }
+    let table = Table::new([Column::fill(), Column::fill()])
+        .row([Cell::new(Panel::new().height(60.0)), "a".into()])
+        .row(["b", "c"]);
+    let page = pages(&Document::new().with(table)).remove(0);
+    assert!((place(&page, "b")[1] - place(&page, "a")[1] - 60.0).abs() < 0.5);
+}
+
 #[test]
 fn links_go_to_anchors() {
     let document = Document::new()
@@ -518,7 +743,10 @@ fn strange_numbers_are_harmless() {
                     .with("b"),
             )
             .with(List::bullets().gap(number).item("c"))
-            .with(table.row(["d", "e"]));
+            .with(table.row(["d", "e"]))
+            .with(Panel::new().round(number).height(number).with("f"))
+            .with(Chart::lines(["a"]).series("b", [f64::from(number)]))
+            .in_front(Layer::new("g").turn(number));
         let limits = Limits {
             max_pages: 50,
             ..Limits::default()
@@ -533,7 +761,7 @@ fn an_empty_document_has_one_page_and_the_bytes_stay_the_same() {
     let empty = Document::new();
     assert_eq!(pages(&empty).len(), 1);
     let document = empty.title("Title").with("Text").with(Table::new([]));
-    let write = || document.pdf(&FONTS, &Limits::default()).unwrap().0;
+    let write = || document.pdf(&FONTS, &Limits::default()).unwrap().bytes;
     let pdf = write();
     assert!(pdf.starts_with(b"%PDF-"));
     assert_eq!(pdf, write());

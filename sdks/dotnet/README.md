@@ -1,7 +1,8 @@
 # Oficrab for .NET
 
 Converts DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF and CSV to PDF and plain
-text inside your process. It needs neither Microsoft Office nor LibreOffice, and starts no other program.
+text, and makes [PDF documents from code](#pdf-documents-from-code). It runs inside your process,
+needs neither Microsoft Office nor LibreOffice nor a browser, and starts no other program.
 
 ```csharp
 using Oficrab;
@@ -22,6 +23,72 @@ converter.Convert(csv, new ConversionOptions { From = "csv" });
 Create one `DocumentConverter` and keep it, for example as a singleton in ASP.NET Core. It
 lists the fonts once, and any number of threads can use it at the same time. A conversion
 keeps its thread busy until it ends, so use `Task.Run` to keep a window responsive.
+
+## PDF documents from code
+
+Invoices, reports and letters need no template and no HTML:
+
+```csharp
+using Oficrab.Documents;
+
+record Item(string Name, int Count, decimal Price);
+
+static Document Invoice(IReadOnlyList<Item> items) =>
+    new Document("Invoice 42")
+        .Style(new Style().Font("Calibri").Size(10.5f))
+        .Footer(Text.PageNumbers("Page {page} of {pages}").Center())
+        .Add(
+            new Text("Invoice 42").Heading(1),
+            Table.Of(items)
+                .Column("Item", x => x.Name)
+                .Column("Count", x => x.Count, width: 50, align: Align.Right)
+                .Column("Total", x => x.Count * x.Price, width: 80, align: Align.Right, format: "C2")
+                .HeaderBackground("#E8EEF5")
+                .Stripes("#F6F8FB"),
+            new Panel(new Text($"Total: {items.Sum(x => x.Count * x.Price):C2}").Bold().Right())
+                .Padding(8)
+                .KeepTogether());
+
+Invoice(items).Save("invoice.pdf");
+```
+
+A table repeats its header on every page. A text can stand wherever content is expected, and
+`null` shows nothing, which suits parts that depend on a condition. Lengths are in points, of
+which an inch has 72.
+
+| | |
+|---|---|
+| `Text`, `Span`, `Style` | Paragraphs with fonts, colours, links, headings and page numbers |
+| `Panel` | A box with a background, a border, round corners and a least height |
+| `Row` | Parts side by side |
+| `Table` | From a list with `Table.Of(items)`, or cell by cell, also over several rows and columns |
+| `List`, `Image`, `Line`, `Contents` | Lists, pictures, lines and a table of contents |
+| `Chart` | Columns, bars, lines, areas, pies and doughnuts |
+| `Code` | QR codes, Code 128, EAN-13, EAN-8 and UPC-A |
+| `Layer` | Content behind or in front of every page, such as a watermark |
+
+```csharp
+new Row()
+    .Fill(Chart.Columns("Q1", "Q2", "Q3", "Q4").Series("2026", 35, 39.5, 36, 48).Format("$0.0 M"))
+    .Fixed(110, Code.Qr("https://example.com/invoices/42").Width(100));
+```
+
+`Save` and `ToPdf` use the fonts of the system. `DocumentConverter.CreatePdf` uses the fonts
+and limits of a converter, and also tells the number of pages and what looks different from
+what you asked for. Content without room at the sides is an error, and so is a code that would
+be too small to read. `DrawPage` draws a page of a PDF file as a PNG image.
+
+All pages of a document have the same size, and content cannot be turned yet, except for layers.
+
+### See it while you write it
+
+```csharp
+Preview.Show(() => Invoice(items));
+```
+
+Run the program with `dotnet watch`. The document opens in the browser and changes when you
+save the code. If the code fails, the page shows the error and keeps the last pages that worked. The preview
+only answers your own computer. Leave it out of what you ship.
 
 ## Requirements
 

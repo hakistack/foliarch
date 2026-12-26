@@ -32,6 +32,7 @@ use crate::halo::PIXEL_BUDGET;
 use crate::lines::{Obstacle, Turn};
 use crate::numbering::Counters;
 use crate::shape::{Cells, FieldValues};
+use crate::table::Division;
 use replay::{Replay, blocks_with_objects};
 
 /// Smallest height of a header or footer: 1 mm, as in LibreOffice.
@@ -327,7 +328,7 @@ impl<'d> Paginator<'d, '_> {
         }
         self.close_page()?;
         let pages = self.pages.len() as u32;
-        if doc.page_objects.iter().any(|own| own.page > pages) {
+        if doc.page_objects.iter().any(|own| own.page > Some(pages)) {
             let message = "an object with a place on a page that does not exist was dropped";
             self.flow.diagnostics.report(
                 DiagnosticKind::Unsupported,
@@ -465,6 +466,7 @@ impl<'d> Paginator<'d, '_> {
         let region = &open.region;
         let slot = region.slot();
         column.width = region.area().width;
+        column.room = Some(region.bottom - region.top);
         column.fields = self.fields(section, open.number);
         let last = slot.strips.last();
         column.site = Site {
@@ -1017,6 +1019,12 @@ impl<'d> Paginator<'d, '_> {
 
             let is_first = region.slot().strips.len() == region.slot().repeated
                 && region.table_parts.is_empty();
+            use Division::{Anywhere, Forced, Usual};
+            let divisions: &[Division] = match is_first {
+                true if self.flow.doc.settings.cells_are_boxes => &[Usual, Anywhere, Forced],
+                true => &[Usual, Anywhere],
+                false => &[Usual],
+            };
             // A footnote may go on in the next column if it starts in this one.
             if extra > 0 && strip.height <= available {
                 let space = if region.slot().notes.is_empty() {
@@ -1032,9 +1040,9 @@ impl<'d> Paginator<'d, '_> {
                 }
             } else if let Content::Row(row) = &strip.content
                 && (is_first || !row.cant_split)
-                && let Some(cuts) = row
-                    .cuts(available - extra, false)
-                    .or_else(|| row.cuts(available - extra, true).filter(|_| is_first))
+                && let Some(cuts) = divisions
+                    .iter()
+                    .find_map(|division| row.cuts(available - extra, *division))
                 && let Content::Row(row) =
                     std::mem::replace(&mut strip.content, Content::Items(Vec::new()))
             {
@@ -1268,7 +1276,7 @@ impl<'d> Paginator<'d, '_> {
     ) -> Result<Vec<Float>> {
         let page = self.pages.len() as u32 + 1;
         let all = self.flow.doc.page_objects.iter();
-        let own = all.filter(|own| own.page == page);
+        let own = all.filter(|own| own.page.is_none_or(|own| own == page));
         let run = |own: &PageObject| Run {
             content: vec![Inline::Drawing(own.drawing.clone())],
             ..Default::default()
@@ -1525,7 +1533,7 @@ fn can_start(rows: &[Strip], room: i32, page: i32) -> bool {
     let room = room - above.iter().map(|row| row.height).sum::<i32>();
     last.height + last.closing.height <= room
         || matches!(&last.content, Content::Row(row)
-            if (!row.cant_split || last.height > page) && row.cuts(room, false).is_some())
+            if (!row.cant_split || last.height > page) && row.cuts(room, Division::Usual).is_some())
 }
 
 /// The line above notes, relative to the space of height `separator` that it is

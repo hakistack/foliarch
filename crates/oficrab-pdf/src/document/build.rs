@@ -8,17 +8,24 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use oficrab_core::drawing::{Drawing, DrawingContent, Picture};
+use oficrab_core::drawing::{
+    Drawing, DrawingContent, HorizontalAnchor, Offset, Picture, Placement, Shape, Stroke, TextBox,
+    TextFit, VerticalAnchor, Wrap,
+};
+use oficrab_core::geometry::{WHOLE, rectangle};
 use oficrab_core::word::{
     Alignment, Block, Border, BorderStyle, Borders, CellMargins, CellProps, EdgeTab, Inline,
-    LabelSuffix, LineSpacing, LinkTarget, List as Numbers, ListLevel, NumberFormat, Paragraph,
-    ParagraphProps, ParagraphSpace, Rgb, Run, RunProps, Section, Table as Grid, TableCell,
-    TableProps, TableRow, VerticalMerge, Width, WordDocument,
+    LabelSuffix, LineSpacing, LinkTarget, List as Numbers, ListLevel, NumberFormat, PageGeometry,
+    PageObject, Paragraph, ParagraphProps, ParagraphSpace, Rgb, RoundBox, RowHeight, Run, RunProps,
+    Section, Table as Grid, TableCell, TableProps, TableRow, TextDirection, VerticalMerge, Width,
+    WordDocument,
 };
 use oficrab_core::{Error, Result, Twips};
 
 use super::Document;
-use super::element::{Contents, Element, Image, Line, List, Panel, Row, Track};
+use super::chart::Chart;
+use super::code::Code;
+use super::element::{Contents, Element, Image, Layer, Line, List, Panel, Row, Track};
 use super::table::{Cell, Table};
 use super::text::Text;
 
@@ -30,6 +37,8 @@ const MAX_DEPTH: usize = 30;
 const LEVEL_INDENT: i32 = 280;
 /// Smallest width and height for content.
 const MIN_SIDE: i32 = 20;
+/// Smallest width and height of a chart.
+const MIN_CHART: i32 = 800;
 
 /// A length in points, which has to be positive.
 pub(crate) fn length(points: f32) -> Twips {
@@ -118,7 +127,7 @@ struct Builder<'r> {
     targets: Vec<&'r str>,
 }
 
-pub(crate) fn build(document: &Document, known: &[Heading]) -> Result<Built> {
+pub(crate) fn build<'r>(document: &'r Document, known: &'r [Heading]) -> Result<Built> {
     let mut builder = Builder {
         document,
         known,
@@ -158,12 +167,48 @@ pub(crate) fn build(document: &Document, known: &[Heading]) -> Result<Built> {
     };
     section.margin_room.header_gap = gap;
     section.margin_room.footer_gap = gap;
-    if let Some(header) = &document.header {
-        section.headers.default = Some(Arc::new(builder.panel(header, &margin)?));
-    }
+    // It belongs to a paragraph without height in the header, which is drawn first.
+    let behind = match &document.behind {
+        Some(layer) => {
+            let drawing = builder.layer(layer, true, &geometry, &margin)?;
+            let mut block = thin(Twips(1), |_| {});
+            if let Block::Paragraph(paragraph) = &mut block {
+                paragraph.runs = vec![object(drawing)];
+            }
+            vec![block]
+        }
+        None => Vec::new(),
+    };
+    let at_edge =
+        |builder: &mut Builder<'r>, panel: Option<&'r Panel>, above: &[Block]| -> Result<_> {
+            let mut blocks = above.to_vec();
+            if let Some(panel) = panel {
+                blocks.append(&mut builder.panel(panel, &margin)?);
+            }
+            Ok((!blocks.is_empty()).then(|| Arc::new(blocks)))
+        };
+    let [first_header, first_footer] = &document.first;
+    section.title_page = document.first.iter().any(Option::is_some);
+    let headers = &mut section.headers;
+    headers.default = at_edge(&mut builder, document.header.as_ref(), &behind)?;
+    headers.first = match first_header {
+        Some(own) => at_edge(&mut builder, Some(own), &behind)?,
+        None => headers.default.clone(),
+    };
     section.blocks = builder.stack(&document.content, &body)?;
-    if let Some(footer) = &document.footer {
-        section.footers.default = Some(Arc::new(builder.panel(footer, &margin)?));
+    let footers = &mut section.footers;
+    footers.default = at_edge(&mut builder, document.footer.as_ref(), &[])?;
+    footers.first = match first_footer {
+        Some(own) => at_edge(&mut builder, Some(own), &[])?,
+        None => footers.default.clone(),
+    };
+    let mut page_objects = Vec::new();
+    if let Some(layer) = &document.in_front {
+        let drawing = Arc::new(builder.layer(layer, false, &geometry, &margin)?);
+        page_objects.push(PageObject {
+            page: None,
+            drawing,
+        });
     }
     if let Some(target) = builder
         .targets
@@ -178,6 +223,7 @@ pub(crate) fn build(document: &Document, known: &[Heading]) -> Result<Built> {
     let mut doc = WordDocument {
         lists: builder.lists,
         sections: vec![section],
+        page_objects,
         ..WordDocument::default()
     };
     doc.metadata = document.metadata();
@@ -209,6 +255,8 @@ impl<'r> Builder<'r> {
                 Element::Table(table) => self.table(table, place)?,
                 Element::List(list) => self.list(list, place)?,
                 Element::Image(image) => vec![Block::Paragraph(self.image(image, place)?)],
+                Element::Chart(chart) => vec![Block::Paragraph(self.chart(chart, place)?)],
+                Element::Code(code) => vec![Block::Paragraph(self.code(code, place)?)],
                 Element::Line(line) => vec![Block::Paragraph(horizontal(*line, place))],
                 Element::Contents(contents) => self.contents(*contents, place),
                 Element::Space(points) => {
@@ -305,8 +353,77 @@ impl<'r> Builder<'r> {
         Ok(paragraph)
     }
 
+    fn layer(
+        &mut self,
+        layer: &'r Layer,
+        behind_text: bool,
+        page: &PageGeometry,
+        place: &Place,
+    ) -> Result<Drawing> {
+        let turn = if layer.turn.is_finite() {
+            layer.turn % 360.0
+        } else {
+            0.0
+        };
+        let [across, down] = [page.width, page.height].map(|side| side.0 as f32);
+        // Turned content is as wide as the page is along its lines.
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let (sin, cos) = (sin.abs().max(1e-6), cos.abs().max(1e-6));
+        let width = (across / cos).min(down / sin) as i32;
+        let height = (across / sin).min(down / cos) as i32;
+
+        let panel = &layer.content;
+        let [vertical, horizontal] = panel.padding.unwrap_or_default().map(length);
+        let inner = place.inside(width - 2 * horizontal.0, height - 2 * vertical.0)?;
+        let inner = Place {
+            gap: panel.gap.map_or(place.gap, |gap| length(gap).0),
+            ..inner
+        };
+        let text = TextBox {
+            blocks: self.stack(&panel.content, &inner)?.into(),
+            before: Vec::new(),
+            continues: false,
+            area: WHOLE,
+            insets: [horizontal, vertical, horizontal, vertical],
+            direction: TextDirection::Horizontal,
+            stays_upright: false,
+            rotation: 0.0,
+            clips: false,
+            align: panel.align.unwrap_or_default(),
+            place: None,
+            columns: None,
+            fit: TextFit::Spill,
+            color: None,
+            warp: None,
+        };
+        let background = panel.background.map(Into::into);
+        let line = panel.border.filter(|(width, _)| length(*width).0 > 0);
+        let line = line.map(|(width, color)| Stroke::solid(color, length(width).0 as f32));
+        let content = DrawingContent::Shape(Shape {
+            outlines: rectangle().outlines(background.as_ref(), (line, [None; 2])),
+            text: Some(text),
+            ..Shape::default()
+        });
+        Ok(Drawing {
+            rotation: turn,
+            placement: Some(Placement {
+                horizontal: (HorizontalAnchor::Page, Offset::Center),
+                vertical: (VerticalAnchor::Page, Offset::Center),
+                relative_width: None,
+                relative_height: None,
+                wrap: Wrap::None,
+                distance: [Twips::ZERO; 4],
+                behind_text,
+                order: i64::from(!behind_text),
+            }),
+            ..Drawing::new(content, Twips(width), Twips(height))
+        })
+    }
+
     fn panel(&mut self, panel: &'r Panel, place: &Place) -> Result<Vec<Block>> {
         let is_plain = panel.padding.is_none()
+            && panel.radius.is_none()
+            && panel.height.is_none()
             && panel.background.is_none()
             && panel.border.is_none()
             && !panel.whole;
@@ -323,9 +440,11 @@ impl<'r> Builder<'r> {
         }
         let width = place.width - place.indent;
         let cell = self.cell(panel, width, [0.0, 0.0], place)?;
+        let cells = vec![cell];
         let row = TableRow {
+            height: least_height([panel], &cells),
             cant_split: panel.whole,
-            cells: vec![cell],
+            cells,
             ..TableRow::default()
         };
         Ok(vec![grid(vec![width], vec![row], place.indent)])
@@ -342,6 +461,20 @@ impl<'r> Builder<'r> {
         let [vertical, horizontal] = panel.padding.unwrap_or(padding).map(length);
         let border = panel.border.map(|(width, color)| border(width, color));
         let line = border.map_or(0, |border| border.width.0);
+        let radius = panel.radius.map_or(Twips::ZERO, length);
+        let round = (radius > Twips::ZERO).then(|| RoundBox {
+            radius,
+            line: border.map(|border| (border.width, border.color)),
+        });
+        // The line around round corners is inside of the edges. The layout does
+        // not know that it takes room.
+        let (border, own) = match round {
+            Some(_) => (None, line),
+            None => (border, 0),
+        };
+        let vertical = vertical + Twips(own);
+        let line = line - own;
+        let horizontal = horizontal.max(Twips(own));
         // The text also keeps off the half of a border that is inside. Above and
         // below it keeps off all of it.
         let side = horizontal.0.max(line / 2);
@@ -358,18 +491,35 @@ impl<'r> Builder<'r> {
                     end: border,
                     ..Borders::default()
                 },
-                margins: CellMargins {
-                    top: Some(vertical),
-                    start: Some(horizontal),
-                    bottom: Some(vertical),
-                    end: Some(horizontal),
-                },
+                margins: margins(vertical, horizontal),
                 background: panel.background.map(Some),
                 align: panel.align,
+                round,
                 ..CellProps::default()
             },
             blocks: self.stack(&panel.content, &inner)?,
             ..TableCell::default()
+        })
+    }
+
+    /// A cell of a table around a box, which keeps its own look.
+    fn box_inside(
+        &mut self,
+        panel: &'r Panel,
+        width: i32,
+        padding: [f32; 2],
+        place: &Place,
+    ) -> Result<TableCell> {
+        let [vertical, horizontal] = padding.map(length);
+        let inner = place.inside(width - 2 * horizontal.0, place.height - 2 * vertical.0)?;
+        Ok(TableCell {
+            props: CellProps {
+                margins: margins(vertical, horizontal),
+                align: panel.align,
+                ..CellProps::default()
+            },
+            blocks: self.panel(panel, &inner)?,
+            ..blank()
         })
     }
 
@@ -391,6 +541,7 @@ impl<'r> Builder<'r> {
             cells.push(self.cell(panel, width, [0.0, 0.0], place)?);
         }
         let row = TableRow {
+            height: least_height(row.parts.iter().map(|(_, panel)| panel), &cells),
             cant_split: row.whole,
             cells,
             ..TableRow::default()
@@ -451,6 +602,8 @@ impl<'r> Builder<'r> {
         place: &Place,
     ) -> Result<TableRow> {
         let mut out = Vec::with_capacity(cells.len());
+        let direct = cells.iter().filter(|cell| !is_box_inside(cell));
+        let height = |cells: &[TableCell]| least_height(direct.map(|cell| &cell.panel), cells);
         let mut cells = cells.iter();
         let mut at = 0;
         while at < widths.len() {
@@ -479,13 +632,17 @@ impl<'r> Builder<'r> {
             let mut place = place.clone();
             place.alignment = Some(table.columns[at].alignment);
             let width = widths[at..end].iter().sum();
+            let own = match is_box_inside(cell) {
+                true => self.box_inside(&cell.panel, width, table.padding, &place)?,
+                false => self.cell(&cell.panel, width, table.padding, &place)?,
+            };
             out.push(TableCell {
                 grid_span: cell.columns,
                 vertical_merge: match cell.rows {
                     1 => VerticalMerge::None,
                     _ => VerticalMerge::Start,
                 },
-                ..self.cell(&cell.panel, width, table.padding, &place)?
+                ..own
             });
             covered[at] = (cell.rows - 1, cell.columns);
             at = end;
@@ -497,6 +654,7 @@ impl<'r> Builder<'r> {
             ));
         }
         Ok(TableRow {
+            height: height(&out),
             cant_split: !table.divides_rows,
             cells: out,
             ..TableRow::default()
@@ -504,9 +662,7 @@ impl<'r> Builder<'r> {
     }
 
     fn list(&mut self, list: &'r List, place: &Place) -> Result<Vec<Block>> {
-        let mut base = self.document.style.run.clone();
-        base.overlay(&place.run);
-        let letter = base.size.unwrap_or(size(10.0)).0 as f32;
+        let letter = self.usual(place).size.unwrap_or(size(10.0)).0 as f32;
         let last = list
             .first
             .map(|first| u64::from(first) + list.items.len() as u64);
@@ -574,21 +730,36 @@ impl<'r> Builder<'r> {
             mirror: [false; 2],
         });
         let drawing = Drawing::new(content, sides[0], sides[1]);
-        Ok(Paragraph {
-            props: ParagraphProps {
-                alignment: image.alignment.or(place.alignment),
-                indent_start: Some(Twips(place.indent)),
-                ..ParagraphProps::default()
-            },
-            // The line has no text, so nothing else gives it a height.
-            mark: tiny(),
-            runs: vec![Run {
-                props: tiny(),
-                content: vec![Inline::Drawing(Arc::new(drawing))],
-                ..Run::default()
-            }],
-            ..Paragraph::default()
-        })
+        Ok(alone(drawing, image.alignment, place))
+    }
+
+    /// Formatting that text without its own has at a place.
+    fn usual(&self, place: &Place) -> RunProps {
+        let mut run = self.document.style.run.clone();
+        run.overlay(&place.run);
+        run
+    }
+
+    fn chart(&mut self, chart: &Chart, place: &Place) -> Result<Paragraph> {
+        let model = chart.model(&self.usual(place))?;
+        let room = place.width - place.indent;
+        let width = chart.width.map_or(room, |width| length(width).0.min(room));
+        let height = length(chart.height).0.min(place.height);
+        if width.min(height) < MIN_CHART {
+            return wrong("a chart has no room");
+        }
+        let content = DrawingContent::Chart(Arc::new(model));
+        let drawing = Drawing::new(content, Twips(width), Twips(height));
+        Ok(alone(drawing, chart.alignment, place))
+    }
+
+    fn code(&mut self, code: &Code, place: &Place) -> Result<Paragraph> {
+        let room = [place.width - place.indent, place.height].map(|side| side as f32 / 20.0);
+        let canvas = code.draw(room, &self.usual(place))?;
+        let [width, height] = canvas.size.map(length);
+        let mut drawing = Drawing::new(DrawingContent::Canvas(Arc::new(canvas)), width, height);
+        drawing.description = Some(code.content.clone());
+        Ok(alone(drawing, code.alignment, place))
     }
 
     fn contents(&mut self, contents: Contents, place: &Place) -> Vec<Block> {
@@ -629,6 +800,54 @@ impl<'r> Builder<'r> {
             blocks.append(&mut own);
         }
         blocks
+    }
+}
+
+/// Whether a cell of a table holds the box of its panel instead of being it: one
+/// with round corners, as the row can have a background, and one of its own height
+/// over several rows.
+fn is_box_inside(cell: &Cell) -> bool {
+    cell.panel.radius.is_some() || cell.panel.height.is_some() && cell.rows > 1
+}
+
+/// Least height of a row with these boxes in its cells, without the space that the
+/// layout adds to it.
+fn least_height<'p>(
+    panels: impl IntoIterator<Item = &'p Panel>,
+    cells: &[TableCell],
+) -> Option<RowHeight> {
+    let asked = panels.into_iter().filter_map(|panel| panel.height);
+    let asked = asked.map(length).max()?;
+    let most = |side: fn(&CellProps) -> Option<Twips>| {
+        let sides = cells.iter().filter_map(|cell| side(&cell.props));
+        sides.max().unwrap_or(Twips::ZERO)
+    };
+    let around = most(|props| props.margins.top)
+        + most(|props| props.margins.bottom)
+        + most(|props| props.borders.top.map(|border| border.width));
+    Some(RowHeight::AtLeast((asked - around).max(Twips(1))))
+}
+
+/// A paragraph that is only this object.
+fn alone(drawing: Drawing, alignment: Option<Alignment>, place: &Place) -> Paragraph {
+    Paragraph {
+        props: ParagraphProps {
+            alignment: alignment.or(place.alignment),
+            indent_start: Some(Twips(place.indent)),
+            ..ParagraphProps::default()
+        },
+        // The line has no text, so nothing else gives it a height.
+        mark: tiny(),
+        runs: vec![object(drawing)],
+        ..Paragraph::default()
+    }
+}
+
+fn object(drawing: Drawing) -> Run {
+    Run {
+        props: tiny(),
+        content: vec![Inline::Drawing(Arc::new(drawing))],
+        ..Run::default()
     }
 }
 
@@ -732,6 +951,15 @@ fn paint(row: &mut TableRow, color: Option<Rgb>) {
         for cell in &mut row.cells {
             cell.props.background.get_or_insert(Some(color));
         }
+    }
+}
+
+fn margins(vertical: Twips, horizontal: Twips) -> CellMargins {
+    CellMargins {
+        top: Some(vertical),
+        start: Some(horizontal),
+        bottom: Some(vertical),
+        end: Some(horizontal),
     }
 }
 

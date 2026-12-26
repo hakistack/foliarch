@@ -15,6 +15,7 @@ use oficrab_layout::{
     presentation_text, scan_text, word_text, workbook_text,
 };
 use oficrab_ocr::Reader;
+use oficrab_pdf::document::Pdf;
 
 use crate::Format;
 
@@ -424,6 +425,18 @@ impl Engine {
         diagnostics.extend(found);
         let pdf = oficrab_pdf::export_pdf(&layout, &doc.metadata, self.limits(), &mut diagnostics)?;
         Ok((pdf, diagnostics))
+    }
+
+    /// Makes a PDF file of a document that is described in code, with the fonts and
+    /// limits of the engine.
+    pub fn write_document(&self, document: &oficrab_pdf::document::Document) -> Result<Pdf> {
+        document.pdf(self.fonts()?, self.limits())
+    }
+
+    /// Draws a page of a PDF file, counted from 0, and returns a PNG file. Large pages
+    /// get fewer dots per inch if they would exceed `max_image_pixels`.
+    pub fn draw_page(&self, pdf: &[u8], page: usize, dots_per_inch: f32) -> Result<Vec<u8>> {
+        oficrab_scan::draw_page(pdf, page, dots_per_inch, self.limits())
     }
 
     /// Reports format, metadata and page count of a document, and what a

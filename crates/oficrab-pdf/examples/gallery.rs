@@ -1,12 +1,12 @@
-//! Documents of four kinds: a report with a table of contents, a long statement, a catalogue and a
-//! letter: `cargo run -p oficrab-pdf --example gallery -- folder`
+//! Documents of five kinds: a report with a table of contents, a long statement, a catalogue, a
+//! letter, and charts and codes: `cargo run -p oficrab-pdf --example gallery -- folder`
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use oficrab_pdf::document::{
-    Cell, Column, Contents, Document, Element, FontLibrary, Image, Limits, Line, List, Page, Panel,
-    Rgb, Row, Span, Style, Table, Text,
+    Cell, Chart, Code, Column, Contents, Document, Element, FontLibrary, Image, Layer, Limits,
+    Line, List, Page, Panel, Rgb, Row, Side, Span, Style, Table, Text,
 };
 
 const GREEN: Rgb = Rgb(20, 98, 84);
@@ -30,6 +30,7 @@ fn card(name: &str, value: &str, note: &str) -> Panel {
     Panel::new()
         .background(PALE)
         .border(0.5, RULE)
+        .round(6.0)
         .padding(8.0, 10.0)
         .gap(2.0)
         .with(Text::new(name).size(8.5).color(GREY))
@@ -213,6 +214,7 @@ fn catalogue() -> Result<Document, png::EncodingError> {
             row = row.fill(
                 Panel::new()
                     .border(0.5, RULE)
+                    .round(8.0)
                     .padding(8.0, 8.0)
                     .gap(4.0)
                     .with(Image::new(picture(number)?).width(400.0))
@@ -267,6 +269,69 @@ fn letter() -> Document {
         )
 }
 
+fn figures() -> Document {
+    let months = ["Ene", "Feb", "Mar", "Abr", "May", "Jun"];
+    let regions = ["Norte", "Sur", "Oeste", "Metro"];
+    let boxed = |chart: Chart| {
+        let panel = Panel::new().border(0.5, RULE).round(6.0).padding(6.0, 6.0);
+        panel.with(chart.height(165.0))
+    };
+    let two_years = |chart: Chart| {
+        chart
+            .series("2025", [310.0, 285.0, 342.0, 361.0, 330.0, 398.0])
+            .series("2026", [352.0, 340.0, 371.0, 420.0, 405.0, 467.0])
+    };
+    let sales = two_years(Chart::columns(months).title("Ventas por mes"))
+        .value_title("Miles de dólares")
+        .format("$#,##0");
+    let bars = Chart::bars(regions)
+        .title("Pedidos por región")
+        .series("Pedidos", [1240.0, 1985.0, 870.0, 1530.0])
+        .colors([GREEN])
+        .labels();
+    let lines = two_years(Chart::lines(months).title("Tendencia"));
+    let areas = Chart::areas(months)
+        .title("Costos acumulados")
+        .stacked()
+        .series("Personal", [120.0, 122.0, 125.0, 131.0, 130.0, 134.0])
+        .series("Materiales", [80.0, 72.0, 90.0, 95.0, 84.0, 102.0])
+        .series("Envíos", [31.0, 28.0, 36.0, 40.0, 37.0, 45.0]);
+    let pie = Chart::pie(regions)
+        .title("Parte de cada región")
+        .series("Ventas", [1.1, 1.9, 0.8, 1.4])
+        .legend(Side::Right)
+        .labels();
+    let ring = Chart::doughnut(["Pagadas", "Pendientes", "Vencidas"])
+        .title("Facturas")
+        .series("Facturas", [182.0, 41.0, 12.0])
+        .labels();
+    let codes = [
+        ("QR", Code::qr("https://example.com/facturas/2026-0042")),
+        ("Code 128", Code::code_128("PKG-2026-004213")),
+        ("EAN-13", Code::ean_13("401234512345")),
+        ("UPC-A", Code::upc_a("03600029145")),
+        ("EAN-8", Code::ean_8("9638507")),
+    ];
+    let codes = Table::new([Column::fixed(70.0), Column::fill()])
+        .rows(codes.map(|(name, code)| [Cell::new(Text::new(name).bold()), code.into()]));
+    let sample = Text::new("MUESTRA")
+        .size(120.0)
+        .bold()
+        .color(Rgb(238, 240, 242))
+        .center();
+    Document::new()
+        .title("Gráficos y códigos")
+        .language("es")
+        .style(Style::new().font("Carlito"))
+        .footer(pages().center())
+        .behind(Layer::new(Panel::new().middle().with(sample)).turn(-52.0))
+        .with(Text::new("Gráficos y códigos").heading(1))
+        .with(Row::new().fill(boxed(sales)).fill(boxed(bars)))
+        .with(Row::new().fill(boxed(lines)).fill(boxed(areas)))
+        .with(Row::new().fill(boxed(pie)).fill(boxed(ring)))
+        .with(codes)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let folder = PathBuf::from(std::env::args().nth(1).unwrap_or(".".into()));
     std::fs::create_dir_all(&folder)?;
@@ -276,11 +341,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("statement", statement()),
         ("catalogue", catalogue()?),
         ("letter", letter()),
+        ("figures", figures()),
     ];
     for (name, document) in documents {
-        let (pdf, diagnostics) = document.pdf(&fonts, &Limits::default())?;
-        std::fs::write(folder.join(name).with_extension("pdf"), pdf)?;
-        for problem in &diagnostics {
+        let pdf = document.pdf(&fonts, &Limits::default())?;
+        std::fs::write(folder.join(name).with_extension("pdf"), &pdf.bytes)?;
+        for problem in &pdf.diagnostics {
             eprintln!("{name}: {}: {}", problem.code, problem.message);
         }
     }

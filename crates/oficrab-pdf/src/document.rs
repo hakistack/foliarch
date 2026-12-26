@@ -2,8 +2,8 @@
 //! office suite.
 //!
 //! A [`Document`] has content one below the other: [`Text`], [`Table`], [`Row`]
-//! with parts side by side, [`Panel`], [`List`], [`Image`], [`Line`] and
-//! [`Contents`]. They can be inside of each other. The engine that also lays
+//! with parts side by side, [`Panel`], [`List`], [`Image`], [`Chart`], [`Code`],
+//! [`Line`] and [`Contents`]. They can be inside of each other. The engine that also lays
 //! out the documents of Oficrab divides them into pages.
 //!
 //! ```no_run
@@ -22,9 +22,9 @@
 //! // Looking for the installed fonts takes a moment, so keep them for the
 //! // next document.
 //! let fonts = FontLibrary::new(true, &[""; 0])?;
-//! let (pdf, diagnostics) = invoice.pdf(&fonts, &Limits::default())?;
-//! std::fs::write("invoice.pdf", pdf)?;
-//! for problem in &diagnostics {
+//! let pdf = invoice.pdf(&fonts, &Limits::default())?;
+//! std::fs::write("invoice.pdf", &pdf.bytes)?;
+//! for problem in &pdf.diagnostics {
 //!     eprintln!("{}: {}", problem.code, problem.message);
 //! }
 //! # Ok::<(), oficrab_pdf::document::Error>(())
@@ -34,6 +34,8 @@
 //! the same bytes with the same fonts.
 
 mod build;
+mod chart;
+mod code;
 mod element;
 mod table;
 mod text;
@@ -41,7 +43,9 @@ mod text;
 use oficrab_core::DiagnosticKind;
 use oficrab_core::word::{Metadata, PageGeometry};
 
-pub use element::{Contents, Element, Image, Line, List, Panel, Row};
+pub use chart::{Chart, Side};
+pub use code::{Code, Correction};
+pub use element::{Contents, Element, Image, Layer, Line, List, Panel, Row};
 pub use oficrab_core::word::Rgb;
 pub use oficrab_core::{Diagnostic, Diagnostics, Error, Limits, Result};
 use oficrab_layout::Item;
@@ -54,6 +58,18 @@ use build::{Heading, build, length};
 /// The page number of a heading can change the table of contents, which can
 /// move the heading. After this many attempts the last one counts.
 const MAX_ATTEMPTS: usize = 5;
+
+/// A finished PDF file.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Pdf {
+    /// Its content.
+    pub bytes: Vec<u8>,
+    /// Number of its pages.
+    pub pages: usize,
+    /// What looks different from what was asked for.
+    pub diagnostics: Diagnostics,
+}
 
 /// Size and margins of the pages, in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,6 +145,10 @@ pub struct Document {
     gap: f32,
     header: Option<Panel>,
     footer: Option<Panel>,
+    /// Those of the first page, if they are others.
+    first: [Option<Panel>; 2],
+    behind: Option<Layer>,
+    in_front: Option<Layer>,
     content: Vec<Element>,
 }
 
@@ -152,6 +172,9 @@ impl Document {
             gap: 8.0,
             header: None,
             footer: None,
+            first: [None, None],
+            behind: None,
+            in_front: None,
             content: Vec::new(),
         }
     }
@@ -221,6 +244,35 @@ impl Document {
     #[must_use]
     pub fn footer(mut self, content: impl Into<Panel>) -> Self {
         self.footer = Some(content.into());
+        self
+    }
+
+    /// Content at the top of the first page instead of [`Document::header`]. With
+    /// `Panel::new()` it has none.
+    #[must_use]
+    pub fn first_header(mut self, content: impl Into<Panel>) -> Self {
+        self.first[0] = Some(content.into());
+        self
+    }
+
+    /// Content at the bottom of the first page instead of [`Document::footer`].
+    #[must_use]
+    pub fn first_footer(mut self, content: impl Into<Panel>) -> Self {
+        self.first[1] = Some(content.into());
+        self
+    }
+
+    /// Content behind that of every page, such as a watermark or a letterhead.
+    #[must_use]
+    pub fn behind(mut self, layer: impl Into<Layer>) -> Self {
+        self.behind = Some(layer.into());
+        self
+    }
+
+    /// Content in front of that of every page, such as a stamp.
+    #[must_use]
+    pub fn in_front(mut self, layer: impl Into<Layer>) -> Self {
+        self.in_front = Some(layer.into());
         self
     }
 
@@ -306,9 +358,13 @@ impl Document {
     }
 
     /// Writes the document as a PDF file. See [`Document::layout`].
-    pub fn pdf(&self, fonts: &FontLibrary, limits: &Limits) -> Result<(Vec<u8>, Diagnostics)> {
+    pub fn pdf(&self, fonts: &FontLibrary, limits: &Limits) -> Result<Pdf> {
         let (layout, mut diagnostics) = self.layout(fonts, limits)?;
-        let pdf = crate::export_pdf(&layout, &self.metadata(), limits, &mut diagnostics)?;
-        Ok((pdf, diagnostics))
+        let bytes = crate::export_pdf(&layout, &self.metadata(), limits, &mut diagnostics)?;
+        Ok(Pdf {
+            bytes,
+            pages: layout.pages.len(),
+            diagnostics,
+        })
     }
 }

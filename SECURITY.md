@@ -19,6 +19,8 @@ private to the maintainers, not in a public issue.
 - Oficrab's own crates forbid `unsafe` code ([CONTRIBUTING.md](CONTRIBUTING.md) has the
   rule). Only `sdks/native` has some, to take and return memory when another language
   calls it; it does not look into documents. Dependencies contain some, mostly for the vector instructions of processors.
+- The preview of the .NET library is a small web server for the time of development. It only
+  listens on the own computer (`localhost`) and only shows the document of the program.
 - Output goes to a temporary file in the target directory and is renamed when it
   is complete.
 
@@ -91,3 +93,9 @@ sheet that took too long, because the time was not checked while pages without c
 searched. A second one found an area in a column that no sheet has, which stopped builds
 that check for overflow. Both are corrected. A last run of 15 minutes, with 50,614 inputs,
 found nothing.
+
+Documents that other languages describe were tried on 2026-12-26 with 36,000 changed
+descriptions. None ended the process or gave an internal error. Two took 28 seconds in spite of
+a limit of 4, because a word of 3,000 letters below a chart was measured again for each of its
+lines. That is corrected, in charts of all formats. Another 18,000 then took at most 0.9
+seconds each.

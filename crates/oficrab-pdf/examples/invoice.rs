@@ -126,9 +126,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = args.next().unwrap_or("invoice.pdf".into());
     let count = args.next().map_or(Ok(12), |count| count.parse())?;
     let fonts = FontLibrary::new(true, &[""; 0])?;
-    let (pdf, diagnostics) = sample(count).pdf(&fonts, &Limits::default())?;
-    std::fs::write(path, pdf)?;
-    for problem in &diagnostics {
+    let pdf = sample(count).pdf(&fonts, &Limits::default())?;
+    std::fs::write(path, &pdf.bytes)?;
+    for problem in &pdf.diagnostics {
         eprintln!("{}: {}", problem.code, problem.message);
     }
     Ok(())

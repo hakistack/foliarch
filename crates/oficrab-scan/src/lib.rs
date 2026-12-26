@@ -6,7 +6,7 @@
 mod pdf;
 mod picture;
 
-pub use pdf::import_pdf;
+pub use pdf::{draw_page, import_pdf};
 pub use picture::import_picture;
 
 use std::sync::mpsc::sync_channel;

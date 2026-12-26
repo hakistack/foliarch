@@ -18,6 +18,19 @@ public sealed record ConversionReport(
     TimeSpan Duration,
     IReadOnlyList<Diagnostic> Diagnostics);
 
+/// <summary>A PDF file of a <see cref="Documents.Document"/>.</summary>
+/// <param name="Output">Content of the file.</param>
+/// <param name="Pages">Number of pages.</param>
+/// <param name="Duration">Time taken.</param>
+/// <param name="Diagnostics">
+/// What looks different from what was asked for, such as text in another font.
+/// </param>
+public sealed record PdfResult(
+    byte[] Output,
+    int Pages,
+    TimeSpan Duration,
+    IReadOnlyList<Diagnostic> Diagnostics);
+
 /// <summary>A way in which the output differs from the document.</summary>
 /// <param name="Kind">What it does to the output.</param>
 /// <param name="Code">Stable identifier, such as <c>font.substitution</c>.</param>

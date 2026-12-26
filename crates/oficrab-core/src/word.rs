@@ -993,7 +993,20 @@ properties! {
         falling: Option<Border>,
         /// Line from the bottom left to the top right corner.
         rising: Option<Border>,
+        /// Round corners, for documents whose cells are boxes.
+        round: Option<RoundBox>,
     }
+}
+
+/// Outline of a box with round corners, which are open where a page divides it.
+/// Its background is that of the cell, and the borders of the cell do not
+/// follow the corners.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoundBox {
+    /// Radius of the corners.
+    pub radius: Twips,
+    /// Width and colour of the line inside the edge.
+    pub line: Option<(Twips, Rgb)>,
 }
 
 properties! {
@@ -1462,11 +1475,11 @@ pub struct PageFill {
     pub insets: [Twips; 4],
 }
 
-/// An object with a place on a page of a certain number.
+/// An object with a place on a page of a certain number, or on every page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageObject {
-    /// Position of the page in the document, from 1.
-    pub page: u32,
+    /// Position of the page in the document, from 1; `None` for every page.
+    pub page: Option<u32>,
     /// The object.
     pub drawing: Arc<Drawing>,
 }

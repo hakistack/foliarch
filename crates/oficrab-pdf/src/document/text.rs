@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use oficrab_core::Twips;
 use oficrab_core::word::{
     Alignment, BreakKind, Color, FieldKind, Inline, LineSpacing, LinkTarget, Rgb, RunProps,
     Underline, VerticalAlign,
@@ -69,6 +70,21 @@ macro_rules! formatting {
             #[must_use]
             pub fn strike(mut self) -> Self {
                 self.run.strike = Some(true);
+                self
+            }
+
+            /// Colour behind the letters.
+            #[must_use]
+            pub fn highlight(mut self, color: Rgb) -> Self {
+                self.run.background = Some(Some(color));
+                self
+            }
+
+            /// More space between letters in points, or less if it is negative.
+            #[must_use]
+            pub fn letter_spacing(mut self, points: f32) -> Self {
+                let space = (points * 20.0).round().clamp(-200.0, 2000.0);
+                self.run.spacing = Some(Twips(space as i32));
                 self
             }
 

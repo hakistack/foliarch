@@ -146,6 +146,7 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
             && let Some(page) = page
         {
             let drawing = Arc::new(drawing);
+            let page = Some(page);
             self.page_objects.push(PageObject { page, drawing });
             return Ok(None);
         }

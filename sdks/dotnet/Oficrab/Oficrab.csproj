@@ -11,12 +11,16 @@
     <IsAotCompatible>true</IsAotCompatible>
     <PackageId>Oficrab</PackageId>
     <Authors>Hakistack</Authors>
-    <Description>Converts DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF and CSV to PDF and text, without Microsoft Office or LibreOffice</Description>
-    <PackageTags>docx;xlsx;pptx;pdf;converter</PackageTags>
+    <Description>Converts DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF and CSV to PDF and text, and makes PDF documents from code, without Microsoft Office, LibreOffice or a browser</Description>
+    <PackageTags>docx;xlsx;pptx;pdf;converter;pdf-generation;invoice;report;barcode;chart</PackageTags>
     <PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageOutputPath>../artifacts</PackageOutputPath>
   </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Documents/preview.html" LogicalName="preview.html" />
+  </ItemGroup>
 
   <ItemGroup>
     <None Include="../README.md" Pack="true" PackagePath="" />

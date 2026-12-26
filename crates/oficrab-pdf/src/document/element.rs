@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use oficrab_core::word::{Alignment, CellAlign, Rgb};
 
+use super::chart::Chart;
+use super::code::Code;
 use super::table::{Cell, Table};
 use super::text::Text;
 
@@ -22,6 +24,10 @@ pub enum Element {
     List(List),
     /// An image.
     Image(Image),
+    /// A chart.
+    Chart(Chart),
+    /// A QR code or barcode.
+    Code(Code),
     /// A horizontal line.
     Line(Line),
     /// A table of contents.
@@ -66,7 +72,7 @@ macro_rules! elements {
     };
 }
 
-elements!(Text Panel Row Table List Image Line Contents);
+elements!(Text Panel Row Table List Image Chart Code Line Contents);
 
 macro_rules! texts {
     ($($name:ty)*) => {$(
@@ -90,6 +96,8 @@ pub struct Panel {
     pub(crate) padding: Option<[f32; 2]>,
     pub(crate) background: Option<Rgb>,
     pub(crate) border: Option<(f32, Rgb)>,
+    pub(crate) radius: Option<f32>,
+    pub(crate) height: Option<f32>,
     pub(crate) align: Option<CellAlign>,
     pub(crate) gap: Option<f32>,
     pub(crate) whole: bool,
@@ -137,8 +145,22 @@ impl Panel {
         self
     }
 
-    /// Puts the content in the middle of the height that a higher neighbour in
-    /// the same [`Row`] or row of a [`Table`] gives it.
+    /// Round corners with a radius in points.
+    #[must_use]
+    pub fn round(mut self, radius: f32) -> Self {
+        self.radius = Some(radius);
+        self
+    }
+
+    /// Least height in points. It gets higher with its content.
+    #[must_use]
+    pub fn height(mut self, points: f32) -> Self {
+        self.height = Some(points);
+        self
+    }
+
+    /// Puts the content in the middle of the height that [`Panel::height`] or a
+    /// higher neighbour in the same [`Row`] or row of a [`Table`] gives it.
     #[must_use]
     pub fn middle(mut self) -> Self {
         self.align = Some(CellAlign::Center);
@@ -165,6 +187,47 @@ impl Panel {
     pub fn keep_together(mut self) -> Self {
         self.whole = true;
         self
+    }
+}
+
+/// Content behind or in front of that of every page, and as large as the page,
+/// such as a watermark. What does not fit on the page is cut off.
+///
+/// ```
+/// use oficrab_pdf::document::{Document, Layer, Panel, Rgb, Text};
+///
+/// let draft = Text::new("DRAFT").size(110.0).bold().color(Rgb(235, 235, 235));
+/// let document = Document::new()
+///     .behind(Layer::new(Panel::new().middle().with(draft.center())).turn(-50.0))
+///     .with("The text of the page");
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub(crate) content: Panel,
+    pub(crate) turn: f32,
+}
+
+impl Layer {
+    /// A layer with this content. A [`Panel`] can put it in the middle or at the
+    /// lower end of the page, and its background covers the whole page.
+    pub fn new(content: impl Into<Panel>) -> Self {
+        Self {
+            content: content.into(),
+            turn: 0.0,
+        }
+    }
+
+    /// Turns it clockwise around the middle of the page, by an angle in degrees.
+    #[must_use]
+    pub fn turn(mut self, degrees: f32) -> Self {
+        self.turn = degrees;
+        self
+    }
+}
+
+impl<T: Into<Panel>> From<T> for Layer {
+    fn from(content: T) -> Self {
+        Self::new(content)
     }
 }
 
