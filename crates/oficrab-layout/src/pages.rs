@@ -1038,7 +1038,11 @@ impl<'d> Paginator<'d, '_> {
                 && let Content::Row(row) =
                     std::mem::replace(&mut strip.content, Content::Items(Vec::new()))
             {
-                let (head, tail) = row.divide(cuts);
+                let header = strip.header.iter().flat_map(|header| header.iter());
+                let header: i32 = header.map(|strip| strip.height).sum();
+                let page = region.bottom - region.top;
+                let header = if header < page / 2 { header } else { 0 };
+                let (head, tail) = row.divide(cuts, page - header - strip.closing.height);
                 let part = |(row, height): (_, i32)| Strip {
                     height,
                     content: Content::Row(Box::new(row)),

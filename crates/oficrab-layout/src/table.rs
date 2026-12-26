@@ -66,8 +66,14 @@ struct RowCell {
     background: Option<Rgb>,
     start: Option<Border>,
     end: Option<Border>,
+    /// Top border of the row and cell margin.
+    top: i32,
+    /// Bottom cell margin.
+    bottom: i32,
     /// Content, positioned from the top of the row.
     lines: Vec<Placed>,
+    /// How many of the lines are the repeated header of a table.
+    repeated: usize,
     /// Space below the last line.
     below: i32,
     /// How the content stands in the room that the row leaves it, and how far
@@ -104,12 +110,11 @@ struct Turned {
 pub(crate) struct Row {
     cells: Vec<RowCell>,
     rules: Vec<Rule>,
-    /// Top border and cell margin.
-    top: i32,
-    /// Bottom cell margin.
-    bottom: i32,
     /// Height the document asks for.
     minimum: i32,
+    /// Whether a line of a merged cell comes from the row above, so that no page
+    /// ends there.
+    pub joined: bool,
     pub cant_split: bool,
     /// Whether its text avoids widows and orphans where a page divides it, as
     /// since Word 2013 and in floating tables.
@@ -132,7 +137,7 @@ impl Row {
         let mut remains = false;
         for cell in &self.cells {
             // Each part aligns its content on its own.
-            let bottom = available - self.bottom + cell.offset;
+            let bottom = available - cell.bottom + cell.offset;
             let fits = |line: &&Placed| line.y + line.height <= bottom;
             // Floating tables come after the text and are divided on their own.
             let (text, rows) = cell.lines.split_at(first_beside(&cell.lines));
@@ -151,21 +156,33 @@ impl Row {
                 && !anywhere
                 && lines_above > 0
                 && let Some(next) = text.get(lines_above)
-                && next.starts.is_none()
-                && !next.can_break
+                && (next.starts.is_none() && !next.can_break || next.is_joined())
             {
                 lines_above -= 1;
             }
-            let through = |line: Option<&Placed>| line?.cuts(bottom, anywhere);
+            // Nothing is gained by a header alone.
+            let first = cell.repeated;
+            let through = |lines: &[Placed], at: usize, first: usize| {
+                let line = lines.get(at).filter(|_| at >= first)?;
+                line.cuts(bottom, anywhere, at == first)
+            };
+            let through_line = through(text, lines_above, first);
+            let through_row = through(rows, rows_above, 0);
+            let parts = through_line.is_some() || through_row.is_some();
+            if lines_above <= first && through_line.is_none() {
+                lines_above = 0;
+            }
             let cut = Cut {
                 lines: lines_above,
                 rows: rows_above,
-                through_line: through(text.get(lines_above)),
-                through_row: through(rows.get(rows_above)),
+                through_line,
+                through_row,
             };
             if lines_above < text.len() || rows_above < rows.len() {
-                let parts = cut.through_line.is_some() || cut.through_row.is_some();
-                if lines_above == 0 && rows_above == 0 && !parts {
+                // The middle of a merged cell can be below the cut.
+                let is_lower = |line: &Placed| line.y > cell.top + line.starts.unwrap_or(0);
+                let waits = anywhere && cell.lines.first().is_some_and(is_lower);
+                if lines_above == 0 && rows_above == 0 && !parts && !waits {
                     return None;
                 }
                 remains = true;
@@ -175,9 +192,34 @@ impl Row {
         remains.then_some(cuts)
     }
 
+    /// Height of the smallest part that can be at the top of a page with this
+    /// much room, as `cuts` finds it with `anywhere`.
+    pub fn least(&self, room: i32) -> i32 {
+        let cells = self.cells.iter().map(|cell| {
+            let around = cell.top + cell.bottom;
+            let Some(line) = cell.lines.get(cell.repeated) else {
+                return around;
+            };
+            let least = line.least(room - around);
+            line.y - cell.offset + least + cell.bottom
+        });
+        cells.max().unwrap_or(0)
+    }
+
+    /// Removes the bookmarks and headings in it, which a copy does not have.
+    pub fn forget_marks(&mut self) {
+        for line in self.cells.iter_mut().flat_map(|cell| &mut cell.lines) {
+            line.marks.clear();
+            if let Some(nested) = &mut line.row {
+                nested.row.forget_marks();
+            }
+        }
+    }
+
     /// Divides the row, and gives both parts with their heights. It moves the
-    /// lines, as a row can go on over many pages.
-    pub fn divide(self, cuts: Vec<Cut>) -> ((Self, i32), (Self, i32)) {
+    /// lines, as a row can go on over many pages. The second part goes to a page
+    /// with this much `room`.
+    pub fn divide(self, cuts: Vec<Cut>, room: i32) -> ((Self, i32), (Self, i32)) {
         let mut tail = self;
         let mut head = Self {
             cells: Vec::with_capacity(tail.cells.len()),
@@ -187,11 +229,23 @@ impl Row {
         for (cell, cut) in tail.cells.iter_mut().zip(cuts) {
             cell.lines.iter_mut().for_each(|line| line.y -= cell.offset);
             cell.offset = 0;
+            let room = room - cell.top - cell.bottom;
             let mut rest = cell.lines.split_off(first_beside(&cell.lines));
             let mut above: Vec<_> = cell.lines.drain(..cut.lines).collect();
-            end_above(&mut above, &mut cell.lines, cut.through_line);
+            let header = cell.lines.first().and_then(|line| line.row.as_ref());
+            let header = header.map_or((Vec::new(), 0), |nested| nested.repeated());
+            end_above(
+                &mut above,
+                &mut cell.lines,
+                cut.through_line,
+                room - header.1,
+            );
+            // One that is still there waits for its rows.
+            if cut.lines > 0 || cell.repeated == 0 {
+                cell.repeated = repeat(header, &mut cell.lines, room);
+            }
             let mut rows: Vec<_> = rest.drain(..cut.rows).collect();
-            end_above(&mut rows, &mut rest, cut.through_row);
+            end_above(&mut rows, &mut rest, cut.through_row, room);
             above.append(&mut rows);
             let mut upper = RowCell {
                 lines: above,
@@ -199,7 +253,7 @@ impl Row {
                 ..*cell
             };
             let firsts = cell.lines.first().into_iter().chain(rest.first());
-            let shift = firsts.map(|line| line.y - tail.top - line.starts.unwrap_or(0));
+            let shift = firsts.map(|line| line.y - cell.top - line.starts.unwrap_or(0));
             if let Some(shift) = shift.min() {
                 cell.lines.append(&mut rest);
                 cell.lines.iter_mut().for_each(|line| line.y -= shift);
@@ -221,8 +275,8 @@ impl Row {
     /// height.
     fn align(&mut self, height: i32) {
         for cell in &mut self.cells {
-            let end = end_of(&cell.lines).unwrap_or(self.top) + cell.below;
-            let free = (height - self.bottom - end).max(0);
+            let end = end_of(&cell.lines).unwrap_or(cell.top) + cell.below;
+            let free = (height - cell.bottom - end).max(0);
             cell.offset = match cell.align {
                 CellAlign::Top => 0,
                 CellAlign::Center => free / 2,
@@ -233,12 +287,12 @@ impl Row {
     }
 
     fn content_height(&self) -> i32 {
-        let ends = self
-            .cells
-            .iter()
-            .filter_map(|cell| Some(end_of(&cell.lines)? + cell.below));
-        let end = ends.max();
-        end.unwrap_or(self.top) + self.bottom
+        let cells = self.cells.iter();
+        let ends = cells
+            .clone()
+            .filter_map(|cell| Some(end_of(&cell.lines)? + cell.below + cell.bottom));
+        let empty = cells.map(|cell| cell.top + cell.bottom);
+        ends.max().or(empty.max()).unwrap_or(0)
     }
 
     /// Footnotes that the row refers to.
@@ -338,17 +392,38 @@ fn first_beside(lines: &[Placed]) -> usize {
 
 /// Ends the part of a cell above a cut, with the upper part of the row that the
 /// cut goes through or else with the closing lines of its table.
-fn end_above(above: &mut Vec<Placed>, below: &mut [Placed], through: Option<Vec<Cut>>) {
+/// The rest goes to a page with this much `room`.
+fn end_above(above: &mut Vec<Placed>, below: &mut [Placed], through: Option<Vec<Cut>>, room: i32) {
     let Some(first) = below.first_mut() else {
         return;
     };
     if let Some(cuts) = through {
-        above.extend(first.divide(cuts));
+        above.extend(first.divide(cuts, room));
     } else if first.continues_table()
         && let Some(last) = above.last_mut()
     {
         last.close();
     }
+}
+
+/// Puts the header of a table above its rows on a new page, unless it takes half
+/// of the room or the first row would not fit any more. Returns the number of
+/// its lines.
+fn repeat((header, height): (Vec<Placed>, i32), lines: &mut Vec<Placed>, room: i32) -> usize {
+    let Some(first) = lines.first() else {
+        return 0;
+    };
+    if height >= room / 2 || height + first.least(room) > room {
+        return 0;
+    }
+    let top = first.y - height;
+    let count = header.len();
+    let header = header.into_iter().map(|line| Placed {
+        y: top + line.y,
+        ..line
+    });
+    lines.splice(0..0, header);
+    count
 }
 
 fn end_of(lines: &[Placed]) -> Option<i32> {
@@ -606,6 +681,7 @@ impl Flow<'_, '_> {
         let mut keep_with_next = !previous.allows_break();
         for (r, (mut row, height)) in rows.into_iter().enumerate() {
             row.shift = right;
+            let joined = row.joined;
             row.avoids_widows = column.floating || self.doc.settings.compatibility_mode >= 15;
             let closing: Vec<_> = geometry[r]
                 .iter()
@@ -630,7 +706,7 @@ impl Flow<'_, '_> {
                 baseline: None,
                 based: None,
                 floats: std::mem::take(&mut floats),
-                can_break: !keep_with_next && (r == 0 || r > header_rows),
+                can_break: !keep_with_next && !joined && (r == 0 || r > header_rows),
                 force_break: match r {
                     0 => page_break,
                     _ => None,
@@ -789,6 +865,7 @@ impl Flow<'_, '_> {
         let mut contents = Vec::with_capacity(table.rows.len());
         let mut turned = Vec::new();
         let rtl = props.rtl == Some(true);
+        let are_boxes = self.doc.settings.cells_are_boxes;
         // From start and end to left and right.
         let sides = |start: i32, end: i32| if rtl { (end, start) } else { (start, end) };
         for (r, source) in table.rows.iter().enumerate() {
@@ -807,15 +884,19 @@ impl Flow<'_, '_> {
                 margins.overlay(&source.overrides.cell_margins);
                 margins.overlay(&format.cell.margins);
                 let size = |m: Option<Twips>, default| m.map_or(default, |m| m.0);
-                top = top.max(size(margins.top, 0));
-                bottom = bottom.max(size(margins.bottom, 0));
+                let own = [margins.top, margins.bottom].map(|m| size(m, 0));
+                top = top.max(own[0]);
+                bottom = bottom.max(own[1]);
                 cells.push(RowCell {
                     from,
                     to,
                     background,
                     start: visible(edges[r][c].start),
                     end: visible(edges[r][c].end),
+                    top: own[0],
+                    bottom: own[1],
                     lines: Vec::new(),
+                    repeated: 0,
                     below: 0,
                     align: CellAlign::Top,
                     offset: 0,
@@ -842,7 +923,7 @@ impl Flow<'_, '_> {
                     run: format.run.clone(),
                     bar: inner.bar - from - left,
                     site: Site {
-                        cell: Some([left, size(margins.top, 0), both - left]),
+                        cell: Some([left, own[0], both - left]),
                         ..Default::default()
                     },
                     ..inner.clone()
@@ -867,17 +948,23 @@ impl Flow<'_, '_> {
                 }
                 content.push((lines, height));
             }
-            let top = top + thickness(&rules);
+            let line = thickness(&rules);
+            for cell in &mut cells {
+                if !are_boxes {
+                    (cell.top, cell.bottom) = (top, bottom);
+                }
+                cell.top += line;
+            }
+            let top = top + line;
             rows.push(Row {
                 cells,
                 rules,
-                top,
-                bottom,
                 minimum: match source.height {
                     Some(RowHeight::AtLeast(height)) => height.0 + top + bottom,
                     Some(RowHeight::Exact(height)) => height.0,
                     None => 0,
                 },
+                joined: false,
                 avoids_widows: false,
                 shift: 0,
                 cant_split: source.cant_split || matches!(source.height, Some(RowHeight::Exact(_))),
@@ -886,35 +973,46 @@ impl Flow<'_, '_> {
         }
 
         let is_exact = |r: usize| matches!(table.rows[r].height, Some(RowHeight::Exact(_)));
-        let last_row = |r: usize, c: usize| {
-            if table.rows[r].cells[c].vertical_merge != VerticalMerge::Start {
-                return r;
-            }
-            let covered = |row: &usize| {
-                let at = geometry[*row].iter().position(|g| g.0 == geometry[r][c].0);
-                at.is_some_and(|c| {
-                    table.rows[*row].cells[c].vertical_merge == VerticalMerge::Continue
-                })
-            };
-            (r + 1..table.rows.len())
-                .take_while(covered)
-                .last()
-                .unwrap_or(r)
+        // Row and place in it of each cell that a merged one covers.
+        let covered = |r: usize, c: usize| {
+            let is_start = table.rows[r].cells[c].vertical_merge == VerticalMerge::Start;
+            let below = if is_start { table.rows.len() } else { r + 1 };
+            (r + 1..below).map_while(move |row| {
+                let at = geometry[row].iter().position(|g| g.0 == geometry[r][c].0)?;
+                let merge = table.rows[row].cells[at].vertical_merge;
+                (merge == VerticalMerge::Continue).then_some((row, at))
+            })
         };
+        let lowest = |r: usize, c: usize| covered(r, c).last().unwrap_or((r, c));
+        let last_row = |r: usize, c: usize| lowest(r, c).0;
         let mut heights: Vec<i32> = rows.iter().map(|row| row.minimum).collect();
         for r in 0..rows.len() {
             for (c, (_, height)) in contents[r].iter().enumerate() {
                 if last_row(r, c) == r && !is_exact(r) {
-                    heights[r] = heights[r].max(rows[r].top + height + rows[r].bottom);
+                    let cell = &rows[r].cells[c];
+                    heights[r] = heights[r].max(cell.top + height + cell.bottom);
+                }
+            }
+        }
+        if are_boxes {
+            // Those of a merged cell count wherever a page divides it.
+            for r in 0..rows.len() {
+                for c in 0..rows[r].cells.len() {
+                    let RowCell { top, bottom, .. } = rows[r].cells[c];
+                    for (row, at) in covered(r, c) {
+                        let cell = &mut rows[row].cells[at];
+                        (cell.top, cell.bottom) = (top, bottom);
+                    }
                 }
             }
         }
         for r in 0..rows.len() {
             for (c, (_, height)) in contents[r].iter().enumerate() {
-                let last = last_row(r, c);
+                let (last, at) = lowest(r, c);
                 if last > r && !is_exact(last) {
                     let covered: i32 = heights[r..=last].iter().sum();
-                    heights[last] += (rows[r].top + height + rows[last].bottom - covered).max(0);
+                    let margins = rows[r].cells[c].top + rows[last].cells[at].bottom;
+                    heights[last] += (margins + height - covered).max(0);
                 }
             }
         }
@@ -924,8 +1022,9 @@ impl Flow<'_, '_> {
                 row: r, cell: c, ..
             } = cell;
             let blocks = &table.rows[r].cells[c].blocks;
-            let last = last_row(r, c);
-            let margins = rows[r].top + rows[last].bottom;
+            let (last, at) = lowest(r, c);
+            let top = rows[r].cells[c].top;
+            let margins = top + rows[last].cells[at].bottom;
             let mut length = heights[r..=last].iter().sum::<i32>() - margins;
             if length <= 0 && !is_exact(last) {
                 // Nothing else gives the row a height, so the text gets one line.
@@ -958,7 +1057,7 @@ impl Flow<'_, '_> {
             let marks = lines.iter().flat_map(|line| line.clone().draw().1);
             let marks = marks.collect();
             // The last row covers the others, so it gets the text.
-            let y = rows[r].top - heights[r..last].iter().sum::<i32>();
+            let y = top - heights[r..last].iter().sum::<i32>();
             let area = [cell.from, 0, cell.width, length].map(|v| v as f32);
             let text = sideways(lines, offset, cell.direction, area);
             rows[last].cant_split = true;
@@ -1018,9 +1117,10 @@ impl Flow<'_, '_> {
 
         for (r, content) in contents.into_iter().enumerate() {
             for (c, (lines, height)) in content.into_iter().enumerate() {
-                let last = last_row(r, c);
+                let (last, at) = lowest(r, c);
                 let total: i32 = heights[r..=last].iter().sum();
-                let free = (total - rows[r].top - height - rows[last].bottom).max(0);
+                let top = rows[r].cells[c].top;
+                let free = (total - top - height - rows[last].cells[at].bottom).max(0);
                 let align = match formats[r][c].cell.align.unwrap_or_default() {
                     // As in `SwCellFrame::Format`.
                     _ if first_beside(&lines) < lines.len() => CellAlign::Top,
@@ -1031,7 +1131,7 @@ impl Flow<'_, '_> {
                     CellAlign::Center => free / 2,
                     CellAlign::Bottom => free,
                 };
-                let offset = moved + rows[r].top;
+                let offset = moved + top;
                 let end = end_of(&lines).unwrap_or(0);
                 let from = geometry[r][c].0;
                 let lowest = rows[last].cells.iter_mut().find(|cell| cell.from == from);
@@ -1052,6 +1152,11 @@ impl Flow<'_, '_> {
                     }
                     if line.y >= heights[target] && is_exact(target) {
                         continue;
+                    }
+                    let mut end = line.y + line.height - heights[target];
+                    for row in target + 1..=last {
+                        rows[row].joined |= are_boxes && end > 0;
+                        end -= heights[row];
                     }
                     let cell = rows[target].cells.iter_mut().find(|cell| cell.from == from);
                     if let Some(cell) = cell {

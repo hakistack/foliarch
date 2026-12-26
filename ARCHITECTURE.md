@@ -30,7 +30,7 @@ bytes ──► oficrab-ooxml ──► WordDocument ──► oficrab-layout �
 | `oficrab-search` | Finding words in many documents, with errors, and passages by their vectors | read files, run networks |
 | `oficrab-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
 | `oficrab-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
-| `oficrab-pdf` | PDF output | move anything on the page |
+| `oficrab-pdf` | PDF output; documents described in code (`document`) | move anything on the page |
 | `oficrab` | Detection, conversion table, `Engine`, files | contain conversion logic |
 | `oficrab-cli` | Arguments, batches, JSON | contain conversion logic |
 | `oficrab-native` in `sdks/native` | C functions for other languages: memory, threads, JSON | contain conversion logic |
@@ -223,6 +223,22 @@ the diagram, or with too much work, is dropped and reported.
 `Layout` contains pages of positioned glyphs, rectangles, outlines, images and
 links. A backend draws them and decides nothing about layout. An image or SVG
 backend can use the same pages.
+
+## Documents from code use the layout of Word documents
+
+`oficrab_pdf::document` turns a description into a `WordDocument` (`build.rs`), so it gets
+the pages, fonts and tables of the converter. Boxes and rows with parts side by side become
+tables. Widths are worked out before the layout, from the page to the innermost box, so
+that content without room is an error.
+
+Three rules differ from Word (`Settings::cells_are_boxes`). Cells keep their own margins
+above and below, as boxes do that stand side by side, while Word gives all cells of a row
+the largest ones. A table in a cell repeats its header on every page, while in converted
+documents only tables do that are not in others. And a page does not end between two rows if
+a line or picture of a merged cell crosses from one to the other.
+
+A table of contents needs the pages of the headings, which it can move. The document is laid
+out until they stay the same, at most five times, and otherwise reported.
 
 ## Differences are data
 

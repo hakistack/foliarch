@@ -40,7 +40,7 @@ pub(crate) struct Closing {
     pub items: Vec<Item>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) enum Content {
     Items(Vec<Item>),
     Row(Box<Row>),
@@ -48,7 +48,7 @@ pub(crate) enum Content {
 
 /// A text line or table row across the column. Item positions are relative to
 /// the column and the top of the strip.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct Strip {
     /// Space above, unless the strip starts a page.
     pub before: i32,
@@ -299,6 +299,42 @@ pub(crate) struct NestedRow {
     pub continues: bool,
     /// Lines below the row if the table ends there.
     pub closing: Closing,
+    /// Header of the table to repeat when the row starts a page.
+    pub header: Option<Rc<Vec<Strip>>>,
+}
+
+impl NestedRow {
+    /// The header above the row on a new page, and its height.
+    pub fn repeated(&self) -> (Vec<Placed>, i32) {
+        let mut y = 0;
+        let mut lines = Vec::new();
+        for strip in self.header.iter().flat_map(|header| header.iter()) {
+            let Content::Row(row) = &strip.content else {
+                continue;
+            };
+            let mut row = Row::clone(row);
+            row.forget_marks();
+            lines.push(Placed {
+                y,
+                height: strip.height,
+                starts: Some(0),
+                can_break: false,
+                beside: false,
+                row: Some(Box::new(Self {
+                    row,
+                    left: self.left,
+                    continues: !lines.is_empty(),
+                    closing: strip.closing.clone(),
+                    header: None,
+                })),
+                items: Vec::new(),
+                marks: Vec::new(),
+                notes: Vec::new(),
+            });
+            y += strip.height;
+        }
+        (lines, y)
+    }
 }
 
 impl Placed {
@@ -337,22 +373,46 @@ impl Placed {
         }));
     }
 
+    /// Whether it is a row that a line of a merged cell joins to the one above.
+    pub fn is_joined(&self) -> bool {
+        self.row.as_ref().is_some_and(|nested| nested.row.joined)
+    }
+
     /// Whether another row of the same table is above it.
     pub fn continues_table(&self) -> bool {
         self.row.as_ref().is_some_and(|nested| nested.continues)
     }
 
     /// Finds where to divide a row so that the first part ends above `bottom`.
-    pub fn cuts(&self, bottom: i32, anywhere: bool) -> Option<Vec<Cut>> {
-        let nested = self.row.as_ref().filter(|nested| !nested.row.cant_split)?;
+    /// One that has to stay whole is only divided where `anywhere` allows it and
+    /// no other line of its cell is above it, so that moving it does not help.
+    pub fn cuts(&self, bottom: i32, anywhere: bool, is_first: bool) -> Option<Vec<Cut>> {
+        let nested = self.row.as_ref()?;
+        if nested.row.cant_split && !(anywhere && is_first) {
+            return None;
+        }
         let room = bottom - self.y - nested.closing.height;
         nested.row.cuts(room, anywhere)
     }
 
-    /// Takes the first part off a row. The second part keeps its lower end.
-    pub fn divide(&mut self, cuts: Vec<Cut>) -> Option<Self> {
+    /// Height of the smallest part that can be at the top of a page with this
+    /// much room.
+    pub fn least(&self, room: i32) -> i32 {
+        match &self.row {
+            Some(nested) if !nested.row.cant_split || self.height > room => {
+                let closing = nested.closing.height;
+                nested.row.least(room - closing) + closing
+            }
+            _ => self.height,
+        }
+    }
+
+    /// Takes the first part off a row. The second part keeps its lower end. It
+    /// goes to a page with this much `room`.
+    pub fn divide(&mut self, cuts: Vec<Cut>, room: i32) -> Option<Self> {
         let nested = *self.row.take()?;
-        let ((head, head_height), (tail, tail_height)) = nested.row.divide(cuts);
+        let room = room - nested.closing.height;
+        let ((head, head_height), (tail, tail_height)) = nested.row.divide(cuts, room);
         let part = |row: Row, height, continues| Self {
             height,
             notes: row.notes().collect(),
@@ -361,6 +421,7 @@ impl Placed {
                 left: nested.left,
                 continues,
                 closing: nested.closing.clone(),
+                header: nested.header.clone(),
             })),
             items: Vec::new(),
             marks: Vec::new(),
@@ -471,6 +532,7 @@ impl Flow<'_, '_> {
         let mut lowest = 0;
         let mut beside = Vec::new();
         let is_top = column.previous.is_none();
+        let are_boxes = self.doc.settings.cells_are_boxes;
         for (i, block) in blocks.iter().enumerate() {
             // A cell must end with a paragraph; after a table it takes no space.
             let after_table = column.previous.as_ref().is_some_and(|p| p.is_table);
@@ -520,6 +582,7 @@ impl Flow<'_, '_> {
                             left: 0.0,
                             continues: strip.continues,
                             closing: below.clone(),
+                            header: strip.header.filter(|_| are_boxes),
                         }));
                     }
                 }

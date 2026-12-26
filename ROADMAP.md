@@ -79,6 +79,28 @@ An index in one file, words with errors, phrases, excluded words, places on scan
 pages, and filters by folder, kind of document and day of the last change. With a model,
 questions find passages that say the same in other words or another language.
 
+## Done: PDF documents from code, first version
+
+Pages, headers and footers, styles, texts, images, links, lists, tables, boxes, parts side
+by side and tables of contents, in Rust.
+
+## Next: the rest of documents from code
+
+In this order:
+
+1. The same in the library for .NET, with charts, QR codes and barcodes, and a preview
+   that follows changes in the code.
+2. Templates: Word documents with fields, repeated rows and parts that depend on data. Sheets
+   and slides inside of a document.
+3. PDF/A, PDF/UA and electronic invoices (Factur-X). The layout has to keep what is a
+   heading, a table or a paragraph.
+4. Existing PDF files: joining, dividing, stamping, encrypting, signing, forms.
+
+Known limits: a table in a cell over several rows does not repeat its header where a page
+ends between those rows. Such a cell that is higher than a page can lose boxes at the end of
+the page, which is reported as `document.overflow`. Boxes have no round corners or shadows,
+and nothing can lie over other content. All pages have the same size, header and footer.
+
 ## Next: the rest of searching
 
 | Work | Notes |
@@ -362,8 +384,7 @@ Known differences without a diagnostic:
 
 1. Writing: DOCX and ODT from the model.
 2. Images and SVG as output, from the display list.
-3. PDF/A and tagged PDF. The layout has to keep the structure of the document.
-4. HTTP server and libraries for Python and WebAssembly, beside the one for .NET.
+3. HTTP server and libraries for Python and WebAssembly, beside the one for .NET.
    The one for .NET lacks search, scans with the place of every word, macOS and ARM.
 
 ## Technical debt

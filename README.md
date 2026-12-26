@@ -2,8 +2,8 @@
 
 Oficrab converts Word documents, Excel workbooks, PowerPoint presentations,
 OpenDocument, RTF and CSV files to PDF and plain text. It also reads the text
-of scanned PDF files and pictures. It is written in Rust
-and runs in one process: no LibreOffice, Microsoft Office, Java, browser or Node.js.
+of scanned PDF files and pictures, and makes PDF documents that a program describes
+in code. It is written in Rust and runs in one process: no LibreOffice, Microsoft Office, Java, browser or Node.js.
 
 It is an early version. It reads DOCX, DOCM, DOTX and DOTM; DOC and DOT of Word 97 to
 2003; XLSX, XLSM, XLTX, XLTM and XLSB; XLS and XLT of Excel 97 to 2003; PPTX, PPTM, POTX,
@@ -145,6 +145,34 @@ converter.ConvertFile("report.docx", "report.pdf");
 ```
 
 [Its README](sdks/dotnet/README.md) has the rest.
+
+## PDF documents from code
+
+The module `document` of the crate `oficrab-pdf` makes invoices, reports and letters
+without a template or HTML:
+
+```rust
+use oficrab_pdf::document::{Column, Document, FontLibrary, Limits, Span, Table, Text};
+
+let invoice = Document::new()
+    .title("Invoice 42")
+    .footer(Text::new("Page ").span(Span::page_number()).center())
+    .with(Text::new("Invoice 42").heading(1))
+    .with(
+        Table::new([Column::fill(), Column::fixed(80.0).right()])
+            .header(["Item", "Price"])
+            .row(["Paper", "$4.00"]),
+    );
+let fonts = FontLibrary::new(true, &[""; 0])?;
+let (pdf, diagnostics) = invoice.pdf(&fonts, &Limits::default())?;
+```
+
+There are texts, images, lists, tables, boxes, parts side by side, links and a table of
+contents, all of which can be inside of each other. Tables repeat their header on every
+page. Content without room at the sides is an error, and content that a page cuts off is
+reported. Two examples
+show whole documents: `cargo run -p oficrab-pdf --example invoice` and `--example gallery`.
+The library for .NET does not have this yet.
 
 ## Oficrab says what it could not do
 

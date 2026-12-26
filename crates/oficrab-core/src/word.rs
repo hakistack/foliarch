@@ -1682,6 +1682,11 @@ pub struct Settings {
     pub fixed_lines: bool,
     /// Fit line heights in tables to the document grid too.
     pub grid_in_tables: bool,
+    /// Whether cells are boxes of their own. Each keeps its margins at the top
+    /// and bottom, instead of the largest ones of its row, and a page does not
+    /// end where a line of a merged cell goes on from one row to the next. A
+    /// table in a cell repeats its header on every page.
+    pub cells_are_boxes: bool,
     /// Add the space after a paragraph to the space before the next one,
     /// instead of using the larger of the two.
     pub add_paragraph_spacing: bool,
@@ -1760,6 +1765,7 @@ impl Default for Settings {
             word_lines: true,
             fixed_lines: false,
             grid_in_tables: false,
+            cells_are_boxes: false,
             add_paragraph_spacing: false,
             no_column_balance: false,
             endnotes_after_section: false,

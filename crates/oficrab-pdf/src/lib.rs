@@ -1,4 +1,7 @@
-//! Writes laid-out pages as a PDF file.
+//! Writes laid-out pages as a PDF file. The module [`document`] describes
+//! documents in code.
+
+pub mod document;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
