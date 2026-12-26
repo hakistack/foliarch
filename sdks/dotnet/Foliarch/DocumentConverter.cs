@@ -1,0 +1,264 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+
+namespace Foliarch;
+
+/// <summary>
+/// Converts documents to PDF and text. Create one and keep it: it lists the fonts on the
+/// first conversion and then shares them. Any number of threads can use it at once.
+/// </summary>
+public sealed class DocumentConverter : IDisposable
+{
+    private static readonly Lazy<DocumentConverter> LazyShared = new(() => new());
+
+    private readonly EngineHandle engine;
+
+    /// <summary>Creates a converter.</summary>
+    /// <param name="settings">Fonts and limits; by default the fonts of the system.</param>
+    /// <exception cref="PlatformNotSupportedException">
+    /// The package has no native library for this system and processor.
+    /// </exception>
+    public DocumentConverter(ConverterSettings? settings = null)
+    {
+        settings ??= new ConverterSettings();
+        var request = JsonSerializer.SerializeToUtf8Bytes(
+            new SettingsMessage(
+                settings.UseSystemFonts,
+                settings.FontDirectories,
+                settings.ReadingModels,
+                settings.MaxInputBytes,
+                settings.MaxExpandedBytes,
+                settings.MaxPages,
+                (long?)settings.MaxLayoutTime?.TotalMilliseconds),
+            Messages.Default.SettingsMessage);
+        NativeBuffer report;
+        try
+        {
+            engine = Native.NewEngine(request, (nuint)request.Length, out report);
+        }
+        catch (Exception e) when (e is DllNotFoundException or BadImageFormatException)
+        {
+            throw new PlatformNotSupportedException(
+                $"Foliarch has no native library for {RuntimeInformation.RuntimeIdentifier}. "
+                    + "The package has those for win-x64 and linux-x64.",
+                e);
+        }
+        if (engine.IsInvalid)
+        {
+            throw Failure(ReadReport(report));
+        }
+        Native.FreeBuffer(report);
+    }
+
+    /// <summary>The one that <see cref="Documents.Document.ToPdf"/> uses.</summary>
+    internal static DocumentConverter Shared => LazyShared.Value;
+
+    /// <summary>Converts a document in memory.</summary>
+    /// <param name="document">Content of the file.</param>
+    /// <param name="options">What to convert to, and how; by default to PDF.</param>
+    /// <exception cref="FoliarchException">The document cannot be converted.</exception>
+    public ConversionResult Convert(ReadOnlySpan<byte> document, ConversionOptions? options = null)
+    {
+        options ??= new ConversionOptions();
+        var (output, report) = Run(document, options, options.To ?? OutputFormat.Pdf, null, null);
+        return new ConversionResult(output, report);
+    }
+
+    /// <summary>Returns the text of a document.</summary>
+    /// <param name="document">Content of the file.</param>
+    /// <param name="options">How to read it. <see cref="ConversionOptions.To"/> does not count.</param>
+    /// <exception cref="FoliarchException">The document cannot be read.</exception>
+    public string ExtractText(ReadOnlySpan<byte> document, ConversionOptions? options = null)
+    {
+        options ??= new ConversionOptions();
+        var (output, _) = Run(document, options, OutputFormat.Text, null, null);
+        return Encoding.UTF8.GetString(output);
+    }
+
+    /// <summary>
+    /// Converts a file. The output appears only when it is complete, so a conversion that
+    /// fails leaves an existing file as it was.
+    /// </summary>
+    /// <param name="input">Path of the document.</param>
+    /// <param name="output">Path of the new file.</param>
+    /// <param name="options">
+    /// How to convert it. Without <see cref="ConversionOptions.To"/>, a name that ends in
+    /// <c>.txt</c> gets text and any other a PDF.
+    /// </param>
+    /// <exception cref="FoliarchException">
+    /// The document cannot be converted, or the output exists and
+    /// <see cref="ConversionOptions.Overwrite"/> is off.
+    /// </exception>
+    public ConversionReport ConvertFile(string input, string output, ConversionOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(input);
+        ArgumentException.ThrowIfNullOrEmpty(output);
+        options ??= new ConversionOptions();
+        var isText = Path.GetExtension(output).Equals(".txt", StringComparison.OrdinalIgnoreCase);
+        var to = options.To ?? (isText ? OutputFormat.Text : OutputFormat.Pdf);
+        return Run([], options, to, input, output).Report;
+    }
+
+    /// <summary>
+    /// Makes a PDF file of a document that is described in code, with the fonts and limits of
+    /// this converter.
+    /// </summary>
+    /// <param name="document">The document.</param>
+    /// <exception cref="FoliarchException">
+    /// The document cannot be laid out, for example because content has no room.
+    /// </exception>
+    public PdfResult CreatePdf(Documents.Document document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var (content, images) = document.Write();
+        Native.WriteDocument(
+            engine,
+            ref MemoryMarshal.GetReference(content.Span),
+            (nuint)content.Length,
+            images,
+            (nuint)images.Length,
+            out var output,
+            out var found);
+        var (bytes, report) = Read(output, found);
+        return new PdfResult(
+            bytes,
+            report.Pages ?? 0,
+            TimeSpan.FromMilliseconds(report.Milliseconds),
+            Diagnostics(report));
+    }
+
+    /// <summary>Draws a page of a PDF file as a PNG image.</summary>
+    /// <param name="pdf">Content of the PDF file.</param>
+    /// <param name="page">The page, from 1.</param>
+    /// <param name="dotsPerInch">
+    /// Its resolution. A page of more than 100 million pixels gets a lower one.
+    /// </param>
+    /// <exception cref="FoliarchException">
+    /// It is no PDF file, it is encrypted, or it has no such page.
+    /// </exception>
+    public byte[] DrawPage(ReadOnlySpan<byte> pdf, int page = 1, float dotsPerInch = 150)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(page);
+        var request = JsonSerializer.SerializeToUtf8Bytes(
+            new PageMessage(page - 1, dotsPerInch),
+            Messages.Default.PageMessage);
+        Native.DrawPage(
+            engine,
+            request,
+            (nuint)request.Length,
+            ref MemoryMarshal.GetReference(pdf),
+            (nuint)pdf.Length,
+            out var output,
+            out var found);
+        return Read(output, found).Output;
+    }
+
+    /// <summary>Frees the fonts and models. Conversions that are running still finish.</summary>
+    public void Dispose() => engine.Dispose();
+
+    private (byte[] Output, ConversionReport Report) Run(
+        ReadOnlySpan<byte> document,
+        ConversionOptions options,
+        OutputFormat to,
+        string? input,
+        string? output)
+    {
+        var now = options.Now ?? DateTime.Now;
+        var request = JsonSerializer.SerializeToUtf8Bytes(
+            new RequestMessage(
+                to == OutputFormat.Text ? "txt" : "pdf",
+                options.From?.TrimStart('.'),
+                options.Strict,
+                options.Overwrite,
+                options.AcceptChanges,
+                options.FileName,
+                options.Folder,
+                now.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
+                input,
+                output),
+            Messages.Default.RequestMessage);
+        Native.Convert(
+            engine,
+            request,
+            (nuint)request.Length,
+            ref MemoryMarshal.GetReference(document),
+            (nuint)document.Length,
+            out var content,
+            out var found);
+        var (bytes, report) = Read(content, found);
+        return (bytes, new ConversionReport(
+            report.From!,
+            to,
+            report.Pages,
+            TimeSpan.FromMilliseconds(report.Milliseconds),
+            Diagnostics(report)));
+    }
+
+    /// <summary>Takes over what a call returned, and throws if it failed.</summary>
+    private static (byte[] Output, ReportMessage Report) Read(NativeBuffer content, NativeBuffer found)
+    {
+        byte[] bytes;
+        ReportMessage report;
+        try
+        {
+            bytes = content.ToArray();
+        }
+        finally
+        {
+            Native.FreeBuffer(content);
+            report = ReadReport(found);
+        }
+        if (!report.Ok)
+        {
+            throw Failure(report);
+        }
+        return (bytes, report);
+    }
+
+    private static ReportMessage ReadReport(NativeBuffer buffer)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize(buffer.ToArray(), Messages.Default.ReportMessage)!;
+        }
+        finally
+        {
+            Native.FreeBuffer(buffer);
+        }
+    }
+
+    private static FoliarchException Failure(ReportMessage report)
+    {
+        var kind = report.Error switch
+        {
+            "invalid-argument" => FoliarchErrorKind.InvalidArgument,
+            "io" => FoliarchErrorKind.InputOutput,
+            "unknown-format" => FoliarchErrorKind.UnknownFormat,
+            "unsupported-conversion" => FoliarchErrorKind.UnsupportedConversion,
+            "encrypted" => FoliarchErrorKind.Encrypted,
+            "invalid-document" => FoliarchErrorKind.InvalidDocument,
+            "limit-exceeded" => FoliarchErrorKind.LimitExceeded,
+            "no-font" => FoliarchErrorKind.NoFont,
+            "recognition" => FoliarchErrorKind.Recognition,
+            "export" => FoliarchErrorKind.Export,
+            "strict" => FoliarchErrorKind.Strict,
+            _ => FoliarchErrorKind.Internal,
+        };
+        return new FoliarchException(kind, report.Message ?? "unknown error", Diagnostics(report));
+    }
+
+    private static Diagnostic[] Diagnostics(ReportMessage report) =>
+        Array.ConvertAll(report.Diagnostics, found => new Diagnostic(
+            found.Kind switch
+            {
+                "unsupported" => DiagnosticKind.Unsupported,
+                "approximated" => DiagnosticKind.Approximated,
+                "font-substitution" => DiagnosticKind.FontSubstitution,
+                "malformed" => DiagnosticKind.Malformed,
+                _ => DiagnosticKind.Other,
+            },
+            found.Code,
+            found.Message,
+            found.Count));
+}

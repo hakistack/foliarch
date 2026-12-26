@@ -1,15 +1,15 @@
 # Benchmarks
 
-Measured on 2026-12-23 with Oficrab 0.1.0, LibreOffice 26.8.3.1 and office2pdf
-0.12.1, on a cloud machine with 4 processors (Intel Xeon, 2.6 GHz), 8 GB of
-memory and Linux 6.1.
+Measured on 2026-12-23 with Foliarch 0.1.0, which was called Oficrab then,
+LibreOffice 26.8.3.1 and office2pdf 0.12.1, on a cloud machine with 4 processors
+(Intel Xeon, 2.6 GHz), 8 GB of memory and Linux 6.1.
 
-## Oficrab converts a document 5 to 21 times as fast as LibreOffice
+## Foliarch converts a document 5 to 21 times as fast as LibreOffice
 
 Median of 7 runs. Each run is a new process and includes its start. Memory is
 the peak of the process.
 
-| Document | Pages | | Oficrab | LibreOffice | office2pdf |
+| Document | Pages | | Foliarch | LibreOffice | office2pdf |
 |---|---|---|---|---|---|
 | `tdf121661` | 1 | Time | 0.08 s | 0.76 s | 0.22 s |
 | | | Memory | 36 MB | 218 MB | 37 MB |
@@ -30,9 +30,9 @@ Many small files at once, 200 documents of the corpus chosen at random:
 
 | Converter | Time | Files per second | Memory |
 |---|---|---|---|
-| Oficrab, 1 thread | 1.43 s | 140 | 182 MB |
-| Oficrab, 2 threads | 0.79 s | 252 | 205 MB |
-| Oficrab, 4 threads | 0.43 s | 462 | 253 MB |
+| Foliarch, 1 thread | 1.43 s | 140 | 182 MB |
+| Foliarch, 2 threads | 0.79 s | 252 | 205 MB |
+| Foliarch, 4 threads | 0.43 s | 462 | 253 MB |
 | LibreOffice, 1 process | 17.80 s | 11 | 405 MB |
 
 Most of these documents have one page, so this measures the fixed cost of a
@@ -42,7 +42,7 @@ file. It says little about long documents.
 
 Measured in the same way.
 
-| Workbook | Pages | | Oficrab | LibreOffice | office2pdf |
+| Workbook | Pages | | Foliarch | LibreOffice | office2pdf |
 |---|---|---|---|---|---|
 | `tdf118668` | 3 | Time | 0.08 s | 0.44 s | 0.36 s |
 | | | Memory | 37 MB | 172 MB | 96 MB |
@@ -54,23 +54,23 @@ Measured in the same way.
 | | | Memory | 100 MB | 324 MB | 2352 MB |
 
 LibreOffice makes 60 pages of the second workbook and 977 of the last one. It
-also calculates some formulas again; Oficrab only does that without a stored result.
+also calculates some formulas again; Foliarch only does that without a stored result.
 
 200 workbooks of the corpus chosen at random, most of them with one or two
 pages:
 
 | Converter | Time | Files per second | Memory |
 |---|---|---|---|
-| Oficrab, 1 thread | 1.03 s | 194 | 72 MB |
-| Oficrab, 2 threads | 0.51 s | 394 | 93 MB |
-| Oficrab, 4 threads | 0.33 s | 614 | 136 MB |
+| Foliarch, 1 thread | 1.03 s | 194 | 72 MB |
+| Foliarch, 2 threads | 0.51 s | 394 | 93 MB |
+| Foliarch, 4 threads | 0.33 s | 614 | 136 MB |
 | LibreOffice, 1 process | 18.42 s | 11 | 383 MB |
 
 ## Presentations take a sixth to a thirteenth of LibreOffice's time
 
 Measured in the same way. All three converters make the same number of pages.
 
-| Presentation | Pages | | Oficrab | LibreOffice | office2pdf |
+| Presentation | Pages | | Foliarch | LibreOffice | office2pdf |
 |---|---|---|---|---|---|
 | `tdf137691_dataTable` | 1 | Time | 0.08 s | 0.48 s | 0.24 s |
 | | | Memory | 38 MB | 191 MB | 43 MB |
@@ -87,9 +87,9 @@ Measured in the same way. All three converters make the same number of pages.
 
 | Converter | Time | Files per second | Memory |
 |---|---|---|---|
-| Oficrab, 1 thread | 0.90 s | 222 | 40 MB |
-| Oficrab, 2 threads | 0.53 s | 375 | 68 MB |
-| Oficrab, 4 threads | 0.32 s | 623 | 128 MB |
+| Foliarch, 1 thread | 0.90 s | 222 | 40 MB |
+| Foliarch, 2 threads | 0.53 s | 375 | 68 MB |
+| Foliarch, 4 threads | 0.32 s | 623 | 128 MB |
 | LibreOffice, 1 process | 44.28 s | 4.5 | 394 MB |
 
 ## Word documents come closer to Word than LibreOffice's
@@ -104,33 +104,33 @@ fonts put words elsewhere whatever the layout does. The first table therefore co
 with text whose fonts all have a free twin with the same widths, such as Carlito for
 Calibri.
 
-| Fonts of the same width | Oficrab | Oficrab on 2026-12-24 | WordCraft | LibreOffice |
+| Fonts of the same width | Foliarch | Foliarch on 2026-12-24 | WordCraft | LibreOffice |
 |---|---|---|---|---|
 | Same number of pages | 733 of 750 | 727 of 750 | 735 of 750 | 726 of 746 |
 | All words in place | 480 | 309 | 472 | 307 |
 | At least 95% of the words in place | 525 (70%) | 352 (47%) | 502 (67%) | 341 (46%) |
 | Share of words in place, mean of all files | 84.4% | 69.9% | 83.4% | 68.6% |
 
-| All documents | Oficrab | Oficrab on 2026-12-24 | WordCraft | LibreOffice |
+| All documents | Foliarch | Foliarch on 2026-12-24 | WordCraft | LibreOffice |
 |---|---|---|---|---|
 | Same number of pages | 1319 of 1375 | 1310 of 1375 | 1323 of 1375 | 1301 of 1371 |
 | At least 95% of the words in place | 764 of 1362 | 505 of 1362 | 733 of 1362 | 485 of 1358 |
 | Share of words in place, mean of all files | 72.0% | 58.5% | 72.3% | 57.1% |
 
 The rules that made the difference were found with these documents, so the numbers
-show how well Oficrab follows them and not how well it does on others. WordCraft
+show how well Foliarch follows them and not how well it does on others. WordCraft
 (`2ae361d`) was tuned on some of them too. Nothing here was measured on documents that
 neither had seen.
 
 ## The pages mostly match those of LibreOffice, the words less often
 
 The corpus is every DOCX file in the LibreOffice source tree: 2246 files, most
-of them written to reproduce one bug. Oficrab converts 2230. Of the other 16, 4
+of them written to reproduce one bug. Foliarch converts 2230. Of the other 16, 4
 are encrypted, 4 are ODT files with the wrong name and 8 are damaged or not
 Word documents. LibreOffice also converts 2218 of the 2230.
 
 A word is in place when it is on the same page and at most 2 points away from
-where LibreOffice puts it. LibreOffice gets the substitutes that Oficrab chose for
+where LibreOffice puts it. LibreOffice gets the substitutes that Foliarch chose for
 missing fonts, as [ADR 3](docs/adr/0003-substitute-fonts-by-metrics.md) explains.
 
 | Compared with LibreOffice, same fonts | Rules of Word | Before, on 2026-12-24 |
@@ -152,8 +152,8 @@ share of all words more than short ones do.
 ## Pages of workbooks match as often
 
 The corpus is every XLSX and XLSM file in the LibreOffice source tree: 555 files,
-of which Oficrab converts 552. The content of the other three is no workbook. LibreOffice also converts 549 of the 552. The
-control set is 153 workbooks from the tests of office2pdf. Oficrab converts 134 of
+of which Foliarch converts 552. The content of the other three is no workbook. LibreOffice also converts 549 of the 552. The
+control set is 153 workbooks from the tests of office2pdf. Foliarch converts 134 of
 them; the others are 15 damaged or hostile files, 3 encrypted ones and one with
 more than 20,000 pages. LibreOffice's result for one of the 134 is missing.
 
@@ -177,8 +177,8 @@ which move few words, the number of pages was the same.
 ## Presentations have the same pages, but only two thirds of the words in place
 
 The corpus is 566 PPTX, PPTM, PPSX and POTX files from the LibreOffice source
-tree, of which Oficrab converts 562. The other 4 are damaged or no presentations. LibreOffice also converts 561 of
-the 562. The control set is 95 presentations from the tests of office2pdf. Oficrab
+tree, of which Foliarch converts 562. The other 4 are damaged or no presentations. LibreOffice also converts 561 of
+the 562. The control set is 95 presentations from the tests of office2pdf. Foliarch
 converts 84 of them; the other 11 are damaged archives.
 
 | Compared with LibreOffice, same fonts | Corpus | Control set |
@@ -200,7 +200,7 @@ independent. Before them, 58.8% of all words were in place and the mean was 84.6
 
 ## SmartArt without a drawing is close to that of Office
 
-Most files store the drawing that Office made of a diagram. Oficrab arranged the
+Most files store the drawing that Office made of a diagram. Foliarch arranged the
 diagrams of the presentations in the corpus without looking at it, and the
 result was compared with that drawing. The rules were found with the same
 diagrams, so this shows how well they are described, and not how well unknown
@@ -213,13 +213,13 @@ ones come out.
 | Texts whose font size differs by at most 1 point or 10% | 103 of 110 |
 
 Three diagrams were dropped because the result could not be right, and five
-have a layout that Oficrab does not know. Both cases are reported. In the 37
+have a layout that Foliarch does not know. Both cases are reported. In the 37
 presentations and 2 documents of the corpus that have no such drawing, every
 diagram could be arranged.
 
 ## Calculated cells agree with the results of Excel
 
-The results of all formulas were taken out of the workbooks of both sets, Oficrab
+The results of all formulas were taken out of the workbooks of both sets, Foliarch
 calculated them, and the results were compared with those that the files had
 stored. The time was set to 2026-12-23. 144 workbooks have formulas. The
 comparison was also used to find mistakes, so it is not an independent check.
@@ -233,7 +233,7 @@ comparison was also used to find mistakes, so it is not an independent check.
 The other results have these reasons:
 
 - 1,528 are in `tdf171828`, stored by LibreOffice, whose names did not reach the
-  row above, so that most of its table of payments is blank. Oficrab fills it; the
+  row above, so that most of its table of payments is blank. Foliarch fills it; the
   rows that were checked by hand are right.
 - 209 are in `NumberFormatTests` and differ from Excel: fractions with other
   characters around the slash, and formats that start with a comma.
@@ -271,7 +271,7 @@ stops earlier.
 
 Measured in the same way on 2026-12-24. office2pdf does not read them.
 
-| Spreadsheet | Pages | | Oficrab | LibreOffice |
+| Spreadsheet | Pages | | Foliarch | LibreOffice |
 |---|---|---|---|---|
 | `tdf103734` | 5 | Time | 0.08 s | 0.48 s |
 | | | Memory | 38 MB | 172 MB |
@@ -286,19 +286,19 @@ LibreOffice makes 6 pages of the first one. 200 files of the corpus chosen at ra
 
 | Converter | Time | Files per second | Memory |
 |---|---|---|---|
-| Oficrab, 1 thread | 7.56 s | 26 | 119 MB |
-| Oficrab, 2 threads | 4.53 s | 44 | 143 MB |
-| Oficrab, 4 threads | 4.29 s | 46 | 203 MB |
+| Foliarch, 1 thread | 7.56 s | 26 | 119 MB |
+| Foliarch, 2 threads | 4.53 s | 44 | 143 MB |
+| Foliarch, 4 threads | 4.29 s | 46 | 203 MB |
 | LibreOffice, 1 process | 23.67 s | 8 | 418 MB |
 
-One encrypted file is refused by Oficrab.
+One encrypted file is refused by Foliarch.
 
 ## Documents of Word 97 to 2003 take a fifth of LibreOffice's time or less
 
 Measured in the same way on 2026-12-25, on another machine with 8 processors, of which 4
 were used. office2pdf does not read these documents.
 
-| Document | Pages | | Oficrab | LibreOffice |
+| Document | Pages | | Foliarch | LibreOffice |
 |---|---|---|---|---|
 | `60279` | 2 | Time | 0.08 s | 0.37 s |
 | | | Memory | 52 MB | 195 MB |
@@ -313,19 +313,19 @@ LibreOffice makes 138 pages of the last one. 200 files of the corpus chosen at r
 
 | Converter | Time | Files per second | Memory |
 |---|---|---|---|
-| Oficrab, 1 thread | 0.91 s | 219 | 157 MB |
-| Oficrab, 2 threads | 0.56 s | 357 | 165 MB |
-| Oficrab, 8 threads | 0.35 s | 568 | 312 MB |
+| Foliarch, 1 thread | 0.91 s | 219 | 157 MB |
+| Foliarch, 2 threads | 0.56 s | 357 | 165 MB |
+| Foliarch, 8 threads | 0.35 s | 568 | 312 MB |
 | LibreOffice, 1 process | 12.96 s | 15 | 375 MB |
 
-Oficrab left out one of the 200, a template whose extension `.dot` it did not know then.
+Foliarch left out one of the 200, a template whose extension `.dot` it did not know then.
 
 ## Pages of old Word documents match in 19 of 20 files
 
 The corpus is 360 files with the extension `.doc` or `.dot` from the tests of
-LibreOffice, many of them damaged on purpose. Oficrab converts 265. The others are damaged,
+LibreOffice, many of them damaged on purpose. Foliarch converts 265. The others are damaged,
 encrypted, older than Word 97 or no Word documents. The control set is 160 files from the
-tests of Apache POI (`ae74620`). Oficrab converts 135 of them and refuses 14 of Word 6, 95
+tests of Apache POI (`ae74620`). Foliarch converts 135 of them and refuses 14 of Word 6, 95
 and 2, 3 encrypted ones and 8 that are damaged or something else.
 
 | Compared with LibreOffice, same fonts | Corpus | Control set |
@@ -343,7 +343,7 @@ formatting of their own text. Since then it is no longer independent.
 
 LibreOffice itself differs from Word here, too. After a title, for example, it gives an
 empty line the size of the title in some files, although the file states another one.
-No PDF files that Word made of such documents were available, so how close Oficrab comes to
+No PDF files that Word made of such documents were available, so how close Foliarch comes to
 Word is not known.
 
 ## Workbooks of Excel 97 to 2003 take a fifth to seven tenths of LibreOffice's time
@@ -351,7 +351,7 @@ Word is not known.
 Measured in the same way on 2026-12-25 on the machine with 8 processors, best of 5 runs.
 office2pdf does not read these workbooks.
 
-| Workbook | Pages | | Oficrab | LibreOffice |
+| Workbook | Pages | | Foliarch | LibreOffice |
 |---|---|---|---|---|
 | `general` | 20 | Time | 0.08 s | 0.34 s |
 | | | Memory | 53 MB | 186 MB |
@@ -366,18 +366,18 @@ The 175 workbooks among 200 files of the corpus chosen at random:
 
 | Converter | Time | Files per second | Memory |
 |---|---|---|---|
-| Oficrab, 1 thread | 4.73 s | 37 | 159 MB |
-| Oficrab, 2 threads | 2.75 s | 64 | 236 MB |
-| Oficrab, 8 threads | 1.74 s | 101 | 362 MB |
+| Foliarch, 1 thread | 4.73 s | 37 | 159 MB |
+| Foliarch, 2 threads | 2.75 s | 64 | 236 MB |
+| Foliarch, 8 threads | 1.74 s | 101 | 362 MB |
 | LibreOffice, 1 process | 21.11 s | 8 | 450 MB |
 
-The other 25 are damaged on purpose or no workbooks, and Oficrab refuses them.
+The other 25 are damaged on purpose or no workbooks, and Foliarch refuses them.
 
 ## Pages of old Excel workbooks match in 99 of 100 files of the corpus and 93 of the others
 
-The corpus is 348 files with the extension `.xls` from the tests of LibreOffice. Oficrab
+The corpus is 348 files with the extension `.xls` from the tests of LibreOffice. Foliarch
 converts 308. Of the others, 30 are no workbooks, 3 are older than Excel 97, and 7 are
-damaged. The second set is 419 files from the tests of Apache POI (`ae74620`). Oficrab
+damaged. The second set is 419 files from the tests of Apache POI (`ae74620`). Foliarch
 converts 393 and refuses 5 encrypted ones, 5 older than Excel 97 and 16 that are damaged
 or something else.
 
@@ -390,10 +390,10 @@ or something else.
 | Share of all words found on any page | 97.3% | 93.6% |
 
 Most differences in place have one cause. Excel gives columns without a width whole
-pixels in multiples of 8 (Microsoft KB 214123), and Oficrab does the same. LibreOffice gives
-them another width, and it leaves other margins in cells. When Oficrab copied both for a
+pixels in multiples of 8 (Microsoft KB 214123), and Foliarch does the same. LibreOffice gives
+them another width, and it leaves other margins in cells. When Foliarch copied both for a
 test, 92.9% of the words of the corpus were in place instead of 87.2%. No PDF files that
-Excel made of such workbooks were available, so how close Oficrab comes to Excel is not
+Excel made of such workbooks were available, so how close Foliarch comes to Excel is not
 known. The files of Apache POI led to some fixes, so that they are no independent control.
 
 ## Binary workbooks take a sixth to a half of LibreOffice's time
@@ -401,7 +401,7 @@ known. The files of Apache POI led to some fixes, so that they are no independen
 XLSB files, measured in the same way on 2026-12-26 on the machine with 8 processors, best of
 5 runs. office2pdf does not read them. The files come from public repositories on GitHub.
 
-| Workbook | Pages | | Oficrab | LibreOffice |
+| Workbook | Pages | | Foliarch | LibreOffice |
 |---|---|---|---|---|
 | `charts` | 1 | Time | 0.07 s | 0.42 s |
 | | | Memory | 55 MB | 210 MB |
@@ -416,9 +416,9 @@ XLSB files, measured in the same way on 2026-12-26 on the machine with 8 process
 
 | Converter | Time | Files per second | Memory |
 |---|---|---|---|
-| Oficrab, 1 thread | 45.72 s | 2.2 | 2610 MB |
-| Oficrab, 2 threads | 34.54 s | 2.9 | 2774 MB |
-| Oficrab, 8 threads | 32.88 s | 3.0 | 3234 MB |
+| Foliarch, 1 thread | 45.72 s | 2.2 | 2610 MB |
+| Foliarch, 2 threads | 34.54 s | 2.9 | 2774 MB |
+| Foliarch, 8 threads | 32.88 s | 3.0 | 3234 MB |
 | LibreOffice, 1 process | 178.25 s | 0.6 | 2960 MB |
 
 More threads help little here, because one workbook has 15,144 pages and takes about 30 s
@@ -427,8 +427,8 @@ and 2.5 GB alone.
 ## Pages of binary workbooks match in 97 of 100 files of one set and 93 of the other
 
 The first set is 123 files from the tests of LibreOffice, Apache POI, calamine, Apache Tika
-and ExcelDataReader. Oficrab converts 122. The second is 462 files that a search on GitHub
-found. Some of them have the names of files in the first set. Oficrab converts 457. Of the
+and ExcelDataReader. Foliarch converts 122. The second is 462 files that a search on GitHub
+found. Some of them have the names of files in the first set. Foliarch converts 457. Of the
 six that it refuses, two have a damaged record for their sheets and four do not say what
 their parts are.
 
@@ -441,7 +441,7 @@ their parts are.
 | Share of all words found on any page | 98.5% | 97.2% |
 
 Both sets led to fixes, so that neither is an independent control. LibreOffice does not draw
-the data bars, colour scales, icons, table styles and sparklines of these files; Oficrab does,
+the data bars, colour scales, icons, table styles and sparklines of these files; Foliarch does,
 which was only checked by eye. No PDF files that Excel made of them were available.
 
 ## Presentations of PowerPoint 97 to 2003 take a fourth to a fortieth of LibreOffice's time
@@ -449,7 +449,7 @@ which was only checked by eye. No PDF files that Excel made of them were availab
 Measured in the same way on 2026-12-25 on the machine with 8 processors, best of 5 runs.
 Both make the same number of pages. office2pdf does not read these presentations.
 
-| Presentation | Pages | | Oficrab | LibreOffice |
+| Presentation | Pages | | Foliarch | LibreOffice |
 |---|---|---|---|---|
 | `47261` | 14 | Time | 0.08 s | 0.36 s |
 | | | Memory | 54 MB | 144 MB |
@@ -464,18 +464,18 @@ Both make the same number of pages. office2pdf does not read these presentations
 
 | Converter | Time | Files per second | Memory |
 |---|---|---|---|
-| Oficrab, 1 thread | 1.68 s | 52 | 180 MB |
-| Oficrab, 2 threads | 0.85 s | 104 | 198 MB |
-| Oficrab, 8 threads | 0.44 s | 200 | 348 MB |
+| Foliarch, 1 thread | 1.68 s | 52 | 180 MB |
+| Foliarch, 2 threads | 0.85 s | 104 | 198 MB |
+| Foliarch, 8 threads | 0.44 s | 200 | 348 MB |
 | LibreOffice, 1 process | 27.65 s | 3 | 494 MB |
 
-Oficrab converts 88 of the 100 and LibreOffice 91.
+Foliarch converts 88 of the 100 and LibreOffice 91.
 
 ## Old presentations have the same pages, but only two thirds of the words in place
 
-The corpus is 73 files with the extension `.ppt` from the tests of LibreOffice. Oficrab
+The corpus is 73 files with the extension `.ppt` from the tests of LibreOffice. Foliarch
 converts 47. Of the others, 8 are no presentations and 18 are damaged, most of them on
-purpose. The second set is 147 files from the tests of Apache POI (`ae74620`). Oficrab
+purpose. The second set is 147 files from the tests of Apache POI (`ae74620`). Foliarch
 converts 124 and refuses 10 encrypted ones, 2 older than PowerPoint 97, one that exceeds
 the limit for expanded data and 10 that are damaged. LibreOffice makes PDF files of 117
 of the 124.
@@ -494,14 +494,14 @@ file has 690 of the 705 words that are missing from the corpus: LibreOffice leav
 between Chinese and Latin letters, and pdftotext then divides the lines into other
 words. Elsewhere, bullets that touch their word and characters of symbol fonts count as
 missing. No PDF files that PowerPoint made of such presentations were available, so how
-close Oficrab comes to PowerPoint is not known. The files of Apache POI led to some fixes,
+close Foliarch comes to PowerPoint is not known. The files of Apache POI led to some fixes,
 so that they are no independent control.
 
 ## Pages of OpenDocument spreadsheets match in 99 of 100 files
 
 The corpus is 822 files from the tests of LibreOffice, 42 of them in a single XML
-file. Oficrab refuses 11: 8 are encrypted, and 3 are something else. The control set is 212 files
-from the tests of ODF Toolkit, PhpSpreadsheet, pandas, calamine and odfpy. Oficrab
+file. Foliarch refuses 11: 8 are encrypted, and 3 are something else. The control set is 212 files
+from the tests of ODF Toolkit, PhpSpreadsheet, pandas, calamine and odfpy. Foliarch
 refuses 6 of them, and LibreOffice made no PDF of 3 others. Four more files were left
 out. They fill a sheet to its end, and the machine stopped while LibreOffice
 converted them.
@@ -514,7 +514,7 @@ converted them.
 | Share of all words in place | 91.9% | 13.4% |
 | Share of all words found on any page | 98.2% | 99.1% |
 
-A single table in Chinese has 83% of all words in the control set. Oficrab divides
+A single table in Chinese has 83% of all words in the control set. Foliarch divides
 it into 1288 pages instead of 1264, which moves its words. Without this file the
 share is 75.8%.
 
@@ -532,7 +532,7 @@ some formulas again. Their words can never match.
 Measured in the same way on 2026-12-25, on a machine with 8 processors. Each time is the best of
 five.
 
-| Document | Pages | | Oficrab | LibreOffice |
+| Document | Pages | | Foliarch | LibreOffice |
 |---|---|---|---|---|
 | `tdf152307.odt` | 15 | Time | 0.07 s | 1.74 s |
 | | | Memory | 55 MB | 241 MB |
@@ -551,11 +551,11 @@ LibreOffice makes 78 pages of the second one. 100 files of each kind chosen at r
 
 | Converter | ODT | ODP | RTF |
 |---|---|---|---|
-| Oficrab, 1 thread | 0.41 s | 0.29 s | 0.25 s |
-| Oficrab, 8 threads | 0.16 s | 0.14 s | 0.12 s |
+| Foliarch, 1 thread | 0.41 s | 0.29 s | 0.25 s |
+| Foliarch, 8 threads | 0.16 s | 0.14 s | 0.12 s |
 | LibreOffice, 1 process | 5.89 s | 6.25 s | 2.86 s |
 
-Oficrab refuses 2 of these ODT files and 4 of the RTF files, which are damaged on purpose or
+Foliarch refuses 2 of these ODT files and 4 of the RTF files, which are damaged on purpose or
 encrypted.
 
 ## Pages of OpenDocument texts and presentations match, their words in three quarters
@@ -582,11 +582,11 @@ each content from the tests of Apache Tika, ODF Toolkit, pandoc and odfpy: 175, 
 The presentations were converted a day after LibreOffice did it, so words of the present date count
 as missing. A presentation has as many pages as slides, so their number proves little. Most of the RTF files
 with another number of pages are damaged on purpose. One text in Chinese has most of the words of
-the control set: Oficrab makes 648 pages of it instead of 788.
+the control set: Foliarch makes 648 pages of it instead of 788.
 
 The control set led to fixes, such as the usual style of objects on slides, so it is no longer
-independent. Nothing was compared with Word, so how close Oficrab comes to it in RTF files is not
-known. The LibreOffice used here has no equations: it leaves them empty, and those of Oficrab were
+independent. Nothing was compared with Word, so how close Foliarch comes to it in RTF files is not
+known. The LibreOffice used here has no equations: it leaves them empty, and those of Foliarch were
 looked at by eye. In four presentations of the control set LibreOffice sets letters apart, which
 pdftotext takes for other words; the letters are the same.
 
@@ -612,16 +612,16 @@ of its newest template. The control set led to many fixes, so it is no longer in
 
 | Converter | 3 pages (`3page`) | 77 files of the corpus |
 |---|---|---|
-| Oficrab, 1 thread | 0.05 s, 54 MB | 0.35 s |
-| Oficrab, 8 threads | | 0.16 s |
+| Foliarch, 1 thread | 0.05 s, 54 MB | 0.35 s |
+| Foliarch, 8 threads | | 0.16 s |
 | LibreOffice, 1 process | 0.36 s, 184 MB | 5.34 s |
 
-## Pages of CSV files match unless Oficrab keeps what Calc rewrites
+## Pages of CSV files match unless Foliarch keeps what Calc rewrites
 
 The corpus is 138 CSV and TSV files: 68 from the tests of LibreOffice, 47 lists of
 interfaces from its `qadevOOo/objdsc`, 7 from the `csv` crate, 3 from rwml, and 13
 written for this purpose. The control set is 48 other lists from `qadevOOo/objdsc`,
-which are simple and were not used to tune Oficrab.
+which are simple and were not used to tune Foliarch.
 LibreOffice was asked to detect the separator and the encoding
 (`--infilter="Text - txt - csv (StarCalc):DETECT,34,DETECT,1,,0,false,false"`).
 
@@ -635,14 +635,14 @@ LibreOffice was asked to detect the separator and the encoding
 Most differences are deliberate: values stay as written, formulas are not
 calculated, and spaces and colons do not separate fields.
 
-| Table with 8 columns | Pages | | Oficrab | LibreOffice |
+| Table with 8 columns | Pages | | Foliarch | LibreOffice |
 |---|---|---|---|---|
 | 10,000 rows | 378 | Time | 1.6 s | 3.1 s |
 | | | Memory | 75 MB | 286 MB |
 | 100,000 rows | 3774 | Time | 16.5 s | 32.2 s |
 | | | Memory | 639 MB | 917 MB |
 
-## Oficrab reads clean scans as well as Tesseract and poor photos much better
+## Foliarch reads clean scans as well as Tesseract and poor photos much better
 
 Measured on 2026-12-24 with the models of `tools/ocr_models.py`, without the reader for
 handwriting, and Tesseract 5.5.0
@@ -655,9 +655,9 @@ are reserved.
 A word is found when it is anywhere on the page, exactly as written apart from
 punctuation at its ends. "In order" is the longest common sequence of words.
 
-| Share of words | | Oficrab | Tesseract |
+| Share of words | | Foliarch | Tesseract |
 |---|---|---|---|
-| 100 pages that were used to tune Oficrab | Found | 99.02% | 98.74% |
+| 100 pages that were used to tune Foliarch | Found | 99.02% | 98.74% |
 | | Right, of those that were read | 98.51% | 98.26% |
 | | Found in order | 96.12% | 96.09% |
 | 100 other pages | Found | 98.95% | 98.25% |
@@ -676,12 +676,12 @@ real photos were measured. Tesseract does far better when someone prepares them:
 enlarged 2.3 times and with `thresholding_method=2`, it finds 96.52%, of which
 96.43% are right, and 91.30% in order.
 
-Oficrab takes a little less time than the most accurate models of Tesseract, and more
+Foliarch takes a little less time than the most accurate models of Tesseract, and more
 than twice that of its fast ones, which are as accurate on clean pages. Measured on 8
 virtual processors (4 cores, 2.6 GHz), with one process for each page for Tesseract.
-"Before" is Oficrab when `rten` still ran the networks:
+"Before" is Foliarch when `rten` still ran the networks:
 
-| Time | Oficrab | Before | Tesseract, best models | Tesseract, fast models |
+| Time | Foliarch | Before | Tesseract, best models | Tesseract, fast models |
 |---|---|---|---|---|
 | 100 pages, tuned | 48 s | 62 s | 57 s | 21 s |
 | 100 pages, others | 46 s | 61 s | 60 s | 20 s |
@@ -690,7 +690,7 @@ virtual processors (4 cores, 2.6 GHz), with one process for each page for Tesser
 | One page alone | 0.9 s | 3.0 s | | |
 
 Tesseract is quick with the photos because it overlooks most lines, and it was given
-the pages of the PDF file as pictures. Oficrab needs 345 MB for one page.
+the pages of the PDF file as pictures. Foliarch needs 345 MB for one page.
 
 Lines of print in Spanish, French, German, Portuguese, Polish, Chinese and Japanese
 were read with one wrong character or none, but that was one clean line each. Of Korean, Russian
@@ -718,7 +718,7 @@ A filter costs more time than it saves, because it is checked last, for the docu
 with some of the words. A query of two words takes 0.31 ms without one and 0.74 ms with
 one (99 of 100 are below 2.6 ms). The labels of all passages add 2.8 MB to the file.
 
-The pages of the section above were read by Oficrab and put into an index. Then it was
+The pages of the section above were read by Foliarch and put into an index. Then it was
 asked for words that the true text has on one page only, up to 20 for each page:
 
 | | 100 clean pages | 40 poor photos |
@@ -789,7 +789,7 @@ GNHK, Belfort and the notebooks, so writers and paper there may be alike; it nev
 IAM, RIMES or POPP. No lines in Spanish were measured, because none with a known text were
 at hand.
 
-Print stays as it was. With the reader for handwriting, Oficrab finds 98.55% of the words on
+Print stays as it was. With the reader for handwriting, Foliarch finds 98.55% of the words on
 25 of the 100 other pages above instead of 98.48%, and 98.54% on the 40 poor photos
 instead of 98.58%. The PDF file with 27 pages takes about 1 s longer.
 
@@ -797,7 +797,7 @@ instead of 98.58%. The PDF file with 27 pages takes about 1 s longer.
 
 Measured on 2026-12-26 with the code after 0.3.0. Median of 20 runs in one process, from the
 description to the bytes of the PDF. The fonts were listed before, which took 74 ms once.
-The documents are the examples of `oficrab-pdf`.
+The documents are the examples of `foliarch-pdf`.
 
 | Document | Pages | Time | Size |
 |---|---|---|---|
@@ -823,14 +823,14 @@ A reader of barcodes (zxing-cpp) read all of 400 random QR codes and barcodes.
 
 ## Text of PDF files is that of pdftotext
 
-150 PDF files that LibreOffice made from the DOCX corpus, chosen at random. Oficrab
+150 PDF files that LibreOffice made from the DOCX corpus, chosen at random. Foliarch
 finds 99.78% of the words that `pdftotext` finds, and 96.34% in the same order. The
 order differs mostly in tables and columns, where neither is always right.
 
-## Documents that were not used to tune Oficrab
+## Documents that were not used to tune Foliarch
 
 185 DOCX files from the tests of office2pdf and rwml, none of which is in the
-corpus above. Oficrab converts 168; the others are 13 damaged archives, 2
+corpus above. Foliarch converts 168; the others are 13 damaged archives, 2
 encrypted files, one with a DTD and one that is nested too deeply.
 
 | Same fonts | |
@@ -846,7 +846,7 @@ and Korean words that stay whole. They are therefore no longer independent. Befo
 had the same number of pages and 108 had 95% of the words in place too, but the
 mean share was 82.4%.
 
-This was measured before Oficrab followed the rules of Word. With 218 files that both
+This was measured before Foliarch followed the rules of Word. With 218 files that both
 convert now, from newer versions of the same projects, the change lowered the mean share
 from 84.4% to 74.8%, and 216 files have the same number of pages before and after. Most
 files that lost have no styles, so that they get those of Word's template.
@@ -854,12 +854,12 @@ files that lost have no styles, so that they get those of Word's template.
 ## What these numbers do not say
 
 - LibreOffice is not Office. Where LibreOffice departs from Office on purpose or by
-  mistake, Oficrab may be closer to Office and still count as different.
+  mistake, Foliarch may be closer to Office and still count as different.
 - Word documents were compared with PDF files that Word wrote, not with Word itself,
   which does not run here. Most of the files do not name the version.
 - Both divide words by patterns of their own. In the 249 files that ask for
   automatic hyphenation, a different division moves the words after it.
-- pdftotext reports East Asian words 2 to 3 points higher in Oficrab's PDF than in
+- pdftotext reports East Asian words 2 to 3 points higher in Foliarch's PDF than in
   LibreOffice's although they are drawn at the same height. Such words count as
   displaced.
 - Only positions of words are compared. Images, borders and colours were looked

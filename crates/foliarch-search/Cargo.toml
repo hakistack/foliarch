@@ -1,0 +1,13 @@
+[package]
+name = "foliarch-search"
+description = "Finds words in documents and scanned pages for Foliarch, in spite of typing and reading errors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+foliarch-core.workspace = true
+
+[lints]
+workspace = true

@@ -15,10 +15,10 @@ into two: filters over all channels and filters over single ones.
 
 ## Decision
 
-`oficrab-net` reads ONNX files and runs those operators. It keeps the channels of a pixel
+`foliarch-net` reads ONNX files and runs those operators. It keeps the channels of a pixel
 next to each other, so that several outputs of several pixels are summed in registers.
 `pulp` gives safe access to them and chooses the widest that the processor has while
-Oficrab runs. Normalizations become part of the filter before them when a network is
+Foliarch runs. Normalizations become part of the filter before them when a network is
 loaded.
 
 A network with an operator that is not known is refused when it is loaded.
@@ -29,4 +29,4 @@ A network with an operator that is not known is refused when it is loaded.
 - All pictures that an engine reads at the same time share its threads, so that none
   waits for work while others are busy.
 - Other models can need operators that have to be added first.
-- There is no `unsafe` in Oficrab for this. `pulp` contains it.
+- There is no `unsafe` in Foliarch for this. `pulp` contains it.

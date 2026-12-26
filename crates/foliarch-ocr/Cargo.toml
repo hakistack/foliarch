@@ -1,0 +1,16 @@
+[package]
+name = "foliarch-ocr"
+description = "Reads text in pictures for Foliarch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+foliarch-core.workspace = true
+foliarch-image.workspace = true
+foliarch-net.workspace = true
+rayon.workspace = true
+
+[lints]
+workspace = true

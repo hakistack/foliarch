@@ -1,0 +1,17 @@
+[package]
+name = "foliarch-odf"
+description = "Reads OpenDocument files for Foliarch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+foliarch-calc.workspace = true
+foliarch-core.workspace = true
+foliarch-image.workspace = true
+foliarch-package.workspace = true
+roxmltree.workspace = true
+
+[lints]
+workspace = true

@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use oficrab::{
+use foliarch::{
     ConvertOptions, DiagnosticKind, Diagnostics, Engine, Error, Format, Limits, Moment, Report,
 };
 use serde_json::{Value, json};

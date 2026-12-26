@@ -1,0 +1,15 @@
+[package]
+name = "foliarch-embed"
+description = "Tells for Foliarch what texts are about, as vectors that can be compared"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+foliarch-core.workspace = true
+foliarch-net.workspace = true
+rayon.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "foliarch-calc"
+description = "Evaluates formulas and number formats of workbooks for Foliarch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+foliarch-core.workspace = true
+libm.workspace = true
+
+[lints]
+workspace = true

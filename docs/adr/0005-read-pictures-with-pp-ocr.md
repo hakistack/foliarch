@@ -14,11 +14,11 @@ and read lines, know the accents of Spanish, and are small. Networks need a runt
 
 ## Decision
 
-`oficrab-ocr` runs three networks of PP-OCRv6 with code of its own
+`foliarch-ocr` runs three networks of PP-OCRv6 with code of its own
 ([ADR 6](0006-run-networks-with-own-code.md)): the tiny detector, the tiny reader, and
 the small reader for words in which the tiny one doubts a letter. On 100 pages that
 finds 99.02% of the words, against 99.03% with the small reader alone, in about 60% of
-its time. Everything around the networks is Oficrab's own, above all the order of
+its time. Everything around the networks is Foliarch's own, above all the order of
 reading, which the models do not give.
 
 A fourth network reads handwriting. It is the small reader, trained further on openly
@@ -29,16 +29,16 @@ word, it harmed print. It lies in a release of the repository, because it is our
 card names the training material.
 
 The models stay outside of the repository and of the binary. `tools/ocr_models.py`
-downloads fixed revisions and checks them. Oficrab works without the fourth.
+downloads fixed revisions and checks them. Foliarch works without the fourth.
 
-`oficrab-scan` reads and draws PDF files with hayro 0.7.1, because krilla uses the same
+`foliarch-scan` reads and draws PDF files with hayro 0.7.1, because krilla uses the same
 version of its parser.
 
 ## Consequences
 
-- Oficrab finds as many words as Tesseract on clean pages and far more on poor photos. It
+- Foliarch finds as many words as Tesseract on clean pages and far more on poor photos. It
   is about as fast as its accurate models and slower than its fast ones
   ([BENCHMARKS.md](../../BENCHMARKS.md)).
-- Without the models, pictures stay unread, and Oficrab says so.
+- Without the models, pictures stay unread, and Foliarch says so.
 - What the networks cannot do, such as slanted handwriting and Cyrillic, Greek, Korean
   and Arabic letters, needs other models or more training.

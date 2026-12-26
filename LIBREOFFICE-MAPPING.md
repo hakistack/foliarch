@@ -6,22 +6,22 @@ without tests.
 
 ## Modules
 
-| LibreOffice | Lines | Role | Oficrab |
+| LibreOffice | Lines | Role | Foliarch |
 |---|---|---|---|
-| `sw/source/writerfilter` | 71,244 | DOCX and RTF import | `oficrab-ooxml` (DOCX), `oficrab-rtf` |
-| `sw` | 1,027,156 | Writer: model, layout, UI | `oficrab-core::word`, `oficrab-layout` |
-| `sw/source/filter/ww8` | 104,284 | DOC import and export | `oficrab-doc` (import) |
-| `oox` | 113,989 | DrawingML, PPTX | `oficrab-ooxml::pptx`, `oficrab-ooxml::docx::{drawing, geometry, color, plain_text, drawing_table}` |
-| `vcl` | 548,644 | Fonts, drawing, PDF export | `oficrab-layout::fonts`, `oficrab-pdf`; crates for the rest |
-| `emfio` | 9,500 | EMF and WMF import | `oficrab-image::metafile`, also for the metafiles of `vcl` |
-| `editeng` | 84,025 | Text attributes, text in shapes | `oficrab-core::word` |
+| `sw/source/writerfilter` | 71,244 | DOCX and RTF import | `foliarch-ooxml` (DOCX), `foliarch-rtf` |
+| `sw` | 1,027,156 | Writer: model, layout, UI | `foliarch-core::word`, `foliarch-layout` |
+| `sw/source/filter/ww8` | 104,284 | DOC import and export | `foliarch-doc` (import) |
+| `oox` | 113,989 | DrawingML, PPTX | `foliarch-ooxml::pptx`, `foliarch-ooxml::docx::{drawing, geometry, color, plain_text, drawing_table}` |
+| `vcl` | 548,644 | Fonts, drawing, PDF export | `foliarch-layout::fonts`, `foliarch-pdf`; crates for the rest |
+| `emfio` | 9,500 | EMF and WMF import | `foliarch-image::metafile`, also for the metafiles of `vcl` |
+| `editeng` | 84,025 | Text attributes, text in shapes | `foliarch-core::word` |
 | `sot` | 12,684 | OLE storage | crate `cfb`, for detection |
-| `filter` | 66,210 | Filter registry, assorted filters | `oficrab::format` |
-| `sc` | 833,612 | Calc: XLSX, XLSB and XLS import, calculation, layout, UI | `oficrab-ooxml::xlsx`, `oficrab-xls`, `oficrab-csv`, `oficrab-core::sheet`, `oficrab-layout::sheet`; about 460 functions in `oficrab-calc` |
-| `sd` | 298,060 | Impress and Draw | `oficrab-ppt`, `oficrab-core::slide`, `oficrab-layout::slide` |
-| `xmloff` | 185,398 | ODF | `oficrab-odf`: texts, spreadsheets, presentations, drawings, shapes, charts |
-| `starmath` | | Equations | `oficrab-core::math`, `oficrab-ooxml::docx::math`, `oficrab-layout::math` |
-| `chart2` | | Charts | `oficrab-core::chart`, `oficrab-ooxml::docx::chart`, `oficrab-layout::chart` |
+| `filter` | 66,210 | Filter registry, assorted filters | `foliarch::format` |
+| `sc` | 833,612 | Calc: XLSX, XLSB and XLS import, calculation, layout, UI | `foliarch-ooxml::xlsx`, `foliarch-xls`, `foliarch-csv`, `foliarch-core::sheet`, `foliarch-layout::sheet`; about 460 functions in `foliarch-calc` |
+| `sd` | 298,060 | Impress and Draw | `foliarch-ppt`, `foliarch-core::slide`, `foliarch-layout::slide` |
+| `xmloff` | 185,398 | ODF | `foliarch-odf`: texts, spreadsheets, presentations, drawings, shapes, charts |
+| `starmath` | | Equations | `foliarch-core::math`, `foliarch-ooxml::docx::math`, `foliarch-layout::math` |
+| `chart2` | | Charts | `foliarch-core::chart`, `foliarch-ooxml::docx::chart`, `foliarch-layout::chart` |
 
 ## Filters
 
@@ -30,7 +30,7 @@ export; 65 of them do both. By document type: 48 text, 50 spreadsheet,
 35 presentation, 62 drawing, 29 web, master document, formula, chart and
 database, and 70 without a document service, mostly images.
 
-Oficrab replaces the import filters of the DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP,
+Foliarch replaces the import filters of the DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP,
 ODG and RTF families and three filters for export (PDF from Writer, Calc, Impress and Draw), and parts of the plain text export.
 
 Many import filters for old formats are wrappers in `writerperfect` around
@@ -42,7 +42,7 @@ porting those libraries, not LibreOffice.
 
 All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 
-| Rule | LibreOffice | Oficrab |
+| Rule | LibreOffice | Foliarch |
 |---|---|---|
 | Ascent, descent and line gap | `vcl/source/font/fontmetric.cxx`, `FontMetricData::ImplCalcLineSpacing` | `fonts.rs` |
 | Font substitutes | `officecfg/registry/data/org/openoffice/VCL.xcu`, reduced | `fonts.rs` |
@@ -75,23 +75,23 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Space around objects, objects on their side | `sw/source/writerfilter/dmapper/GraphicImport.cxx`, `lcl_doMSOWidthHeightSwap` | `drawing.rs` |
 | Preset shapes | `oox/source/drawingml/customshapes/presetShapeDefinitions.xml`, packed by `tools/presets.py` | `presets.txt` |
 | Outlines that text is bent to | `oox/source/export/presetTextWarpDefinitions.xml`, packed by `tools/presets.py` | `presets.txt` |
-| WordArt | `svx/source/customshapes/EnhancedCustomShapeFontWork.cxx`; `oox/source/shape/WpsContext.cxx`, `onEndElement`; `oox/source/vml/vmlformatting.cxx`, `TextpathModel` | `warp.rs`, `oficrab-ooxml`: `drawing.rs` |
-| Round and square ends of dashes | `oox/source/drawingml/lineproperties.cxx`, `LineProperties::pushToPropMap` | `oficrab-core`: `drawing.rs` |
+| WordArt | `svx/source/customshapes/EnhancedCustomShapeFontWork.cxx`; `oox/source/shape/WpsContext.cxx`, `onEndElement`; `oox/source/vml/vmlformatting.cxx`, `TextpathModel` | `warp.rs`, `foliarch-ooxml`: `drawing.rs` |
+| Round and square ends of dashes | `oox/source/drawingml/lineproperties.cxx`, `LineProperties::pushToPropMap` | `foliarch-core`: `drawing.rs` |
 | Arcs of shapes, lighter and darker faces | `svx/source/customshapes/EnhancedCustomShape2d.cxx` | `geometry.rs` |
 | Gradients of VML | `oox/source/vml/vmlformatting.cxx`, `FillModel::pushToPropMap` | `paint.rs` |
 | Tiled and cropped picture fills, theme gradients | `oox/source/drawingml/fillproperties.cxx`, `FillProperties::pushToPropMap` | `paint.rs` |
-| Image effects | the same file, `GraphicProperties::pushToPropMap`; `vcl/source/bitmap/bitmap.cxx`, `Bitmap::Adjust`; `Color::GetLuminance` | `effects.rs`, `oficrab-image`: `recolor.rs` |
+| Image effects | the same file, `GraphicProperties::pushToPropMap`; `vcl/source/bitmap/bitmap.cxx`, `Bitmap::Adjust`; `Color::GetLuminance` | `effects.rs`, `foliarch-image`: `recolor.rs` |
 | Shadows and glows | `drawinglayer/source/primitive2d/glowprimitive2d.cxx`, `shadowprimitive2d.cxx`, `GlowSoftEgdeShadowTools.cxx` | `halo.rs` |
 | When a page background shows | `sw/source/writerfilter/dmapper/DomainMapper.cxx`, `SettingsTable.cxx` | `paint.rs`, `tables.rs` |
 | Number formats of fields | `DomainMapper_Impl.cxx`, `lcl_ParseNumberingType` | `body.rs` |
 | Arrowheads | `oox/source/drawingml/lineproperties.cxx`, `lclPushMarkerProperties` | `line_ends.rs` |
-| Defaults of charts | `oox/source/drawingml/chart/`, files named in the comments | `chart.rs` in `oficrab-ooxml` |
+| Defaults of charts | `oox/source/drawingml/chart/`, files named in the comments | `chart.rs` in `foliarch-ooxml` |
 | 3D charts: proportions, angles, light | `chart2/source/view/diagram/VDiagram.cxx`, `adjustAspectRatio3d`; `chart2/source/tools/ThreeDHelper.cxx`; `chart2/source/view/charttypes/BarChart.cxx`, `getPreferredDiagramAspectRatio` | `scene.rs`, `solid.rs` |
 | Labels in and around 3D pies, pies with a second plot | `chart2/source/view/charttypes/PieChart.cxx`, `performLabelBestFitInnerPlacement`, `leftConnEndpoints` | `polar.rs` |
 | Data tables of charts | `chart2/source/view/main/DataTableView.cxx` | `table.rs` in `chart/` |
 | Trend lines and their equations | `chart2/source/tools/*RegressionCurveCalculator.cxx`; `chart2/source/view/charttypes/VSeriesPlotter.cxx`, `createRegressionCurveEquationShapes` | `curve.rs`, `plot.rs` |
 | Changes of theme colours | `oox/source/drawingml/color.cxx`, `Color::getColor` | `color.rs` |
-| Automatic text colour | `tools/source/generic/color.cxx`, `Color::IsDark`; `svx/source/sdr/attribute/sdrallfillattributeshelper.cxx`, `getAverageColor` | `lines.rs`, `oficrab-core`: `drawing.rs` |
+| Automatic text colour | `tools/source/generic/color.cxx`, `Color::IsDark`; `svx/source/sdr/attribute/sdrallfillattributeshelper.cxx`, `getAverageColor` | `lines.rs`, `foliarch-core`: `drawing.rs` |
 | Transparent letters | `sw/source/writerfilter/dmapper/DomainMapper.cxx`, `LN_textFill_textFill` | `props.rs`, `lines.rs` |
 | Emphasis marks | `vcl/source/font/EmphasisMark.cxx`; `vcl/source/outdev/font.cxx`, `ImplDrawEmphasisMarks` | `emphasis.rs` |
 | Superscript size | `include/editeng/escapementitem.hxx`, `DFLT_ESC_PROP` | `shape.rs` |
@@ -109,44 +109,44 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Floating tables across pages | `sw/source/core/layout/flycnt.cxx`, `SwFlyAtContentFrame`; `fly.cxx`, `GetFlyAnchorBottom`; `tabfrm.cxx`, `SwTabFrame::Split` | `pages.rs`, `table.rs` |
 | Borders of text frames | `DomainMapper_Impl.cxx`, `lcl_MoveBorderPropertiesToFrame` | `drawing.rs` |
 | Picture bullets | `NumberingManager.cxx`, `ListsManager::lcl_sprm` | `body.rs` |
-| Look of tracked changes | `sw/source/uibase/config/modcfg.cxx`; `sw/source/uibase/app/swmodul1.cxx`, `lcl_GetAuthorColor`; `sw/source/core/text/redlnitr.cxx`, `SwRedlineItr::Seek` | `changes.rs` in `oficrab-layout` |
+| Look of tracked changes | `sw/source/uibase/config/modcfg.cxx`; `sw/source/uibase/app/swmodul1.cxx`, `lcl_GetAuthorColor`; `sw/source/core/text/redlnitr.cxx`, `SwRedlineItr::Seek` | `changes.rs` in `foliarch-layout` |
 | Bars beside changed lines | `sw/source/core/text/frmpaint.cxx`, `SwExtraPainter` | `changes.rs`, `flow.rs` |
 | Old and new numbers of list items | `sw/source/core/txtnode/ndtxt.cxx`, `SwTextNode::AddToList`; `sw/source/core/text/txtfld.cxx`, `NewNumberPortion` | `numbering.rs` |
-| Changed rows and cells | `sw/source/core/table/swtable.cxx`, `UpdateTextChangesOnly`; `sw/source/core/layout/paintfrm.cxx` | `changes.rs` in `oficrab-ooxml`, `table.rs` |
+| Changed rows and cells | `sw/source/core/table/swtable.cxx`, `UpdateTextChangesOnly`; `sw/source/core/layout/paintfrm.cxx` | `changes.rs` in `foliarch-ooxml`, `table.rs` |
 | When a document hides its changes | `sw/source/writerfilter/dmapper/SettingsTable.cxx`, `ApplyProperties` | `tables.rs` |
 | Column widths | `sw/source/writerfilter/dmapper/PropertyMap.cxx`, `ApplyColumnProperties` | `body.rs` |
 | Space and line above footnotes | `sw/source/core/layout/ftnfrm.cxx`, `SwFootnoteContFrame` | `pages.rs` |
 | Height of headers and footers | `PropertyMap.cxx`, `PrepareHeaderFooterProperties` | `pages.rs` |
-| EMF records | `emfio/source/reader/emfreader.cxx`, `EmfReader::ReadEnhWMF` | `oficrab-image`: `emf.rs` |
+| EMF records | `emfio/source/reader/emfreader.cxx`, `EmfReader::ReadEnhWMF` | `foliarch-image`: `emf.rs` |
 | WMF records, size of a WMF file | `emfio/source/reader/wmfreader.cxx`, `WmfReader::ReadHeader`, `GetPlaceableBound` | `wmf.rs` |
 | Mapping, fonts, masks of bitmaps | `emfio/source/reader/mtftools.cxx`, `MtfTools::ImplMap`, `DrawText`, `ResolveBitmapActions` | `gdi.rs`, `text.rs` |
 | EMF+ records, gradients along outlines | `drawinglayer/source/tools/emfphelperdata.cxx`, `EmfPlusHelperData` | `emfplus.rs`, `gradient.rs` |
 | EMF+ dashes and line ends | `drawinglayer/source/tools/emfppen.cxx`, `EMFPPen::GetStrokeAttribute`; `EmfPlusHelperData::CreateLineEnd` | `pen.rs`, `objects.rs` |
 | Order of drawing on a sheet, place on the page | `sc/source/ui/view/printfun.cxx`, `ScPrintFunc::PrintPage`, `PrintArea` | `sheet.rs` |
-| Paragraphs, frames and right-to-left sides of DOC files | MS-DOC; `sw/source/filter/ww8/ww8par6.cxx`, `SwWW8ImplReader::Read_LR`, `WW8FlyPara` | `oficrab-doc`: `format.rs`, `grid.rs` |
-| Tables of DOC files, their edges and merged cells | MS-DOC; `ww8par2.cxx`, `WW8TabDesc`, `WW8TabBandDesc` | `oficrab-doc`: `table.rs`, `grid.rs` |
-| Settings of DOC files | MS-DOC; `ww8scan.cxx`, `WW8Dop` | `oficrab-doc`: `settings.rs` |
-| Kinds of fields by number | `ww8/fields.cxx`, `GetEnglishFieldName`; checked with the fields in the files of both corpora | `oficrab-doc`: `body.rs` |
-| Shapes of DOC, XLS and PPT files, their fills, lines and colours | MS-ODRAW; `filter/source/msfilter/msdffimp.cxx`, `MSO_CLR_ToColor`; `ww8graf.cxx` | `oficrab-art`; `oficrab-doc`: `shape.rs` |
-| Shared formulas, stored results, settings of sheets in XLS files | MS-XLS; `sc/source/filter/excel/impop.cxx`, `excform8.cxx`, `xiview.cxx` | `oficrab-xls`: `formula.rs`, `sheet.rs` |
-| Records of XLSB files | MS-XLSB; numbers of records in `sc/source/filter/inc/biffhelper.hxx` | `oficrab-ooxml`: `xlsx/binary.rs`, `xlsx/binary/` |
-| Page setup of XLS files | `sc/source/filter/excel/xipage.cxx` | `oficrab-xls`: `page.rs` |
-| Objects and form controls of XLS files | `sc/source/filter/excel/xiescher.cxx` | `oficrab-xls`: `object.rs` |
-| Charts of XLS files and their automatic colours and lines | `sc/source/filter/excel/xichart.cxx`, `xlchart.cxx` | `oficrab-xls`: `chart.rs`, `chart/axis.rs`, `chart/series.rs` |
+| Paragraphs, frames and right-to-left sides of DOC files | MS-DOC; `sw/source/filter/ww8/ww8par6.cxx`, `SwWW8ImplReader::Read_LR`, `WW8FlyPara` | `foliarch-doc`: `format.rs`, `grid.rs` |
+| Tables of DOC files, their edges and merged cells | MS-DOC; `ww8par2.cxx`, `WW8TabDesc`, `WW8TabBandDesc` | `foliarch-doc`: `table.rs`, `grid.rs` |
+| Settings of DOC files | MS-DOC; `ww8scan.cxx`, `WW8Dop` | `foliarch-doc`: `settings.rs` |
+| Kinds of fields by number | `ww8/fields.cxx`, `GetEnglishFieldName`; checked with the fields in the files of both corpora | `foliarch-doc`: `body.rs` |
+| Shapes of DOC, XLS and PPT files, their fills, lines and colours | MS-ODRAW; `filter/source/msfilter/msdffimp.cxx`, `MSO_CLR_ToColor`; `ww8graf.cxx` | `foliarch-art`; `foliarch-doc`: `shape.rs` |
+| Shared formulas, stored results, settings of sheets in XLS files | MS-XLS; `sc/source/filter/excel/impop.cxx`, `excform8.cxx`, `xiview.cxx` | `foliarch-xls`: `formula.rs`, `sheet.rs` |
+| Records of XLSB files | MS-XLSB; numbers of records in `sc/source/filter/inc/biffhelper.hxx` | `foliarch-ooxml`: `xlsx/binary.rs`, `xlsx/binary/` |
+| Page setup of XLS files | `sc/source/filter/excel/xipage.cxx` | `foliarch-xls`: `page.rs` |
+| Objects and form controls of XLS files | `sc/source/filter/excel/xiescher.cxx` | `foliarch-xls`: `object.rs` |
+| Charts of XLS files and their automatic colours and lines | `sc/source/filter/excel/xichart.cxx`, `xlchart.cxx` | `foliarch-xls`: `chart.rs`, `chart/axis.rs`, `chart/series.rs` |
 | Printed area, scale, pages without content | the same file, `AdjustPrintArea`, `CalcZoom`, `PrintPageRanges::calculate`; `sc/source/core/data/table1.cxx`, `ScTable::GetPrintArea` | `sheet/paging.rs` |
 | Page breaks of sheets | `sc/source/core/data/table5.cxx`, `ScTable::UpdatePageBreaks` | `sheet/paging.rs` |
 | Height of rows | `sc/source/core/data/column2.cxx`, `ScColumn::GetOptimalHeight`, `GetNeededSize` | `sheet/grid.rs` |
 | Text in cells: alignment, overflow, shrinking, `###` | `sc/source/ui/view/output2.cxx`, `ScOutputData::LayoutStringsImpl`, `GetOutputArea`, `DrawRotated` | `sheet/cell.rs` |
 | Colour scales, data bars, icons | `sc/source/core/data/colorscale.cxx` | `sheet/look.rs` |
-| Fields and quotes of CSV files | `sc/source/ui/docshell/impex.cxx`, `ScImportExport::ScanNextFieldFromString`, `ReadCsvLine` | `oficrab-csv`: `fields.rs` |
+| Fields and quotes of CSV files | `sc/source/ui/docshell/impex.cxx`, `ScImportExport::ScanNextFieldFromString`, `ReadCsvLine` | `foliarch-csv`: `fields.rs` |
 | Separator of CSV files | `sfx2/source/doc/objstor.cxx`, `SfxObjectShell::DetectCsvSeparators` | `fields.rs` |
-| Page of a new sheet | `sc/source/core/data/stlpool.cxx`, `ScStyleSheetPool::CreateStandardStyles` | `oficrab-csv`: `lib.rs` |
+| Page of a new sheet | `sc/source/core/data/stlpool.cxx`, `ScStyleSheetPool::CreateStandardStyles` | `foliarch-csv`: `lib.rs` |
 | Width of columns that fit their text | `sc/source/core/data/column2.cxx`, `ScColumn::GetOptimalColWidth`; `sc/source/ui/docshell/docsh.cxx`, `ConvertFrom` | `sheet/grid.rs` |
-| Styles, colours and number formats of workbooks | `sc/source/filter/oox/stylesbuffer.cxx`, `numberformatsbuffer.cxx` | `xlsx/styles.rs`, `excel.rs` in `oficrab-core` |
-| Cells, rows and columns of OpenDocument | `sc/source/filter/xml/xmlcelli.cxx`, `ScXMLTableRowCellContext`; `xmlrowi.cxx`, `xmlcoli.cxx` | `oficrab-odf`: `sheet.rs` |
+| Styles, colours and number formats of workbooks | `sc/source/filter/oox/stylesbuffer.cxx`, `numberformatsbuffer.cxx` | `xlsx/styles.rs`, `excel.rs` in `foliarch-core` |
+| Cells, rows and columns of OpenDocument | `sc/source/filter/xml/xmlcelli.cxx`, `ScXMLTableRowCellContext`; `xmlrowi.cxx`, `xmlcoli.cxx` | `foliarch-odf`: `sheet.rs` |
 | Rows that keep their stored height | `sc/source/core/data/table2.cxx`, `ScTable::SetRowHeightRange`, `lcl_pixelSizeChanged` | `sheet/grid.rs` |
-| Styles of cells without a parent | `sc/source/core/data/stlsheet.cxx`, `ScStyleSheet::SetParent` | `oficrab-odf`: `style.rs` |
-| Data styles | `xmloff/source/style/xmlnumfi.cxx`; names and orders of dates by `tools/locales.py` | `number.rs`; `oficrab-calc`: `locales.txt` |
+| Styles of cells without a parent | `sc/source/core/data/stlsheet.cxx`, `ScStyleSheet::SetParent` | `foliarch-odf`: `style.rs` |
+| Data styles | `xmloff/source/style/xmlnumfi.cxx`; names and orders of dates by `tools/locales.py` | `number.rs`; `foliarch-calc`: `locales.txt` |
 | Shapes on sheets, place by their cells | `sc/source/filter/xml/XMLTableShapeImportHelper.cxx`; `sc/source/core/data/drwlayer.cxx`, `ScDrawLayer::RecalcPos` | `object.rs` |
 | Outlines of shapes and their formulas | OpenDocument 1.3 Part 3, 19.145 and 19.171; `svx/source/customshapes/EnhancedCustomShape2d.cxx` | `geometry.rs` |
 | Charts of OpenDocument, their defaults | `xmloff/source/chart/SchXMLPlotAreaContext.cxx`, `SchXMLSeries2Context.cxx`, `SchXMLChartContext.cxx`; `chart2/source/model/main` | `chart.rs`, `chart/series.rs` |
@@ -155,31 +155,31 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Space at the top of pages, leading of fonts | `sw/source/core/layout/flowfrm.cxx`, `SwFlowFrame::CalcUpperSpace`, `HasParaSpaceAtPages`; `sw/source/core/txtnode/fntcache.cxx`, `SwFntObj::GetFontLeading` | `flow.rs`, `lines.rs` |
 | Objects on slides that name no style | `sd/source/core/stlpool.cxx`, `SdStyleSheetPool::CreateLayoutStyleSheets`; `drawdoc.cxx`, `SetDefaultStyleSheet` | `object.rs`, `slide_table.rs` |
 | Dates and times on slides | `xmloff/source/draw/XMLNumberStyles.cxx`; `editeng/source/items/flditem.cxx`, `SvxDateField` | `number.rs`, `text.rs` |
-| Metafiles of StarView | `vcl/source/filter/svm/SvmReader.cxx`; `dibtools.cxx` | `oficrab-image`: `metafile/svm.rs` |
-| Words of RTF, their groups and code pages | Rich Text Format 1.9.1; `sw/source/writerfilter/rtftok/rtfdispatchdestination.cxx`, `rtfdispatchflag.cxx`, `rtfdispatchvalue.cxx`, `rtfcharsets.cxx` | `oficrab-rtf`: `body.rs`, `format.rs`, `font.rs` |
-| Shapes of RTF files | `rtfsdrimport.cxx`, `RTFSdrImport::resolve`; names of properties in `include/svx/msdffdef.hxx` | `oficrab-rtf`: `shape.rs`, `property.rs` |
+| Metafiles of StarView | `vcl/source/filter/svm/SvmReader.cxx`; `dibtools.cxx` | `foliarch-image`: `metafile/svm.rs` |
+| Words of RTF, their groups and code pages | Rich Text Format 1.9.1; `sw/source/writerfilter/rtftok/rtfdispatchdestination.cxx`, `rtfdispatchflag.cxx`, `rtfdispatchvalue.cxx`, `rtfcharsets.cxx` | `foliarch-rtf`: `body.rs`, `format.rs`, `font.rs` |
+| Shapes of RTF files | `rtfsdrimport.cxx`, `RTFSdrImport::resolve`; names of properties in `include/svx/msdffdef.hxx` | `foliarch-rtf`: `shape.rs`, `property.rs` |
 | Table styles that every workbook knows | `sc/source/filter/oox/tablestyle.cxx` and LibreOffice's list, packed by `tools/table_styles.py` | `xlsx/table_styles.txt` |
-| Headers and footers of sheets | `sc/source/filter/oox/pagesettings.cxx`, `HeaderFooterParser` | `excel/header.rs` in `oficrab-core` |
-| Saved versions, masters and slides of PPT files | MS-PPT 2.1.2; `filter/source/msfilter/svdfppt.cxx`, `SdrPowerPointImport`, `ImportPage` | `oficrab-ppt`: `file.rs`, `lib.rs` |
-| Styles of text, lists and rulers of PPT files | MS-PPT 2.9; `svdfppt.cxx`, `PPTStyleSheet`, `PPTParagraphObj::ApplyTo`, `PPTNumberFormatCreator` | `oficrab-ppt`: `style.rs`, `text.rs` |
-| Headers, footers and links of PPT files | `svdfppt.cxx`, `PPTTextObj`; `sd/source/filter/ppt/pptin.cxx` | `oficrab-ppt`: `lib.rs`, `text.rs` |
+| Headers and footers of sheets | `sc/source/filter/oox/pagesettings.cxx`, `HeaderFooterParser` | `excel/header.rs` in `foliarch-core` |
+| Saved versions, masters and slides of PPT files | MS-PPT 2.1.2; `filter/source/msfilter/svdfppt.cxx`, `SdrPowerPointImport`, `ImportPage` | `foliarch-ppt`: `file.rs`, `lib.rs` |
+| Styles of text, lists and rulers of PPT files | MS-PPT 2.9; `svdfppt.cxx`, `PPTStyleSheet`, `PPTParagraphObj::ApplyTo`, `PPTNumberFormatCreator` | `foliarch-ppt`: `style.rs`, `text.rs` |
+| Headers, footers and links of PPT files | `svdfppt.cxx`, `PPTTextObj`; `sd/source/filter/ppt/pptin.cxx` | `foliarch-ppt`: `lib.rs`, `text.rs` |
 | Which placeholder an object follows | `oox/source/ppt/pptshapecontext.cxx`; `pptshape.cxx`, `PPTShape::findPlaceholder`, `addShape` | `pptx/mod.rs` |
 | Bullets and sizes of paragraphs on slides | `oox/source/drawingml/textparagraph.cxx`, `TextParagraph::insertAt`; `textparagraphproperties.cxx`, `BulletList` | `plain_text.rs` |
 | Line heights on slides | `editeng/source/editeng/impedit3.cxx`, `RecalcFormatterFontMetrics` | `shape.rs`, `lines.rs` |
 | Distances around text that is higher than its shape, turned text | `oox/source/drawingml/textbodyproperties.cxx`, `pushTextDistances` | `drawing.rs` in both crates |
-| SmartArt without a stored drawing | ECMA-376 Part 1, 21.4, and drawings by Office; compared with `oox/source/drawingml/diagram/diagramlayoutatoms.cxx`, `AlgAtom::layoutShape` | `diagram.rs` and `diagram/` in `oficrab-ooxml` and `oficrab-layout` |
+| SmartArt without a stored drawing | ECMA-376 Part 1, 21.4, and drawings by Office; compared with `oox/source/drawingml/diagram/diagramlayoutatoms.cxx`, `AlgAtom::layoutShape` | `diagram.rs` and `diagram/` in `foliarch-ooxml` and `foliarch-layout` |
 | Table styles that every presentation knows | `oox/source/drawingml/table/predefined-table-styles.cxx`, packed by `tools/drawing_table_styles.py` | `drawing_table_styles.txt` |
 | Dimension lines | `svx/source/svdraw/svdomeas.cxx`; `svx/source/sdr/primitive2d/sdrmeasureprimitive2d.cxx` | `measure.rs` |
 | Ways of connectors | `svx/source/svdraw/svdoedge.cxx`, `SdrEdgeObj::ImpCalcEdgeTrack` | `connector.rs` |
 | Marks at the ends of lines in OpenDocument | `basegfx/source/polygon/b2dlinegeometry.cxx`, `createAreaGeometryForLineStartEnd`; `drawinglayer/source/primitive2d/polygonprimitive2d.cxx`, `PolygonStrokeArrowPrimitive2D` | `marker.rs` |
-| Gradients around a point | `basegfx/source/tools/gradienttools.cxx`; `drawinglayer/source/texture/texture.cxx` | `graphic.rs`; `oficrab-pdf`: `lib.rs` |
-| Hatches | `drawinglayer/source/texture/texture.cxx`, `GeoTexSvxHatch` | `oficrab-pdf`: `lib.rs` |
+| Gradients around a point | `basegfx/source/tools/gradienttools.cxx`; `drawinglayer/source/texture/texture.cxx` | `graphic.rs`; `foliarch-pdf`: `lib.rs` |
+| Hatches | `drawinglayer/source/texture/texture.cxx`, `GeoTexSvxHatch` | `foliarch-pdf`: `lib.rs` |
 | Dashes of OpenDocument | `svx/source/xoutdev/xattr.cxx`, `XDash::CreateDotDashArray` | `graphic.rs` |
 
-Text wrap, column balancing, page breaking and row splitting are Oficrab's own
+Text wrap, column balancing, page breaking and row splitting are Foliarch's own
 algorithms. Their results were compared with LibreOffice.
 
-## Where Oficrab differs on purpose
+## Where Foliarch differs on purpose
 
 Word documents follow Word where PDF files that Word wrote show other rules than
 LibreOffice's. The rules marked with W come from the notes and the code of
@@ -281,7 +281,7 @@ Other differences:
 - Numbers in the equation of a trend line have up to 12 digits. LibreOffice
   shows 15, of which the last can be errors of rounding.
 - Of the charts that came with Office 2016, LibreOffice draws only the
-  histogram. Oficrab draws all but maps (`docx/chart/extended.rs`). Their shape
+  histogram. Foliarch draws all but maps (`docx/chart/extended.rs`). Their shape
   comes from the pictures in Microsoft's help, and their numbers from these
   sources:
   - Bins are 3.5 standard deviations by the cube root of the number of values
@@ -291,7 +291,7 @@ Other differences:
     does not round them.
   - Quartiles are those of the functions `QUARTILE.EXC` and `QUARTILE.INC`.
   - Rectangles of a treemap are within 4 pixels of those in Microsoft's picture.
-  - The schema gives no defaults for some options. Oficrab then shows no parent
+  - The schema gives no defaults for some options. Foliarch then shows no parent
     names in a treemap, and exclusive quartiles, mean markers and outliers in a
     box plot.
 
@@ -336,7 +336,7 @@ In OpenDocument spreadsheets:
   again, such as references to other files that it cannot find.
 - Form controls have the plain style of those in workbooks.
 - Date styles without a language keep the order of their parts.
-- A formula that `oficrab-calc` does not know leaves a cell without a stored result
+- A formula that `foliarch-calc` does not know leaves a cell without a stored result
   empty, which is reported.
 
 In OpenDocument texts and presentations:
@@ -378,14 +378,14 @@ In CSV files:
 
 - Values stay as written. Calc and Excel turn them into numbers of one language,
   so that `1.50` becomes `1.5`, `007` becomes `7` and, in a file from Spain or
-  Germany, `1.000` becomes `1`. Oficrab only puts them at the right. This
+  Germany, `1.000` becomes `1`. Foliarch only puts them at the right. This
   includes numbers with a decimal comma or groups of digits, and ISO dates.
 - Formulas are shown as text and reported. Calc calculates them.
 - The separator is searched for. `soffice --convert-to pdf` takes a comma unless
-  options ask for `DETECT`. Unlike `DETECT`, Oficrab takes one character, never a
+  options ask for `DETECT`. Unlike `DETECT`, Foliarch takes one character, never a
   space, colon or slash, and prefers a semicolon to an equally regular comma.
 - A line `sep=;` is left out, as in Excel.
 - A column gets wider if the text with the most letters is not the widest, and a
   row with several lines gets higher. In Calc, texts can cover each other.
 
-Display units of chart axes are ignored, as in LibreOffice. Oficrab reports it.
+Display units of chart axes are ignored, as in LibreOffice. Foliarch reports it.

@@ -1,0 +1,34 @@
+[package]
+name = "foliarch"
+description = "Native document conversion to PDF and plain text: DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF, CSV, scanned PDF files and pictures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+keywords = ["docx", "pdf", "xlsx", "pptx", "converter"]
+categories = ["text-processing"]
+readme = "README.md"
+
+[dependencies]
+cfb.workspace = true
+foliarch-core.workspace = true
+foliarch-csv.workspace = true
+foliarch-doc.workspace = true
+foliarch-embed.workspace = true
+foliarch-layout.workspace = true
+foliarch-ocr.workspace = true
+foliarch-odf.workspace = true
+foliarch-ooxml.workspace = true
+foliarch-pdf.workspace = true
+foliarch-ppt.workspace = true
+foliarch-rtf.workspace = true
+foliarch-scan.workspace = true
+foliarch-search.workspace = true
+foliarch-xls.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+zip.workspace = true
+
+[lints]
+workspace = true

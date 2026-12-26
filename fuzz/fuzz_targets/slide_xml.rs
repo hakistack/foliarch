@@ -11,7 +11,7 @@ use std::io::{Cursor, Write};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use oficrab::{ConvertOptions, Engine, Format, Limits, Moment};
+use foliarch::{ConvertOptions, Engine, Format, Limits, Moment};
 use libfuzzer_sys::fuzz_target;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -57,17 +57,31 @@ fuzz_target!(|data: &[u8]| {
     ];
     for (name, content) in [
         ("[Content_Types].xml", TYPES.into()),
-        ("_rels/.rels", related(&[("officeDocument", "p.xml")]).into_bytes()),
-        ("_rels/p.xml.rels", related(&[("slide", "s.xml"), ("tableStyles", "t.xml")]).into_bytes()),
+        (
+            "_rels/.rels",
+            related(&[("officeDocument", "p.xml")]).into_bytes(),
+        ),
+        (
+            "_rels/p.xml.rels",
+            related(&[("slide", "s.xml"), ("tableStyles", "t.xml")]).into_bytes(),
+        ),
         ("_rels/s.xml.rels", related(&slide).into_bytes()),
-        ("_rels/l.xml.rels", related(&[("slideMaster", "m.xml")]).into_bytes()),
+        (
+            "_rels/l.xml.rels",
+            related(&[("slideMaster", "m.xml")]).into_bytes(),
+        ),
         ("s.xml", part()),
         ("l.xml", part()),
         ("m.xml", part()),
         ("p.xml", part()),
         ("t.xml", part()),
         ("g.xml", part()),
-        ("d.xml", Some(part()).filter(|data| !data.is_empty()).unwrap_or(DATA.into())),
+        (
+            "d.xml",
+            Some(part())
+                .filter(|data| !data.is_empty())
+                .unwrap_or(DATA.into()),
+        ),
         ("r.xml", part()),
         ("q.xml", part()),
         ("c.xml", part()),

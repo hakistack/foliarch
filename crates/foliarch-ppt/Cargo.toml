@@ -1,0 +1,17 @@
+[package]
+name = "foliarch-ppt"
+description = "Reads the binary presentations of PowerPoint 97 to 2003 for Foliarch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+cfb.workspace = true
+foliarch-art.workspace = true
+foliarch-calc.workspace = true
+foliarch-core.workspace = true
+foliarch-image.workspace = true
+
+[lints]
+workspace = true

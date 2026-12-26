@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the licence texts of all crates that a binary contains.
 
-    tools/licences.py oficrab-native x86_64-pc-windows-gnu x86_64-unknown-linux-gnu > FILE
+    tools/licences.py foliarch-native x86_64-pc-windows-gnu x86_64-unknown-linux-gnu > FILE
 
 Most licences ask for their text in every copy, so a compiled package needs it.
 """

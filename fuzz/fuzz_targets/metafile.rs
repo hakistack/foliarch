@@ -1,10 +1,10 @@
-//! Reads arbitrary bytes as an image in a format that Oficrab converts, such as
+//! Reads arbitrary bytes as an image in a format that Foliarch converts, such as
 //! a metafile.
 #![no_main]
 
-use oficrab_core::drawing::{CanvasItem, PathCommand};
-use oficrab_core::{Diagnostics, Limits};
-use oficrab_image::Image;
+use foliarch_core::drawing::{CanvasItem, PathCommand};
+use foliarch_core::{Diagnostics, Limits};
+use foliarch_image::Image;
 use libfuzzer_sys::fuzz_target;
 
 /// Backends rely on finite numbers.
@@ -51,7 +51,7 @@ fuzz_target!(|data: &[u8]| {
         ..Limits::default()
     };
     if let Ok(Some(Image::Canvas(canvas))) =
-        oficrab_image::read(data, &limits, &mut Diagnostics::default())
+        foliarch_image::read(data, &limits, &mut Diagnostics::default())
     {
         is_sized(canvas.size);
         check(&canvas.items);

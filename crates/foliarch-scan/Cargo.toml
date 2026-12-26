@@ -1,0 +1,16 @@
+[package]
+name = "foliarch-scan"
+description = "Reads pages that are pictures or PDF files for Foliarch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+foliarch-core.workspace = true
+foliarch-image.workspace = true
+foliarch-ocr.workspace = true
+hayro.workspace = true
+
+[lints]
+workspace = true

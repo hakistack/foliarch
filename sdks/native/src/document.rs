@@ -1,12 +1,12 @@
 //! The JSON form of a document that an SDK describes.
 //!
-//! It mirrors `oficrab::document`, whose types check the content. Members that are left
+//! It mirrors `foliarch::document`, whose types check the content. Members that are left
 //! out keep the usual value there, and unknown ones are errors. Colours are numbers like
 //! `0xRRGGBB`, and lengths are in points.
 
 use std::sync::Arc;
 
-use oficrab::document as out;
+use foliarch::document as out;
 use serde::Deserialize;
 
 /// Changes something if there is a value for it.

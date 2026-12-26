@@ -8,7 +8,7 @@ use std::io::{Cursor, Write};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use oficrab::{ConvertOptions, Engine, Format, Limits, Moment};
+use foliarch::{ConvertOptions, Engine, Format, Limits, Moment};
 use libfuzzer_sys::fuzz_target;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -19,10 +19,15 @@ const TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2
 fn list(kinds: &[&str]) -> String {
     const TYPE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     let items = kinds.iter().enumerate().map(|(index, kind)| {
-        format!(r#"<Relationship Id="rId{}" Type="{TYPE}/{kind}" Target="{kind}.bin"/>"#, index + 1)
+        format!(
+            r#"<Relationship Id="rId{}" Type="{TYPE}/{kind}" Target="{kind}.bin"/>"#,
+            index + 1
+        )
     });
     let items: String = items.collect();
-    format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{items}</Relationships>"#)
+    format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{items}</Relationships>"#
+    )
 }
 
 static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
@@ -50,7 +55,13 @@ fuzz_target!(|data: &[u8]| {
     add("_rels/officeDocument.bin.rels", parts.as_bytes());
     let parts = list(&["table", "pivotTable"]);
     add("_rels/worksheet.bin.rels", parts.as_bytes());
-    let names = ["officeDocument", "styles", "sharedStrings", "table", "pivotTable"];
+    let names = [
+        "officeDocument",
+        "styles",
+        "sharedStrings",
+        "table",
+        "pivotTable",
+    ];
     for (name, len) in names.into_iter().zip(lens.as_chunks().0) {
         let len = usize::from(u16::from_le_bytes(*len)).min(rest.len());
         let (part, others) = rest.split_at(len);

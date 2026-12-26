@@ -1,5 +1,5 @@
 [package]
-name = "oficrab-fuzz"
+name = "foliarch-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "MPL-2.0"
@@ -10,9 +10,9 @@ cargo-fuzz = true
 
 [dependencies]
 cfb = "0.17.0"
-oficrab = { path = "../crates/oficrab" }
-oficrab-core = { path = "../crates/oficrab-core" }
-oficrab-image = { path = "../crates/oficrab-image" }
+foliarch = { path = "../crates/foliarch" }
+foliarch-core = { path = "../crates/foliarch-core" }
+foliarch-image = { path = "../crates/foliarch-image" }
 libfuzzer-sys = "0.4"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

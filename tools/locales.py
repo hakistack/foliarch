@@ -4,7 +4,7 @@
 Usage: tools/locales.py LIBREOFFICE_CORE
 
 Reads i18npool/source/localedata/data (MPL-2.0) and writes
-crates/oficrab-calc/src/locales.txt. Each line has the languages, the signs for
+crates/foliarch-calc/src/locales.txt. Each line has the languages, the signs for
 decimals and groups, the words for before and after noon and for true and false,
 and the long and short names of days and months. The last fields have the months
 as they follow a day, where they differ, and codes: for a short date, for one with
@@ -119,7 +119,7 @@ def main():
         tag = "-".join(p for p in name.split("_") if p)
         lines.setdefault("\t".join(field or "" for field in fields), []).append(tag)
     out = "".join(f"{' '.join(tags)}\t{line}\n" for line, tags in lines.items())
-    (ROOT / "crates/oficrab-calc/src/locales.txt").write_text(out)
+    (ROOT / "crates/foliarch-calc/src/locales.txt").write_text(out)
 
 
 main()

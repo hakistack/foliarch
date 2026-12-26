@@ -4,7 +4,7 @@ in the file.
 
     tools/drawing_table_styles.py \\
         libreoffice-core/oox/source/drawingml/table/predefined-table-styles.cxx \\
-        > crates/oficrab-ooxml/src/docx/drawing_table_styles.txt
+        > crates/foliarch-ooxml/src/docx/drawing_table_styles.txt
 
 The source gives the identifiers with their family and colour. The definition of
 each family below follows the ones that PowerPoint wrote into files of

@@ -11,7 +11,7 @@ it, takes positioned glyphs, and is maintained for Typst.
 
 ## Decision
 
-`oficrab-pdf` uses krilla without its `simple-text` feature, because Oficrab shapes
+`foliarch-pdf` uses krilla without its `simple-text` feature, because Foliarch shapes
 text itself.
 
 ## Consequences

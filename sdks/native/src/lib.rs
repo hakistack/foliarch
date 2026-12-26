@@ -1,4 +1,4 @@
-//! The C interface of Oficrab, for SDKs in other languages.
+//! The C interface of Foliarch, for SDKs in other languages.
 //!
 //! Settings, requests and reports are JSON in UTF-8, so that a new option does not
 //! change the functions. An SDK creates an engine, converts with it from any number
@@ -7,18 +7,18 @@
 //! ```c
 //! typedef struct { uint8_t *data; size_t len; } Buffer;
 //!
-//! void *oficrab_engine_new(const uint8_t *settings, size_t len, Buffer *report);
-//! void oficrab_convert(const void *engine, const uint8_t *request, size_t request_len,
+//! void *foliarch_engine_new(const uint8_t *settings, size_t len, Buffer *report);
+//! void foliarch_convert(const void *engine, const uint8_t *request, size_t request_len,
 //!                      const uint8_t *input, size_t input_len,
 //!                      Buffer *output, Buffer *report);
-//! void oficrab_write_document(const void *engine, const uint8_t *document,
+//! void foliarch_write_document(const void *engine, const uint8_t *document,
 //!                             size_t document_len, const uint8_t *images,
 //!                             size_t images_len, Buffer *output, Buffer *report);
-//! void oficrab_draw_page(const void *engine, const uint8_t *request, size_t request_len,
+//! void foliarch_draw_page(const void *engine, const uint8_t *request, size_t request_len,
 //!                        const uint8_t *pdf, size_t pdf_len,
 //!                        Buffer *output, Buffer *report);
-//! void oficrab_engine_free(void *engine);
-//! void oficrab_buffer_free(Buffer buffer);
+//! void foliarch_engine_free(void *engine);
+//! void foliarch_buffer_free(Buffer buffer);
 //! ```
 //!
 //! Settings, all optional: `system_fonts`, `font_directories`, `reading_models`,
@@ -28,7 +28,7 @@
 //! `accept_changes`, `file_name`, `folder` and `now`. With `input_path` and
 //! `output_path` it converts a file, and `input` and `output` stay empty.
 //!
-//! A document for `oficrab_write_document` is described in `document.rs`. A request to
+//! A document for `foliarch_write_document` is described in `document.rs`. A request to
 //! draw a page as PNG has its number from 0 as `page`, and `dots_per_inch`.
 //!
 //! A report has `ok`. If it is true, `from`, `to`, `pages` and `milliseconds` follow, as
@@ -40,10 +40,10 @@ mod request;
 
 use std::ptr;
 
-use oficrab::Engine;
+use foliarch::Engine;
 use serde_json::Value;
 
-/// Bytes that this library allocated and [`oficrab_buffer_free`] frees.
+/// Bytes that this library allocated and [`foliarch_buffer_free`] frees.
 #[repr(C)]
 pub struct Buffer {
     data: *mut u8,
@@ -75,11 +75,11 @@ const STACK: usize = 32 << 20;
 fn guarded<T: Send>(work: impl FnOnce() -> Result<T, Value> + Send) -> Result<T, Value> {
     let failed = |message: &str| Err(request::failure("internal", message));
     std::thread::scope(|scope| {
-        let thread = std::thread::Builder::new().name("oficrab".into());
+        let thread = std::thread::Builder::new().name("foliarch".into());
         match thread.stack_size(STACK).spawn_scoped(scope, work) {
             Ok(thread) => thread
                 .join()
-                .unwrap_or_else(|_| failed("the conversion stopped at an error in Oficrab")),
+                .unwrap_or_else(|_| failed("the conversion stopped at an error in Foliarch")),
             Err(error) => failed(&format!("no thread for the conversion: {error}")),
         }
     })
@@ -121,7 +121,7 @@ type Work = fn(&Engine, &[u8], &[u8]) -> Result<(Vec<u8>, Value), Value>;
 ///
 /// # Safety
 ///
-/// `engine` has to be null or come from [`oficrab_engine_new`], and it must not be freed
+/// `engine` has to be null or come from [`foliarch_engine_new`], and it must not be freed
 /// during the call. `request` and `input` are pointers with their lengths, as for
 /// [`bytes`]. `output` and `report` have to be as for [`give`].
 unsafe fn run(
@@ -156,7 +156,7 @@ unsafe fn run(
 /// `settings` has to be null or point to `len` readable bytes that nobody changes during
 /// the call, and `report` has to be null or valid for writing a [`Buffer`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn oficrab_engine_new(
+pub unsafe extern "C" fn foliarch_engine_new(
     settings: *const u8,
     len: usize,
     report: *mut Buffer,
@@ -176,12 +176,12 @@ pub unsafe extern "C" fn oficrab_engine_new(
 ///
 /// # Safety
 ///
-/// `engine` has to be null or come from [`oficrab_engine_new`], and it must not be freed
+/// `engine` has to be null or come from [`foliarch_engine_new`], and it must not be freed
 /// during the call. `request` and `input` have to be null or point to as many readable
 /// bytes as the number after them says, which nobody changes during the call. `output`
 /// and `report` have to be null or valid for writing a [`Buffer`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn oficrab_convert(
+pub unsafe extern "C" fn foliarch_convert(
     engine: *const Engine,
     request: *const u8,
     request_len: usize,
@@ -200,9 +200,9 @@ pub unsafe extern "C" fn oficrab_convert(
 ///
 /// # Safety
 ///
-/// As for [`oficrab_convert`], with the document as request and the images as input.
+/// As for [`foliarch_convert`], with the document as request and the images as input.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn oficrab_write_document(
+pub unsafe extern "C" fn foliarch_write_document(
     engine: *const Engine,
     document: *const u8,
     document_len: usize,
@@ -229,9 +229,9 @@ pub unsafe extern "C" fn oficrab_write_document(
 ///
 /// # Safety
 ///
-/// As for [`oficrab_convert`], with the PDF file as input.
+/// As for [`foliarch_convert`], with the PDF file as input.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn oficrab_draw_page(
+pub unsafe extern "C" fn foliarch_draw_page(
     engine: *const Engine,
     request: *const u8,
     request_len: usize,
@@ -249,12 +249,12 @@ pub unsafe extern "C" fn oficrab_draw_page(
 ///
 /// # Safety
 ///
-/// `engine` has to be null or come from [`oficrab_engine_new`]. It must not be in use or
+/// `engine` has to be null or come from [`foliarch_engine_new`]. It must not be in use or
 /// be used again.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn oficrab_engine_free(engine: *mut Engine) {
+pub unsafe extern "C" fn foliarch_engine_free(engine: *mut Engine) {
     if !engine.is_null() {
-        // SAFETY: `oficrab_engine_new` made the pointer from a box, and the caller
+        // SAFETY: `foliarch_engine_new` made the pointer from a box, and the caller
         // vouches that this is the only call with it.
         drop(unsafe { Box::from_raw(engine) });
     }
@@ -266,7 +266,7 @@ pub unsafe extern "C" fn oficrab_engine_free(engine: *mut Engine) {
 ///
 /// `buffer` has to be as this library wrote it. Its bytes must not be used again.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn oficrab_buffer_free(buffer: Buffer) {
+pub unsafe extern "C" fn foliarch_buffer_free(buffer: Buffer) {
     if !buffer.data.is_null() {
         let all = ptr::slice_from_raw_parts_mut(buffer.data, buffer.len);
         // SAFETY: `Buffer::new` made the pointer from a boxed slice of this length, and

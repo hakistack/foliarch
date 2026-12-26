@@ -1,6 +1,6 @@
 # Security
 
-Oficrab is meant for documents from strangers. Please report vulnerabilities in
+Foliarch is meant for documents from strangers. Please report vulnerabilities in
 private to the maintainers, not in a public issue.
 
 ## What the engine does
@@ -16,7 +16,7 @@ private to the maintainers, not in a public issue.
   nothing is ever downloaded.
 - XML that defines entities is refused, which rules out their expansion. A DTD that a file
   names is never read.
-- Oficrab's own crates forbid `unsafe` code ([CONTRIBUTING.md](CONTRIBUTING.md) has the
+- Foliarch's own crates forbid `unsafe` code ([CONTRIBUTING.md](CONTRIBUTING.md) has the
   rule). Only `sdks/native` has some, to take and return memory when another language
   calls it; it does not look into documents. Dependencies contain some, mostly for the vector instructions of processors.
 - The preview of the .NET library is a small web server for the time of development. It only
@@ -26,7 +26,7 @@ private to the maintainers, not in a public issue.
 
 ## Limits
 
-`oficrab::Limits` sets them, and the command line has options for the first four.
+`foliarch::Limits` sets them, and the command line has options for the first four.
 
 | Limit | Default | Applies to |
 |---|---|---|
@@ -45,7 +45,7 @@ The defaults suit a desktop. A service should lower them.
 
 - Formulas without a stored result can read 100 million cells per workbook, those
   of conditions as many per sheet, and names can stand for each other 200 times
-  deep, before Oficrab gives up on them. Hostile workbooks of a few megabytes took up
+  deep, before Foliarch gives up on them. Hostile workbooks of a few megabytes took up
   to ten seconds and less than 2 GB for that.
 - SmartArt without a stored drawing is dropped and reported when it has more than
   2,000 parts or needs more than 20 million steps. The largest diagram of the
@@ -76,7 +76,7 @@ same parts of a binary workbook, `slide_xml` a slide
 with its layout, master and SmartArt, `open_xml` an OpenDocument spreadsheet with its
 styles and a chart, `word_binary` the streams of a DOC file, `workbook_binary` that of
 an XLS file, `slide_binary` that of a PPT file, `table_text` CSV files, and `metafile`
-images that Oficrab converts. On 2026-12-23 the first two ran for ten minutes, `metafile`
+images that Foliarch converts. On 2026-12-23 the first two ran for ten minutes, `metafile`
 for five, `sheet_xml` and `slide_xml` for seven, and on 2026-12-24 `open_xml` for seven.
 On 2026-12-25 `word_binary`, `workbook_binary` and `slide_binary` ran for 15 minutes
 each, in five processes. None of these runs found a crash, time-out or memory error. On the

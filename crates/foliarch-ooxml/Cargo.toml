@@ -1,0 +1,21 @@
+[package]
+name = "foliarch-ooxml"
+description = "Bounded OPC package reader and importer of DOCX, XLSX and PPTX for Foliarch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+foliarch-calc.workspace = true
+foliarch-core.workspace = true
+foliarch-image.workspace = true
+foliarch-package.workspace = true
+foliarch-xls.workspace = true
+roxmltree.workspace = true
+
+[dev-dependencies]
+zip.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "foliarch-package"
+description = "Bounded reader of ZIP containers and XML for Foliarch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+foliarch-core.workspace = true
+roxmltree.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

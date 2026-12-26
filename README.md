@@ -1,9 +1,13 @@
-# Oficrab
+# Foliarch
 
-Oficrab converts Word documents, Excel workbooks, PowerPoint presentations,
-OpenDocument, RTF and CSV files to PDF and plain text. It also reads the text
-of scanned PDF files and pictures, and makes PDF documents that a program describes
-in code. It is written in Rust and runs in one process: no LibreOffice, Microsoft Office, Java, browser or Node.js.
+**The native document engine.**
+
+Foliarch is a high-performance, embeddable document processing engine written in Rust. It
+provides native document conversion, PDF generation, OCR, text extraction, document indexing,
+and semantic search without requiring LibreOffice, Microsoft Office, Java, a browser, or
+Node.js at runtime.
+
+Convert. Render. Extract. Search.
 
 It is an early version. It reads DOCX, DOCM, DOTX and DOTM; DOC and DOT of Word 97 to
 2003; XLSX, XLSM, XLTX, XLTM and XLSB; XLS and XLT of Excel 97 to 2003; PPTX, PPTM, POTX,
@@ -17,11 +21,11 @@ lists what works and what does not; [ROADMAP.md](ROADMAP.md) says what comes nex
 ```sh
 cargo build --release    # needs Rust 1.94 or later
 
-target/release/oficrab convert report.docx --to pdf
-target/release/oficrab convert documents/ -r --to pdf --outdir out/ --json
-target/release/oficrab inspect report.docx
-target/release/oficrab extract-text report.docx
-target/release/oficrab formats
+target/release/foliarch convert report.docx --to pdf
+target/release/foliarch convert documents/ -r --to pdf --outdir out/ --json
+target/release/foliarch inspect report.docx
+target/release/foliarch extract-text report.docx
+target/release/foliarch formats
 ```
 
 `convert` runs one conversion per processor, keeps going after a bad file and
@@ -35,7 +39,7 @@ output always has the changes applied.
 
 Workbooks are printed with the page setup of each sheet. Cells show the results
 that the file stores, even if they are out of date. Files that a program wrote
-without Excel often store none; Oficrab calculates those formulas with about 460
+without Excel often store none; Foliarch calculates those formulas with about 460
 of Excel's functions. A cell with any other function stays empty and is reported.
 
 Each slide of a presentation becomes a page that shows everything on it, whatever
@@ -47,7 +51,7 @@ time, or the one in `--now 2026-12-23T11:04`, which gives the same output every
 day. The folder of the file is left out and reported unless you pass
 `--show-folder`, so that a document from a stranger cannot reveal your paths.
 
-CSV and TSV files are recognised by their extension. Oficrab finds the separator and
+CSV and TSV files are recognised by their extension. Foliarch finds the separator and
 the encoding and shows every value as it is written.
 
 ### Scanned pages and pictures
@@ -55,12 +59,12 @@ the encoding and shows every value as it is written.
 ```sh
 GITHUB_TOKEN=$(gh auth token) python3 tools/ocr_models.py models/    # once; 39 MB
 
-target/release/oficrab convert scan.pdf --ocr-models models/ -o searchable.pdf
-target/release/oficrab extract-text photo.jpg --ocr-models models/
+target/release/foliarch convert scan.pdf --ocr-models models/ -o searchable.pdf
+target/release/foliarch extract-text photo.jpg --ocr-models models/
 ```
 
-The text comes from neural networks that Oficrab runs itself, on the processor. They
-are separate files, and Oficrab never downloads anything on its own. A searchable
+The text comes from neural networks that Foliarch runs itself, on the processor. They
+are separate files, and Foliarch never downloads anything on its own. A searchable
 PDF keeps its pages as they are and gets invisible text over them. Text that a PDF
 already has is taken from the file, without the models.
 
@@ -76,10 +80,10 @@ out. Check names and numbers that were written by hand.
 ### Searching many documents
 
 ```sh
-target/release/oficrab index archive.idx documents/ -r --ocr-models models/
-target/release/oficrab search archive.idx 'contrato arendamiento'
-target/release/oficrab search archive.idx '"lease of land" -draft' --json
-target/release/oficrab search archive.idx renta --folder documents/2025 --kind pdf,docx --since 2025-06-01
+target/release/foliarch index archive.idx documents/ -r --ocr-models models/
+target/release/foliarch search archive.idx 'contrato arendamiento'
+target/release/foliarch search archive.idx '"lease of land" -draft' --json
+target/release/foliarch search archive.idx renta --folder documents/2025 --kind pdf,docx --since 2025-06-01
 ```
 
 `index` reads documents, scans and pictures into one file, and replaces those that are
@@ -87,7 +91,7 @@ in it already. `search` finds words in spite of typing errors, missing accents a
 letters that look alike in a scan, such as `rn` for `m`. The last word may be unfinished.
 Documents with more of the words come first. For scanned pages, `--json` also says where
 on the page each word is, in points. The rules are in the documentation of
-`oficrab-search`.
+`foliarch-search`.
 
 `--folder`, `--kind`, `--since` and `--until` limit the search. A folder includes those
 in it and has to be written as it was for `index`: `documents/2025` does not find what
@@ -100,8 +104,8 @@ A document that was deleted stays in the index; make the index anew to leave it 
 
 ```sh
 python3 tools/meaning_model.py meaning.model
-target/release/oficrab index archive.idx documents/ -r --ocr-models models/ --meaning-model meaning.model
-target/release/oficrab search archive.idx --ask '¿quién paga las reparaciones?' --meaning-model meaning.model
+target/release/foliarch index archive.idx documents/ -r --ocr-models models/ --meaning-model meaning.model
+target/release/foliarch search archive.idx --ask '¿quién paga las reparaciones?' --meaning-model meaning.model
 ```
 
 With a model, the index also keeps what each passage is about. `--ask` then finds the
@@ -110,7 +114,7 @@ It shows one passage of each document and does not write answers of its own. The
 always a best passage, even if none answers the question.
 
 The script needs Python with NumPy and downloads 490 MB, from which it writes a file of
-128 MB. The model is multilingual-e5-small, under the MIT License, and Oficrab runs it on
+128 MB. The model is multilingual-e5-small, under the MIT License, and Foliarch runs it on
 the processor.
 
 An index needs the model from the start: one that was made without it has to be made
@@ -119,7 +123,7 @@ anew.
 ## Library
 
 ```rust
-use oficrab::{ConvertOptions, Engine, Format};
+use foliarch::{ConvertOptions, Engine, Format};
 
 let engine = Engine::builder().build();
 let options = ConvertOptions::new(Format::Pdf);
@@ -137,10 +141,12 @@ reads the clock: pass `ConvertOptions::now` for workbooks and slides that show t
 
 ### .NET
 
-`sdks/dotnet` makes a NuGet package for .NET 8 and later, on Windows x64 and Linux x64:
+`sdks/dotnet` makes the NuGet package `Foliarch` for .NET 8 and later, on Windows x64 and Linux
+x64. It is not on nuget.org yet; `sdks/dotnet/build.sh` puts it in `sdks/dotnet/artifacts`, a
+folder that `dotnet add package Foliarch --source` takes.
 
 ```csharp
-using var converter = new Oficrab.DocumentConverter();
+using var converter = new Foliarch.DocumentConverter();
 converter.ConvertFile("report.docx", "report.pdf");
 ```
 
@@ -148,11 +154,11 @@ converter.ConvertFile("report.docx", "report.pdf");
 
 ## PDF documents from code
 
-The module `document` of the crate `oficrab-pdf` makes invoices, reports and letters
+The module `document` of the crate `foliarch-pdf` makes invoices, reports and letters
 without a template or HTML:
 
 ```rust
-use oficrab_pdf::document::{Column, Document, FontLibrary, Limits, Span, Table, Text};
+use foliarch_pdf::document::{Column, Document, FontLibrary, Limits, Span, Table, Text};
 
 let invoice = Document::new()
     .title("Invoice 42")
@@ -173,12 +179,28 @@ corners, parts side by side, links and a table of contents. Boxes, parts, lists 
 hold each other. Tables repeat their header on every page, and a watermark can lie behind or in
 front of all pages. Content without room at the sides is an error, and content that a page cuts
 off is reported. Two examples show whole documents:
-`cargo run -p oficrab-pdf --example invoice` and `--example gallery`.
+`cargo run -p foliarch-pdf --example invoice` and `--example gallery`.
 
 The library for .NET has the same, with tables from lists of objects and a preview that
 follows changes in the code: [its README](sdks/dotnet/README.md) shows how.
 
-## Oficrab says what it could not do
+## Foliarch was called Oficrab
+
+The name changed after version 0.3.0. The crates `oficrab*` on crates.io stay as they are, and
+new versions come out as `foliarch*`. Only names changed:
+
+| | Before | Now |
+|---|---|---|
+| Command | `oficrab` | `foliarch` |
+| Crates and modules | `oficrab-pdf`, `oficrab_pdf` | `foliarch-pdf`, `foliarch_pdf` |
+| .NET package and namespace | `Oficrab` | `Foliarch` |
+| .NET errors | `OficrabException`, `OficrabErrorKind` | `FoliarchException`, `FoliarchErrorKind` |
+| Functions of the C interface | `oficrab_convert` | `foliarch_convert` |
+
+Search indexes and models for questions that were made with Oficrab still work. An index gets
+the new name when `foliarch index` changes it, and Oficrab cannot read it from then on.
+
+## Foliarch says what it could not do
 
 Every conversion returns diagnostics: content that was dropped, content that
 was drawn differently, and fonts that were replaced. With `--strict`, or
@@ -186,16 +208,16 @@ was drawn differently, and fonts that were replaced. With `--strict`, or
 nothing.
 
 Fonts decide where lines break. If the fonts of a document are not installed,
-Oficrab uses the closest it knows, for example Carlito for Calibri. For the same
+Foliarch uses the closest it knows, for example Carlito for Calibri. For the same
 output on every machine, pass your own fonts:
 
 ```sh
-oficrab convert report.docx --to pdf --font-dir fonts/ --no-system-fonts
+foliarch convert report.docx --to pdf --font-dir fonts/ --no-system-fonts
 ```
 
 ## Untrusted documents
 
-Oficrab treats input as hostile: it limits sizes, nesting, pages and time, never
+Foliarch treats input as hostile: it limits sizes, nesting, pages and time, never
 opens links or external files, and has no `unsafe` code of its own but for the interface
 to other languages.
 [SECURITY.md](SECURITY.md) describes the limits and what they do not cover.

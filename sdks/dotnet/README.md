@@ -1,11 +1,15 @@
-# Oficrab for .NET
+# Foliarch for .NET
 
 Converts DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF and CSV to PDF and plain
 text, and makes [PDF documents from code](#pdf-documents-from-code). It runs inside your process,
 needs neither Microsoft Office nor LibreOffice nor a browser, and starts no other program.
 
+```bash
+dotnet add package Foliarch
+```
+
 ```csharp
-using Oficrab;
+using Foliarch;
 
 using var converter = new DocumentConverter();
 
@@ -29,7 +33,7 @@ keeps its thread busy until it ends, so use `Task.Run` to keep a window responsi
 Invoices, reports and letters need no template and no HTML:
 
 ```csharp
-using Oficrab.Documents;
+using Foliarch.Documents;
 
 record Item(string Name, int Count, decimal Price);
 
@@ -121,7 +125,7 @@ foreach (var found in result.Report.Diagnostics)
 
 ## Errors
 
-A document that cannot be converted throws an `OficrabException`. Its `Kind` tells an
+A document that cannot be converted throws a `FoliarchException`. Its `Kind` tells an
 encrypted document from a damaged one, one of an unknown format or one that exceeds a limit.
 `ConvertFile` does not replace a file unless `Overwrite` is on.
 
@@ -130,7 +134,7 @@ For documents from strangers, set `MaxInputBytes`, `MaxExpandedBytes`, `MaxPages
 
 ## Licence
 
-MPL-2.0. You can use the package in a closed application. If you change files of Oficrab and
+MPL-2.0. You can use the package in a closed application. If you change files of Foliarch and
 distribute the result, you have to offer those files under the same licence.
 `THIRD-PARTY-NOTICES.md` and the folder `licences` in the package name the other works in it
 and their terms. Keep them with your application if you distribute it.

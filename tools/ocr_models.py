@@ -4,16 +4,16 @@
     python3 tools/ocr_models.py DIRECTORY
 
 They are PP-OCRv6 models of PaddlePaddle, under the Apache License 2.0. The
-script takes fixed revisions, checks them and writes what Oficrab looks for:
+script takes fixed revisions, checks them and writes what Foliarch looks for:
 
     detect.onnx                   finds the lines
     quick.onnx, quick.txt         reads them
     read.onnx, characters.txt     reads those again that were doubtful
     hand.onnx, hand.txt           reads what still is, such as handwriting
 
-Oficrab trained the last one further and keeps it in a release. While that repository
+Foliarch trained the last one further and keeps it in a release. While that repository
 is private, set GITHUB_TOKEN, for example with `GITHUB_TOKEN=$(gh auth token)`.
-Without access, the script says so and leaves it out; Oficrab works without it.
+Without access, the script says so and leaves it out; Foliarch works without it.
 """
 
 import argparse
@@ -51,7 +51,7 @@ MODELS = [
     ),
 ]
 # The release with the reader for handwriting, and the SHA-256 of its files.
-HAND = "https://api.github.com/repos/hakistack/oficrab/releases/tags/ocr-hand-1"
+HAND = "https://api.github.com/repos/hakistack/foliarch/releases/tags/ocr-hand-1"
 HAND_FILES = {
     "hand.onnx": "1832d067465bc54828bbe66422f81424714efe2fa8cbc83bdd67db96f8fe516a",
     "hand.txt": "316f83995696741b179cce9a0f889e5e16103218bf665b8d7e927609d95ad6dd",

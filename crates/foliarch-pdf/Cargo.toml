@@ -1,0 +1,20 @@
+[package]
+name = "foliarch-pdf"
+description = "PDF output of Foliarch, and PDF documents described in code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+foliarch-core.workspace = true
+foliarch-layout.workspace = true
+imagesize.workspace = true
+krilla.workspace = true
+qrcode.workspace = true
+
+[dev-dependencies]
+png.workspace = true
+
+[lints]
+workspace = true

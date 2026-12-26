@@ -21,7 +21,7 @@ in Calc.
 
 ## Done: XLSB to PDF and text, first version
 
-Binary workbooks of Excel 2007 and later, with everything that Oficrab shows of XLSX files.
+Binary workbooks of Excel 2007 and later, with everything that Foliarch shows of XLSX files.
 
 ## Done: XLS to PDF and text, first version
 
@@ -107,7 +107,7 @@ one can have another header and footer.
 | Work | Notes |
 |---|---|
 | Counts by folder, date or kind of document | The index has the labels for it |
-| Dates of documents | Filters use the day on which the file was changed. Oficrab does not read when a document was written |
+| Dates of documents | Filters use the day on which the file was changed. Foliarch does not read when a document was written |
 | Words that OCR joined or divided | Not found as one word |
 | Rare words before common ones | All words of a query count the same, except in questions |
 | Several answers from one document | A question finds the best passage of each document only |
@@ -142,7 +142,7 @@ Known differences without a diagnostic:
 
 - Nothing was compared with PowerPoint itself, except the size of shrunk text,
   which follows pictures of PowerPoint in LibreOffice's tests.
-- Shapes of SmartArt that Oficrab arranges are sometimes a few millimetres from
+- Shapes of SmartArt that Foliarch arranges are sometimes a few millimetres from
   where Office puts them, and one of five font sizes is another one.
 - Text that a camera turns is at another place than in LibreOffice (`tdf128206`).
 - Rows of tables do not grow for vertical text (`tdf100926`).
@@ -277,7 +277,7 @@ What is left of XLSX is also left of XLSB. Besides:
 - Whether icons are in reverse order follows the files that Excel wrote. The
   specification of the bit says the opposite.
 - Some programs write formulas without results. They mark them to be calculated and store
-  an empty text, 0 or `#N/A`. If a sheet has nothing else, Oficrab calculates its formulas.
+  an empty text, 0 or `#N/A`. If a sheet has nothing else, Foliarch calculates its formulas.
 - The parts of a file take about 20 times their unpacked size in memory. A workbook with
   131 MB of records needed 2.5 GB.
 
@@ -297,16 +297,16 @@ them contain other unsupported features as well.
 | Lines of linked text boxes with different widths | 4 | |
 | 23 details in one or two files each | 28 | Among them surface charts, `w:eastAsianLayout`, `w:mirrorIndents` and formatting in embedded web pages |
 
-Oficrab reports each of these when it meets one.
+Foliarch reports each of these when it meets one.
 
 Known differences without a diagnostic:
 
-- Oficrab divides a few words that LibreOffice leaves whole, such as `Ih-res`,
+- Foliarch divides a few words that LibreOffice leaves whole, such as `Ih-res`,
   because the patterns of both differ.
-- LibreOffice counts the space around a hidden paragraph twice; Oficrab counts it
+- LibreOffice counts the space around a hidden paragraph twice; Foliarch counts it
   once, so text below is higher.
 - 45 files of the corpus have another number of pages. LibreOffice moves some
-  objects to the next page with their anchor that Oficrab keeps (`tdf115719`),
+  objects to the next page with their anchor that Foliarch keeps (`tdf115719`),
   and splits some tables at another row (`tdf119054`).
 - An object placed above its own paragraph can cover the text there
   (`floattable-negative-vert-offset`).
@@ -347,11 +347,11 @@ The number is that of files in both sets of test files.
 
 Known differences without a diagnostic:
 
-- Widths in the file count digits of the default font. Oficrab takes its exact width, as
+- Widths in the file count digits of the default font. Foliarch takes its exact width, as
   Calc does, while Excel rounds it to whole pixels. That makes columns up to a few percent
   wider than in Excel. The width that Excel gives to columns without one is exact.
 - LibreOffice gives rows without a height twice the usual one in one file (`45322`), and
-  repeats areas in two others (`35564`, `35565`). Oficrab does not.
+  repeats areas in two others (`35564`, `35565`). Foliarch does not.
 - Text that is thousands of letters long goes on over empty cells and pages. LibreOffice
   cuts it (`46368`).
 - If the default font is a Chinese one that is missing, columns are about a tenth narrower
@@ -374,11 +374,11 @@ The number is that of files in both sets of test files.
 Known differences without a diagnostic:
 
 - Nothing was compared with PowerPoint itself. Distances between lines, which it counts
-  in shares of the font size, are those that Oficrab uses for PPTX.
+  in shares of the font size, are those that Foliarch uses for PPTX.
 - Small bullets stand on the line of the text. LibreOffice puts them higher.
-- Oficrab shows the slides of a damaged file for which LibreOffice prints empty pages
+- Foliarch shows the slides of a damaged file for which LibreOffice prints empty pages
   (`57272_corrupted_usereditatom`).
-- LibreOffice shows bold text and indents in one file (`tdf131269`) in which Oficrab finds
+- LibreOffice shows bold text and indents in one file (`tdf131269`) in which Foliarch finds
   neither.
 
 ## Later
@@ -391,7 +391,7 @@ Known differences without a diagnostic:
 ## Technical debt
 
 - Workbooks and presentations use the readers for themes, shapes and charts in
-  `oficrab-ooxml::docx`, which should move to a module of their own. Their
+  `foliarch-ooxml::docx`, which should move to a module of their own. Their
   diagnostics start with `docx.` for every format.
 - The importer and the layout keep a whole document in memory.
 - The time limit covers page layout only, and there is no cancellation.

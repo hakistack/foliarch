@@ -334,6 +334,235 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "foliarch"
+version = "0.3.0"
+dependencies = [
+ "cfb",
+ "foliarch-core",
+ "foliarch-csv",
+ "foliarch-doc",
+ "foliarch-embed",
+ "foliarch-layout",
+ "foliarch-ocr",
+ "foliarch-odf",
+ "foliarch-ooxml",
+ "foliarch-pdf",
+ "foliarch-ppt",
+ "foliarch-rtf",
+ "foliarch-scan",
+ "foliarch-search",
+ "foliarch-xls",
+ "tempfile",
+]
+
+[[package]]
+name = "foliarch-art"
+version = "0.3.0"
+dependencies = [
+ "encoding_rs",
+ "flate2",
+ "foliarch-core",
+ "foliarch-image",
+]
+
+[[package]]
+name = "foliarch-calc"
+version = "0.3.0"
+dependencies = [
+ "foliarch-core",
+ "libm",
+]
+
+[[package]]
+name = "foliarch-core"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "foliarch-csv"
+version = "0.3.0"
+dependencies = [
+ "encoding_rs",
+ "foliarch-core",
+]
+
+[[package]]
+name = "foliarch-doc"
+version = "0.3.0"
+dependencies = [
+ "cfb",
+ "encoding_rs",
+ "foliarch-art",
+ "foliarch-core",
+ "foliarch-image",
+]
+
+[[package]]
+name = "foliarch-embed"
+version = "0.3.0"
+dependencies = [
+ "foliarch-core",
+ "foliarch-net",
+ "rayon",
+]
+
+[[package]]
+name = "foliarch-fuzz"
+version = "0.0.0"
+dependencies = [
+ "cfb",
+ "foliarch",
+ "foliarch-core",
+ "foliarch-image",
+ "libfuzzer-sys",
+ "zip",
+]
+
+[[package]]
+name = "foliarch-image"
+version = "0.3.0"
+dependencies = [
+ "encoding_rs",
+ "flate2",
+ "foliarch-core",
+ "gif",
+ "png",
+ "tiff",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "foliarch-layout"
+version = "0.3.0"
+dependencies = [
+ "foliarch-calc",
+ "foliarch-core",
+ "foliarch-image",
+ "fontdb",
+ "harfrust",
+ "hypher",
+ "png",
+ "read-fonts 0.47.0",
+ "skrifa",
+ "subsetter",
+ "tiny-skia",
+ "unicode-bidi",
+ "unicode-linebreak",
+]
+
+[[package]]
+name = "foliarch-net"
+version = "0.3.0"
+dependencies = [
+ "pulp",
+ "rayon",
+]
+
+[[package]]
+name = "foliarch-ocr"
+version = "0.3.0"
+dependencies = [
+ "foliarch-core",
+ "foliarch-image",
+ "foliarch-net",
+ "rayon",
+]
+
+[[package]]
+name = "foliarch-odf"
+version = "0.3.0"
+dependencies = [
+ "foliarch-calc",
+ "foliarch-core",
+ "foliarch-image",
+ "foliarch-package",
+ "roxmltree",
+]
+
+[[package]]
+name = "foliarch-ooxml"
+version = "0.3.0"
+dependencies = [
+ "foliarch-calc",
+ "foliarch-core",
+ "foliarch-image",
+ "foliarch-package",
+ "foliarch-xls",
+ "roxmltree",
+]
+
+[[package]]
+name = "foliarch-package"
+version = "0.3.0"
+dependencies = [
+ "foliarch-core",
+ "roxmltree",
+ "zip",
+]
+
+[[package]]
+name = "foliarch-pdf"
+version = "0.3.0"
+dependencies = [
+ "foliarch-core",
+ "foliarch-layout",
+ "imagesize",
+ "krilla",
+ "qrcode",
+]
+
+[[package]]
+name = "foliarch-ppt"
+version = "0.3.0"
+dependencies = [
+ "cfb",
+ "foliarch-art",
+ "foliarch-calc",
+ "foliarch-core",
+ "foliarch-image",
+]
+
+[[package]]
+name = "foliarch-rtf"
+version = "0.3.0"
+dependencies = [
+ "encoding_rs",
+ "foliarch-art",
+ "foliarch-core",
+ "foliarch-ooxml",
+]
+
+[[package]]
+name = "foliarch-scan"
+version = "0.3.0"
+dependencies = [
+ "foliarch-core",
+ "foliarch-image",
+ "foliarch-ocr",
+ "hayro",
+]
+
+[[package]]
+name = "foliarch-search"
+version = "0.3.0"
+dependencies = [
+ "foliarch-core",
+]
+
+[[package]]
+name = "foliarch-xls"
+version = "0.3.0"
+dependencies = [
+ "cfb",
+ "foliarch-art",
+ "foliarch-calc",
+ "foliarch-core",
+ "foliarch-image",
+]
+
+[[package]]
 name = "font-types"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -808,235 +1037,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "oficrab"
-version = "0.3.0"
-dependencies = [
- "cfb",
- "oficrab-core",
- "oficrab-csv",
- "oficrab-doc",
- "oficrab-embed",
- "oficrab-layout",
- "oficrab-ocr",
- "oficrab-odf",
- "oficrab-ooxml",
- "oficrab-pdf",
- "oficrab-ppt",
- "oficrab-rtf",
- "oficrab-scan",
- "oficrab-search",
- "oficrab-xls",
- "tempfile",
-]
-
-[[package]]
-name = "oficrab-art"
-version = "0.3.0"
-dependencies = [
- "encoding_rs",
- "flate2",
- "oficrab-core",
- "oficrab-image",
-]
-
-[[package]]
-name = "oficrab-calc"
-version = "0.3.0"
-dependencies = [
- "libm",
- "oficrab-core",
-]
-
-[[package]]
-name = "oficrab-core"
-version = "0.3.0"
-dependencies = [
- "thiserror",
-]
-
-[[package]]
-name = "oficrab-csv"
-version = "0.3.0"
-dependencies = [
- "encoding_rs",
- "oficrab-core",
-]
-
-[[package]]
-name = "oficrab-doc"
-version = "0.3.0"
-dependencies = [
- "cfb",
- "encoding_rs",
- "oficrab-art",
- "oficrab-core",
- "oficrab-image",
-]
-
-[[package]]
-name = "oficrab-embed"
-version = "0.3.0"
-dependencies = [
- "oficrab-core",
- "oficrab-net",
- "rayon",
-]
-
-[[package]]
-name = "oficrab-fuzz"
-version = "0.0.0"
-dependencies = [
- "cfb",
- "libfuzzer-sys",
- "oficrab",
- "oficrab-core",
- "oficrab-image",
- "zip",
-]
-
-[[package]]
-name = "oficrab-image"
-version = "0.3.0"
-dependencies = [
- "encoding_rs",
- "flate2",
- "gif",
- "oficrab-core",
- "png",
- "tiff",
- "zune-jpeg",
-]
-
-[[package]]
-name = "oficrab-layout"
-version = "0.3.0"
-dependencies = [
- "fontdb",
- "harfrust",
- "hypher",
- "oficrab-calc",
- "oficrab-core",
- "oficrab-image",
- "png",
- "read-fonts 0.47.0",
- "skrifa",
- "subsetter",
- "tiny-skia",
- "unicode-bidi",
- "unicode-linebreak",
-]
-
-[[package]]
-name = "oficrab-net"
-version = "0.3.0"
-dependencies = [
- "pulp",
- "rayon",
-]
-
-[[package]]
-name = "oficrab-ocr"
-version = "0.3.0"
-dependencies = [
- "oficrab-core",
- "oficrab-image",
- "oficrab-net",
- "rayon",
-]
-
-[[package]]
-name = "oficrab-odf"
-version = "0.3.0"
-dependencies = [
- "oficrab-calc",
- "oficrab-core",
- "oficrab-image",
- "oficrab-package",
- "roxmltree",
-]
-
-[[package]]
-name = "oficrab-ooxml"
-version = "0.3.0"
-dependencies = [
- "oficrab-calc",
- "oficrab-core",
- "oficrab-image",
- "oficrab-package",
- "oficrab-xls",
- "roxmltree",
-]
-
-[[package]]
-name = "oficrab-package"
-version = "0.3.0"
-dependencies = [
- "oficrab-core",
- "roxmltree",
- "zip",
-]
-
-[[package]]
-name = "oficrab-pdf"
-version = "0.3.0"
-dependencies = [
- "imagesize",
- "krilla",
- "oficrab-core",
- "oficrab-layout",
- "qrcode",
-]
-
-[[package]]
-name = "oficrab-ppt"
-version = "0.3.0"
-dependencies = [
- "cfb",
- "oficrab-art",
- "oficrab-calc",
- "oficrab-core",
- "oficrab-image",
-]
-
-[[package]]
-name = "oficrab-rtf"
-version = "0.3.0"
-dependencies = [
- "encoding_rs",
- "oficrab-art",
- "oficrab-core",
- "oficrab-ooxml",
-]
-
-[[package]]
-name = "oficrab-scan"
-version = "0.3.0"
-dependencies = [
- "hayro",
- "oficrab-core",
- "oficrab-image",
- "oficrab-ocr",
-]
-
-[[package]]
-name = "oficrab-search"
-version = "0.3.0"
-dependencies = [
- "oficrab-core",
-]
-
-[[package]]
-name = "oficrab-xls"
-version = "0.3.0"
-dependencies = [
- "cfb",
- "oficrab-art",
- "oficrab-calc",
- "oficrab-core",
- "oficrab-image",
 ]
 
 [[package]]

@@ -6,7 +6,7 @@ The file is in OfficeOpenXML-SpreadsheetMLStyles.zip, inside the archive of the
 fifth edition: https://ecma-international.org/publications-and-standards/standards/ecma-376/
 
     tools/pivot_styles.py presetTableStyles.xml \\
-        > crates/oficrab-ooxml/src/xlsx/pivot_styles.txt
+        > crates/foliarch-ooxml/src/xlsx/pivot_styles.txt
 
 The lines are like those of `tools/table_styles.py`. The styles for tables in the
 same file are left out. Their `dxfId` counts from 1, that of these from 0.

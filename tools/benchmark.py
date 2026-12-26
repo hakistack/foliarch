@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure Oficrab next to other converters.
+"""Measure Foliarch next to other converters.
 
 Every run is a new process, so the times include start-up. The first run of
 each case is discarded. Memory is the peak resident size of the process and
@@ -45,8 +45,8 @@ def measure(command):
 
 def converters(args, profile):
     found = {
-        "oficrab": lambda source, out: [
-            args.oficrab, "convert", source, "-o", out, "--overwrite", "--quiet",
+        "foliarch": lambda source, out: [
+            args.foliarch, "convert", source, "-o", out, "--overwrite", "--quiet",
         ],
         "libreoffice": lambda source, out: [
             args.soffice, f"-env:UserInstallation=file://{profile}", "--headless",
@@ -89,8 +89,8 @@ def batch(args, work, profile):
     inputs = sorted(source.iterdir())
     rows = []
     commands = {
-        f"oficrab, {jobs} thread(s)": [
-            args.oficrab, "convert", source, "--to", "pdf", "--jobs", jobs, "--quiet",
+        f"foliarch, {jobs} thread(s)": [
+            args.foliarch, "convert", source, "--to", "pdf", "--jobs", jobs, "--quiet",
         ]
         for jobs in dict.fromkeys([1, 2, os.cpu_count()])
     }
@@ -119,7 +119,7 @@ def main():
     parser.add_argument("files", nargs="*", type=pathlib.Path)
     parser.add_argument("--batch", type=pathlib.Path, help="directory for throughput")
     parser.add_argument("--runs", type=int, default=7)
-    parser.add_argument("--oficrab", default=ROOT / "target/release/oficrab")
+    parser.add_argument("--foliarch", default=ROOT / "target/release/foliarch")
     parser.add_argument("--soffice", default="soffice")
     parser.add_argument("--office2pdf")
     args = parser.parse_args()

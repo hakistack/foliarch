@@ -1,5 +1,5 @@
 [package]
-name = "oficrab-native"
+name = "foliarch-native"
 description = "The library that the SDKs for other languages load"
 version.workspace = true
 edition.workspace = true
@@ -8,11 +8,13 @@ license.workspace = true
 publish = false
 
 [lib]
-name = "oficrab_native"
+name = "foliarch"
+# Its pages would have the place of those of the crate `foliarch`.
+doc = false
 crate-type = ["cdylib"]
 
 [dependencies]
-oficrab.workspace = true
+foliarch.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

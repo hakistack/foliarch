@@ -30,7 +30,7 @@ OpenDocument `--types odt fodt`, `--types odp fodp` or `--types odg fodg`, for R
 `--types rtf`, and for presentations of PowerPoint 97 to 2003 `--types ppt`.
 
 It needs `soffice` and `pdftotext`. The first run takes about ten minutes; later
-ones take about two, because they reuse the PDFs of LibreOffice until Oficrab
+ones take about two, because they reuse the PDFs of LibreOffice until Foliarch
 substitutes fonts differently.
 
 Keep `report.json` from before your change and look at the files that got worse.
@@ -53,17 +53,17 @@ them into this repository.
 
 ## Rules
 
-- Content that Oficrab understands but does not draw must be reported as a
+- Content that Foliarch understands but does not draw must be reported as a
   diagnostic. Never drop it silently.
 - Name the origin of a rule that comes from LibreOffice: file and function.
 - Add a test for behaviour that users can see. State the feature's status and
   limits in `compatibility.json`.
-- `oficrab-core`, `oficrab-layout` and `oficrab-ooxml` do not depend on each other's
+- `foliarch-core`, `foliarch-layout` and `foliarch-ooxml` do not depend on each other's
   internals; see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Unsafe code
 
-Oficrab has no `unsafe` code, and the compiler refuses it in every crate under `crates/`
+Foliarch has no `unsafe` code, and the compiler refuses it in every crate under `crates/`
 (`unsafe_code = "forbid"` in `Cargo.toml`). The one exception is `sdks/native`, which
 other languages call: a C interface takes pointers, and safe code cannot follow them.
 Convenience is no reason for another one.
@@ -88,7 +88,7 @@ SDK has a folder of its own beside it.
 
 `sdks/dotnet/build.sh` makes the NuGet package in `sdks/dotnet/artifacts` and tests it. Its
 first lines say what it needs. The tests use the package and run on Linux; to try the Windows
-library, start `Oficrab.Tests.dll` with the `dotnet.exe` of Windows.
+library, start `Foliarch.Tests.dll` with the `dotnet.exe` of Windows.
 
 ## Reading pictures
 
@@ -96,10 +96,10 @@ The tests of the reader's own steps need no models. This one does:
 
 ```sh
 python3 tools/ocr_models.py models/
-OFICRAB_OCR_MODELS=$PWD/models cargo test --release -p oficrab --test scan -- --include-ignored
+FOLIARCH_OCR_MODELS=$PWD/models cargo test --release -p foliarch --test scan -- --include-ignored
 ```
 
-A change to `oficrab-ocr` needs a comparison on whole pages whose text is known, because
+A change to `foliarch-ocr` needs a comparison on whole pages whose text is known, because
 the order of reading depends on the page. [BENCHMARKS.md](BENCHMARKS.md) names them.
 
 ## Fuzzing
