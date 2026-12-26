@@ -6,6 +6,7 @@ namespace Foliarch.Documents;
 public sealed record Page(float Width, float Height)
 {
     private (float Vertical, float Horizontal) margins = (54, 54);
+    private bool isContinuous;
 
     /// <summary>US Letter: 8.5 by 11 inches.</summary>
     public static Page Letter { get; } = new(612, 792);
@@ -13,8 +14,16 @@ public sealed record Page(float Width, float Height)
     /// <summary>A4: 210 by 297 millimetres.</summary>
     public static Page A4 { get; } = new(595.3f, 841.9f);
 
-    /// <summary>The same page with width and height exchanged.</summary>
-    public Page Landscape() => this with { Width = Height, Height = Width };
+    /// <summary>
+    /// One page of this width that is as high as its content, such as a receipt. After 200
+    /// inches, the most that PDF viewers show, the content goes on on another page.
+    /// </summary>
+    public static Page Continuous(float width) => new(width, 14400) { isContinuous = true };
+
+    /// <summary>
+    /// The same page with width and height exchanged, unless it is a <see cref="Continuous"/> one.
+    /// </summary>
+    public Page Landscape() => isContinuous ? this : this with { Width = Height, Height = Width };
 
     /// <summary>The same page with these margins on all sides, instead of 54 points.</summary>
     public Page Margins(float points) => Margins(points, points);
@@ -29,8 +38,146 @@ public sealed record Page(float Width, float Height)
     {
         to.Start();
         to.Member("width", (float?)Width);
-        to.Member("height", (float?)Height);
+        to.Member("height", isContinuous ? null : (float?)Height);
         to.Member("margins", margins);
+        to.End();
+    }
+}
+
+/// <summary>What a <see cref="Document"/> and its <see cref="Part"/>s have in common.</summary>
+/// <typeparam name="TSelf">Which of them it is.</typeparam>
+public abstract class Pages<TSelf>
+    where TSelf : Pages<TSelf>
+{
+    private readonly List<Element> content = [];
+    private Page? page;
+    private Element? header;
+    private Element? footer;
+    private Element? firstHeader;
+    private Element? firstFooter;
+    private Layer? behind;
+    private Layer? inFront;
+
+    private protected Pages()
+    {
+    }
+
+    private TSelf Self => (TSelf)this;
+
+    /// <summary>Size and margins of the pages.</summary>
+    public TSelf Page(Page page)
+    {
+        this.page = page;
+        return Self;
+    }
+
+    /// <summary>Content at the top of every page.</summary>
+    public TSelf Header(Element content)
+    {
+        header = content;
+        return Self;
+    }
+
+    /// <summary>Content at the bottom of every page.</summary>
+    public TSelf Footer(Element content)
+    {
+        footer = content;
+        return Self;
+    }
+
+    /// <summary>
+    /// Content at the top of the first page instead of <see cref="Header"/>. With
+    /// <c>new Panel()</c> it has none.
+    /// </summary>
+    public TSelf FirstHeader(Element content)
+    {
+        firstHeader = content;
+        return Self;
+    }
+
+    /// <summary>Content at the bottom of the first page instead of <see cref="Footer"/>.</summary>
+    public TSelf FirstFooter(Element content)
+    {
+        firstFooter = content;
+        return Self;
+    }
+
+    /// <summary>
+    /// Content behind that of every page, such as a watermark or a letterhead.
+    /// </summary>
+    public TSelf Behind(Layer layer)
+    {
+        behind = layer;
+        return Self;
+    }
+
+    /// <summary>Content in front of that of every page, such as a stamp.</summary>
+    public TSelf InFront(Layer layer)
+    {
+        inFront = layer;
+        return Self;
+    }
+
+    /// <summary>Adds content at the end.</summary>
+    public TSelf Add(params Element?[] elements) => Add((IEnumerable<Element?>)elements);
+
+    /// <summary>Adds content at the end.</summary>
+    public TSelf Add(IEnumerable<Element?> elements)
+    {
+        content.AddRange(elements.OfType<Element>());
+        return Self;
+    }
+
+    private protected void WritePages(DocumentWriter to)
+    {
+        if (page is not null)
+        {
+            to.Name("page");
+            page.Write(to);
+        }
+        Panel.WriteAs(to, "header", header);
+        Panel.WriteAs(to, "footer", footer);
+        Panel.WriteAs(to, "first_header", firstHeader);
+        Panel.WriteAs(to, "first_footer", firstFooter);
+        WriteLayer("behind", behind);
+        WriteLayer("in_front", inFront);
+        to.Members("content", content, static (to, element) => element.Write(to));
+
+        void WriteLayer(string name, Layer? layer)
+        {
+            if (layer is not null)
+            {
+                to.Name(name);
+                layer.Write(to);
+            }
+        }
+    }
+}
+
+/// <summary>
+/// Pages of a <see cref="Document"/> with a size, margins, header or footer of their own. What a
+/// part leaves out is as in the document.
+/// </summary>
+public sealed class Part : Pages<Part>
+{
+    private int? firstNumber;
+
+    /// <summary>A part with this content.</summary>
+    public Part(params Element?[] content) => Add(content);
+
+    /// <summary>Number of its first page. Otherwise the numbers go on.</summary>
+    public Part NumberFrom(int first)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(first);
+        firstNumber = first;
+        return this;
+    }
+
+    internal void Write(DocumentWriter to)
+    {
+        to.Start();
+        WritePages(to);
+        to.Member("first_number", firstNumber);
         to.End();
     }
 }
@@ -41,21 +188,16 @@ public sealed record Page(float Width, float Height)
 /// It starts on US Letter, in Arial with 10 points. All lengths are in points.
 /// </summary>
 /// <param name="title">Title in the properties of the PDF.</param>
-public sealed class Document(string? title = null)
+public sealed class Document(string? title = null) : Pages<Document>
 {
-    private readonly List<Element> content = [];
     private readonly SortedDictionary<int, Style> headings = [];
     private string? author;
     private string? language;
-    private Page? page;
     private Style? style;
+    private readonly List<Part> parts = [];
     private float? gap;
-    private Element? header;
-    private Element? footer;
-    private Element? firstHeader;
-    private Element? firstFooter;
-    private Layer? behind;
-    private Layer? inFront;
+    private bool rightToLeft;
+    private bool showBoxes;
 
     /// <summary>Author in the properties of the PDF.</summary>
     public Document Author(string author)
@@ -68,13 +210,6 @@ public sealed class Document(string? title = null)
     public Document Language(string tag)
     {
         language = tag;
-        return this;
-    }
-
-    /// <summary>Size and margins of the pages.</summary>
-    public Document Page(Page page)
-    {
-        this.page = page;
         return this;
     }
 
@@ -106,60 +241,30 @@ public sealed class Document(string? title = null)
         return this;
     }
 
-    /// <summary>Content at the top of every page.</summary>
-    public Document Header(Element content)
+    /// <summary>
+    /// Text, rows, tables and lists start at the right, as in Arabic and Hebrew. Letters of
+    /// other scripts still go from left to right.
+    /// </summary>
+    public Document RightToLeft()
     {
-        header = content;
-        return this;
-    }
-
-    /// <summary>Content at the bottom of every page.</summary>
-    public Document Footer(Element content)
-    {
-        footer = content;
+        rightToLeft = true;
         return this;
     }
 
     /// <summary>
-    /// Content at the top of the first page instead of <see cref="Header"/>. With
-    /// <c>new Panel()</c> it has none.
+    /// Draws a thin line around every box, part of a row and cell, to find out why something is
+    /// where it is.
     /// </summary>
-    public Document FirstHeader(Element content)
+    public Document ShowBoxes()
     {
-        firstHeader = content;
+        showBoxes = true;
         return this;
     }
 
-    /// <summary>Content at the bottom of the first page instead of <see cref="Footer"/>.</summary>
-    public Document FirstFooter(Element content)
+    /// <summary>Adds pages that start after those of the document and of the parts before.</summary>
+    public Document Part(params Part[] parts)
     {
-        firstFooter = content;
-        return this;
-    }
-
-    /// <summary>
-    /// Content behind that of every page, such as a watermark or a letterhead.
-    /// </summary>
-    public Document Behind(Layer layer)
-    {
-        behind = layer;
-        return this;
-    }
-
-    /// <summary>Content in front of that of every page, such as a stamp.</summary>
-    public Document InFront(Layer layer)
-    {
-        inFront = layer;
-        return this;
-    }
-
-    /// <summary>Adds content at the end.</summary>
-    public Document Add(params Element?[] elements) => Add((IEnumerable<Element?>)elements);
-
-    /// <summary>Adds content at the end.</summary>
-    public Document Add(IEnumerable<Element?> elements)
-    {
-        content.AddRange(elements.OfType<Element>());
+        this.parts.AddRange(parts);
         return this;
     }
 
@@ -192,11 +297,6 @@ public sealed class Document(string? title = null)
         to.Member("title", title);
         to.Member("author", author);
         to.Member("language", language);
-        if (page is not null)
-        {
-            to.Name("page");
-            page.Write(to);
-        }
         if (style is not null)
         {
             to.Member("style", style.Format);
@@ -206,25 +306,13 @@ public sealed class Document(string? title = null)
             headings.GetValueOrDefault(level, new Style()).Format.Write(to);
         });
         to.Member("gap", gap);
-        Panel.WriteAs(to, "header", header);
-        Panel.WriteAs(to, "footer", footer);
-        Panel.WriteAs(to, "first_header", firstHeader);
-        Panel.WriteAs(to, "first_footer", firstFooter);
-        WriteLayer("behind", behind);
-        WriteLayer("in_front", inFront);
-        to.Members("content", content, static (to, element) => element.Write(to));
+        to.Member("right_to_left", rightToLeft);
+        to.Member("show_boxes", showBoxes);
+        WritePages(to);
+        to.Members("parts", parts, static (to, part) => part.Write(to));
         // They are known after all elements.
         to.ImageLengths();
         to.End();
         return to.Finish();
-
-        void WriteLayer(string name, Layer? layer)
-        {
-            if (layer is not null)
-            {
-                to.Name(name);
-                layer.Write(to);
-            }
-        }
     }
 }

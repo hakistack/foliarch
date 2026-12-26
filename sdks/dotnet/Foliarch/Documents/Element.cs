@@ -18,9 +18,14 @@ public abstract class Element
     public static Element PageBreak { get; } = new Break();
 
     /// <summary>
+    /// The same, but only if less than this height in points is left on the page.
+    /// </summary>
+    public static Element PageBreakUnless(float points) => new Distance("page_break_unless", points);
+
+    /// <summary>
     /// More space between what is above and below, in points. It disappears where a page ends.
     /// </summary>
-    public static Element Space(float points) => new Gap(points);
+    public static Element Space(float points) => new Distance("space", points);
 
     /// <summary>A paragraph.</summary>
     public static implicit operator Element(string? text) => new Text(text);
@@ -33,12 +38,12 @@ public abstract class Element
         internal override void Write(DocumentWriter to) => to.Text("page_break");
     }
 
-    private sealed class Gap(float points) : Element
+    private sealed class Distance(string kind, float points) : Element
     {
         internal override void Write(DocumentWriter to)
         {
             to.Start();
-            to.Member("space", (float?)points);
+            to.Member(kind, (float?)points);
             to.End();
         }
     }
@@ -58,6 +63,11 @@ public sealed class Panel : Element
     private string? align;
     private float? gap;
     private bool keepTogether;
+    private float? width;
+    private string? across;
+    private float? ratio;
+    private ((float, float) Offset, float Blur, Color Color, float Opacity)? shadow;
+    private bool? rightToLeft;
 
     /// <summary>A box with this content.</summary>
     public Panel(params Element?[] content) => Add(content);
@@ -109,6 +119,73 @@ public sealed class Panel : Element
     public Panel Height(float points)
     {
         height = points;
+        return this;
+    }
+
+    /// <summary>
+    /// Width in points, instead of that of its place, which is also the most. In a cell or a part
+    /// of a row, the box is inside of it.
+    /// </summary>
+    public Panel Width(float points)
+    {
+        width = points;
+        return this;
+    }
+
+    /// <summary>Puts a box with a <see cref="Width"/> in the middle of its place.</summary>
+    public Panel Center()
+    {
+        across = "center";
+        return this;
+    }
+
+    /// <summary>Puts a box with a <see cref="Width"/> at the right of its place.</summary>
+    public Panel Right()
+    {
+        across = "right";
+        return this;
+    }
+
+    /// <summary>
+    /// Gives it a least height that follows from its width: with 1 it is a square, and with 2 it
+    /// is half as high as wide.
+    /// </summary>
+    public Panel Ratio(float widthToHeight)
+    {
+        ratio = widthToHeight;
+        return this;
+    }
+
+    /// <summary>
+    /// Shadow behind it. The box has to have a background to hide the middle of it.
+    /// </summary>
+    /// <param name="blur">Distance over which its edge fades away. With 0 it is sharp.</param>
+    /// <param name="right">Distance to the right.</param>
+    /// <param name="down">Distance down.</param>
+    /// <param name="color">Its colour, by default black.</param>
+    /// <param name="opacity">How dark it is, from 0 to 1.</param>
+    public Panel Shadow(
+        float blur = 8, float right = 0, float down = 2, Color? color = null, float opacity = 0.25f)
+    {
+        shadow = ((right, down), blur, color ?? Color.Black, opacity);
+        return this;
+    }
+
+    /// <summary>
+    /// Its text, rows, tables and lists start at the right, as in Arabic and Hebrew.
+    /// </summary>
+    public Panel RightToLeft()
+    {
+        rightToLeft = true;
+        return this;
+    }
+
+    /// <summary>
+    /// They start at the left, in a document that is <see cref="Document.RightToLeft"/>.
+    /// </summary>
+    public Panel LeftToRight()
+    {
+        rightToLeft = false;
         return this;
     }
 
@@ -182,6 +259,24 @@ public sealed class Panel : Element
         to.Member("align", panel.align);
         to.Member("gap", panel.gap);
         to.Member("keep_together", panel.keepTogether);
+        to.Member("width", panel.width);
+        to.Member("across", panel.across);
+        to.Member("ratio", panel.ratio);
+        if (panel.shadow is var (offset, blur, color, opacity))
+        {
+            to.Name("shadow");
+            to.Start();
+            to.Member("offset", ((float, float)?)offset);
+            to.Member("blur", (float?)blur);
+            to.Member("color", (Color?)color);
+            to.Member("opacity", (float?)opacity);
+            to.End();
+        }
+        if (panel.rightToLeft is { } isRightToLeft)
+        {
+            to.Name("right_to_left");
+            to.Switch(isRightToLeft);
+        }
         to.End();
     }
 }
@@ -200,6 +295,9 @@ public sealed class Layer(Element content, float turn = 0)
     /// <summary>Content that is not turned.</summary>
     public static implicit operator Layer(Element content) => new(content);
 
+    /// <summary>A paragraph that is not turned.</summary>
+    public static implicit operator Layer(string text) => new(text);
+
     internal void Write(DocumentWriter to)
     {
         to.Start();
@@ -215,6 +313,7 @@ public sealed class Row : Element
 {
     private readonly List<(string Kind, float Size, Element? Content)> parts = [];
     private float? gap;
+    private (float, Color)? line;
     private bool keepTogether;
 
     /// <summary>A row of these parts, which are as wide as each other.</summary>
@@ -254,6 +353,15 @@ public sealed class Row : Element
     }
 
     /// <summary>
+    /// Vertical line in the middle of the space between the parts, with its width in points.
+    /// </summary>
+    public Row Line(float width, Color color)
+    {
+        line = (width, color);
+        return this;
+    }
+
+    /// <summary>
     /// Goes to the next page as a whole if it does not fit, unless it is higher than a page.
     /// </summary>
     public Row KeepTogether()
@@ -273,6 +381,7 @@ public sealed class Row : Element
             Panel.WriteAs(to, part.Content);
         }));
         to.Member("gap", gap);
+        to.Member("line", line);
         to.Member("keep_together", keepTogether);
         to.End("row");
     }
@@ -329,8 +438,9 @@ public sealed class List : Element
 }
 
 /// <summary>
-/// An image: PNG, JPEG, GIF or WebP. It keeps its proportions and is never larger than the
-/// place where it stands. Without a size it gets 96 pixels per inch.
+/// An image: PNG, JPEG, GIF, WebP or SVG. It keeps its proportions and is never larger than the
+/// place where it stands. Without a size it gets 96 pixels per inch. An SVG image stays sharp at
+/// every size. Its text becomes shapes, and it cannot open other files.
 /// </summary>
 /// <param name="file">
 /// Content of the file. The PDF has it once, however often the same array is used.
@@ -344,6 +454,9 @@ public sealed class Image(byte[] file) : Element
 
     /// <summary>Reads an image file.</summary>
     public static Image FromFile(string path) => new(File.ReadAllBytes(path));
+
+    /// <summary>An image from the text of an SVG file.</summary>
+    public static Image FromSvg(string svg) => new(System.Text.Encoding.UTF8.GetBytes(svg));
 
     /// <summary>Width in points. With a height too, it is the largest one.</summary>
     public Image Width(float points)

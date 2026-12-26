@@ -67,16 +67,37 @@ public sealed class DocumentTests : IDisposable
                 new Line(1, "#000000"),
                 Element.Space(20),
                 Element.PageBreak,
-                "last");
+                new Panel("placed").Width(120).Center().Ratio(3).Background("#ffffff")
+                    .Shadow(6, 1, 2, "#000040", 0.3f).RightToLeft(),
+                new Panel("other").Width(90).Right().LeftToRight(),
+                new Row("p", "q").Line(1, "#333333"),
+                new Table(Column.Fill()).Row("body").Footer("below-table"),
+                new Figure("turned").Width(80).Height(30).Turn(-90).Scale(0.8f).Mirror().Shift(2, 3).Fit()
+                    .Behind("back").InFront(new Layer("stamp", 15)).Center(),
+                new Figure(null).Right(),
+                new Wrap("t1", new Panel("t2").Padding(8)).Add("t3").Gap(4, 5).Middle().Center(),
+                new Wrap("t4").Bottom().Right(),
+                Image.FromSvg("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'><path d='M0 0h20v10z'/></svg>"),
+                Element.PageBreakUnless(200),
+                "last")
+            .Part(
+                new Part("wide page").Page(new Page(500, 300)).NumberFrom(70).Header("own top").Footer(Text.PageNumbers("no. {page}"))
+                    .FirstHeader("own first").FirstFooter(Text.PageNumbers("no. {page}")).Behind("own back").InFront("own front"),
+                new Part().Add("receipt").Page(Page.Continuous(200).Margins(10).Landscape()));
 
         var pdf = converter.CreatePdf(document);
 
         Assert.True(pdf.Pages > 2);
         Assert.Empty(pdf.Diagnostics);
         var text = converter.ExtractText(pdf.Output);
-        string[] expected = ["below", "above", "first", "link", "boxed", "tall", "seven", "Orders", "last"];
+        string[] expected =
+        [
+            "below", "above", "first", "link", "boxed", "tall", "seven", "Orders", "last", "placed", "below-table",
+            "back", "stamp", "t1", "t4", "wide page", "own first", "own back", "own front", "no. 70", "receipt",
+        ];
         Assert.All(expected, word => Assert.Contains(word, text));
-        Assert.Contains($"{pdf.Pages} of {pdf.Pages}, {{pager}}", text);
+        // Page 71 is the last one.
+        Assert.Contains($"71 of {pdf.Pages}, {{pager}}", text);
     }
 
     [Fact]
@@ -111,6 +132,23 @@ public sealed class DocumentTests : IDisposable
             .Add(new Row("a", null), new Table(Column.Fill(), Column.Fill()).Row("b", null));
         var text = converter.ExtractText(converter.CreatePdf(document).Output);
         Assert.Contains(Special, text);
+    }
+
+    [Fact]
+    public void AContinuousPageIsAsHighAsItsContent()
+    {
+        int Height(int lines)
+        {
+            var document = new Document().Page(Page.Continuous(200).Margins(10))
+                .Add(Enumerable.Range(0, lines).Select(line => (Element)$"line {line}"));
+            var pdf = converter.CreatePdf(document);
+            Assert.Equal(1, pdf.Pages);
+            var page = converter.DrawPage(pdf.Output, 1, 72);
+            Assert.Equal(200, BinaryPrimitives.ReadInt32BigEndian(page.AsSpan(16)));
+            return BinaryPrimitives.ReadInt32BigEndian(page.AsSpan(20));
+        }
+        // Each line has 11.5 points and 8 above it.
+        Assert.InRange(Height(200) - Height(100), 1945, 1955);
     }
 
     [Fact]

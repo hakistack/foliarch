@@ -507,6 +507,7 @@ impl<'a> Reader<'a> {
             start_change: self.story.mark_above.take(),
             bookmarks: std::mem::take(&mut self.story.bookmarks),
             runs,
+            ..Paragraph::default()
         };
         if !self.accept_changes {
             self.story.mark_above = mark_change.map(|change| change.kind);

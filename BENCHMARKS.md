@@ -812,12 +812,11 @@ The documents are the examples of `foliarch-pdf`.
 From C#, similar invoices with 12, 300 and 3,000 items take 4.6, 46 and 481 ms, with their
 description.
 
-They were not compared with other generators. Of 4,000 random documents with one level of
-boxes, rows, lists and tables, 3,992 were laid out with every word once and on its page. The
-other eight were refused, because a box had no room. With charts, codes, round corners, heights
-and layers, 3,772 of 4,000 were laid out and 228 refused. One of the 3,772 had words below the
-end of a page, which `document.overflow` reports. With boxes in boxes in boxes on small pages,
-534 of 1,130 had room, and all of these kept every word on its page.
+They were not compared with other generators. Random documents check that every word is there
+once and on its page, with boxes, rows, lists, tables, charts, codes, layers, figures, table
+footers, boxes in lines and parts. Of 10,000 with one level of them inside of others, 8,601 were
+laid out, and of 3,000 with two levels 1,517. None of these lost a word or had one outside of its
+page. The others were refused, because a chart, box or code had no room.
 
 A reader of barcodes (zxing-cpp) read all of 400 random QR codes and barcodes.
 

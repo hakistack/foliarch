@@ -76,6 +76,8 @@ internal sealed class DocumentWriter
 
     internal void Number(int value) => json.WriteNumberValue(value);
 
+    internal void Switch(bool value) => json.WriteBooleanValue(value);
+
     internal void Text(string value) => json.WriteStringValue(value);
 
     internal void Member(string name, string? value)

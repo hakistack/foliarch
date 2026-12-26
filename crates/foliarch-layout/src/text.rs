@@ -88,7 +88,11 @@ impl<'d> Writer<'d> {
 
     fn drawing(&mut self, drawing: &'d Drawing) {
         match &drawing.content {
-            DrawingContent::Picture(_) | DrawingContent::Canvas(_) | DrawingContent::Chart(_) => {}
+            DrawingContent::Picture(_)
+            | DrawingContent::Canvas(_)
+            | DrawingContent::Chart(_)
+            | DrawingContent::PdfPage(..) => {}
+            DrawingContent::Stage(stage) => self.boxes.push(&stage.blocks),
             DrawingContent::Shape(shape) => {
                 // Linked boxes repeat the text of the first one.
                 let text = shape.text.as_ref().filter(|text| text.before.is_empty());

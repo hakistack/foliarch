@@ -830,6 +830,8 @@ pub struct Paragraph {
     pub start_change: Option<ChangeKind>,
     /// Bookmarks that start in the paragraph.
     pub bookmarks: Vec<String>,
+    /// Height that has to be left on the page. Otherwise it starts on the next one.
+    pub room: Twips,
     /// Content.
     pub runs: Vec<Run>,
 }
@@ -1007,6 +1009,21 @@ pub struct RoundBox {
     pub radius: Twips,
     /// Width and colour of the line inside the edge.
     pub line: Option<(Twips, Rgb)>,
+    /// Shadow behind it.
+    pub shadow: Option<BoxShadow>,
+}
+
+/// Shadow of a [`RoundBox`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoxShadow {
+    /// Distance to the right and downwards.
+    pub offset: [Twips; 2],
+    /// Distance over which its edge fades away.
+    pub blur: Twips,
+    /// Colour.
+    pub color: Rgb,
+    /// In percent.
+    pub opacity: u8,
 }
 
 properties! {
@@ -1153,6 +1170,8 @@ pub struct TableRow {
     pub cant_split: bool,
     /// Repeat at the top of each page.
     pub header: bool,
+    /// Row at the end that also ends each part of the table where a page divides it.
+    pub footer: bool,
     /// Borders and cell margins that replace those of the table.
     pub overrides: TableProps,
     /// Tracked change of the whole row.
@@ -1452,6 +1471,8 @@ pub struct Section {
     /// Format of the pages after the first, if it is another one. It has no
     /// content.
     pub following: Option<Box<Section>>,
+    /// Objects in front of the content of each of its pages.
+    pub page_objects: Vec<Arc<Drawing>>,
     /// Content.
     pub blocks: Vec<Block>,
 }
@@ -1700,6 +1721,8 @@ pub struct Settings {
     /// end where a line of a merged cell goes on from one row to the next. A
     /// table in a cell repeats its header on every page.
     pub cells_are_boxes: bool,
+    /// Draw a thin line around every cell, to see where boxes are.
+    pub shows_boxes: bool,
     /// Add the space after a paragraph to the space before the next one,
     /// instead of using the larger of the two.
     pub add_paragraph_spacing: bool,
@@ -1779,6 +1802,7 @@ impl Default for Settings {
             fixed_lines: false,
             grid_in_tables: false,
             cells_are_boxes: false,
+            shows_boxes: false,
             add_paragraph_spacing: false,
             no_column_balance: false,
             endnotes_after_section: false,

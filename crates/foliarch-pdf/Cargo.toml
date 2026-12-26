@@ -12,6 +12,7 @@ foliarch-layout.workspace = true
 imagesize.workspace = true
 krilla.workspace = true
 qrcode.workspace = true
+usvg.workspace = true
 
 [dev-dependencies]
 png.workspace = true

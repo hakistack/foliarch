@@ -79,19 +79,23 @@ An index in one file, words with errors, phrases, excluded words, places on scan
 pages, and filters by folder, kind of document and day of the last change. With a model,
 questions find passages that say the same in other words or another language.
 
-## Done: PDF documents from code, first version
+## Done: PDF documents from code
 
 Pages, headers and footers, styles, texts, images, links, lists, tables, boxes, parts side
 by side, tables of contents, charts, QR codes, barcodes and layers for whole pages, in Rust and
 in the library for .NET, which also has a preview that follows changes in the code.
 
+Also pages of different sizes in one document, pages as high as their content, table footers on
+every page, pieces that are turned, scaled or covered by others, boxes that go on in the next
+line, shadows, SVG images and text from right to left.
+
 ## Next: the rest of documents from code
 
 In this order:
 
-1. What everyday documents still miss: pages of different sizes in one document, content that
-   is turned or scaled, content on top of other content inside of a box, and shadows.
-2. Templates: Word documents with fields, repeated rows and parts that depend on data. Sheets
+1. HTML templates: HTML with its CSS becomes a PDF that looks as on the screen, for invoices and
+   reports and not for any web page. Scribra fills the data in.
+2. Word documents as templates, with fields, repeated rows and parts that depend on data. Sheets
    and slides inside of a document.
 3. PDF/A, PDF/UA and electronic invoices (Factur-X). The layout has to keep what is a
    heading, a table or a paragraph.
@@ -99,8 +103,9 @@ In this order:
 
 Known limits: a table in a cell over several rows does not repeat its header where a page
 ends between those rows. Content that cannot be divided and is higher than its page is cut
-off, which is reported as `document.overflow`. All pages have the same size. Only the first
-one can have another header and footer.
+off, which is reported as `document.overflow`. Only the first page of a part can have another
+header and footer. Filters in SVG images, such as a blur, are left out, which is reported as
+`document.svg`.
 
 ## Next: the rest of searching
 

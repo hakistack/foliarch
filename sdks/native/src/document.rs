@@ -22,6 +22,17 @@ fn when<T>(value: T, on: bool, change: impl FnOnce(T) -> T) -> T {
     if on { change(value) } else { value }
 }
 
+/// Aligns an object that is at the left otherwise.
+macro_rules! aligned {
+    ($value:expr, $align:expr) => {
+        match $align {
+            Some(Align::Center) => $value.center(),
+            Some(Align::Right) => $value.right(),
+            _ => $value,
+        }
+    };
+}
+
 #[derive(Clone, Copy, Deserialize)]
 struct Color(u32);
 
@@ -50,15 +61,33 @@ pub(crate) struct Document {
     behind: Option<Layer>,
     in_front: Option<Layer>,
     content: Vec<Element>,
+    parts: Vec<Part>,
+    right_to_left: bool,
+    show_boxes: bool,
     /// Lengths of the images, which follow each other in the other argument.
     images: Vec<usize>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Part {
+    page: Option<Page>,
+    header: Option<Panel>,
+    footer: Option<Panel>,
+    first_header: Option<Panel>,
+    first_footer: Option<Panel>,
+    behind: Option<Layer>,
+    in_front: Option<Layer>,
+    content: Vec<Element>,
+    first_number: Option<u32>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Page {
     width: f32,
-    height: f32,
+    /// None for a page that is as high as its content.
+    height: Option<f32>,
     /// Above and below, and at the sides.
     margins: [f32; 2],
 }
@@ -121,8 +150,11 @@ enum Element {
     Code(Code),
     Line(Line),
     Contents(Contents),
+    Figure(Figure),
+    Wrap(Wrap),
     Space(f32),
     PageBreak,
+    PageBreakUnless(f32),
 }
 
 #[derive(Default, Deserialize)]
@@ -169,6 +201,53 @@ struct Panel {
     align: Option<Place>,
     gap: Option<f32>,
     keep_together: bool,
+    width: Option<f32>,
+    /// Where a box with a width is in its place.
+    across: Option<Align>,
+    ratio: Option<f32>,
+    shadow: Option<Shadow>,
+    right_to_left: Option<bool>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shadow {
+    /// To the right and down.
+    offset: [f32; 2],
+    blur: f32,
+    color: Color,
+    opacity: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Figure {
+    content: Panel,
+    width: Option<f32>,
+    height: Option<f32>,
+    turn: Option<f32>,
+    scale: Option<f32>,
+    #[serde(default)]
+    mirror: bool,
+    shift: Option<[f32; 2]>,
+    #[serde(default)]
+    fit: bool,
+    #[serde(default)]
+    behind: Vec<Layer>,
+    #[serde(default)]
+    in_front: Vec<Layer>,
+    align: Option<Align>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Wrap {
+    items: Vec<Panel>,
+    /// Between the boxes of a line, and between the lines.
+    gap: Option<[f32; 2]>,
+    align: Option<Align>,
+    /// Where lower boxes are in their line.
+    place: Option<Place>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -198,6 +277,7 @@ enum Track {
 struct Row {
     parts: Vec<(Track, Panel)>,
     gap: Option<f32>,
+    line: Option<Line>,
     #[serde(default)]
     keep_together: bool,
 }
@@ -223,6 +303,7 @@ struct Table {
     columns: Vec<Column>,
     header: Vec<Vec<Cell>>,
     rows: Vec<Vec<Cell>>,
+    footer: Vec<Vec<Cell>>,
     header_style: Option<Style>,
     header_background: Option<Color>,
     stripes: Option<Color>,
@@ -357,6 +438,47 @@ struct Contents {
 /// Images that every place with the same number shares.
 type Images = [Arc<[u8]>];
 
+/// Gives a document or a part what both can have.
+macro_rules! with_pages {
+    ($target:ident, $own:expr, $images:expr) => {{
+        if let Some(page) = $own.page {
+            $target = $target.page(page.build());
+        }
+        if let Some(header) = $own.header {
+            $target = $target.header(header.build($images)?);
+        }
+        if let Some(footer) = $own.footer {
+            $target = $target.footer(footer.build($images)?);
+        }
+        if let Some(header) = $own.first_header {
+            $target = $target.first_header(header.build($images)?);
+        }
+        if let Some(footer) = $own.first_footer {
+            $target = $target.first_footer(footer.build($images)?);
+        }
+        if let Some(layer) = $own.behind {
+            $target = $target.behind(layer.build($images)?);
+        }
+        if let Some(layer) = $own.in_front {
+            $target = $target.in_front(layer.build($images)?);
+        }
+        for element in $own.content {
+            $target = $target.with(element.build($images)?);
+        }
+    }};
+}
+
+impl Page {
+    fn build(self) -> out::Page {
+        let [vertical, horizontal] = self.margins;
+        let page = match self.height {
+            Some(height) => out::Page::new(self.width, height),
+            None => out::Page::continuous(self.width),
+        };
+        page.margins(vertical, horizontal)
+    }
+}
+
 impl Document {
     /// The document for the engine. `bytes` has the images.
     pub fn build(self, bytes: &[u8]) -> Result<out::Document, String> {
@@ -376,11 +498,6 @@ impl Document {
         document = set(document, self.title, out::Document::title);
         document = set(document, self.author, out::Document::author);
         document = set(document, self.language, out::Document::language);
-        document = set(document, self.page, |document, page| {
-            let [vertical, horizontal] = page.margins;
-            let page = out::Page::new(page.width, page.height);
-            document.page(page.margins(vertical, horizontal))
-        });
         if self.style.is_some() {
             document = document.style(styled!(out::Style::new(), self.style));
         }
@@ -388,28 +505,21 @@ impl Document {
             document = document.heading_style(level, styled!(out::Style::new(), style));
         }
         document = set(document, self.gap, out::Document::gap);
-        if let Some(header) = self.header {
-            document = document.header(header.build(&images)?);
-        }
-        if let Some(footer) = self.footer {
-            document = document.footer(footer.build(&images)?);
-        }
-        if let Some(header) = self.first_header {
-            document = document.first_header(header.build(&images)?);
-        }
-        if let Some(footer) = self.first_footer {
-            document = document.first_footer(footer.build(&images)?);
-        }
-        if let Some(layer) = self.behind {
-            document = document.behind(layer.build(&images)?);
-        }
-        if let Some(layer) = self.in_front {
-            document = document.in_front(layer.build(&images)?);
-        }
-        for element in self.content {
-            document = document.with(element.build(&images)?);
+        document = when(document, self.right_to_left, out::Document::right_to_left);
+        document = when(document, self.show_boxes, out::Document::show_boxes);
+        with_pages!(document, self, &images);
+        for part in self.parts {
+            document = document.part(part.build(&images)?);
         }
         Ok(document)
+    }
+}
+
+impl Part {
+    fn build(self, images: &Images) -> Result<out::Part, String> {
+        let mut part = out::Part::new();
+        with_pages!(part, self, images);
+        Ok(set(part, self.first_number, out::Part::number_from))
     }
 }
 
@@ -435,8 +545,11 @@ impl Element {
                 let contents = out::Contents::new();
                 set(contents, own.levels, out::Contents::levels).into()
             }
+            Self::Figure(own) => own.build(images)?.into(),
+            Self::Wrap(own) => own.build(images)?.into(),
             Self::Space(points) => out::Element::Space(points),
             Self::PageBreak => out::Element::PageBreak,
+            Self::PageBreakUnless(points) => out::Element::PageBreakUnless(points),
         })
     }
 }
@@ -496,6 +609,18 @@ impl Panel {
             Place::Bottom => panel.bottom(),
         });
         let panel = set(panel, self.gap, out::Panel::gap);
+        let panel = set(panel, self.width, out::Panel::width);
+        let panel = aligned!(panel, self.across);
+        let panel = set(panel, self.ratio, out::Panel::ratio);
+        let panel = set(panel, self.shadow, |panel, own| {
+            let [right, down] = own.offset;
+            let shadow = out::Shadow::new().offset(right, down).blur(own.blur);
+            panel.shadow(shadow.color(own.color.into(), own.opacity))
+        });
+        let panel = set(panel, self.right_to_left, |panel, rtl| match rtl {
+            true => panel.right_to_left(),
+            false => panel.left_to_right(),
+        });
         Ok(when(panel, self.keep_together, out::Panel::keep_together))
     }
 }
@@ -511,6 +636,9 @@ impl Row {
             };
         }
         let row = set(row, self.gap, out::Row::gap);
+        let row = set(row, self.line, |row, line| {
+            row.line(line.width, line.color.into())
+        });
         Ok(when(row, self.keep_together, out::Row::keep_together))
     }
 }
@@ -534,6 +662,9 @@ impl Table {
         }
         for row in self.rows {
             table = table.row(cells(row, images)?);
+        }
+        for row in self.footer {
+            table = table.footer(cells(row, images)?);
         }
         if self.header_style.is_some() {
             // The usual one is bold.
@@ -580,15 +711,43 @@ impl List {
     }
 }
 
-/// Aligns an object that is at the left otherwise.
-macro_rules! aligned {
-    ($value:expr, $align:expr) => {
-        match $align {
-            Some(Align::Center) => $value.center(),
-            Some(Align::Right) => $value.right(),
-            _ => $value,
+impl Figure {
+    fn build(self, images: &Images) -> Result<out::Figure, String> {
+        let mut figure = out::Figure::new(self.content.build(images)?);
+        for layer in self.behind {
+            figure = figure.behind(layer.build(images)?);
         }
-    };
+        for layer in self.in_front {
+            figure = figure.in_front(layer.build(images)?);
+        }
+        let figure = set(figure, self.width, out::Figure::width);
+        let figure = set(figure, self.height, out::Figure::height);
+        let figure = set(figure, self.turn, out::Figure::turn);
+        let figure = set(figure, self.scale, out::Figure::scale);
+        let figure = when(figure, self.mirror, out::Figure::mirror);
+        let figure = set(figure, self.shift, |figure, [right, down]| {
+            figure.shift(right, down)
+        });
+        let figure = when(figure, self.fit, out::Figure::fit);
+        Ok(aligned!(figure, self.align))
+    }
+}
+
+impl Wrap {
+    fn build(self, images: &Images) -> Result<out::Wrap, String> {
+        let mut wrap = out::Wrap::new();
+        for item in self.items {
+            wrap = wrap.item(item.build(images)?);
+        }
+        let wrap = set(wrap, self.gap, |wrap, [across, down]| {
+            wrap.gap(across, down)
+        });
+        let wrap = set(wrap, self.place, |wrap, place| match place {
+            Place::Middle => wrap.middle(),
+            Place::Bottom => wrap.bottom(),
+        });
+        Ok(aligned!(wrap, self.align))
+    }
 }
 
 impl Image {

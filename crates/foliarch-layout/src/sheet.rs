@@ -193,6 +193,7 @@ pub fn layout_workbook<'l>(
             pages.push(Page {
                 width: print.paper[0],
                 height: print.paper[1],
+                number,
                 items,
             });
             number += 1;
@@ -209,6 +210,7 @@ pub fn layout_workbook<'l>(
         pages.push(Page {
             width,
             height,
+            number: 1,
             items: Vec::new(),
         });
     }

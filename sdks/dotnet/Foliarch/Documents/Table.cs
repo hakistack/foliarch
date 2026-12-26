@@ -95,6 +95,7 @@ public class Table : Element
     private protected readonly List<Column> columns = [];
     private protected readonly List<Cell?[]> header = [];
     private readonly List<Cell?[]> rows = [];
+    private readonly List<Cell?[]> footer = [];
     private Style? headerStyle;
     private Color? headerBackground;
     private Color? stripes;
@@ -130,6 +131,17 @@ public class Table : Element
     public Table Rows(IEnumerable<Cell?[]> rows)
     {
         this.rows.AddRange(rows);
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a row that is below the table on every page where it is. These rows are only at the
+    /// end if they take a third of the page, or if something in the table needs their place, such
+    /// as an image as high as the page. For a total that is only there, add a usual row.
+    /// </summary>
+    public Table Footer(params Cell?[] cells)
+    {
+        footer.Add(cells);
         return this;
     }
 
@@ -194,6 +206,7 @@ public class Table : Element
         to.Members("columns", columns, static (to, column) => column.Write(to));
         to.Members("header", header, Write);
         to.Members("rows", AllRows(), Write);
+        to.Members("footer", footer, Write);
         if (headerStyle is not null)
         {
             to.Member("header_style", headerStyle.Format);

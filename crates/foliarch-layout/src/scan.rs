@@ -56,6 +56,7 @@ pub fn layout_scan<'l>(scan: &Scan, library: &'l FontLibrary) -> Result<(Layout<
             items.extend(page.lines.iter().map(|line| hidden(line, &mut fonts)));
         }
         pages.push(Page {
+            number: pages.len() as u32 + 1,
             width,
             height,
             items,

@@ -35,6 +35,7 @@ parts where Word's or Writer's behaviour matters.
 | jiff | 1.1.1 | Unlicense/MIT | 2026-12 | The local time, for the command line only; the standard library knows no time zones |
 | tempfile | 3.27.0 | MIT/Apache | 2026-03 | Atomic output |
 | qrcode | 0.15.0 | MIT/Apache | 2026 | The squares of QR codes. No `unsafe` code, and without its default features no other crates. Foliarch draws them itself |
+| usvg | 0.51.0 | Apache/MIT | 2026 | Reads SVG images for documents from code: styles, `use`, units and text as outlines. Without its `system-fonts` and `svgz`. It brings a second version of `skrifa` and `imagesize`. Foliarch draws the result with krilla. `krilla-svg` 0.8.1 does that too, but needs an older `usvg`, `fontdb` and `resvg`; how it turns clip paths into masks was followed |
 | thiserror, clap, serde, serde_json | | MIT/Apache | 2026 | Errors, arguments, JSON; `serde` reads the documents that other languages send |
 
 ## Considered and not used

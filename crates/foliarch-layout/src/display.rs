@@ -173,6 +173,8 @@ pub struct Page {
     pub width: Twips,
     /// Height.
     pub height: Twips,
+    /// Number that the page shows, counted from one unless the document says so.
+    pub number: u32,
     /// Content in drawing order.
     pub items: Vec<Item>,
 }

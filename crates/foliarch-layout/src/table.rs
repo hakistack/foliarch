@@ -19,8 +19,7 @@ use crate::borders::border_items;
 use crate::canvas::UNIT;
 use crate::changes;
 use crate::display::{Area, Group, Item, Outline};
-use crate::drawing::Site;
-use crate::drawing::sideways;
+use crate::drawing::{RECTANGLE, Site, sideways};
 use crate::flow::{
     Closing, Column, Content, Flow, Mark, Placed, Previous, Strip, paragraph_props, place_frames,
     rect, visible,
@@ -93,11 +92,83 @@ struct RowCell {
 }
 
 impl RowCell {
+    fn face(&self, round: RoundBox) -> BoxFace {
+        BoxFace {
+            edges: [self.from, self.to],
+            background: self.background,
+            round,
+            is_whole: self.is_whole,
+        }
+    }
+}
+
+/// A box with round corners, or a part of one.
+pub(crate) struct BoxFace {
+    /// Left and right edge.
+    pub edges: [i32; 2],
+    pub background: Option<Rgb>,
+    pub round: RoundBox,
+    /// Whether it starts and ends here, unless a page divides it.
+    pub is_whole: [bool; 2],
+}
+
+impl BoxFace {
+    /// The shadow of its box in a row of this height. It consists of boxes one above
+    /// the other, so that it stays sharp at every size.
+    pub fn shadow(&self, height: i32) -> Option<Item> {
+        /// Most boxes, and their distance in twips.
+        const STEPS: i32 = 24;
+        const STEP: i32 = 10;
+        let shadow = self.round.shadow?;
+        let blur = shadow.blur.0.max(0) as f32;
+        let steps = (blur as i32 / STEP).clamp(1, STEPS);
+        let most = f32::from(shadow.opacity.min(100)) / 100.0;
+        let mut shown: f32 = 0.0;
+        let mut boxes = Vec::new();
+        for step in 0..steps {
+            // From the outside, where it starts, to where it is as dark as it gets.
+            let part = (step as f32 + 0.5) / steps as f32;
+            let grow = (blur * (0.5 - part)) as i32;
+            let part = (step + 1) as f32 / steps as f32;
+            let wanted = most * part * part * (3.0 - 2.0 * part);
+            // What shows through the boxes before it counts, too.
+            let opacity = 1.0 - (1.0 - wanted) / (1.0 - shown).max(1e-3);
+            shown = wanted;
+            let own = Self {
+                edges: [self.edges[0] - grow, self.edges[1] + grow],
+                background: Some(shadow.color),
+                round: RoundBox {
+                    radius: Twips((self.round.radius.0 + grow).max(0)),
+                    line: None,
+                    shadow: None,
+                },
+                is_whole: self.is_whole,
+            };
+            let [above, below] = self.is_whole.map(|is| if is { grow } else { 0 });
+            let mut item = own.draw((height + above + below).max(0));
+            if let Item::Path(_, outline) = &mut item
+                && let Some(fill) = &mut outline.fill
+            {
+                fill.opacity = opacity.clamp(0.0, 1.0);
+            }
+            item.translate(0.0, -above as f32);
+            boxes.push(item);
+        }
+        let [x, y] = shadow.offset.map(|offset| offset.0 as f32);
+        Some(Item::Group(Group {
+            transform: [1.0, 0.0, 0.0, 1.0, x, y],
+            clip: None,
+            opacity: 1.0,
+            items: boxes,
+        }))
+    }
+
     /// Its background and line in a row of this height.
-    fn round_box(&self, round: RoundBox, height: i32) -> Item {
+    pub fn draw(&self, height: i32) -> Item {
+        let round = self.round;
         let width = round.line.map_or(0, |(width, _)| width.0) as f32;
         let half = width / 2.0;
-        let [left, right] = [self.from as f32 + half, self.to as f32 - half];
+        let [left, right] = [self.edges[0] as f32 + half, self.edges[1] as f32 - half];
         // The line does not close where the box goes on.
         let [top, bottom] = [0.0, height as f32];
         let edge = |is_whole: bool| if is_whole { half } else { 0.0 };
@@ -223,6 +294,8 @@ pub(crate) struct Row {
     pub cant_split: bool,
     /// Whether its cells are boxes, as in documents that code describes.
     are_boxes: bool,
+    /// Whether a thin line shows where they are.
+    shows_boxes: bool,
     /// Whether its text avoids widows and orphans where a page divides it, as
     /// since Word 2013 and in floating tables.
     avoids_widows: bool,
@@ -236,70 +309,96 @@ impl Row {
     /// the first part. As measured in Word, a row keeps its least height in one
     /// piece, and avoids widows, only in the usual `division`.
     pub fn cuts(&self, available: i32, division: Division) -> Option<Vec<Cut>> {
-        let anywhere = division != Division::Usual;
-        if !anywhere && self.minimum > available {
+        use Division::{Anywhere, Forced, Usual};
+        if division == Usual && self.minimum > available {
             return None;
         }
-        let mut cuts = Vec::with_capacity(self.cells.len());
-        let mut remains = false;
-        for cell in &self.cells {
-            // Each part aligns its content on its own.
-            let bottom = available - cell.bottom + cell.offset;
-            let fits = |line: &&Placed| line.y + line.height <= bottom;
-            // Floating tables come after the text and are divided on their own.
-            let (text, rows) = cell.lines.split_at(first_beside(&cell.lines));
-            let mut lines_above = text.iter().take_while(fits).count();
-            let rows_above = rows.iter().take_while(fits).count();
-            // The last line stays with the space below it.
-            if lines_above == text.len()
-                && !anywhere
-                && rows.is_empty()
-                && let Some(last) = text.last()
-                && last.y + last.height + cell.below > bottom
-            {
-                lines_above -= 1;
-            }
-            while self.avoids_widows
-                && !anywhere
-                && lines_above > 0
-                && let Some(next) = text.get(lines_above)
-                && (next.starts.is_none() && !next.can_break || next.is_joined())
-            {
-                lines_above -= 1;
-            }
-            // Nothing is gained by a header alone.
-            let first = cell.repeated;
-            let through = |lines: &[Placed], at: usize, first: usize| {
-                let line = lines.get(at).filter(|_| at >= first)?;
-                line.cuts(bottom, division, at == first)
-            };
-            let through_line = through(text, lines_above, first);
-            let through_row = through(rows, rows_above, 0);
-            let parts = through_line.is_some() || through_row.is_some();
-            if lines_above <= first && through_line.is_none() {
-                lines_above = 0;
-            }
-            let mut cut = Cut {
-                lines: lines_above,
-                rows: rows_above,
-                through_line,
-                through_row,
-            };
-            if lines_above < text.len() || rows_above < rows.len() {
-                // The middle of a merged cell can be below the cut.
-                let is_lower = |line: &Placed| line.y > cell.top + line.starts.unwrap_or(0);
-                let waits = anywhere && cell.lines.first().is_some_and(is_lower);
-                if lines_above == 0 && rows_above == 0 && !parts && !waits {
-                    if division != Division::Forced {
-                        return None;
-                    }
-                    cut.lines = (first + 1).min(text.len());
-                }
-                remains |= cut.lines < text.len() || rows_above < rows.len();
-            }
-            cuts.push(cut);
-        }
+        // One box that is hard to divide is no reason to divide the others anywhere.
+        let divisions: &[Division] = match division {
+            Anywhere if self.are_boxes => &[Usual, Anywhere],
+            Forced if self.are_boxes => &[Usual, Anywhere, Forced],
+            Anywhere => &[Anywhere],
+            Forced => &[Forced],
+            Usual => &[Usual],
+        };
+        let cuts = self.cells.iter().map(|cell| {
+            let mut divisions = divisions.iter();
+            divisions.find_map(|division| self.cut(cell, available, *division))
+        });
+        let cuts: Vec<_> = cuts.collect::<Option<_>>()?;
+        let count = |cut: &Cut| cut.lines + cut.rows;
+        let mut both = self.cells.iter().zip(&cuts);
+        let remains = both.any(|(cell, cut)| count(cut) < cell.lines.len());
         remains.then_some(cuts)
+    }
+
+    /// The same for one of its cells.
+    fn cut(&self, cell: &RowCell, available: i32, division: Division) -> Option<Cut> {
+        let anywhere = division != Division::Usual;
+        // Each part aligns its content on its own.
+        let bottom = available - cell.bottom + cell.offset;
+        let fits = |line: &&Placed| line.y + line.height <= bottom;
+        // Floating tables come after the text and are divided on their own.
+        let (text, rows) = cell.lines.split_at(first_beside(&cell.lines));
+        let ends = |i: usize| match text.get(i + 1) {
+            Some(next) if next.continues_table() => text[i].end(),
+            _ => 0,
+        };
+        let mut lines_above = text.iter().take_while(fits).count();
+        while let Some(last) = lines_above.checked_sub(1)
+            && ends(last) > 0
+            && text[last].y + text[last].height + ends(last) > bottom
+        {
+            lines_above -= 1;
+        }
+        let rows_above = rows.iter().take_while(fits).count();
+        // The last line stays with the space below it.
+        if lines_above == text.len()
+            && !anywhere
+            && rows.is_empty()
+            && let Some(last) = text.last()
+            && last.y + last.height + cell.below > bottom
+        {
+            lines_above -= 1;
+        }
+        while self.avoids_widows
+            && !anywhere
+            && lines_above > 0
+            && let Some(next) = text.get(lines_above)
+            && (next.starts.is_none() && !next.can_break || next.is_joined())
+        {
+            lines_above -= 1;
+        }
+        // Nothing is gained by a header alone.
+        let first = cell.repeated;
+        let through = |lines: &[Placed], at: usize, first: usize| {
+            let line = lines.get(at).filter(|_| at >= first)?;
+            line.cuts(bottom, division, at == first)
+        };
+        let through_line = through(text, lines_above, first);
+        let through_row = through(rows, rows_above, 0);
+        let parts = through_line.is_some() || through_row.is_some();
+        if lines_above <= first && through_line.is_none() {
+            lines_above = 0;
+        }
+        let mut cut = Cut {
+            lines: lines_above,
+            rows: rows_above,
+            through_line,
+            through_row,
+        };
+        if lines_above < text.len() || rows_above < rows.len() {
+            // The middle of a merged cell can be below the cut.
+            let is_lower = |line: &Placed| line.y > cell.top + line.starts.unwrap_or(0);
+            let waits = anywhere && cell.lines.first().is_some_and(is_lower);
+            if lines_above == 0 && rows_above == 0 && !parts && !waits {
+                if division != Division::Forced {
+                    return None;
+                }
+                cut.lines = (first + 1).min(text.len());
+            }
+        }
+        Some(cut)
     }
 
     /// Height of the smallest part that can be at the top of a page with this
@@ -316,14 +415,21 @@ impl Row {
         cells.max().unwrap_or(0)
     }
 
+    /// Height of the highest part that no page can divide, if one has this much
+    /// room.
+    pub fn piece(&self, room: i32) -> i32 {
+        let cells = self.cells.iter().flat_map(|cell| {
+            let around = cell.top + cell.bottom;
+            let lines = cell.lines.iter();
+            lines.map(move |line| line.piece(room - around) + around)
+        });
+        cells.max().unwrap_or(0)
+    }
+
     /// Removes the bookmarks and headings in it, which a copy does not have.
-    pub fn forget_marks(&mut self) {
-        for line in self.cells.iter_mut().flat_map(|cell| &mut cell.lines) {
-            line.marks.clear();
-            if let Some(nested) = &mut line.row {
-                nested.row.forget_marks();
-            }
-        }
+    pub fn take_marks(&mut self) -> Vec<Mark> {
+        let lines = self.cells.iter_mut().flat_map(|cell| &mut cell.lines);
+        lines.flat_map(Placed::take_marks).collect()
     }
 
     /// Divides the row, and gives both parts with their heights. It moves the
@@ -420,11 +526,13 @@ impl Row {
 
     /// The backgrounds in a row of this height.
     fn painted(&self, height: i32) -> Vec<Item> {
-        let mut items = Vec::new();
+        let shadows = self.cells.iter();
+        let shadows = shadows.filter_map(|cell| cell.face(cell.round?).shadow(height));
+        let mut items: Vec<_> = shadows.collect();
         let mut cells = self.cells.iter().peekable();
         while let Some(cell) = cells.next() {
             if let Some(round) = cell.round {
-                items.push(cell.round_box(round, height));
+                items.push(cell.face(round).draw(height));
             } else if let Some(color) = cell.background {
                 let mut to = cell.to;
                 // Viewers show a light line between areas that only touch.
@@ -446,6 +554,16 @@ impl Row {
         let mut items = self.painted(height);
         let mut marks = Vec::new();
         let mut verticals = Vec::new();
+        let edges = self.cells.iter().filter(|_| self.shows_boxes).map(|cell| {
+            let area = Area {
+                x: cell.from as f32,
+                y: 0.0,
+                width: (cell.to - cell.from) as f32,
+                height: height as f32,
+            };
+            Item::Path(area, box_edge())
+        });
+        let edges: Vec<_> = edges.collect();
         for (i, cell) in self.cells.iter().enumerate() {
             let neighbour = i.checked_sub(1).and_then(|i| self.cells[i].end);
             verticals.push((cell.from, wider(cell.start, neighbour)));
@@ -471,10 +589,20 @@ impl Row {
             }
         }
         items.extend(self.rules.iter().flat_map(Rule::items));
+        items.extend(edges);
         for item in &mut items {
             item.translate(self.shift as f32, 0.0);
         }
         (items, marks, notes)
+    }
+}
+
+/// A thin line around an area, to see where a box is.
+fn box_edge() -> Outline {
+    Outline {
+        path: RECTANGLE.as_slice().into(),
+        fill: None,
+        stroke: Some(Stroke::solid(Rgb(230, 0, 90), 5.0)),
     }
 }
 
@@ -749,7 +877,7 @@ impl Flow<'_, '_> {
         }
         let rights = geometry.iter().flatten().map(|cell| cell.1);
         column.extent = rights.fold(column.extent, i32::max);
-        let rows = self.rows(table, &props, &geometry, &edges, &formats, &inner)?;
+        let mut rows = self.rows(table, &props, &geometry, &edges, &formats, &inner)?;
 
         let mut header_rows = table.rows.iter().take_while(|row| row.header).count();
         let header_height: i32 = rows
@@ -806,6 +934,53 @@ impl Flow<'_, '_> {
             // Nothing is in its way on the next page.
             column.displaced |= right != 0 || down != 0;
         }
+        // Lines below a row if the table ends there.
+        let end = |r: usize| {
+            let ends = geometry[r].iter().zip(&edges[r]);
+            let rules: Vec<_> = ends
+                .filter_map(|(&(from, to), edges)| {
+                    let border = visible(edges.bottom)?;
+                    let (from, to) = (from + right, to + right);
+                    Some(Rule { from, to, border })
+                })
+                .collect();
+            Closing {
+                height: thickness(&rules),
+                items: rules
+                    .iter()
+                    .flat_map(Rule::items)
+                    .collect::<Vec<_>>()
+                    .into(),
+            }
+        };
+        let body = body_end(table);
+        let footer_height: i32 = rows[body..].iter().map(|(_, height)| height).sum();
+        let mut footer = None;
+        let last = end(rows.len() - 1);
+        // It gives way to what would not fit on any page above it.
+        let has_room = inner.room.is_none_or(|room| {
+            let left = room - footer_height - last.height;
+            rows[..body].iter().all(|(row, _)| row.piece(room) <= left)
+        });
+        if body > header_rows && body < rows.len() && repeats(footer_height, inner.room) && has_room
+        {
+            let (mut y, mut items) = (0, Vec::new());
+            for (mut row, height) in rows.split_off(body) {
+                row.shift = right;
+                for mut item in row.render(height).0 {
+                    item.translate(0.0, y as f32);
+                    items.push(item);
+                }
+                y += height;
+            }
+            let height = y + last.height;
+            items.extend(last.take_items().into_iter().map(|mut item| {
+                item.translate(0.0, y as f32);
+                item
+            }));
+            let items = items.into();
+            footer = Some(Closing { height, items });
+        }
         let mut header = Vec::new();
         let mut shared_header = None;
         let mut keep_with_next = !previous.allows_break();
@@ -813,21 +988,13 @@ impl Flow<'_, '_> {
             row.shift = right;
             let joined = row.joined;
             row.avoids_widows = column.floating || self.doc.settings.compatibility_mode >= 15;
-            let closing: Vec<_> = geometry[r]
-                .iter()
-                .zip(&edges[r])
-                .filter_map(|(&(from, to), edges)| {
-                    let border = visible(edges.bottom)?;
-                    let (from, to) = (from + right, to + right);
-                    Some(Rule { from, to, border })
-                })
-                .collect();
             let strip = Strip {
                 before: if r == 0 { before } else { 0 },
                 top_before: 0,
                 cell_before: 0,
                 pushed: if r == 0 { down } else { 0 },
                 height,
+                room: 0,
                 skipped: 0,
                 leading: 0,
                 content: Content::Row(Box::new(row)),
@@ -843,10 +1010,7 @@ impl Flow<'_, '_> {
                 },
                 continues: r > 0,
                 fills: false,
-                closing: Closing {
-                    height: thickness(&closing),
-                    items: closing.iter().flat_map(Rule::items).collect(),
-                },
+                closing: footer.clone().unwrap_or_else(|| end(r)),
                 header: shared_header.clone(),
                 hyphen: None,
             };
@@ -996,10 +1160,14 @@ impl Flow<'_, '_> {
         let mut turned = Vec::new();
         let rtl = props.rtl == Some(true);
         let are_boxes = self.doc.settings.cells_are_boxes;
+        let ends = edges.iter().flatten().filter_map(|own| visible(own.bottom));
+        let ends = ends.map(|border| border.width.0).max().unwrap_or(0);
         // From start and end to left and right.
         let sides = |start: i32, end: i32| if rtl { (end, start) } else { (start, end) };
         for (r, source) in table.rows.iter().enumerate() {
             let rules = top_rules(table, geometry, edges, r);
+            // Those above the row, and those that end the table where a page ends.
+            let lines = thickness(&rules) + ends;
             let (mut top, mut bottom) = (0, 0);
             let mut cells = Vec::with_capacity(source.cells.len());
             let mut content = Vec::with_capacity(source.cells.len());
@@ -1054,7 +1222,7 @@ impl Flow<'_, '_> {
                     paragraph: format.paragraph.clone(),
                     run: format.run.clone(),
                     bar: inner.bar - from - left,
-                    room: inner.room.map(|room| room - own[0] - own[1]),
+                    room: inner.room.map(|room| room - own[0] - own[1] - lines),
                     site: Site {
                         cell: Some([left, own[0], both - left]),
                         ..Default::default()
@@ -1099,6 +1267,7 @@ impl Flow<'_, '_> {
                 },
                 joined: false,
                 are_boxes,
+                shows_boxes: self.doc.settings.shows_boxes,
                 avoids_widows: false,
                 shift: 0,
                 cant_split: source.cant_split || matches!(source.height, Some(RowHeight::Exact(_))),
@@ -1195,6 +1364,7 @@ impl Flow<'_, '_> {
                 })
                 .collect();
             let headers = table.rows.iter().take_while(|row| row.header).count();
+            let body = body_end(table);
             merge(&mut heights);
             // Rows that stay with the one above them.
             let mut kept = vec![false; rows.len()];
@@ -1221,7 +1391,14 @@ impl Flow<'_, '_> {
                         }
                     }
                 }
-                let room = room - heights[..headers].iter().sum::<i32>();
+                let footer: i32 = heights[body..].iter().sum();
+                let footer = if repeats(footer, Some(room)) {
+                    footer
+                } else {
+                    0
+                };
+                let header: i32 = heights[..headers].iter().sum();
+                let room = room - header - footer - ends;
                 let mut from = 0;
                 let mut changed = false;
                 while from < rows.len() {
@@ -1391,6 +1568,18 @@ impl Flow<'_, '_> {
         }
         Ok(rows.into_iter().zip(heights).collect())
     }
+}
+
+/// Number of the rows above the footer of a table.
+fn body_end(table: &Table) -> usize {
+    let footer = table.rows.iter().rev().take_while(|row| row.footer);
+    table.rows.len() - footer.count()
+}
+
+/// Whether a footer of this height is on every page. One that takes much of the
+/// page is only at the end.
+fn repeats(footer: i32, room: Option<i32>) -> bool {
+    room.is_none_or(|room| footer < room / 3)
 }
 
 /// A cell over several rows.

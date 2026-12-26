@@ -127,6 +127,7 @@ texts are in the packages on <https://crates.io>. This list was written with
 | arrayref | 0.3.9 | BSD-2-Clause |
 | arrayvec | 0.7.9 | MIT OR Apache-2.0 |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |
+| base64 | 0.23.1 | MIT OR Apache-2.0 |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
 | brotli | 8.0.4 | BSD-3-Clause AND MIT |
 | brotli-decompressor | 5.0.3 | BSD-3-Clause/MIT |
@@ -149,6 +150,7 @@ texts are in the packages on <https://crates.io>. This list was written with
 | crossbeam-epoch | 0.9.21 | MIT OR Apache-2.0 |
 | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 |
 | crunchy | 0.2.4 | MIT |
+| data-url | 0.3.2 | MIT OR Apache-2.0 |
 | either | 1.19.0 | MIT OR Apache-2.0 |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT |
@@ -159,6 +161,7 @@ texts are in the packages on <https://crates.io>. This list was written with
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
 | fearless_simd | 0.4.1 | Apache-2.0 OR MIT |
 | fearless_simd | 1.4.0 | Apache-2.0 OR MIT |
+| filtra_types | 0.1.1 | Apache-2.0 OR MIT |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 |
 | float-cmp | 0.9.0 | MIT |
 | fnv | 1.0.7 | Apache-2.0 / MIT |
@@ -191,6 +194,7 @@ texts are in the packages on <https://crates.io>. This list was written with
 | image | 0.25.10 | MIT OR Apache-2.0 |
 | image-webp | 0.2.5 | MIT OR Apache-2.0 |
 | imagesize | 0.14.0 | MIT |
+| imagesize | 0.15.0 | MIT |
 | indexmap | 2.15.0 | Apache-2.0 OR MIT |
 | itoa | 1.0.19 | MIT OR Apache-2.0 |
 | jiff | 1.1.1 | Unlicense OR MIT |
@@ -223,6 +227,7 @@ texts are in the packages on <https://crates.io>. This list was written with
 | phf_macros | 0.13.1 | MIT |
 | phf_shared | 0.13.1 | MIT |
 | pic-scale | 0.7.18 | BSD-3-Clause OR Apache-2.0 |
+| pico-args | 0.5.0 | MIT |
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
 | png | 0.18.1 | MIT OR Apache-2.0 |
 | polycool | 0.4.0 | MIT OR Apache-2.0 |
@@ -253,8 +258,10 @@ texts are in the packages on <https://crates.io>. This list was written with
 | serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | simd-adler32 | 0.3.10 | MIT |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 |
+| simplecss | 0.2.2 | Apache-2.0 OR MIT |
 | siphasher | 1.0.5 | MIT OR Apache-2.0 |
 | skrifa | 0.42.1 | MIT OR Apache-2.0 |
+| skrifa | 0.50.0 | MIT OR Apache-2.0 |
 | slab | 0.4.12 | MIT |
 | slotmap | 1.1.1 | Zlib |
 | smallvec | 1.16.7 | MIT OR Apache-2.0 |
@@ -262,6 +269,7 @@ texts are in the packages on <https://crates.io>. This list was written with
 | strict-num | 0.1.1 | MIT |
 | strsim | 0.11.1 | MIT |
 | subsetter | 0.2.6 | MIT OR Apache-2.0 |
+| svgtypes | 0.16.2 | Apache-2.0 OR MIT |
 | syn | 2.0.119 | MIT OR Apache-2.0 |
 | syn | 3.0.10 | MIT OR Apache-2.0 |
 | synstructure | 0.14.0 | MIT |
@@ -276,6 +284,9 @@ texts are in the packages on <https://crates.io>. This list was written with
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-linebreak | 0.1.5 | Apache-2.0 |
+| unicode-script | 0.5.9 | MIT OR Apache-2.0 |
+| unicode-vo | 0.1.0 | MIT OR Apache-2.0 |
+| usvg | 0.51.0 | Apache-2.0 OR MIT |
 | uuid | 1.30.0 | Apache-2.0 OR MIT |
 | vello_common | 0.0.8 | Apache-2.0 OR MIT |
 | vello_cpu | 0.0.8 | Apache-2.0 OR MIT |
@@ -290,6 +301,7 @@ texts are in the packages on <https://crates.io>. This list was written with
 | windows-sys | 0.101.0 | MIT OR Apache-2.0 |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
 | write-fonts | 0.48.1 | MIT OR Apache-2.0 |
+| xmlwriter | 0.1.0 | MIT |
 | xmp-writer | 0.3.4 | MIT OR Apache-2.0 |
 | yoke | 0.8.4 | Unicode-3.0 |
 | yoke-derive | 0.8.4 | Unicode-3.0 |

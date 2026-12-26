@@ -239,8 +239,22 @@ a line or picture of a merged cell crosses from one to the other. If such rows a
 higher than a page, they grow until each ends below the line that starts in it
 (`table::loosened`), so that a page can end between them.
 
+The footer of a table is drawn where a page ends the table (`Closing` in `flow.rs`), like the
+line below it. It gives way to a row or picture that would not fit on any page above it.
+
+A figure is laid out on its own and then placed as one drawing (`DrawingContent::Stage`), so it
+can be turned and scaled, but no page ends inside. Bookmarks and headings in it still count.
+Boxes that go on in the next line are such drawings in a paragraph. Shadows are up to 24 boxes
+on top of each other, because PDF has no blur.
+
+Each part is a section. A page as high as its content is laid out once on the highest page that
+a PDF can have, measured, and laid out again.
+
 Charts go through the layout of charts in Office documents. QR codes and barcodes are
-outlines, so they stay sharp in print.
+outlines, so they stay sharp in print. An SVG image becomes a PDF page of its own
+(`document/svg.rs`), which the page then shows. `usvg` reads it and turns its text into shapes
+with our choice of fonts. Before that, `svg/cost.rs` estimates how many shapes it asks for,
+because patterns and masks inside of each other can multiply without end.
 
 A table of contents needs the pages of the headings, which it can move. The document is laid
 out until they stay the same, at most five times, and otherwise reported.

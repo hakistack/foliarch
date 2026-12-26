@@ -101,6 +101,7 @@ pub fn layout_presentation<'l>(
             });
         }
         pages.push(Page {
+            number: pages.len() as u32 + 1,
             width,
             height,
             items,
@@ -110,6 +111,7 @@ pub fn layout_presentation<'l>(
     if pages.is_empty() {
         let [width, height] = presentation.size;
         pages.push(Page {
+            number: pages.len() as u32 + 1,
             width,
             height,
             items: Vec::new(),

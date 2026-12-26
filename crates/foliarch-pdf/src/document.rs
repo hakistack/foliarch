@@ -37,6 +37,8 @@ mod build;
 mod chart;
 mod code;
 mod element;
+mod figure;
+mod svg;
 mod table;
 mod text;
 
@@ -45,7 +47,8 @@ use foliarch_core::word::{Metadata, PageGeometry};
 
 pub use chart::{Chart, Side};
 pub use code::{Code, Correction};
-pub use element::{Contents, Element, Image, Layer, Line, List, Panel, Row};
+pub use element::{Contents, Element, Image, Layer, Line, List, Panel, Row, Shadow};
+pub use figure::{Figure, Wrap};
 pub use foliarch_core::word::Rgb;
 pub use foliarch_core::{Diagnostic, Diagnostics, Error, Limits, Result};
 use foliarch_layout::Item;
@@ -53,7 +56,7 @@ pub use foliarch_layout::{FontLibrary, Layout};
 pub use table::{Cell, Column, Table};
 pub use text::{Span, Style, Text};
 
-use build::{Heading, build, length};
+use build::{Drawings, Heading, Known, MAX_PAGE, build, length};
 
 /// The page number of a heading can change the table of contents, which can
 /// move the heading. After this many attempts the last one counts.
@@ -78,6 +81,7 @@ pub struct Page {
     height: f32,
     /// Above and below, and at the sides.
     margins: [f32; 2],
+    is_continuous: bool,
 }
 
 impl Page {
@@ -87,6 +91,17 @@ impl Page {
             width,
             height,
             margins: [54.0; 2],
+            is_continuous: false,
+        }
+    }
+
+    /// One page of this width in points that is as high as its content, such as a
+    /// receipt. After 200 inches, the most that PDF viewers show, the content goes on
+    /// on another page.
+    pub fn continuous(width: f32) -> Self {
+        Self {
+            is_continuous: true,
+            ..Self::new(width, MAX_PAGE)
         }
     }
 
@@ -100,10 +115,12 @@ impl Page {
         Self::new(595.3, 841.9)
     }
 
-    /// Exchanges width and height.
+    /// Exchanges width and height, unless the page is continuous.
     #[must_use]
     pub fn landscape(mut self) -> Self {
-        std::mem::swap(&mut self.width, &mut self.height);
+        if !self.is_continuous {
+            std::mem::swap(&mut self.width, &mut self.height);
+        }
         self
     }
 
@@ -132,24 +149,133 @@ impl Page {
     }
 }
 
-/// A document.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Document {
-    title: Option<String>,
-    author: Option<String>,
-    language: Option<String>,
-    page: Page,
-    style: Style,
-    /// Those of the levels from 1; the last one is also for deeper ones.
-    headings: Vec<Style>,
-    gap: f32,
+/// What a document and its parts have in common.
+macro_rules! pages {
+    ($name:ident $($own:ident)?) => {
+        impl $name {
+            /// Size and margins of the pages.
+            #[must_use]
+            pub fn page(mut self, page: Page) -> Self {
+                self.$($own.)?page = Some(page);
+                self
+            }
+
+            /// Content at the top of every page.
+            #[must_use]
+            pub fn header(mut self, content: impl Into<Panel>) -> Self {
+                self.$($own.)?header = Some(content.into());
+                self
+            }
+
+            /// Content at the bottom of every page.
+            #[must_use]
+            pub fn footer(mut self, content: impl Into<Panel>) -> Self {
+                self.$($own.)?footer = Some(content.into());
+                self
+            }
+
+            /// Content at the top of the first page instead of [`Self::header`]. With
+            /// `Panel::new()` it has none.
+            #[must_use]
+            pub fn first_header(mut self, content: impl Into<Panel>) -> Self {
+                self.$($own.)?first[0] = Some(content.into());
+                self
+            }
+
+            /// Content at the bottom of the first page instead of [`Self::footer`].
+            #[must_use]
+            pub fn first_footer(mut self, content: impl Into<Panel>) -> Self {
+                self.$($own.)?first[1] = Some(content.into());
+                self
+            }
+
+            /// Content behind that of every page, such as a watermark or a letterhead.
+            #[must_use]
+            pub fn behind(mut self, layer: impl Into<Layer>) -> Self {
+                self.$($own.)?behind = Some(layer.into());
+                self
+            }
+
+            /// Content in front of that of every page, such as a stamp.
+            #[must_use]
+            pub fn in_front(mut self, layer: impl Into<Layer>) -> Self {
+                self.$($own.)?in_front = Some(layer.into());
+                self
+            }
+
+            /// Adds content at the end.
+            #[must_use]
+            pub fn with(mut self, element: impl Into<Element>) -> Self {
+                self.$($own.)?content.push(element.into());
+                self
+            }
+
+            /// Adds content at the end.
+            #[must_use]
+            pub fn with_all<T: Into<Element>>(mut self, elements: impl IntoIterator<Item = T>) -> Self {
+                self.$($own.)?content.extend(elements.into_iter().map(Into::into));
+                self
+            }
+        }
+    };
+}
+
+pages!(Document own);
+pages!(Part);
+
+/// Pages of a document with a size, margins, header or footer of their own. What a part
+/// leaves out is as in the document.
+///
+/// ```
+/// use foliarch_pdf::document::{Document, Page, Part};
+///
+/// let document = Document::new()
+///     .page(Page::a4())
+///     .with("Upright")
+///     .part(Part::new().page(Page::a4().landscape()).with("A wide table"));
+/// ```
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Part {
+    page: Option<Page>,
     header: Option<Panel>,
     footer: Option<Panel>,
     /// Those of the first page, if they are others.
     first: [Option<Panel>; 2],
     behind: Option<Layer>,
     in_front: Option<Layer>,
+    first_number: Option<u32>,
     content: Vec<Element>,
+}
+
+impl Part {
+    /// A part without content.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of its first page. Otherwise the numbers go on.
+    #[must_use]
+    pub fn number_from(mut self, first: u32) -> Self {
+        self.first_number = Some(first);
+        self
+    }
+}
+
+/// A document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Document {
+    title: Option<String>,
+    author: Option<String>,
+    language: Option<String>,
+    style: Style,
+    /// Those of the levels from 1; the last one is also for deeper ones.
+    headings: Vec<Style>,
+    gap: f32,
+    rtl: bool,
+    shows_boxes: bool,
+    /// Its pages before the other parts.
+    own: Part,
+    parts: Vec<Part>,
 }
 
 impl Default for Document {
@@ -166,16 +292,13 @@ impl Document {
             title: None,
             author: None,
             language: None,
-            page: Page::letter(),
             style: Style::new().font("Arial").size(10.0),
             headings: [20.0, 15.0, 12.0, 10.0].map(heading).into(),
             gap: 8.0,
-            header: None,
-            footer: None,
-            first: [None, None],
-            behind: None,
-            in_front: None,
-            content: Vec::new(),
+            rtl: false,
+            shows_boxes: false,
+            own: Part::new(),
+            parts: Vec::new(),
         }
     }
 
@@ -197,13 +320,6 @@ impl Document {
     #[must_use]
     pub fn language(mut self, tag: impl Into<String>) -> Self {
         self.language = Some(tag.into());
-        self
-    }
-
-    /// Size and margins of the pages.
-    #[must_use]
-    pub fn page(mut self, page: Page) -> Self {
-        self.page = page;
         self
     }
 
@@ -233,60 +349,26 @@ impl Document {
         self
     }
 
-    /// Content at the top of every page.
+    /// Text, rows, tables and lists start at the right, as in Arabic and Hebrew. Letters
+    /// of other scripts still go from left to right.
     #[must_use]
-    pub fn header(mut self, content: impl Into<Panel>) -> Self {
-        self.header = Some(content.into());
+    pub fn right_to_left(mut self) -> Self {
+        self.rtl = true;
         self
     }
 
-    /// Content at the bottom of every page.
+    /// Draws a thin line around every box, part of a row and cell, to find out why
+    /// something is where it is.
     #[must_use]
-    pub fn footer(mut self, content: impl Into<Panel>) -> Self {
-        self.footer = Some(content.into());
+    pub fn show_boxes(mut self) -> Self {
+        self.shows_boxes = true;
         self
     }
 
-    /// Content at the top of the first page instead of [`Document::header`]. With
-    /// `Panel::new()` it has none.
+    /// Adds pages that start after those of the document and of the parts before.
     #[must_use]
-    pub fn first_header(mut self, content: impl Into<Panel>) -> Self {
-        self.first[0] = Some(content.into());
-        self
-    }
-
-    /// Content at the bottom of the first page instead of [`Document::footer`].
-    #[must_use]
-    pub fn first_footer(mut self, content: impl Into<Panel>) -> Self {
-        self.first[1] = Some(content.into());
-        self
-    }
-
-    /// Content behind that of every page, such as a watermark or a letterhead.
-    #[must_use]
-    pub fn behind(mut self, layer: impl Into<Layer>) -> Self {
-        self.behind = Some(layer.into());
-        self
-    }
-
-    /// Content in front of that of every page, such as a stamp.
-    #[must_use]
-    pub fn in_front(mut self, layer: impl Into<Layer>) -> Self {
-        self.in_front = Some(layer.into());
-        self
-    }
-
-    /// Adds content at the end.
-    #[must_use]
-    pub fn with(mut self, element: impl Into<Element>) -> Self {
-        self.content.push(element.into());
-        self
-    }
-
-    /// Adds content at the end.
-    #[must_use]
-    pub fn with_all<T: Into<Element>>(mut self, elements: impl IntoIterator<Item = T>) -> Self {
-        self.content.extend(elements.into_iter().map(Into::into));
+    pub fn part(mut self, part: Part) -> Self {
+        self.parts.push(part);
         self
     }
 
@@ -300,24 +382,27 @@ impl Document {
         fonts: &'l FontLibrary,
         limits: &Limits,
     ) -> Result<(Layout<'l>, Diagnostics)> {
-        let mut known = Vec::new();
-        let mut built = build(self, &known)?;
+        let mut known = Known::default();
+        let mut drawings = Drawings::new(fonts, limits);
+        let mut built = build(self, &known, &mut drawings)?;
         if built.shows_pages {
-            known = built.headings;
-            built = build(self, &known)?;
+            known = built.known;
+            built = build(self, &known, &mut drawings)?;
         }
         let mut attempts = 1;
         let (layout, mut diagnostics) = loop {
             let (layout, mut diagnostics) =
                 foliarch_layout::layout_word(&built.doc, fonts, limits)?;
-            if !built.shows_pages {
+            let is_measured = built.measure(&layout.bookmarks);
+            if !built.shows_pages && !is_measured {
                 break (layout, diagnostics);
             }
-            for (index, heading) in built.headings.iter_mut().enumerate() {
+            for (index, heading) in built.known.headings.iter_mut().enumerate() {
                 let place = layout.bookmarks.get(&Heading::bookmark(index));
-                heading.page = place.map_or(0, |place| place.page + 1);
+                let page = place.and_then(|place| layout.pages.get(place.page));
+                heading.page = page.map_or(0, |page| page.number);
             }
-            if built.headings == known {
+            if built.known == known {
                 break (layout, diagnostics);
             }
             if attempts == MAX_ATTEMPTS {
@@ -328,10 +413,11 @@ impl Document {
                 );
                 break (layout, diagnostics);
             }
-            known = built.headings;
-            built = build(self, &known)?;
+            known = built.known;
+            built = build(self, &known, &mut drawings)?;
             attempts += 1;
         };
+        diagnostics.extend(drawings.diagnostics);
         let is_below = |page: &foliarch_layout::Page, item: &Item| match item {
             Item::Text(run) => run.y > page.height.0 as f32,
             Item::Image(area, _) => area.y + area.height > page.height.0 as f32,

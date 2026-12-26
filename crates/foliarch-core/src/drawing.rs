@@ -7,7 +7,7 @@ use crate::chart::Chart;
 use crate::diagram::Diagram;
 use crate::geometry::{WHOLE, flip, rectangle};
 use crate::word::{
-    Alignment, Block, CellAlign, Inline, Paragraph, ParagraphProps, Rgb, Run, RunProps,
+    Alignment, Block, CellAlign, Inline, Paragraph, ParagraphProps, Rgb, RoundBox, Run, RunProps,
     TextDirection,
 };
 
@@ -54,6 +54,52 @@ pub enum DrawingContent {
     Table(Arc<Table>),
     /// Diagram, whose shapes are arranged for the size of the object.
     Diagram(Arc<Diagram>),
+    /// Page of a PDF file, counted from zero, stretched to the size of the
+    /// object.
+    PdfPage(Arc<[u8]>, usize),
+    /// Content that gives the object its size. The width of the object is the most
+    /// that it can take before it is turned and scaled.
+    Stage(Arc<Stage>),
+}
+
+/// Content that is laid out on its own and drawn as one piece.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stage {
+    /// Content.
+    pub blocks: Arc<[Block]>,
+    /// Space between its edges and the content: left, top, right, bottom.
+    pub insets: [Twips; 4],
+    /// Whether it is only as wide as its text.
+    pub hugs: bool,
+    /// Its background and the box around it.
+    pub look: Option<(Option<Rgb>, RoundBox)>,
+    /// Height that it has at least, and where its content is in it.
+    pub least: (Twips, CellAlign),
+    /// Height, if it does not follow from the content, which is then cut off.
+    pub height: Option<Twips>,
+    /// Shapes as large as it.
+    pub layers: Vec<StageLayer>,
+    /// Maps a point: `x' = a x + c y` and `y' = b x + d y`. The object is as large as
+    /// the result.
+    pub transform: [f32; 4],
+    /// Distance to the right and downwards at which it is drawn, without a change to
+    /// its place.
+    pub shift: [Twips; 2],
+    /// Width and height that it gets smaller for, if it needs more.
+    pub room: Option<[Twips; 2]>,
+    /// Whether its lines get longer when it gets smaller, so that it stays as wide.
+    pub reflows: bool,
+}
+
+/// A shape behind or in front of a [`Stage`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct StageLayer {
+    /// The shape.
+    pub shape: Shape,
+    /// Whether it is behind the content.
+    pub is_behind: bool,
+    /// Turn around the middle in degrees, clockwise.
+    pub turn: f32,
 }
 
 impl From<Fill> for DrawingContent {
@@ -138,7 +184,11 @@ impl Drawing {
             DrawingContent::Canvas(canvas) => {
                 *canvas = canvas.cropped([0.0; 4], axes).into();
             }
-            DrawingContent::Chart(_) | DrawingContent::Table(_) | DrawingContent::Diagram(_) => {}
+            DrawingContent::Chart(_)
+            | DrawingContent::Table(_)
+            | DrawingContent::Diagram(_)
+            | DrawingContent::PdfPage(..)
+            | DrawingContent::Stage(_) => {}
         }
     }
 

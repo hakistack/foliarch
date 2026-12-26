@@ -6,6 +6,7 @@ use foliarch_core::word::{Alignment, CellAlign, Rgb};
 
 use super::chart::Chart;
 use super::code::Code;
+use super::figure::{Figure, Wrap};
 use super::table::{Cell, Table};
 use super::text::Text;
 
@@ -32,12 +33,18 @@ pub enum Element {
     Line(Line),
     /// A table of contents.
     Contents(Contents),
+    /// Content that is drawn as one piece.
+    Figure(Figure),
+    /// Boxes side by side in as many lines as they need.
+    Wrap(Wrap),
     /// More space between what is above and below, in points. It disappears
     /// where a page ends.
     Space(f32),
     /// Goes on at the top of the next page. It is only allowed directly in the
     /// document, and in panels there that have no look of their own.
     PageBreak,
+    /// The same, but only if less than this height in points is left on the page.
+    PageBreakUnless(f32),
 }
 
 macro_rules! elements {
@@ -72,7 +79,7 @@ macro_rules! elements {
     };
 }
 
-elements!(Text Panel Row Table List Image Chart Code Line Contents);
+elements!(Text Panel Row Table List Image Chart Code Line Contents Figure Wrap);
 
 macro_rules! texts {
     ($($name:ty)*) => {$(
@@ -101,6 +108,59 @@ pub struct Panel {
     pub(crate) align: Option<CellAlign>,
     pub(crate) gap: Option<f32>,
     pub(crate) whole: bool,
+    pub(crate) width: Option<f32>,
+    pub(crate) place: Option<Alignment>,
+    pub(crate) ratio: Option<f32>,
+    pub(crate) shadow: Option<Shadow>,
+    pub(crate) rtl: Option<bool>,
+}
+
+/// Shadow of a [`Panel`], which has to have a background to hide the middle of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    pub(crate) offset: [f32; 2],
+    pub(crate) blur: f32,
+    pub(crate) color: Rgb,
+    pub(crate) opacity: f32,
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Shadow {
+    /// A soft black shadow, a bit below the box.
+    pub fn new() -> Self {
+        Self {
+            offset: [0.0, 2.0],
+            blur: 8.0,
+            color: Rgb(0, 0, 0),
+            opacity: 0.25,
+        }
+    }
+
+    /// Distance to the right and down in points.
+    #[must_use]
+    pub fn offset(mut self, right: f32, down: f32) -> Self {
+        self.offset = [right, down];
+        self
+    }
+
+    /// Distance in points over which its edge fades away. With 0 it is sharp.
+    #[must_use]
+    pub fn blur(mut self, points: f32) -> Self {
+        self.blur = points;
+        self
+    }
+
+    /// Colour, and how dark it is, from 0 to 1.
+    #[must_use]
+    pub fn color(mut self, color: Rgb, opacity: f32) -> Self {
+        (self.color, self.opacity) = (color, opacity);
+        self
+    }
 }
 
 impl Panel {
@@ -156,6 +216,59 @@ impl Panel {
     #[must_use]
     pub fn height(mut self, points: f32) -> Self {
         self.height = Some(points);
+        self
+    }
+
+    /// Width in points, instead of that of its place, which is also the most. In a cell
+    /// or a part of a row, the box is inside of it.
+    #[must_use]
+    pub fn width(mut self, points: f32) -> Self {
+        self.width = Some(points);
+        self
+    }
+
+    /// Puts a box with a [`Panel::width`] in the middle of its place.
+    #[must_use]
+    pub fn center(mut self) -> Self {
+        self.place = Some(Alignment::Center);
+        self
+    }
+
+    /// Puts a box with a [`Panel::width`] at the right of its place.
+    #[must_use]
+    pub fn right(mut self) -> Self {
+        self.place = Some(Alignment::End);
+        self
+    }
+
+    /// Gives it a least height that follows from its width: with 1 it is a square, and
+    /// with 2 it is half as high as wide.
+    #[must_use]
+    pub fn ratio(mut self, width_to_height: f32) -> Self {
+        self.ratio = Some(width_to_height);
+        self
+    }
+
+    /// Shadow behind it.
+    #[must_use]
+    pub fn shadow(mut self, shadow: Shadow) -> Self {
+        self.shadow = Some(shadow);
+        self
+    }
+
+    /// Its text, rows, tables and lists start at the right, as in Arabic and Hebrew.
+    #[must_use]
+    pub fn right_to_left(mut self) -> Self {
+        self.rtl = Some(true);
+        self
+    }
+
+    /// They start at the left, in a document that is [`right_to_left`].
+    ///
+    /// [`right_to_left`]: super::Document::right_to_left
+    #[must_use]
+    pub fn left_to_right(mut self) -> Self {
+        self.rtl = Some(false);
         self
     }
 
@@ -251,6 +364,7 @@ pub(crate) enum Track {
 pub struct Row {
     pub(crate) parts: Vec<(Track, Panel)>,
     pub(crate) gap: f32,
+    pub(crate) line: Option<(f32, Rgb)>,
     pub(crate) whole: bool,
 }
 
@@ -266,6 +380,7 @@ impl Row {
         Self {
             parts: Vec::new(),
             gap: 12.0,
+            line: None,
             whole: false,
         }
     }
@@ -295,6 +410,14 @@ impl Row {
     #[must_use]
     pub fn gap(mut self, points: f32) -> Self {
         self.gap = points;
+        self
+    }
+
+    /// Vertical line in the middle of the space between the parts, with its width in
+    /// points.
+    #[must_use]
+    pub fn line(mut self, width: f32, color: Rgb) -> Self {
+        self.line = Some((width, color));
         self
     }
 
@@ -361,9 +484,12 @@ impl List {
     }
 }
 
-/// An image: PNG, JPEG, GIF or WebP. It keeps its proportions and is never
+/// An image: PNG, JPEG, GIF, WebP or SVG. It keeps its proportions and is never
 /// larger than the place where it stands. Without a size it gets 96 pixels per
 /// inch.
+///
+/// An SVG image stays sharp at every size. Its text becomes shapes, and it cannot open
+/// other files.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image {
     pub(crate) data: Arc<[u8]>,

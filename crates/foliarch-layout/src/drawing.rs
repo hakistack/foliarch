@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use foliarch_core::drawing::{
     Drawing, DrawingContent, Fill, GroupItem, HorizontalAnchor, Offset, PathCommand, Placement,
-    Shape, Stroke, TextBox, TextFit, VerticalAnchor, Wrap,
+    Shape, Stage, StageLayer, Stroke, TextBox, TextFit, VerticalAnchor, Wrap,
 };
+use foliarch_core::geometry::turned_inside;
 use foliarch_core::word::{
     Alignment, Block, Border, Borders, CellAlign, Change, Color, Frame, Inline, PageGeometry,
     ParagraphProps, RowHeight, RunProps, TextDirection,
@@ -18,10 +19,22 @@ use crate::borders::box_items;
 use crate::changes::author_color;
 use crate::columns::split_lines;
 use crate::display::{Area, Group, Item, Outline};
-use crate::flow::{Column, Flow, Placed, paragraph_props, visible};
+use crate::flow::{Column, Flow, Mark, Placed, paragraph_props, visible};
 use crate::halo::add_halos;
 use crate::line_ends::with_ends;
 use crate::lines::{Contour, MIN_BESIDE, MIN_BESIDE_TABLE, Obstacle, Turn};
+use crate::table::BoxFace;
+
+/// Longest line of a [`Stage`]: 1000 inches.
+const MAX_STAGE: f32 = 1_440_000.0;
+/// Outline of an area.
+pub(crate) const RECTANGLE: [PathCommand; 5] = [
+    PathCommand::Move([0.0, 0.0]),
+    PathCommand::Line([1.0, 0.0]),
+    PathCommand::Line([1.0, 1.0]),
+    PathCommand::Line([0.0, 1.0]),
+    PathCommand::Close,
+];
 
 /// Something drawn as a unit. Item positions count from its top left corner.
 #[derive(Clone, Debug, Default)]
@@ -39,6 +52,8 @@ pub(crate) struct Object {
     pub items: Vec<Item>,
     /// Rows of a table inside a cell, which are not among the items.
     pub rows: Vec<Placed>,
+    /// Bookmarks and headings in its content.
+    pub marks: Vec<Mark>,
 }
 
 impl Object {
@@ -519,6 +534,11 @@ impl Flow<'_, '_> {
                 let items = self.canvas(canvas, object.area())?;
                 object.items.extend(items);
             }
+            DrawingContent::PdfPage(file, index) => {
+                let page = Item::PdfPage(object.area(), file.clone(), *index);
+                object.items.push(page);
+            }
+            DrawingContent::Stage(stage) => self.stage(stage, &mut object, column)?,
             DrawingContent::Table(table) => self.drawing_table(table, &mut object, column)?,
             DrawingContent::Diagram(diagram) => {
                 let (width, height) = (Twips(object.width), Twips(object.height));
@@ -571,6 +591,172 @@ impl Flow<'_, '_> {
             out.append(&mut inner.items);
         }
         Ok(out)
+    }
+
+    /// Lays out content that is drawn as one piece.
+    fn stage(&mut self, stage: &Stage, object: &mut Object, column: &Column) -> Result<()> {
+        /// How often the size is halved in on.
+        const ATTEMPTS: usize = 8;
+        let most = object.width;
+        // Width and height once it is turned.
+        let [a, b, c, d] = stage.transform;
+        let outer = |[width, height]: [i32; 2]| {
+            let [width, height] = [width as f32, height as f32];
+            [
+                (a * width).abs() + (c * height).abs(),
+                (b * width).abs() + (d * height).abs(),
+            ]
+        };
+        let mut scale = 1.0;
+        let mut own = self.staged(stage, most, column)?;
+        if let Some(room) = stage.room {
+            let room = room.map(|side| side.0.max(1) as f32);
+            // How much smaller content of this size has to be.
+            let needs = |size| {
+                let [width, height] = outer(size);
+                (room[0] / width.max(1.0)).min(room[1] / height.max(1.0))
+            };
+            let mut fitting = needs(own.1).min(1.0);
+            if fitting < 1.0 && stage.reflows {
+                let mut too_large = 1.0;
+                for _ in 0..ATTEMPTS {
+                    let next = (fitting + too_large) / 2.0;
+                    let longer = (most as f32 / next).min(MAX_STAGE) as i32;
+                    let other = self.staged(stage, longer, column)?;
+                    // A twip is lost in the rounding.
+                    if needs(other.1) * 1.0005 >= next {
+                        (own, fitting) = (other, next);
+                    } else {
+                        too_large = next;
+                    }
+                }
+            }
+            scale = fitting;
+        }
+        let (lines, [width, height]) = own;
+        let mut items = Vec::new();
+        let mut text = Vec::new();
+        for mut line in lines {
+            let y = line.y;
+            object.marks.append(&mut line.take_marks());
+            text.extend(line.draw().0.into_iter().map(|mut item| {
+                item.translate(0.0, y as f32);
+                item
+            }));
+        }
+        let (behind, front): (Vec<_>, Vec<_>) =
+            stage.layers.iter().partition(|layer| layer.is_behind);
+        if let Some((background, round)) = stage.look {
+            let face = BoxFace {
+                edges: [0, width],
+                background,
+                round,
+                is_whole: [true; 2],
+            };
+            items.extend(face.shadow(height));
+            items.push(face.draw(height));
+        }
+        for layer in behind {
+            items.extend(self.stage_layer(layer, [width, height], column)?);
+        }
+        items.append(&mut text);
+        for layer in front {
+            items.extend(self.stage_layer(layer, [width, height], column)?);
+        }
+
+        let sides = outer([width, height]);
+        let [x, y] = stage.shift.map(|shift| shift.0 as f32);
+        object.width = (sides[0] * scale).round() as i32;
+        object.height = (sides[1] * scale).round() as i32;
+        if stage.transform == [1.0, 0.0, 0.0, 1.0] && scale == 1.0 && stage.height.is_none() {
+            for item in &mut items {
+                item.translate(x, y);
+            }
+            object.items = items;
+            return Ok(());
+        }
+        // The corner that is the farthest to the left and to the top is at zero.
+        let start = |across: f32, down: f32| {
+            (across * width as f32).min(0.0) + (down * height as f32).min(0.0)
+        };
+        let clip = stage.height.map(|_| {
+            let area = Area {
+                x: 0.0,
+                y: 0.0,
+                width: width as f32,
+                height: height as f32,
+            };
+            (area, RECTANGLE.as_slice().into())
+        });
+        object.items.push(Item::Group(Group {
+            transform: [
+                a * scale,
+                b * scale,
+                c * scale,
+                d * scale,
+                x - start(a, c) * scale,
+                y - start(b, d) * scale,
+            ],
+            clip,
+            opacity: 1.0,
+            items,
+        }));
+        Ok(())
+    }
+
+    /// Lines of a stage of this width, or less if it is as wide as its text, with
+    /// its width and height.
+    fn staged(
+        &mut self,
+        stage: &Stage,
+        most: i32,
+        column: &Column,
+    ) -> Result<(Vec<Placed>, [i32; 2])> {
+        let [left, top, right, bottom] = stage.insets.map(|inset| inset.0);
+        let counters = self.counters.clone();
+        let mut inner = Column::new(most - left - right, column.fields);
+        let (mut lines, mut height) = self.stack(&stage.blocks, &mut inner)?;
+        let mut width = most;
+        if stage.hugs && inner.extent < inner.width {
+            // Repeat with the width of the text, for its alignment.
+            self.counters = counters;
+            inner = Column::new(inner.extent + 1, column.fields);
+            width = inner.width + left + right;
+            (lines, height) = self.stack(&stage.blocks, &mut inner)?;
+        }
+        let height = height + top + bottom;
+        let (least, align) = stage.least;
+        let least = stage.height.unwrap_or(least);
+        let free = (least.0 - height).max(0);
+        let down = match align {
+            CellAlign::Top => 0,
+            CellAlign::Center => free / 2,
+            CellAlign::Bottom => free,
+        };
+        for line in &mut lines {
+            line.move_right(left as f32);
+            line.y += top + down;
+        }
+        let height = stage.height.map_or(height + free, |own| own.0);
+        Ok((lines, [width, height]))
+    }
+
+    fn stage_layer(
+        &mut self,
+        layer: &StageLayer,
+        size: [i32; 2],
+        column: &Column,
+    ) -> Result<Vec<Item>> {
+        let [across, down] = size.map(|side| side as f32);
+        let [width, height] = turned_inside([across, down], layer.turn);
+        let content = DrawingContent::Shape(layer.shape.clone());
+        let mut drawing = Drawing::new(content, Twips(width as i32), Twips(height as i32));
+        drawing.rotation = layer.turn;
+        let mut object = self.draw_box(&drawing, column)?;
+        for item in &mut object.items {
+            item.translate((across - width) / 2.0, (down - height) / 2.0);
+        }
+        Ok(object.items)
     }
 
     /// The text of a turned shape that itself is not turned.

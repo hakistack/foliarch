@@ -15,7 +15,11 @@ private to the maintainers, not in a public issue.
 - The models for reading pictures are only loaded from the directory you name, and
   nothing is ever downloaded.
 - XML that defines entities is refused, which rules out their expansion. A DTD that a file
-  names is never read.
+  names is never read. SVG images may define entities, as some programs write them, but not in
+  a loop.
+- SVG images for documents from code never open files or addresses. One that asks for more than
+  about two million shapes, for example with masks inside of masks, or that has more than 200
+  elements inside of each other is an error before anything is drawn.
 - Foliarch's own crates forbid `unsafe` code ([CONTRIBUTING.md](CONTRIBUTING.md) has the
   rule). Only `sdks/native` has some, to take and return memory when another language
   calls it; it does not look into documents. Dependencies contain some, mostly for the vector instructions of processors.

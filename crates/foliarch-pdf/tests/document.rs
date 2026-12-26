@@ -10,8 +10,8 @@ use std::sync::LazyLock;
 use foliarch_core::drawing::PathCommand;
 use foliarch_layout::{GlyphRun, Item};
 use foliarch_pdf::document::{
-    Cell, Chart, Code, Column, Contents, Correction, Document, Element, FontLibrary, Image, Layer,
-    Limits, List, Page, Panel, Rgb, Row, Span, Table, Text,
+    Cell, Chart, Code, Column, Contents, Correction, Document, Element, Figure, FontLibrary, Image,
+    Layer, Limits, List, Page, Panel, Part, Rgb, Row, Shadow, Span, Table, Text, Wrap,
 };
 
 static FONTS: LazyLock<FontLibrary> = LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
@@ -345,6 +345,46 @@ fn a_page_does_not_end_within_an_image_beside_several_rows() {
 }
 
 #[test]
+fn rows_leave_room_for_the_footer_of_their_table_beside_what_no_page_holds() {
+    let page = Page::new(400.0, 300.0).margins(50.0, 50.0);
+    let lines = (0..40).map(|line| format!("n{line}."));
+    let long = Panel::new().keep_together().with_all(lines);
+    // Images with lines below them, which another page can have.
+    let below = (60..160).step_by(2).map(|height| (height, 4));
+    for (height, more) in (140..190).step_by(2).map(|height| (height, 0)).chain(below) {
+        let picture = Panel::new()
+            .with(Image::new(image(4, 80)).height(height as f32))
+            .with_all((0..more).map(|line| format!("m{line}")));
+        let table = Table::new([Column::fill(), Column::fill()])
+            .row([Cell::new(picture).rows(2), "b0".into()])
+            .row(["b1"])
+            .rows([["c0", "c1"], ["d0", "d1"]])
+            .footer(["foot", ""])
+            .grid(3.0, Rgb(0, 0, 0));
+        let row = Row::new().fill(Row::new().fill(long.clone())).fill(table);
+        let document = Document::new().page(page).with(row);
+        let pages = pages(&document);
+        for (page, areas) in pages.iter().zip(heights(&document)) {
+            for (text, _, y) in page {
+                assert!(*y < 250.0, "{height}: {text} at {y}");
+            }
+            let feet = page.iter().filter(|(text, ..)| text == "foot");
+            let foot = feet.map(|foot| foot.2).next().unwrap_or(260.0);
+            for [top, bottom] in areas {
+                assert!(
+                    top > 49.0 && bottom < foot - 9.0,
+                    "{height}: {top} to {bottom}"
+                );
+            }
+        }
+        // It gives way to an image that needs its place: of 200 points, it takes 11.5 for
+        // the text, 6 inside and 6 for lines, and the image 6 and 3 besides its height.
+        let feet = pages.iter().flatten().filter(|(text, ..)| text == "foot");
+        assert_eq!(feet.count() == 1, height > 167, "{height}");
+    }
+}
+
+#[test]
 fn content_higher_than_a_page_goes_on_even_if_it_should_stay_together() {
     let page = Page::new(400.0, 300.0).margins(50.0, 50.0);
     let lines = |name| (0..60).map(move |line| format!("{name}{line}."));
@@ -352,10 +392,15 @@ fn content_higher_than_a_page_goes_on_even_if_it_should_stay_together() {
     let nested = Panel::new()
         .padding(5.0, 5.0)
         .with(inner.with_all(lines("n")));
-    let middle = Cell::new(Panel::new().with("middle").middle()).rows(2);
-    let table = Table::new([Column::fill(), Column::fill()])
-        .row([middle, Panel::new().with_all(lines("t")).into()])
-        .row(["last"]);
+    // It starts only where the page has ended.
+    let middle = Panel::new().height(90.0).middle().with("middle");
+    let table = Table::new([Column::fill(), Column::fill(), Column::fill()])
+        .row([
+            Cell::new(middle).rows(2),
+            Panel::new().with_all(lines("t")).into(),
+            Panel::new().bottom().with("low").into(),
+        ])
+        .row(["last", ""]);
     let document = Document::new().page(page).with(nested).with(table);
     let (_, diagnostics) = document.layout(&FONTS, &Limits::default()).unwrap();
     assert!(diagnostics.iter().all(|d| d.code != "document.overflow"));
@@ -499,6 +544,46 @@ fn all(items: &[Item]) -> Vec<&Item> {
         item => vec![item],
     });
     inner.collect()
+}
+
+/// Places of all points of a page, also of those in groups: corners of filled areas, and
+/// text with the length of a letter of size 1 there.
+fn placed(items: &[Item], outer: [f32; 6], out: &mut Vec<Word>) {
+    for item in items {
+        match item {
+            Item::Text(run) => {
+                let [a, b, c, d, e, f] = outer;
+                let x = a * run.x + c * run.y + e;
+                let y = b * run.x + d * run.y + f;
+                out.push((written(run), x / 20.0, y / 20.0));
+            }
+            Item::Group(group) => {
+                let ([a, b, c, d, e, f], [g, h, i, j, k, l]) = (outer, group.transform);
+                let inner = [
+                    a * g + c * h,
+                    b * g + d * h,
+                    a * i + c * j,
+                    b * i + d * j,
+                    a * k + c * l + e,
+                    b * k + d * l + f,
+                ];
+                placed(&group.items, inner, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Text on each page with its place on the page, also inside of figures.
+fn everywhere(document: &Document) -> Vec<Vec<Word>> {
+    let (layout, _) = document.layout(&FONTS, &Limits::default()).unwrap();
+    let page = |items: &[Item]| {
+        let mut out = Vec::new();
+        placed(items, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &mut out);
+        out.retain(|(text, ..)| !text.is_empty());
+        out
+    };
+    layout.pages.iter().map(|own| page(&own.items)).collect()
 }
 
 /// What each page says, in drawing order.
@@ -765,4 +850,505 @@ fn an_empty_document_has_one_page_and_the_bytes_stay_the_same() {
     let pdf = write();
     assert!(pdf.starts_with(b"%PDF-"));
     assert_eq!(pdf, write());
+}
+
+/// Pages of 500 by 300 points, with 400 by 200 between the margins.
+fn small() -> Document {
+    Document::new()
+        .page(Page::new(500.0, 300.0).margins(50.0, 50.0))
+        .gap(0.0)
+}
+
+fn near(own: [f32; 2], expected: [f32; 2]) {
+    let far = (own[0] - expected[0])
+        .abs()
+        .max((own[1] - expected[1]).abs());
+    assert!(far < 0.3, "{own:?} instead of {expected:?}");
+}
+
+#[test]
+fn parts_have_pages_of_their_own_and_the_rest_from_the_document() {
+    let number = || Text::new(Span::page_number());
+    let document = Document::new()
+        .page(Page::a4())
+        .header("usual")
+        .first_header("start")
+        .footer(number())
+        .with(Contents::new())
+        .with(Text::new("One").heading(1))
+        .with(Element::PageBreak)
+        .with(Text::new("Two").heading(1))
+        .part(
+            Part::new()
+                .page(Page::a4().landscape())
+                .header("own")
+                .in_front("stamp")
+                .number_from(20)
+                .with(Text::new("Three").heading(1))
+                .with(Element::PageBreak)
+                .with(Text::new("Four").heading(1)),
+        )
+        .part(Part::new().first_footer(Panel::new()).with("last"));
+    let found = drawn(&document);
+    let contents = ["One", "1", "Two", "2", "Three", "20", "Four", "21"];
+    let first: Vec<_> = found[0].iter().map(|text| text.trim_matches('.')).collect();
+    let first: Vec<_> = first.into_iter().filter(|text| !text.is_empty()).collect();
+    assert_eq!(first, [&["start", "1"], &contents[..], &["One"]].concat());
+    assert_eq!(
+        found[1..],
+        [
+            vec!["usual", "2", "Two"],
+            vec!["own", "20", "Three", "stamp"],
+            vec!["own", "21", "Four", "stamp"],
+            vec!["usual", "last"],
+        ]
+    );
+    let (layout, _) = document.layout(&FONTS, &Limits::default()).unwrap();
+    let is_wide = layout.pages.iter().map(|page| page.width > page.height);
+    let is_wide: Vec<_> = is_wide.collect();
+    assert_eq!(is_wide, [false, false, true, true, false]);
+}
+
+#[test]
+fn a_continuous_page_ends_below_its_content() {
+    let receipt = |lines: usize| {
+        Document::new()
+            .page(Page::continuous(200.0).margins(20.0, 10.0))
+            .footer("thanks")
+            .with(Contents::new())
+            .with(Text::new("top").heading(1))
+            .with_all((0..lines).map(|line| format!("line{line}")))
+    };
+    let mut heights = Vec::new();
+    for lines in [1, 2, 200] {
+        let document = receipt(lines);
+        let (layout, _) = document.layout(&FONTS, &Limits::default()).unwrap();
+        let [page] = &layout.pages[..] else {
+            panic!("{} pages", layout.pages.len());
+        };
+        heights.push(page.height.0 as f32 / 20.0);
+        let words = pages(&document).remove(0);
+        let order = texts(&words);
+        assert_eq!(
+            order[order.len() - 2..],
+            [&*format!("line{}", lines - 1), "thanks"]
+        );
+        // The footer ends in the middle of the margin.
+        let end = heights[heights.len() - 1] - place(&words, "thanks")[1];
+        assert!((10.0..13.0).contains(&end), "{end}");
+    }
+    let line = heights[1] - heights[0];
+    assert!(
+        (heights[2] - heights[0] - 199.0 * line).abs() < 2.0,
+        "{heights:?}"
+    );
+    // More than PDF viewers show.
+    let (layout, _) = receipt(900).layout(&FONTS, &Limits::default()).unwrap();
+    assert_eq!(layout.pages.len(), 2);
+}
+
+#[test]
+fn the_footer_of_a_table_ends_it_on_every_page() {
+    let table = |name: &str, rows: usize| {
+        Table::new([Column::fill(), Column::fill()])
+            .header([Cell::new(format!("{name}-head")).columns(2)])
+            .rows((0..rows).map(|row| [format!("{name}{row}"), "x".into()]))
+            .footer([format!("{name}-foot"), "y".into()])
+            .grid(1.0, Rgb(0, 0, 0))
+    };
+    let document = small()
+        .with(table("a", 40))
+        .with(
+            Panel::new()
+                .padding(7.0, 7.0)
+                .with("above")
+                .with(table("b", 41)),
+        )
+        .with(table("c", 0))
+        .with("end");
+    let pages = pages(&document);
+    for (name, count) in [("a", 40), ("b", 41)] {
+        let mut found = Vec::new();
+        for page in &pages {
+            let own = page.iter().filter(|(text, ..)| {
+                let row = text.strip_prefix(name);
+                row.is_some_and(|row| row.parse::<u32>().is_ok())
+            });
+            let own: Vec<_> = own.collect();
+            let feet = page
+                .iter()
+                .filter(|(text, ..)| *text == format!("{name}-foot"));
+            let feet: Vec<_> = feet.collect();
+            assert_eq!(feet.len(), usize::from(!own.is_empty()), "{name}: {page:?}");
+            let (Some(last), Some(foot)) = (own.last(), feet.first()) else {
+                continue;
+            };
+            // Directly below the last row, and above the margin.
+            let row = 11.5 + 6.0 + 1.0;
+            assert!(
+                (foot.2 - last.2 - row).abs() < 0.4,
+                "{} to {}",
+                last.2,
+                foot.2
+            );
+            assert!(foot.2 < 250.0, "{}", foot.2);
+            found.extend(own.into_iter().map(|(text, ..)| text.clone()));
+        }
+        let expected: Vec<_> = (0..count).map(|row| format!("{name}{row}")).collect();
+        assert_eq!(found, expected);
+    }
+    let last = pages.last().unwrap();
+    let last: Vec<_> = texts(last).into_iter().rev().take(4).collect();
+    assert_eq!(last, ["end", "y", "c-foot", "c-head"]);
+
+    // One that would take too much of every page is only at the end.
+    let high = Cell::new(Panel::new().height(80.0).with("foot"));
+    let table = Table::new([Column::fill()]).rows((0..30).map(|row| [row.to_string()]));
+    let found = drawn(&small().with(table.footer([high]))).concat();
+    assert_eq!(found.iter().filter(|text| *text == "foot").count(), 1);
+    assert_eq!(found.last().unwrap(), "foot");
+}
+
+#[test]
+fn figures_are_turned_and_scaled_and_make_room() {
+    let bare = |text: &str| place(&pages(&small().with(text))[0], text);
+    let [left, base] = bare("Word");
+    let below = |figure: Figure| {
+        let words = everywhere(&small().with(figure).with("below")).remove(0);
+        (place(&words, "Word"), place(&words, "below")[1] - base)
+    };
+    // 60 points high boxes, whose text starts 10 points below the top.
+    let boxed = || Panel::new().padding(10.0, 20.0).height(60.0).with("Word");
+    let ascent = base - 50.0;
+    let (at, moved) = below(Figure::new(boxed()));
+    near(at, [left + 20.0, base + 10.0]);
+    assert!((moved - 60.0).abs() < 0.3, "{moved}");
+    let (at, moved) = below(Figure::new(boxed()).scale(0.5));
+    near(at, [left + 10.0, 50.0 + (10.0 + ascent) / 2.0]);
+    assert!((moved - 30.0).abs() < 0.3, "{moved}");
+
+    // Clockwise: the top is at the right, and the text goes down.
+    let (at, moved) = below(Figure::new(boxed()).width(100.0).turn(90.0));
+    near(at, [left + 60.0 - 10.0 - ascent, 50.0 + 20.0]);
+    assert!((moved - 100.0).abs() < 0.3, "{moved}");
+    let (at, _) = below(Figure::new(boxed()).width(100.0).turn(-90.0).right());
+    near(at, [450.0 - 60.0 + 10.0 + ascent, 50.0 + 80.0]);
+    let (at, moved) = below(Figure::new(boxed()).width(100.0).turn(180.0));
+    near(at, [left + 80.0, 50.0 + 60.0 - 10.0 - ascent]);
+    assert!((moved - 60.0).abs() < 0.3, "{moved}");
+    let (at, _) = below(Figure::new(boxed()).width(100.0).mirror().shift(5.0, -7.0));
+    near(at, [left + 85.0, base + 10.0 - 7.0]);
+
+    // Without a width it is as wide as its text.
+    let (_, short) = below(Figure::new("Word").turn(90.0));
+    let (_, long) = below(Figure::new(Panel::new().padding(0.0, 30.0).with("Word")).turn(90.0));
+    assert!((long - short - 60.0).abs() < 0.3, "{short} {long}");
+}
+
+#[test]
+fn figures_get_smaller_until_they_fit() {
+    let words: Vec<_> = (0..120).map(|word| format!("w{word}")).collect();
+    let long = Figure::new(words.join(" ")).height(30.0);
+    let found = |figure: Figure| {
+        let page = everywhere(&small().with(figure).with("below")).remove(0);
+        let [_, below] = place(&page, "below");
+        let text: Vec<_> = page.iter().filter(|(text, ..)| text != "below").collect();
+        let right = text.iter().map(|word| word.1).fold(0.0, f32::max);
+        let count = text.iter().map(|(text, ..)| text.split(' ').count());
+        (count.sum::<usize>(), below, right)
+    };
+    let (_, end, _) = found(long.clone());
+    let (count, below, right) = found(long.clone().fit());
+    assert_eq!(count, 120);
+    assert!(below <= end + 0.1 && below > end - 12.0, "{below} {end}");
+    // The lines are as long as the place, although the letters are smaller, and so is a box.
+    assert!(right <= 450.0);
+    let boxed = Panel::new().padding(4.0, 4.0).border(1.0, Rgb(0, 0, 0));
+    let boxed = Figure::new(boxed.with(words.join(" "))).height(30.0).fit();
+    // It ends where the figure does.
+    let mark = Layer::new(Text::new("I").right());
+    let page = everywhere(&small().with(boxed.in_front(mark))).remove(0);
+    assert!((440.0..450.0).contains(&place(&page, "I")[0]), "{page:?}");
+    let (_, below, _) = found(Figure::new("short").fit());
+    let (_, usual, _) = found(Figure::new("short"));
+    assert_eq!(below, usual);
+
+    // A table that is wider than the page.
+    let wide = Table::new((0..10).map(|_| Column::fixed(80.0)));
+    let wide = wide.row((0..10).map(|cell| format!("c{cell}")));
+    let page = everywhere(&small().with(Figure::new(wide).width(800.0).fit())).remove(0);
+    near(
+        place(&page, "c9"),
+        [50.0 + (720.0 + 5.0) / 2.0, place(&page, "c0")[1]],
+    );
+}
+
+#[test]
+fn links_and_headings_inside_of_figures_are_found() {
+    let inner = Panel::new()
+        .with(Text::new("Inner").heading(1).anchor("there"))
+        .with(Table::new([Column::fill()]).row([Text::new("cell").anchor("cell")]));
+    let document = small()
+        .with(Contents::new())
+        .with(Text::new(Span::new("go").link_to("cell")))
+        .with(Element::PageBreak)
+        .with(
+            Figure::new(inner)
+                .turn(90.0)
+                .in_front("top")
+                .behind("bottom"),
+        );
+    let (layout, _) = document.layout(&FONTS, &Limits::default()).unwrap();
+    assert_eq!(layout.bookmarks["there"].page, 1);
+    assert_eq!(layout.bookmarks["cell"].page, 1);
+    assert_eq!(layout.headings.len(), 1);
+    let found = drawn(&document);
+    assert!(found[0].iter().any(|text| text == "2"));
+    assert_eq!(found[1], ["bottom", "Inner", "cell", "top"]);
+}
+
+#[test]
+fn boxes_go_on_in_another_line_where_one_is_full() {
+    let item = |name: &str| Panel::new().width(100.0).height(20.0).with(name);
+    // Three with their gaps are exactly as wide as the place.
+    let wrap = |gap: f32| {
+        let names = ["a", "b", "c", "d"];
+        Wrap::new().gap(gap, 15.0).items(names.map(item))
+    };
+    let page = pages(&small().with(wrap(50.0)).with("below")).remove(0);
+    let [x, y] = place(&page, "a");
+    near(place(&page, "b"), [x + 150.0, y]);
+    near(place(&page, "c"), [x + 300.0, y]);
+    near(place(&page, "d"), [x, y + 35.0]);
+    assert!(
+        (place(&page, "below")[1] - y - 55.0).abs() < 1.5,
+        "{page:?}"
+    );
+    let page = pages(&small().with(wrap(51.0).center())).remove(0);
+    near(place(&page, "a"), [x + 74.5, y]);
+    near(place(&page, "c"), [x + 74.5, y + 35.0]);
+
+    // As wide as the text and the space beside it.
+    let tag = |text: &str| Panel::new().padding(0.0, 7.0).with(text);
+    let tags = |first: &str| Wrap::new().gap(10.0, 0.0).item(tag(first)).item(tag("b"));
+    let places = ["i", "iiii"].map(|first| {
+        let page = pages(&small().with(tags(first))).remove(0);
+        place(&page, "b")[0]
+    });
+    // An `i` in this font is 0.222 as wide as its size of 10.
+    near(
+        [places[0], 0.0],
+        [50.0 + 7.0 + 2.22 + 7.0 + 10.0 + 7.0, 0.0],
+    );
+    near([places[1] - places[0], 0.0], [3.0 * 2.22, 0.0]);
+}
+
+#[test]
+fn a_page_ends_only_if_less_than_the_asked_height_is_left() {
+    let after = |used: f32, element: Element| {
+        let document = small()
+            .with(Panel::new().height(used).with("above"))
+            .with(Element::PageBreakUnless(80.0))
+            .with(element);
+        pages(&document).len()
+    };
+    // 200 points are between the margins.
+    let table = || Element::from(Table::new([Column::fill()]).row(["b"]));
+    for (used, expected) in [(119.0, 1), (121.0, 2)] {
+        assert_eq!(after(used, "b".into()), expected, "{used}");
+        assert_eq!(after(used, table()), expected, "{used}");
+    }
+    // Nothing is gained on an empty page.
+    let start = small().with(Element::PageBreakUnless(900.0)).with("a");
+    assert_eq!(pages(&start).len(), 1);
+    let inside = Panel::new()
+        .padding(1.0, 1.0)
+        .with(Element::PageBreakUnless(9.0));
+    assert!(error(inside).contains("page break"));
+}
+
+#[test]
+fn boxes_have_the_asked_width_and_ratio() {
+    let boxed = || Panel::new().width(100.0).ratio(2.0).with("box");
+    for (panel, left) in [
+        (boxed(), 50.0),
+        (boxed().center(), 200.0),
+        (boxed().right(), 350.0),
+        (boxed().right().shadow(Shadow::new()), 350.0),
+    ] {
+        let page = pages(&small().with(panel.clone()).with("below")).remove(0);
+        let [x, y] = place(&page, "box");
+        assert!((x - left).abs() < 0.2, "{x}");
+        assert!((place(&page, "below")[1] - y - 50.0).abs() < 0.2);
+        // In a cell and in a part of a row it stays as wide.
+        let table = Table::new([Column::fill()])
+            .padding(0.0, 0.0)
+            .row([panel.clone()]);
+        for own in [small().with(table), small().with(Row::new().fill(panel))] {
+            near(place(&pages(&own)[0], "box"), [x, y]);
+        }
+    }
+    let cut = Panel::new().width(9000.0).right().with("a");
+    near(
+        place(&pages(&small().with(cut))[0], "a"),
+        place(&pages(&small().with("a"))[0], "a"),
+    );
+}
+
+#[test]
+fn content_from_right_to_left_starts_at_the_right() {
+    let table = || {
+        Table::new([
+            Column::fixed(100.0),
+            Column::fixed(60.0).right(),
+            Column::fill(),
+        ])
+        .padding(0.0, 5.0)
+        .row(["a", "b", "c"])
+    };
+    let end = |page: &[Word], text: &str| place(page, text)[0];
+    let document = small()
+        .right_to_left()
+        .with(table())
+        .with(Text::new("left").left())
+        .with(Row::new().gap(0.0).fixed(70.0, "d").fill("e"))
+        .with(
+            Panel::new()
+                .left_to_right()
+                .with(Row::new().gap(0.0).fixed(70.0, "f").fill("g")),
+        );
+    let page = pages(&document).remove(0);
+    // `a` ends 5 points before the right margin; the letters are about 5 points wide.
+    assert!((438.0..441.0).contains(&end(&page, "a")), "{page:?}");
+    // `b` is at the right of its column, as asked, and not where its text starts.
+    assert!((338.0..341.0).contains(&end(&page, "b")), "{page:?}");
+    assert!((278.0..281.0).contains(&end(&page, "c")), "{page:?}");
+    assert!((end(&page, "left") - 50.0).abs() < 0.2);
+    assert!(end(&page, "d") > 440.0 && end(&page, "e") > 370.0 && end(&page, "e") < 380.0);
+    assert!((end(&page, "f") - 50.0).abs() < 0.2);
+    assert!((end(&page, "g") - 120.0).abs() < 0.2);
+}
+
+fn svg(content: &str) -> Image {
+    let file = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' \
+         width='80' height='40'>{content}</svg>"
+    );
+    Image::new(file.into_bytes())
+}
+
+/// Sizes in points of the vector images on the first page.
+fn vectors(document: &Document) -> Vec<[f32; 2]> {
+    let (layout, _) = document.layout(&FONTS, &Limits::default()).unwrap();
+    let items = layout.pages[0].items.iter();
+    let sizes = items.filter_map(|item| match item {
+        Item::PdfPage(area, ..) => Some([area.width / 20.0, area.height / 20.0].map(f32::round)),
+        _ => None,
+    });
+    sizes.collect()
+}
+
+#[test]
+fn svg_images_stay_vectors_and_open_no_files() {
+    let path = std::env::temp_dir().join(format!("foliarch-{}.png", std::process::id()));
+    std::fs::write(&path, image(9, 9)).unwrap();
+    let usual = svg("<rect width='80' height='40' fill='red'/><text y='20'>Text</text>");
+    let file = format!(
+        "<image width='9' height='9' xlink:href='{}'/>",
+        path.display()
+    );
+    let document = small()
+        .with(usual.clone())
+        .with(usual.height(20.0))
+        .with(svg(&file));
+    assert_eq!(
+        vectors(&document),
+        [[60.0, 30.0], [40.0, 20.0], [60.0, 30.0]]
+    );
+    let size = |image: Image| {
+        let document = small().with(image);
+        document
+            .pdf(&FONTS, &Limits::default())
+            .unwrap()
+            .bytes
+            .len()
+    };
+    let (empty, with_file) = (size(svg("")), size(svg(&file)));
+    std::fs::remove_file(&path).unwrap();
+    assert!(with_file < empty + 40, "{empty} {with_file}");
+
+    let blurred = "<filter id='f'><feGaussianBlur stdDeviation='2'/></filter>\
+                   <rect width='9' height='9' filter='url(#f)'/>";
+    let (_, diagnostics) = small()
+        .with(svg(blurred))
+        .layout(&FONTS, &Limits::default())
+        .unwrap();
+    assert!(diagnostics.iter().any(|own| own.code == "document.svg"));
+    assert!(error(svg("<g>")).contains("SVG image cannot be read"));
+}
+
+#[test]
+fn svg_images_that_repeat_shapes_without_end_are_errors() {
+    // Each uses the one before three times, so that `depth` gives 3 to its power.
+    let nested = |depth: usize, by_class: bool| {
+        let rect = |above: usize| match by_class {
+            true => format!("<rect width='9' height='9' class='x m{above}'/>"),
+            false => format!("<rect width='9' height='9' mask='url(#m{above})'/>"),
+        };
+        let classes = (0..depth).map(|own| format!(".m{own} {{ mask: url(#m{own}) }}"));
+        let masks = (1..depth).map(|own| {
+            let rects = rect(own - 1).repeat(3);
+            format!("<mask id='m{own}'>{rects}</mask>")
+        });
+        svg(&format!(
+            "<style>{}</style><mask id='m0'><rect width='9' height='9'/></mask>{}{}",
+            classes.collect::<String>(),
+            masks.collect::<String>(),
+            rect(depth - 1)
+        ))
+    };
+    for by_class in [false, true] {
+        assert_eq!(vectors(&small().with(nested(5, by_class))).len(), 1);
+        assert!(error(nested(30, by_class)).contains("too many shapes"));
+    }
+    let deep = |count: usize| svg(&format!("{}{}", "<g>".repeat(count), "</g>".repeat(count)));
+    assert_eq!(vectors(&small().with(deep(150))).len(), 1);
+    assert!(error(deep(5000)).contains("SVG image cannot be read"));
+}
+
+#[test]
+fn a_shadow_fades_away_outside_of_its_box() {
+    let shadow = Shadow::new()
+        .blur(10.0)
+        .offset(3.0, 4.0)
+        .color(Rgb(1, 2, 3), 0.5);
+    let panel = Panel::new().width(100.0).height(50.0).shadow(shadow);
+    let document = small().with(panel.background(Rgb(255, 255, 255)));
+    let (layout, _) = document.layout(&FONTS, &Limits::default()).unwrap();
+    let shadow = layout.pages[0].items.iter().find_map(|item| match item {
+        Item::Group(group) => Some(group),
+        _ => None,
+    });
+    let shadow = shadow.unwrap();
+    // Left and right edge, and what shows through at the end.
+    let mut boxes = Vec::new();
+    let mut through = 1.0;
+    for item in &shadow.items {
+        let Item::Path(_, outline) = item else {
+            panic!("{item:?}");
+        };
+        through *= 1.0 - outline.fill.as_ref().unwrap().opacity;
+        let x = outline.path.iter().filter_map(|step| match step {
+            PathCommand::Move([x, _]) | PathCommand::Line([x, _]) => Some(*x / 20.0),
+            _ => None,
+        });
+        let (left, right) = x.fold((f32::MAX, 0.0_f32), |(l, r), x| (l.min(x), r.max(x)));
+        boxes.push(right - left);
+    }
+    assert!(boxes.windows(2).all(|pair| pair[0] >= pair[1]));
+    assert!(
+        boxes[0] > 108.0 && boxes[boxes.len() - 1] < 92.0,
+        "{boxes:?}"
+    );
+    assert!((through - 0.5).abs() < 0.01, "{through}");
 }

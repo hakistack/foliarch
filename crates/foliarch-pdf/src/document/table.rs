@@ -9,14 +9,14 @@ use super::text::Style;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Column {
     pub(crate) track: Track,
-    pub(crate) alignment: Alignment,
+    pub(crate) alignment: Option<Alignment>,
 }
 
 impl Column {
     fn new(track: Track) -> Self {
         Self {
             track,
-            alignment: Alignment::Start,
+            alignment: None,
         }
     }
 
@@ -39,14 +39,14 @@ impl Column {
     /// Centres its text.
     #[must_use]
     pub fn center(mut self) -> Self {
-        self.alignment = Alignment::Center;
+        self.alignment = Some(Alignment::Center);
         self
     }
 
     /// Puts its text at the right.
     #[must_use]
     pub fn right(mut self) -> Self {
-        self.alignment = Alignment::End;
+        self.alignment = Some(Alignment::End);
         self
     }
 }
@@ -102,6 +102,7 @@ impl Cell {
 pub struct Table {
     pub(crate) columns: Vec<Column>,
     pub(crate) header: Vec<Vec<Cell>>,
+    pub(crate) footer: Vec<Vec<Cell>>,
     pub(crate) rows: Vec<Vec<Cell>>,
     pub(crate) header_style: Style,
     pub(crate) header_background: Option<Rgb>,
@@ -118,6 +119,7 @@ impl Table {
         Self {
             columns: columns.into_iter().collect(),
             header: Vec::new(),
+            footer: Vec::new(),
             rows: Vec::new(),
             header_style: Style::new().bold(),
             header_background: None,
@@ -133,6 +135,17 @@ impl Table {
     #[must_use]
     pub fn header<T: Into<Cell>>(mut self, cells: impl IntoIterator<Item = T>) -> Self {
         self.header
+            .push(cells.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Adds a row that is below the table on every page where it is. These rows are only
+    /// at the end if they take a third of the page, or if something in the table needs their
+    /// place, such as an image as high as the page. For a total that is only there, add a
+    /// usual row.
+    #[must_use]
+    pub fn footer<T: Into<Cell>>(mut self, cells: impl IntoIterator<Item = T>) -> Self {
+        self.footer
             .push(cells.into_iter().map(Into::into).collect());
         self
     }

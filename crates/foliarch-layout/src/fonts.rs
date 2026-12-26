@@ -580,7 +580,8 @@ pub struct FontSet<'l> {
 }
 
 impl<'l> FontSet<'l> {
-    pub(crate) fn new(library: &'l FontLibrary, declared: HashMap<String, FontInfo>) -> Self {
+    /// No fonts yet, and what a document says about those that it names.
+    pub fn new(library: &'l FontLibrary, declared: HashMap<String, FontInfo>) -> Self {
         Self {
             library,
             fonts: Vec::new(),
@@ -703,8 +704,8 @@ impl<'l> FontSet<'l> {
 
     /// Finds the font for a requested family, reporting a substitution. A
     /// substitute has a glyph for `sample`, a character with its language,
-    /// when an installed font does.
-    pub(crate) fn select(
+    /// when an installed font does. Several families are divided by semicolons.
+    pub fn select(
         &mut self,
         family: &str,
         bold: bool,
@@ -852,7 +853,7 @@ impl<'l> FontSet<'l> {
     }
 
     /// Finds an installed font with a glyph for `c`.
-    pub(crate) fn fallback(&mut self, c: char, bold: bool, italic: bool) -> Option<FontId> {
+    pub fn fallback(&mut self, c: char, bold: bool, italic: bool) -> Option<FontId> {
         if let Some(font) = self.fallbacks.get(&(c, bold, italic)) {
             return *font;
         }

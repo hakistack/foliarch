@@ -63,13 +63,16 @@ which an inch has 72.
 | | |
 |---|---|
 | `Text`, `Span`, `Style` | Paragraphs with fonts, colours, links, headings and page numbers |
-| `Panel` | A box with a background, a border, round corners and a least height |
+| `Panel` | A box with a background, a border, round corners, a shadow, a width and a least height |
 | `Row` | Parts side by side |
-| `Table` | From a list with `Table.Of(items)`, or cell by cell, also over several rows and columns |
-| `List`, `Image`, `Line`, `Contents` | Lists, pictures, lines and a table of contents |
+| `Wrap` | Boxes that go on in the next line, such as tags |
+| `Table` | From a list with `Table.Of(items)`, or cell by cell, also over several rows and columns, with a header and a footer for every page |
+| `Figure` | A piece that is turned, scaled, mirrored, made to fit, or has something on top |
+| `List`, `Image`, `Line`, `Contents` | Lists, pictures (PNG, JPEG, GIF, WebP and SVG), lines and a table of contents |
 | `Chart` | Columns, bars, lines, areas, pies and doughnuts |
 | `Code` | QR codes, Code 128, EAN-13, EAN-8 and UPC-A |
-| `Layer` | Content behind or in front of every page, such as a watermark |
+| `Layer` | Content behind or in front of every page or of a `Figure`, such as a watermark |
+| `Part` | Pages with their own size, header, footer and numbers |
 
 ```csharp
 new Row()
@@ -82,7 +85,18 @@ and limits of a converter, and also tells the number of pages and what looks dif
 what you asked for. Content without room at the sides is an error, and so is a code that would
 be too small to read. `DrawPage` draws a page of a PDF file as a PNG image.
 
-All pages of a document have the same size, and content cannot be turned yet, except for layers.
+```csharp
+document
+    .Part(new Part(wideTable).Page(Page.Letter.Landscape()).Header("Appendix"))
+    .Part(new Part(receipt).Page(Page.Continuous(200).Margins(12)));
+
+new Figure(new Panel("Total due: $1,240.00").Padding(14).Border(1, "#888888"))
+    .InFront(new Layer(new Panel(new Text("PAID").Size(34).Bold().Center()).Middle(), -14));
+```
+
+`Page.Continuous` makes one page that is as high as its content. `Document.ShowBoxes` draws a
+line around every box, to find out why something is where it is. `Document.RightToLeft` is for
+Arabic and Hebrew.
 
 ### See it while you write it
 

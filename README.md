@@ -174,12 +174,15 @@ let pdf = invoice.pdf(&fonts, &Limits::default())?;
 std::fs::write("invoice.pdf", pdf.bytes)?;
 ```
 
-There are texts, images, lists, tables, charts, QR codes and barcodes, boxes with round
-corners, parts side by side, links and a table of contents. Boxes, parts, lists and tables can
-hold each other. Tables repeat their header on every page, and a watermark can lie behind or in
-front of all pages. Content without room at the sides is an error, and content that a page cuts
-off is reported. Two examples show whole documents:
-`cargo run -p foliarch-pdf --example invoice` and `--example gallery`.
+There are texts, images (also SVG), lists, tables, charts, QR codes and barcodes, boxes with
+round corners and shadows, parts side by side, links and a table of contents. Boxes, parts,
+lists and tables can hold each other. Tables repeat their header and footer on every page, and a
+watermark can lie behind or in front of all pages. Any piece can be turned, scaled, made to fit
+or covered with a stamp. Parts of a document can have pages of another size with their own header
+and numbers, and a receipt gets one page as high as its content. Text from right to left works
+too. Content without room at the sides is an error, and content that a page cuts off is
+reported. Three examples show whole documents: `cargo run -p foliarch-pdf --example invoice`,
+`--example gallery` and `--example pieces`.
 
 The library for .NET has the same, with tables from lists of objects and a preview that
 follows changes in the code: [its README](sdks/dotnet/README.md) shows how.

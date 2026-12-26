@@ -10,12 +10,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use foliarch_core::drawing::{Fill, Offset, PathCommand, Placement, VerticalAnchor};
+use foliarch_core::drawing::{Drawing, Fill, Offset, PathCommand, Placement, VerticalAnchor};
 use foliarch_core::word::{
     Alignment, Block, Border, BorderPages, BreakKind, CellAlign, FieldKind, GridCells,
     HeaderFooter, Inline, LineNumberRestart, LineNumbers, MarginBox, NoteLine, PageEndHyphen,
-    PageGeometry, PageObject, Paragraph, ParagraphProps, Rgb, Run, RunProps, Section, SectionStart,
-    TextColumn, TextDirection, WordDocument,
+    PageGeometry, Paragraph, ParagraphProps, Rgb, Run, RunProps, Section, SectionStart, TextColumn,
+    TextDirection, WordDocument,
 };
 use foliarch_core::{DiagnosticKind, Diagnostics, Error, Limits, Result, Twips};
 
@@ -58,7 +58,7 @@ pub fn layout_word<'l>(
         || doc
             .sections
             .iter()
-            .any(|section| blocks_with_objects(section) > 0);
+            .any(|section| !section.page_objects.is_empty() || blocks_with_objects(section) > 0);
     // The number of pages and the notes on each are known only after layout,
     // and showing them can change the layout, so repeat until it settles.
     for attempt in 0.. {
@@ -447,7 +447,7 @@ impl<'d> Paginator<'d, '_> {
         let slot = open.region.slot();
         !open.region.is_blank()
             && strip.force_break.is_none()
-            && strip.height + strip.closing.height
+            && strip.height.max(strip.room) + strip.closing.height
                 > open.region.text_bottom(self.separator) - slot.position(strip, &open.region)
     }
 
@@ -1007,7 +1007,7 @@ impl<'d> Paginator<'d, '_> {
                 };
                 last.y + last.height + space
             });
-            if !waits && strip.height + extra <= available {
+            if !waits && strip.height.max(strip.room) + extra <= available {
                 if !strip.floats.is_empty() {
                     self.replay.placed = Some(self.pages.len());
                     let covers = region.covers(&strip.floats, y);
@@ -1249,6 +1249,7 @@ impl<'d> Paginator<'d, '_> {
             page: Page {
                 width: geometry.width,
                 height: geometry.height,
+                number,
                 items,
             },
             number,
@@ -1277,8 +1278,9 @@ impl<'d> Paginator<'d, '_> {
         let page = self.pages.len() as u32 + 1;
         let all = self.flow.doc.page_objects.iter();
         let own = all.filter(|own| own.page.is_none_or(|own| own == page));
-        let run = |own: &PageObject| Run {
-            content: vec![Inline::Drawing(own.drawing.clone())],
+        let own = own.map(|own| &own.drawing).chain(&section.page_objects);
+        let run = |drawing: &Arc<Drawing>| Run {
+            content: vec![Inline::Drawing(drawing.clone())],
             ..Default::default()
         };
         let runs: Vec<_> = own.map(run).collect();
@@ -1379,7 +1381,7 @@ impl<'d> Paginator<'d, '_> {
                 };
                 add_items(items, x, y, &mut text);
                 if !strips.peek().is_some_and(|(_, (_, next))| next.continues) {
-                    add_items(strip.closing.items, x, y + height, &mut text);
+                    add_items(strip.closing.take_items(), x, y + height, &mut text);
                 }
                 if i < slot.repeated {
                     continue;

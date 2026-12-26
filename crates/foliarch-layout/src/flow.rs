@@ -37,7 +37,14 @@ pub(crate) enum Mark {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Closing {
     pub height: i32,
-    pub items: Vec<Item>,
+    /// Shared by the rows of a table.
+    pub items: Rc<Vec<Item>>,
+}
+
+impl Closing {
+    pub fn take_items(self) -> Vec<Item> {
+        Rc::unwrap_or_clone(self.items)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +67,8 @@ pub(crate) struct Strip {
     /// floating objects.
     pub pushed: i32,
     pub height: i32,
+    /// Height that has to be left in the column, if it is more.
+    pub room: i32,
     /// Part of the height above the line that objects leave free.
     pub skipped: i32,
     /// Part of the height that disappears at the top of a page.
@@ -120,6 +129,7 @@ impl Strip {
             cell_before: 0,
             pushed: 0,
             height: 0,
+            room: 0,
             skipped: 0,
             leading: 0,
             content: Content::Items(Vec::new()),
@@ -316,7 +326,7 @@ impl NestedRow {
                 continue;
             };
             let mut row = Row::clone(row);
-            row.forget_marks();
+            row.take_marks();
             lines.push(Placed {
                 y,
                 height: strip.height,
@@ -364,21 +374,36 @@ impl Placed {
         (items, marks)
     }
 
+    /// Its bookmarks and headings, also those in a row.
+    pub fn take_marks(&mut self) -> Vec<Mark> {
+        let mut marks = std::mem::take(&mut self.marks);
+        if let Some(nested) = &mut self.row {
+            marks.append(&mut nested.row.take_marks());
+        }
+        marks
+    }
+
     /// Draws the end of the table below a row, where a page divides it.
     pub fn close(&mut self) {
         let Some(nested) = &mut self.row else {
             return;
         };
         let closing = std::mem::take(&mut nested.closing);
-        self.items.extend(closing.items.into_iter().map(|mut item| {
-            item.translate(nested.left, self.height as f32);
-            item
-        }));
+        self.items
+            .extend(closing.take_items().into_iter().map(|mut item| {
+                item.translate(nested.left, self.height as f32);
+                item
+            }));
     }
 
     /// Whether it is a row that a line of a merged cell joins to the one above.
     pub fn is_joined(&self) -> bool {
         self.row.as_ref().is_some_and(|nested| nested.row.joined)
+    }
+
+    /// Height of the end of its table, if a page divides the table below it.
+    pub fn end(&self) -> i32 {
+        self.row.as_ref().map_or(0, |nested| nested.closing.height)
     }
 
     /// Whether another row of the same table is above it.
@@ -395,7 +420,8 @@ impl Placed {
             return None;
         }
         let room = bottom - self.y - nested.closing.height;
-        nested.row.cuts(room, division)
+        // One that starts below the end of the page has no part above it.
+        (room > 0).then(|| nested.row.cuts(room, division))?
     }
 
     /// Height of the smallest part that can be at the top of a page with this
@@ -405,6 +431,17 @@ impl Placed {
             Some(nested) if !nested.row.cant_split || self.height > room => {
                 let closing = nested.closing.height;
                 nested.row.least(room - closing) + closing
+            }
+            _ => self.height,
+        }
+    }
+
+    /// Height of the highest part of it that no page can divide.
+    pub fn piece(&self, room: i32) -> i32 {
+        match &self.row {
+            Some(nested) if !nested.row.cant_split || self.height > room => {
+                let closing = nested.closing.height;
+                nested.row.piece(room - closing) + closing
             }
             _ => self.height,
         }
@@ -555,7 +592,7 @@ impl Flow<'_, '_> {
             }
             for mut strip in strips.drain(..) {
                 if let Some(closing) = closing.take().filter(|_| !strip.continues) {
-                    y += place_closing(closing, y, &mut placed);
+                    y += place_closing(closing, y, &mut placed, !are_boxes);
                 }
                 y += match is_top && placed.is_empty() {
                     true => strip.top_before,
@@ -634,7 +671,7 @@ impl Flow<'_, '_> {
             }
         }
         if let Some(closing) = closing {
-            y += place_closing(closing, y, &mut placed);
+            y += place_closing(closing, y, &mut placed, !are_boxes);
         }
         if let Some(previous) = &column.previous {
             // Automatic space disappears at the end of a cell, but not after
@@ -722,9 +759,11 @@ impl Flow<'_, '_> {
             .iter()
             .flat_map(|(run, _)| run.content.iter().map(|item| (item, &run.changes)));
         let mut changed_anchor = false;
+        let mut marks_inside = Vec::new();
         for (item, changes) in content {
             if let Inline::Drawing(drawing) = item {
-                let object = self.draw_changed(drawing, changes, column)?;
+                let mut object = self.draw_changed(drawing, changes, column)?;
+                marks_inside.append(&mut object.marks);
                 match drawing.placement {
                     Some(placement) => {
                         changed_anchor |= !changes.is_empty();
@@ -957,12 +996,17 @@ impl Flow<'_, '_> {
                 marks.push(Mark::Heading(level, title.trim().to_owned()));
             }
         }
+        marks.append(&mut marks_inside);
         let parts = Parts {
             lines,
             marks,
             floats,
         };
+        let start = out.len();
         self.paragraph_strips(&props, parts, &frame, spacing, column, out);
+        if let Some(first) = out.get_mut(start) {
+            first.room = paragraph.room.0;
+        }
         Ok(())
     }
 
@@ -1151,7 +1195,11 @@ impl Flow<'_, '_> {
         let widow_control = props.widow_control != Some(false);
         let numbered = column.allows_breaks && props.no_line_numbers != Some(true);
         let is_based = props.on_base_lines == Some(true);
-        let trailing = lines.last().map_or(0, |line| line.trailing);
+        // Between lines of boxes, it is not also below the last one.
+        let ends_with_line = self.doc.settings.cells_are_boxes
+            && matches!(props.line_height.spacing(), LineSpacing::Leading(_));
+        let trailing = lines.last().filter(|_| !ends_with_line);
+        let trailing = trailing.map_or(0, |line| line.trailing);
         let count = lines.len();
         let own_break = props.page_break_before == Some(true);
         let own_break = own_break.then_some(BreakKind::Page);
@@ -1194,6 +1242,7 @@ impl Flow<'_, '_> {
                 cell_before: if first { spacing.cell_before } else { 0 },
                 pushed: 0,
                 height,
+                room: 0,
                 skipped: line.skipped,
                 leading: line.leading,
                 content: Content::Items(items),
@@ -1318,17 +1367,17 @@ pub(crate) fn paragraph_props(
     out
 }
 
-fn place_closing(closing: Closing, y: i32, out: &mut Vec<Placed>) -> i32 {
+fn place_closing(closing: Closing, y: i32, out: &mut Vec<Placed>, can_break: bool) -> i32 {
     let height = closing.height;
     if !closing.items.is_empty() {
         out.push(Placed {
             y,
             height,
             starts: None,
-            can_break: true,
+            can_break,
             beside: false,
             row: None,
-            items: closing.items,
+            items: closing.take_items(),
             marks: Vec::new(),
             notes: Vec::new(),
         });
@@ -1408,7 +1457,7 @@ impl Frame<'_> {
             return Closing::default();
         };
         let height = border.space.0 + border.width.0;
-        let items = self.items(height, [None, Some(border)]);
+        let items = self.items(height, [None, Some(border)]).into();
         Closing { height, items }
     }
 }

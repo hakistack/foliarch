@@ -23,6 +23,17 @@ pub struct Geometry {
     pub text: [f32; 4],
 }
 
+/// Width and height of a box that is turned around the middle of an area and as large
+/// as the area is along its lines.
+pub fn turned_inside([across, down]: [f32; 2], degrees: f32) -> [f32; 2] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (sin, cos) = (sin.abs().max(1e-6), cos.abs().max(1e-6));
+    [
+        (across / cos).min(down / sin),
+        (across / sin).min(down / cos),
+    ]
+}
+
 /// A part of a [`Geometry`].
 #[derive(Clone, Debug)]
 pub struct GeometryPath {
