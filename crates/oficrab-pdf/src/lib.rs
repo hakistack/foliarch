@@ -23,8 +23,8 @@ use krilla::surface::Surface;
 use krilla::text::{Font, GlyphId, KrillaGlyph};
 use krilla::{Data, Document, SerializeSettings};
 use oficrab_core::drawing::{
-    Fill as Interior, GradientShape, LineCap, Paint, PathCommand, Pattern as Squares, Picture,
-    Tiling,
+    Fill as Interior, Gradient, GradientForm, GradientShape, GradientStop, Hatch, LineCap, Paint,
+    PathCommand, Pattern as Squares, Picture, Tiling,
 };
 use oficrab_core::word::{LinkTarget, Metadata, Rgb};
 use oficrab_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
@@ -365,6 +365,40 @@ impl Exporter<'_, '_> {
             return;
         };
         if let Some(Interior {
+            paint: Paint::Hatch(hatch),
+            opacity,
+            even_odd,
+        }) = &shape.fill
+        {
+            surface.push_clip_path(&path, &rule(*even_odd));
+            surface.push_opacity(share(*opacity));
+            draw_hatch(hatch, bounds(area, &shape.path), surface);
+            surface.pop();
+            surface.pop();
+        }
+        if let Some(Interior {
+            paint: Paint::Gradient(gradient),
+            opacity,
+            even_odd,
+        }) = &shape.fill
+            && let GradientShape::Around {
+                center,
+                form,
+                angle,
+            } = gradient.shape
+            && is_in_steps(gradient)
+        {
+            surface.push_clip_path(&path, &rule(*even_odd));
+            surface.push_opacity(share(*opacity));
+            let around = Around::new(bounds(area, &shape.path), center, form, angle);
+            match form {
+                GradientForm::Ellipse => draw_ellipses(&gradient.stops, &around, surface),
+                _ => draw_box_gradient(&gradient.stops, &around, surface),
+            }
+            surface.pop();
+            surface.pop();
+        }
+        if let Some(Interior {
             paint: Paint::Picture(picture, tile),
             opacity,
             even_odd,
@@ -616,6 +650,251 @@ fn tiles(tiling: &Tiling, axis: usize, whole: f32) -> Vec<(f32, bool)> {
         .collect()
 }
 
+/// The place and size of the last colour of a gradient around a point, in
+/// points.
+struct Around {
+    center: [f32; 2],
+    /// Half the width and height of the form before it is turned.
+    reach: [f32; 2],
+    sin: f32,
+    cos: f32,
+    /// A length that is beyond the shape, whatever the point.
+    far: f32,
+}
+
+impl Around {
+    /// The sizes are those of `basegfx/source/tools/gradienttools.cxx` in
+    /// LibreOffice.
+    fn new(area: Area, [x, y]: [f32; 2], form: GradientForm, angle: f32) -> Self {
+        let [left, top, width, height] =
+            [area.x, area.y, area.width, area.height].map(|v| v / 20.0);
+        let (sin, cos) = angle.to_radians().sin_cos();
+        // A turned box still has the whole shape inside.
+        let turned = |[across, down]: [f32; 2]| {
+            [
+                across * cos.abs() + down * sin.abs(),
+                down * cos.abs() + across * sin.abs(),
+            ]
+        };
+        let reach = match form {
+            GradientForm::Circle => [width.hypot(height); 2],
+            GradientForm::Ellipse => [width, height].map(|side| side * std::f32::consts::SQRT_2),
+            GradientForm::Square => turned([width.max(height); 2]),
+            GradientForm::Rectangle => turned([width, height]),
+        };
+        Self {
+            center: [left + x * width, top + y * height],
+            reach: reach.map(|side| (side / 2.0).max(1e-3)),
+            sin,
+            cos,
+            far: 4.0 * (width + height) + 1.0,
+        }
+    }
+
+    /// Moves a form that reaches from -1 to 1 in both directions to its place.
+    fn transform(&self) -> Transform {
+        let ([x, y], [across, down]) = (self.center, self.reach);
+        let (sin, cos) = (self.sin, self.cos);
+        Transform::from_row(cos * across, sin * across, -sin * down, cos * down, x, y)
+    }
+}
+
+/// Whether PDF has no gradient of this form, so that it takes several fills.
+/// Ellipses that show what is behind them are only about right.
+fn is_in_steps(gradient: &Gradient) -> bool {
+    match gradient.shape {
+        GradientShape::Around { form, .. } => match form {
+            GradientForm::Circle => false,
+            GradientForm::Ellipse => gradient.stops.iter().all(|stop| stop.opacity >= 1.0),
+            GradientForm::Square | GradientForm::Rectangle => true,
+        },
+        GradientShape::Linear(_) | GradientShape::Radial(_) => false,
+    }
+}
+
+/// Draws a gradient whose colours are in ellipses, the largest first. Both
+/// halves of an ellipse get shorter by the same length towards the middle.
+fn draw_ellipses(stops: &[GradientStop], around: &Around, surface: &mut Surface) {
+    /// Control point distance that makes a cubic curve a quarter circle.
+    const QUARTER: f32 = 0.552_284_8;
+    /// Most ellipses, apart from one for each pair of colours.
+    const MOST: usize = 512;
+    let most = (MOST / stops.len().max(1)).max(1) as u16;
+    let short = around.reach[0].min(around.reach[1]);
+    let ([x, y], (sin, cos)) = (around.center, (around.sin, around.cos));
+    surface.set_stroke(None);
+    surface.push_transform(&Transform::from_row(cos, sin, -sin, cos, x, y));
+    let mut draw = |own: Rgb, path: Option<krilla::geom::Path>| {
+        surface.set_fill(Some(Fill {
+            paint: color(own).into(),
+            ..Fill::default()
+        }));
+        if let Some(path) = path {
+            surface.draw_path(&path);
+        }
+    };
+    if let Some(last) = stops.last() {
+        let far = around.far;
+        let mut path = PathBuilder::new();
+        if let Some(all) = Rect::from_ltrb(-far, -far, far, far) {
+            path.push_rect(all);
+        }
+        draw(last.color, path.finish());
+    }
+    for pair in stops.windows(2).rev() {
+        let [start, end] = pair else { continue };
+        let (Rgb(r, g, b), Rgb(r2, g2, b2)) = (start.color, end.color);
+        let (from, to) = (start.position, end.position);
+        let far = [r.abs_diff(r2), g.abs_diff(g2), b.abs_diff(b2)];
+        let count = u16::from(far.into_iter().max().unwrap_or(0) / 2).clamp(1, most);
+        for step in (0..count).rev() {
+            let share = |part: f32| part / f32::from(count);
+            let between = |a: u8, b: u8| {
+                let share = share(f32::from(step) + 0.5);
+                (f32::from(a) + (f32::from(b) - f32::from(a)) * share).round() as u8
+            };
+            let place = from + (to - from) * share(f32::from(step) + 1.0);
+            let [w, h] = around.reach.map(|side| side - (1.0 - place) * short);
+            if place <= from || w <= 0.0 || h <= 0.0 {
+                continue;
+            }
+            let (across, down) = (w * QUARTER, h * QUARTER);
+            let mut path = PathBuilder::new();
+            path.move_to(w, 0.0);
+            path.cubic_to(w, down, across, h, 0.0, h);
+            path.cubic_to(-across, h, -w, down, -w, 0.0);
+            path.cubic_to(-w, -down, -across, -h, 0.0, -h);
+            path.cubic_to(across, -h, w, -down, w, 0.0);
+            path.close();
+            draw(
+                Rgb(between(r, r2), between(g, g2), between(b, b2)),
+                path.finish(),
+            );
+        }
+    }
+    surface.pop();
+}
+
+/// Draws a gradient whose colours are in boxes: one from the middle to the left
+/// and right, and in front of it one upwards and downwards. All sides of a box
+/// are as far from the next one, so that the middle of a wide box is a line.
+fn draw_box_gradient(all: &[GradientStop], around: &Around, surface: &mut Surface) {
+    let is_opaque = all.iter().all(|stop| stop.opacity >= 1.0);
+    let short = around.reach[0].min(around.reach[1]);
+    let ([x, y], (sin, cos)) = (around.center, (around.sin, around.cos));
+    surface.set_stroke(None);
+    surface.push_transform(&Transform::from_row(cos, sin, -sin, cos, x, y));
+    for axis in [0, 1] {
+        let at = |along: f32, across: f32| match axis {
+            0 => (along, across),
+            _ => (across, along),
+        };
+        let reach = around.reach[axis];
+        // Half the length of the line in the middle.
+        let [middle, beside] = [reach - short, around.reach[1 - axis] - short];
+        // Both halves have the same colours, starting in the middle.
+        let stop = |own: &GradientStop, side: f32| Stop {
+            offset: share((1.0 + side * (middle + own.position * short) / reach) / 2.0),
+            color: color(own.color).into(),
+            opacity: share(own.opacity),
+        };
+        let first = all.iter().rev().map(|own| stop(own, -1.0));
+        let stops = first.chain(all.iter().map(|own| stop(own, 1.0))).collect();
+        let (from, to) = (at(-reach, 0.0), at(reach, 0.0));
+        surface.set_fill(Some(Fill {
+            paint: LinearGradient {
+                x1: from.0,
+                y1: from.1,
+                x2: to.0,
+                y2: to.1,
+                transform: Transform::identity(),
+                spread_method: SpreadMethod::Pad,
+                stops,
+                anti_alias: false,
+            }
+            .into(),
+            ..Fill::default()
+        }));
+        let far = around.far;
+        let mut path = PathBuilder::new();
+        let mut add = |corners: [(f32, f32); 4]| {
+            for (index, (x, y)) in corners.into_iter().enumerate() {
+                match index {
+                    0 => path.move_to(x, y),
+                    _ => path.line_to(x, y),
+                }
+            }
+            path.close();
+        };
+        // What is behind goes on under the other one, so that no gap shows.
+        if axis == 0 && is_opaque {
+            add([(-far, -far), (far, -far), (far, far), (-far, far)]);
+        } else {
+            for side in [-1.0, 1.0] {
+                add([
+                    at(side * middle, -beside),
+                    at(side * (middle + far), -beside - far),
+                    at(side * (middle + far), beside + far),
+                    at(side * middle, beside),
+                ]);
+            }
+        }
+        if let Some(path) = path.finish() {
+            surface.draw_path(&path);
+        }
+    }
+    surface.pop();
+}
+
+/// Width of the lines of a hatch in points, that of LibreOffice. On screens,
+/// the thinnest lines there are would look like a dark area.
+const HATCH_LINE: f32 = 0.1;
+
+/// Draws the lines of a hatch over an area, as `GeoTexSvxHatch` in LibreOffice.
+fn draw_hatch(hatch: &Hatch, area: Area, surface: &mut Surface) -> Option<()> {
+    let [left, top, width, height] = [area.x, area.y, area.width, area.height].map(|v| v / 20.0);
+    if let Some(back) = hatch.back {
+        let mut path = PathBuilder::new();
+        path.push_rect(Rect::from_xywh(left, top, width, height)?);
+        surface.set_stroke(None);
+        surface.set_fill(Some(Fill {
+            paint: color(back).into(),
+            ..Fill::default()
+        }));
+        surface.draw_path(&path.finish()?);
+    }
+    let mut path = PathBuilder::new();
+    for angle in &hatch.angles {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        // The turned rectangle around the area.
+        let long = width * cos.abs() + height * sin.abs();
+        let high = height * cos.abs() + width * sin.abs();
+        let distance = (hatch.distance / 20.0).max(high / MAX_TILES);
+        let at = |x: f32, y: f32| {
+            (
+                left + width / 2.0 + x * cos - y * sin,
+                top + height / 2.0 + x * sin + y * cos,
+            )
+        };
+        let count = if distance > 0.0 { high / distance } else { 0.0 };
+        for index in 1..=count as i32 {
+            let y = index as f32 * distance - high / 2.0;
+            let (from, to) = (at(-long / 2.0, y), at(long / 2.0, y));
+            path.move_to(from.0, from.1);
+            path.line_to(to.0, to.1);
+        }
+    }
+    let path = path.finish()?;
+    surface.set_fill(None);
+    surface.set_stroke(Some(Stroke {
+        paint: color(hatch.color).into(),
+        width: HATCH_LINE,
+        ..Stroke::default()
+    }));
+    surface.draw_path(&path);
+    Some(())
+}
+
 /// Draws one repetition of a pattern.
 fn pattern(squares: &Squares, transform: Transform, surface: &mut Surface) -> Option<Pattern> {
     let size = 8.0 * SQUARE;
@@ -665,12 +944,13 @@ fn interior(
 ) -> Option<Fill> {
     let paint: Color = match &fill.paint {
         Paint::Solid(solid) => color(*solid).into(),
-        Paint::Picture(..) => return None,
+        Paint::Picture(..) | Paint::Hatch(_) => return None,
         Paint::Pattern(squares) => {
             let bounds = bounds(area, path);
             let (x, y) = (bounds.x / 20.0, bounds.y / 20.0);
             pattern(squares, Transform::from_translate(x, y), surface)?.into()
         }
+        Paint::Gradient(gradient) if is_in_steps(gradient) => return None,
         Paint::Gradient(gradient) => {
             let stops = gradient.stops.iter().map(|stop| Stop {
                 offset: share(stop.position),
@@ -683,6 +963,26 @@ fn interior(
             let (left, top) = (bounds.x / 20.0, bounds.y / 20.0);
             let at = |x: f32, y: f32| (left + x * width, top + y * height);
             match gradient.shape {
+                GradientShape::Around {
+                    center,
+                    form,
+                    angle,
+                } => {
+                    let around = Around::new(bounds, center, form, angle);
+                    RadialGradient {
+                        fx: 0.0,
+                        fy: 0.0,
+                        fr: 0.0,
+                        cx: 0.0,
+                        cy: 0.0,
+                        cr: 1.0,
+                        transform: around.transform(),
+                        spread_method: SpreadMethod::Pad,
+                        stops,
+                        anti_alias: false,
+                    }
+                    .into()
+                }
                 GradientShape::Linear(degrees) => {
                     // The line is just long enough to reach the corners.
                     let (sin, cos) = degrees.to_radians().sin_cos();

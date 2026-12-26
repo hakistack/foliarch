@@ -142,7 +142,7 @@ pub(crate) fn draw(
             rotation: 0.0,
             clips: true,
             align,
-            centered: false,
+            place: None,
             columns: None,
             fit: TextFit::Spill,
             color: Some(BLACK),

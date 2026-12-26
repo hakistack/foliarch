@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use common::{Word, close, find_words, flatten_pages, word, zip};
 use oficrab::layout::{FontLibrary, Item, Layout, layout_workbook};
-use oficrab::{ConvertOptions, Engine, Error, Format, Limits, Moment};
+use oficrab::{ConvertOptions, Engine, Format, Limits, Moment};
 use oficrab_core::word::Rgb;
 
 /// Margins of one inch around a page of 6 by 4 inches.
@@ -428,10 +428,7 @@ fn open_documents_are_told_apart_by_their_type() {
     let letter = book.replace("opendocument.spreadsheet\"", "opendocument.text\"");
     assert_eq!(detect(&letter).unwrap(), Format::Odt);
     let drawing = book.replace("opendocument.spreadsheet\"", "opendocument.graphics\"");
-    let refused = Engine::builder()
-        .build()
-        .convert(drawing.as_bytes(), &ConvertOptions::new(Format::Pdf));
-    assert!(matches!(refused, Err(Error::UnsupportedConversion { .. })));
+    assert_eq!(detect(&drawing).unwrap(), Format::Odg);
 }
 
 #[test]

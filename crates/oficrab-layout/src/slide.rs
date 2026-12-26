@@ -50,7 +50,6 @@ pub fn layout_presentation<'l>(
         halo_pixels: PIXEL_BUDGET,
         text_spills: true,
     };
-    let [width, height] = presentation.size;
     let visible = presentation.slides.iter().enumerate();
     let visible: Vec<_> = visible.filter(|(_, slide)| !slide.hidden).collect();
     if visible.len() > limits.max_pages {
@@ -78,6 +77,7 @@ pub fn layout_presentation<'l>(
             page_count: presentation.slides.len() as u32,
         };
         let layout = slide.layout.and_then(|i| presentation.layouts.get(i));
+        let [width, height] = slide.size.unwrap_or(presentation.size);
         let mut items = Vec::new();
         let background = slide.background.as_ref();
         if let Some(content) = background.or_else(|| layout?.background.as_ref()) {
@@ -108,6 +108,7 @@ pub fn layout_presentation<'l>(
     }
     // A document needs a page.
     if pages.is_empty() {
+        let [width, height] = presentation.size;
         pages.push(Page {
             width,
             height,

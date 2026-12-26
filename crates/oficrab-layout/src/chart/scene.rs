@@ -277,6 +277,10 @@ fn shaded(fill: &Fill, light: f64) -> Fill {
             pattern.front = shade(pattern.front);
             pattern.back = shade(pattern.back);
         }
+        Paint::Hatch(hatch) => {
+            hatch.color = shade(hatch.color);
+            hatch.back = hatch.back.map(shade);
+        }
         Paint::Picture(..) => {}
     }
     out

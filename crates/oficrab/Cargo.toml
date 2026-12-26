@@ -1,6 +1,6 @@
 [package]
 name = "oficrab"
-description = "Native document conversion to PDF and plain text: DOCX, DOC, XLSX, XLS, PPTX, PPT, ODT, ODS, ODP, RTF, CSV, scanned PDF files and pictures"
+description = "Native document conversion to PDF and plain text: DOCX, DOC, XLSX, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF, CSV, scanned PDF files and pictures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

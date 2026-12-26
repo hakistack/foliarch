@@ -254,7 +254,7 @@ impl Format {
     }
 
     pub(crate) fn is_slide_odf(self) -> bool {
-        matches!(self, Self::Odp | Self::Otp)
+        matches!(self, Self::Odp | Self::Otp | Self::Odg | Self::Otg)
     }
 
     pub(crate) fn is_sheet_odf(self) -> bool {
@@ -299,6 +299,7 @@ impl Format {
             "fodt" => "odt",
             "fods" => "ods",
             "fodp" => "odp",
+            "fodg" => "odg",
             "jpeg" => "jpg",
             "tiff" => "tif",
             _ => extension,
@@ -353,6 +354,11 @@ impl Format {
                 .strip_suffix("+xml")
                 .and_then(|mime| mime.strip_suffix(".main"))
                 .unwrap_or(&mime);
+            // LibreOffice also knows drawings by a name that is not a standard.
+            let base = match base {
+                "application/vnd.oasis.opendocument.drawing" => Self::Odg.mime(),
+                _ => base,
+            };
             // MIME types of macro formats end in a version; part types do not.
             let known = FORMATS.iter().find(|(.., mime)| {
                 let mime = mime.strip_suffix(".12").unwrap_or(mime);
@@ -411,9 +417,13 @@ mod tests {
 
     #[test]
     fn other_extensions_name_the_same_formats() {
-        for (name, format) in [("a.FODT", Format::Odt), ("b.fods", Format::Ods)] {
+        for (name, format) in [
+            ("a.FODT", Format::Odt),
+            ("b.fods", Format::Ods),
+            ("c.fodp", Format::Odp),
+            ("d.fodg", Format::Odg),
+        ] {
             assert_eq!(Format::from_path(name), Some(format));
         }
-        assert_eq!(Format::from_path("c.fodp"), Some(Format::Odp));
     }
 }

@@ -365,6 +365,10 @@ impl Fill {
                 shade(&mut pattern.front);
                 shade(&mut pattern.back);
             }
+            Paint::Hatch(hatch) => {
+                shade(&mut hatch.color);
+                hatch.back.iter_mut().for_each(shade);
+            }
             Paint::Picture(..) => {}
         }
         fill
@@ -377,6 +381,7 @@ impl Fill {
             Paint::Solid(color) => Some(*color),
             Paint::Gradient(gradient) => gradient.stops.first().map(|stop| stop.color),
             Paint::Pattern(pattern) => Some(pattern.mean()),
+            Paint::Hatch(hatch) => Some(hatch.back.unwrap_or(Rgb(255, 255, 255))),
             Paint::Picture(..) => None,
         }
     }
@@ -391,8 +396,24 @@ pub enum Paint {
     Gradient(Gradient),
     /// Two colours in small squares.
     Pattern(Pattern),
+    /// Parallel lines.
+    Hatch(Hatch),
     /// Image in tiles, or stretched over the outline.
     Picture(Picture, Option<Tiling>),
+}
+
+/// Thin parallel lines, whose first one starts at the edge of the outline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hatch {
+    /// Degrees by which the lines are turned clockwise from horizontal ones.
+    /// There are as many sets of lines as angles.
+    pub angles: Vec<f32>,
+    /// Distance between the lines of a set in units of the outline.
+    pub distance: f32,
+    /// Colour of the lines.
+    pub color: Rgb,
+    /// Colour between them.
+    pub back: Option<Rgb>,
 }
 
 /// Squares of two colours that repeat in both directions. Each square is
@@ -516,8 +537,32 @@ pub struct GradientStop {
 pub enum GradientShape {
     /// Along a line at this angle in degrees, clockwise from left to right.
     Linear(f32),
-    /// Outwards from a point, given in fractions of the outline's size.
+    /// Outwards from a point, given in fractions of the outline's size, as far
+    /// as its last corner.
     Radial([f32; 2]),
+    /// Outwards from a point, given in the same way, in a form that has a size
+    /// of its own, whatever the point.
+    Around {
+        /// The point.
+        center: [f32; 2],
+        /// Where the last colour is.
+        form: GradientForm,
+        /// Degrees by which the form is turned clockwise.
+        angle: f32,
+    },
+}
+
+/// Places with the same colour in a [`Gradient`] around a point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GradientForm {
+    /// A circle through the corners of the outline's box.
+    Circle,
+    /// An ellipse through those corners.
+    Ellipse,
+    /// A square as wide as the longer side of the box.
+    Square,
+    /// The box itself.
+    Rectangle,
 }
 
 /// A geometric shape.
@@ -638,6 +683,53 @@ pub enum PathCommand {
     Close,
 }
 
+/// Lengths of dashes and the gaps after them, in turns.
+#[derive(Clone, Copy, Default)]
+pub struct Dashes {
+    parts: [f32; Self::MOST],
+    count: usize,
+}
+
+impl Dashes {
+    /// Most lengths; others are left out.
+    pub const MOST: usize = 24;
+}
+
+impl From<&[f32]> for Dashes {
+    fn from(all: &[f32]) -> Self {
+        let count = all.len().min(Self::MOST);
+        let mut parts = [0.0; Self::MOST];
+        parts[..count].copy_from_slice(&all[..count]);
+        Self { parts, count }
+    }
+}
+
+impl<const N: usize> From<&[f32; N]> for Dashes {
+    fn from(all: &[f32; N]) -> Self {
+        Self::from(&all[..])
+    }
+}
+
+impl std::ops::Deref for Dashes {
+    type Target = [f32];
+
+    fn deref(&self) -> &[f32] {
+        &self.parts[..self.count]
+    }
+}
+
+impl PartialEq for Dashes {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl std::fmt::Debug for Dashes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
 /// A line of a path.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stroke {
@@ -648,7 +740,7 @@ pub struct Stroke {
     /// Width in twips, or in units of the [`Canvas`] that holds the line.
     pub width: f32,
     /// Lengths of dashes and gaps; none for a solid line.
-    pub dash: &'static [f32],
+    pub dash: Dashes,
     /// What the lengths of dashes are multiples of, instead of the width.
     pub dash_unit: Option<f32>,
     /// Form of the ends, also of those of dashes.
@@ -713,7 +805,7 @@ impl Stroke {
             color,
             opacity: 1.0,
             width,
-            dash: &[],
+            dash: Dashes::default(),
             dash_unit: None,
             cap: LineCap::Flat,
         }
@@ -781,6 +873,8 @@ pub enum TextFit {
     GrowToLines,
     /// The text is drawn as large as the box allows, without wrapping.
     Zoom,
+    /// The same, but it fills the box, which changes the form of its letters.
+    Stretch,
     /// Letters get smaller until the text fits.
     Shrink,
 }
@@ -822,9 +916,9 @@ pub struct TextBox {
     pub clips: bool,
     /// Vertical position of the text.
     pub align: CellAlign,
-    /// Whether the lines together are in the middle of the box, whatever their
-    /// alignment.
-    pub centered: bool,
+    /// Where in the box the lines are together, as wide as the longest of them.
+    /// `None` leaves that to the alignment of each.
+    pub place: Option<Alignment>,
     /// Number of columns and the space between them, if there are several.
     pub columns: Option<(u32, Twips)>,
     /// What happens if the text and the box have different sizes.
@@ -863,7 +957,7 @@ impl TextBox {
             rotation: 0.0,
             clips: false,
             align: CellAlign::Center,
-            centered: false,
+            place: None,
             columns: None,
             fit: TextFit::Spill,
             color: None,
@@ -875,7 +969,7 @@ impl TextBox {
     /// the sides that it can grow to.
     pub fn unwrap(&mut self) {
         const ROOM: Twips = Twips(0x4000);
-        let alignment = self.blocks.iter().find_map(|block| match block {
+        let first = self.blocks.iter().find_map(|block| match block {
             Block::Paragraph(paragraph) => paragraph.props.alignment,
             _ => None,
         });
@@ -884,9 +978,8 @@ impl TextBox {
             TextDirection::Up => (3, 1),
             _ => (1, 3),
         };
-        let sides = match alignment {
-            _ if self.centered => &[start, end][..],
-            Some(Alignment::Center) => &[start, end],
+        let sides = match self.place.or(first) {
+            Some(Alignment::Center) => &[start, end][..],
             Some(Alignment::End) => &[start],
             _ => &[end],
         };

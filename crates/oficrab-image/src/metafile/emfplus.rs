@@ -448,7 +448,7 @@ impl Player {
         let width = self.pixels(pen.width.abs(), pen.unit) * scale;
         let stroke = Stroke {
             opacity: limited(ink.opacity),
-            dash: pen.dash,
+            dash: pen.dash.into(),
             ..Stroke::solid(ink.color, limited(width))
         };
         let [start, end] = &pen.caps;

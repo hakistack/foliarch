@@ -1,5 +1,6 @@
 //! Reader for the frames and drawings in text documents and their places.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use oficrab_core::drawing::{
@@ -94,6 +95,7 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
                     adds_spacing: false,
                     back: None,
                     master: "",
+                    shapes: HashMap::new(),
                     files: &mut self.files,
                     diagnostics: self.diagnostics,
                 };
@@ -351,7 +353,7 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
                 Some("bottom") => CellAlign::Bottom,
                 _ => CellAlign::Top,
             },
-            centered: false,
+            place: None,
             columns: (columns.len() > 1).then(|| (columns.len() as u32, columns[0].gap)),
             fit: match fixed {
                 Some(_) => TextFit::Spill,

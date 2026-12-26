@@ -8,8 +8,8 @@ and runs in one process: no LibreOffice, Microsoft Office, Java, browser or Node
 It is an early version. It reads DOCX, DOCM, DOTX and DOTM; DOC and DOT of Word 97 to
 2003; XLSX, XLSM, XLTX and XLTM; XLS and XLT of Excel 97 to 2003; PPTX, PPTM, POTX,
 POTM, PPSX and PPSM; PPT, PPS and POT of PowerPoint 97 to 2003; ODT, OTT, ODS, OTS,
-ODP and OTP, also as a single XML file (FODT, FODS, FODP); RTF; CSV and TSV; PDF, PNG,
-JPEG, TIFF, BMP and GIF. Drawings of OpenDocument (ODG) are recognised but not converted. [COMPATIBILITY.md](COMPATIBILITY.md)
+ODP, OTP, ODG and OTG, also as a single XML file (FODT, FODS, FODP, FODG); RTF; CSV and TSV;
+PDF, PNG, JPEG, TIFF, BMP and GIF. [COMPATIBILITY.md](COMPATIBILITY.md)
 lists what works and what does not; [ROADMAP.md](ROADMAP.md) says what comes next.
 
 ## Command line
@@ -39,7 +39,8 @@ without Excel often store none; Oficrab calculates those formulas with about 460
 of Excel's functions. A cell with any other function stays empty and is reported.
 
 Each slide of a presentation becomes a page that shows everything on it, whatever
-its animations do. Hidden slides are left out.
+its animations do. Hidden slides are left out. Each page of a drawing keeps its own size, and
+layers that are not for the printer are left out.
 
 Headers, conditional formats and slides can ask for the date and time. They get the local
 time, or the one in `--now 2026-12-23T11:04`, which gives the same output every

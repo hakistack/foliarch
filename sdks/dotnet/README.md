@@ -1,6 +1,6 @@
 # Oficrab for .NET
 
-Converts DOCX, DOC, XLSX, XLS, PPTX, PPT, ODT, ODS, ODP, RTF and CSV to PDF and plain text
+Converts DOCX, DOC, XLSX, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF and CSV to PDF and plain text
 inside your process. It needs neither Microsoft Office nor LibreOffice, and starts no other program.
 
 ```csharp

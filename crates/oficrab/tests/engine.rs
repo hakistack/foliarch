@@ -173,7 +173,7 @@ fn formats_are_detected_by_content() {
     let odg = "application/vnd.oasis.opendocument.graphics";
     let odg = zip(vec![("mimetype".into(), odg)]);
     assert_eq!(detect(&odg).unwrap(), Format::Odg);
-    let result = engine().convert(&odg, &to(Format::Pdf));
+    let result = engine().convert(&odg, &to(Format::Docx));
     assert!(matches!(result, Err(Error::UnsupportedConversion { .. })));
 
     let archive = zip(vec![("readme.txt".into(), "hello")]);

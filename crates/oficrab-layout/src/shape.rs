@@ -417,6 +417,16 @@ fn word_breaks(text: &str, at: usize) -> Option<bool> {
     }
 }
 
+/// Whether `at` is after a slash in a word that could start on a line of its
+/// own, which LibreOffice does not divide there
+/// (`BreakIterator_Unicode::getLineBreak`).
+fn is_in_path(text: &str, at: usize) -> bool {
+    /// Distance from the start of a word that is too long to stay whole.
+    const LONG: usize = 66;
+    let mut before = text[..at].chars().rev();
+    before.next() == Some('/') && before.take(LONG - 1).any(char::is_whitespace)
+}
+
 /// Whether an opening bracket at `at` follows a quotation mark and spaces.
 ///
 /// Older versions of Unicode's rule LB15 forbid a break there, because the
@@ -878,7 +888,10 @@ impl<'s, 'l> Shaper<'s, 'l> {
             let own = if self.word_lines {
                 word_breaks(&text, start)
             } else {
-                is_quote_then_bracket(&text, start).then_some(true)
+                match is_in_path(&text, start) {
+                    true => Some(false),
+                    false => is_quote_then_bracket(&text, start).then_some(true),
+                }
             };
             let allowed = own.unwrap_or(next == Some(start))
                 && (flow.break_words || !is_in_korean_word(&text, start))

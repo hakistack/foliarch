@@ -83,7 +83,7 @@ pub(crate) fn draw(math: Node, size: Twips) -> DrawingContent {
             rotation: 0.0,
             clips: false,
             align: CellAlign::Center,
-            centered: false,
+            place: None,
             columns: None,
             fit: TextFit::Zoom,
             color: None,

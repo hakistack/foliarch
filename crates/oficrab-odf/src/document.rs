@@ -98,6 +98,18 @@ pub(crate) fn is_before_start(generator: &str) -> bool {
     }
 }
 
+/// Whether a program wrote the angles of gradients in tenths of a degree
+/// without a unit. `root` has the version of the format
+/// (`XMLGradientStyleImport::importXML`, tdf#89475).
+pub(crate) fn has_tenths(root: Node, generator: &str) -> bool {
+    let is_known = generator.starts_with("LibreOffice") || generator.starts_with("Collabora");
+    let is_old = is_known && version(generator) < (7, 0)
+        || generator.contains("OpenOffice")
+        || generator.starts_with("StarOffice");
+    let format = get(root, "office:version").unwrap_or_default();
+    format < "1.2" || format == "1.2" && is_old
+}
+
 /// Reads an ODT file, or one in a single XML file. `accept_changes` shows it as
 /// if all tracked changes had been accepted.
 ///
@@ -138,6 +150,7 @@ pub fn import_odt(
     let generator = generator(meta);
     for styles in [&mut master_styles, &mut body_styles] {
         styles.start_is_left = is_before_start(generator);
+        styles.angles_in_tenths = has_tenths(content, generator);
     }
 
     let mut base = RunProps {

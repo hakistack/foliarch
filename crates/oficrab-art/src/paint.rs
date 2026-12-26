@@ -203,7 +203,7 @@ pub fn text_box(properties: &Properties, area: [f32; 4], blocks: Arc<[Block]>) -
             2 | 5 | 7 | 9 => CellAlign::Bottom,
             _ => CellAlign::Top,
         },
-        centered: matches!(anchor, 3..=5 | 8 | 9),
+        place: matches!(anchor, 3..=5 | 8 | 9).then_some(Alignment::Center),
         columns: None,
         fit: TextFit::growing(properties.switch(TEXT_SWITCHES, 1) == Some(true)),
         color: None,
@@ -585,7 +585,7 @@ impl<'a> Painter<'a> {
         let dash = properties.get(0x1CE).unwrap_or(0) as usize;
         let stroke = Stroke {
             opacity: properties.fixed(0x1C1).unwrap_or(1.0).clamp(0.0, 1.0),
-            dash: Stroke::dashes(DASHES.get(dash).unwrap_or(&"solid")),
+            dash: Stroke::dashes(DASHES.get(dash).unwrap_or(&"solid")).into(),
             cap: match properties.get(0x1D7) {
                 Some(0) => LineCap::Round,
                 Some(1) => LineCap::Square,

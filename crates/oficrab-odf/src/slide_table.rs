@@ -1,6 +1,6 @@
 //! Reader for the tables on slides.
 
-use oficrab_core::drawing::{LineCap, Stroke, Table, TableCell, TableLine, TableRow};
+use oficrab_core::drawing::{Fill, LineCap, Stroke, Table, TableCell, TableLine, TableRow};
 use oficrab_core::geometry::WHOLE;
 use oficrab_core::word::{Border, BorderStyle};
 use oficrab_core::{Result, Twips};
@@ -10,8 +10,10 @@ use crate::graphic::{GRAPHIC, Look};
 use crate::object::{FILL, Objects, twips};
 use crate::page::repeated;
 use crate::paragraph::{PARAGRAPH, sides};
-use crate::xml::{child, get, is, is_true, length, local};
+use crate::xml::{child, color, get, is, is_true, length, local};
 
+/// Properties of cells that programs other than LibreOffice use.
+const CELL: &str = "style:table-cell-properties";
 /// Most columns and rows, whatever a document repeats.
 const MOST: u32 = 1000;
 
@@ -153,6 +155,20 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
             }
             out.rows.push(own);
         }
+        // They fill the frame (`TableLayouter::LayoutTableHeight`).
+        let whole: i64 = out.rows.iter().map(|row| i64::from(row.height.0)).sum();
+        let room = i64::from(twips(area[3]).0);
+        if room > whole {
+            let count = out.rows.len().max(1) as i64;
+            for row in &mut out.rows {
+                let own = i64::from(row.height.0);
+                let height = match whole > 0 {
+                    true => own * room / whole,
+                    false => room / count,
+                };
+                row.height = Twips(height as i32);
+            }
+        }
         Ok(out)
     }
 
@@ -185,11 +201,15 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
         };
         let has_fill = look.get("draw:fill").is_some_and(|fill| fill != "none")
             || look.get("draw:fill").is_none() && look.get("draw:fill-color").is_some();
+        let plain = look.chain.get(CELL, "fo:background-color").and_then(color);
         let fill = match has_fill {
             true => look.fill(FILL, self.files, self.diagnostics)?,
-            false => None,
+            false => plain.map(Fill::from),
         };
         let mut borders = [None; 4];
+        for own in look.chain.properties(CELL).rev() {
+            sides(own, &mut borders, &mut Default::default());
+        }
         for own in look.chain.properties(PARAGRAPH).rev() {
             sides(own, &mut borders, &mut Default::default());
         }
@@ -216,9 +236,9 @@ fn line(border: Border) -> TableLine {
             opacity: 1.0,
             width: border.width.0 as f32,
             dash: match border.style {
-                BorderStyle::Dotted => Stroke::dashes("sysDot"),
-                BorderStyle::Dashed => Stroke::dashes("sysDash"),
-                _ => &[],
+                BorderStyle::Dotted => Stroke::dashes("sysDot").into(),
+                BorderStyle::Dashed => Stroke::dashes("sysDash").into(),
+                _ => Default::default(),
             },
             dash_unit: None,
             cap: LineCap::Flat,

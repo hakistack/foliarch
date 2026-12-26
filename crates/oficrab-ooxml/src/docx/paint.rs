@@ -297,7 +297,7 @@ impl BodyReader<'_, '_, '_> {
         });
         let stroke = Stroke {
             opacity,
-            dash: Stroke::dashes(dash.unwrap_or("solid")),
+            dash: Stroke::dashes(dash.unwrap_or("solid")).into(),
             cap: line_cap(line.and_then(|n| n.attribute("cap"))),
             ..Stroke::solid(color, width.0 as f32)
         };
@@ -441,7 +441,7 @@ pub(super) fn vml_line(nodes: &[Node]) -> LineStyle {
     });
     let stroke = Stroke {
         opacity: opacity.clamp(0.0, 1.0),
-        dash: Stroke::dashes(attribute("dashstyle").unwrap_or("solid")),
+        dash: Stroke::dashes(attribute("dashstyle").unwrap_or("solid")).into(),
         cap: line_cap(attribute("endcap")),
         ..Stroke::solid(color, width.0 as f32)
     };

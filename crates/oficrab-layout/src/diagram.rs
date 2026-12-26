@@ -12,7 +12,9 @@ use oficrab_core::drawing::{
     Drawing, DrawingContent, GroupItem, PathCommand, Shape, TextBox, TextFit,
 };
 use oficrab_core::geometry::{Geometry, WHOLE, preset, rectangle};
-use oficrab_core::word::{Block, BreakKind, CellAlign, Inline, ParagraphSpace, TabStop, TabStops};
+use oficrab_core::word::{
+    Alignment, Block, BreakKind, CellAlign, Inline, ParagraphSpace, TabStop, TabStops,
+};
 use oficrab_core::{DiagnosticKind, Result, Twips};
 
 use crate::flow::{Column, Flow};
@@ -349,7 +351,7 @@ impl Solver<'_, '_, '_, '_> {
                     1.0 => CellAlign::Bottom,
                     _ => CellAlign::Center,
                 },
-                centered: text.centered,
+                place: text.centered.then_some(Alignment::Center),
                 columns: None,
                 fit: TextFit::Spill,
                 color: None,

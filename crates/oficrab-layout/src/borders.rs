@@ -224,7 +224,7 @@ pub(crate) fn border_items(x: i32, y: i32, width: i32, height: i32, border: Bord
         false => [PathCommand::Move([0.0, 0.5]), PathCommand::Line([1.0, 0.5])],
     };
     let stroke = Stroke {
-        dash,
+        dash: dash.into(),
         dash_unit: Some(DASH),
         ..Stroke::solid(border.color, across)
     };
@@ -313,7 +313,7 @@ pub(crate) fn underline_items(
         UnderlinePattern::DotDotDash => &[4.0, 2.0, 1.0, 2.0, 1.0, 2.0],
     };
     let stroke = Stroke {
-        dash,
+        dash: dash.into(),
         ..Stroke::solid(color, thickness)
     };
     let path = [PathCommand::Move([0.0, 0.5]), PathCommand::Line([1.0, 0.5])];

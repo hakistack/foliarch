@@ -118,7 +118,7 @@ fn mark(
         },
         fill: filled.then_some(fill),
         stroke: (!filled).then_some(Stroke {
-            dash: &[],
+            dash: Default::default(),
             ..*stroke
         }),
     })

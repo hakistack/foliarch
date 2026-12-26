@@ -26,8 +26,8 @@ tools/compare_reference.py core/sw/qa --work /tmp/compare
 For workbooks, use `core/sc/qa` and `core/chart2/qa` with `--types xlsx xlsm`. For
 presentations, use `core/sd/qa` and others with `--types pptx`. For documents of Word 97 to
 2003, use `--types doc`, for workbooks of Excel 97 to 2003 `--types xls`, for
-OpenDocument `--types odt fodt` or `--types odp fodp`, for RTF `--types rtf`, and
-for presentations of PowerPoint 97 to 2003 `--types ppt`.
+OpenDocument `--types odt fodt`, `--types odp fodp` or `--types odg fodg`, for RTF
+`--types rtf`, and for presentations of PowerPoint 97 to 2003 `--types ppt`.
 
 It needs `soffice` and `pdftotext`. The first run takes about ten minutes; later
 ones take about two, because they reuse the PDFs of LibreOffice until Oficrab

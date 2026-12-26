@@ -519,10 +519,10 @@ each content from the tests of Apache Tika, ODF Toolkit, pandoc and odfpy: 175, 
 | Compared with LibreOffice, same fonts | ODT | ODP | RTF |
 |---|---|---|---|
 | Files with the same number of pages | 1974 of 2043 (96.6%) | 380 of 380 | 593 of 612 (96.9%) |
-| Files with at least 95% of the words in place | 1037 of 1718 (60%) | 132 of 206 (64%) | 345 of 517 (67%) |
-| Share of words in place, mean of all files | 74.0% | 74.3% | 75.9% |
-| Share of all words in place | 71.5% | 76.6% | 41.2% |
-| Share of all words found on any page | 95.8% | 97.3% | 91.5% |
+| Files with at least 95% of the words in place | 1039 of 1718 (60%) | 135 of 206 (66%) | 345 of 517 (67%) |
+| Share of words in place, mean of all files | 74.0% | 76.4% | 75.9% |
+| Share of all words in place | 71.6% | 77.1% | 41.2% |
+| Share of all words found on any page | 95.8% | 96.7% | 91.5% |
 
 | Control set | ODT | ODP | RTF |
 |---|---|---|---|
@@ -531,7 +531,8 @@ each content from the tests of Apache Tika, ODF Toolkit, pandoc and odfpy: 175, 
 | Share of words in place, mean of all files | 91.1% | 68.5% | 73.0% |
 | Share of all words found on any page | 96.9% | 72.9% | 99.2% |
 
-A presentation has as many pages as slides, so their number proves little. Most of the RTF files
+The presentations were converted a day after LibreOffice did it, so words of the present date count
+as missing. A presentation has as many pages as slides, so their number proves little. Most of the RTF files
 with another number of pages are damaged on purpose. One text in Chinese has most of the words of
 the control set: Oficrab makes 648 pages of it instead of 788.
 
@@ -540,6 +541,32 @@ independent. Nothing was compared with Word, so how close Oficrab comes to it in
 known. The LibreOffice used here has no equations: it leaves them empty, and those of Oficrab were
 looked at by eye. In four presentations of the control set LibreOffice sets letters apart, which
 pdftotext takes for other words; the letters are the same.
+
+## OpenDocument drawings take a fifteenth of LibreOffice's time and look like its pages in most files
+
+The corpus is the 81 files with the extensions `.odg` and `.fodg` from the tests of LibreOffice, most
+of them with one shape. The control set is 154 drawings from public repositories on GitHub, such as
+diagrams, plans and labels. Measured on 2026-12-26 in the same way.
+
+| Compared with LibreOffice, same fonts | Corpus | Control set |
+|---|---|---|
+| Files with the same number of pages | 77 of 77 | 148 of 149 |
+| Files with at least 95% of the words in place | 17 of 33 (52%) | 73 of 112 (65%) |
+| Share of words in place, mean of all files | 64.0% | 83.4% |
+| Share of all words in place | 58.5% | 79.1% |
+| Share of all words found on any page | 85.2% | 89.2% |
+
+Words say little about drawings, so pictures of the first four pages were compared, too: the area
+that differs, as a share of the area that LibreOffice does not leave white. It is under 10% in
+52 of 77 files of the corpus and in 115 of 149 files of the control set. Many pages with more have
+only a few thin lines, a scene with solid bodies, or no styles, for which LibreOffice takes those
+of its newest template. The control set led to many fixes, so it is no longer independent.
+
+| Converter | 3 pages (`3page`) | 77 files of the corpus |
+|---|---|---|
+| Oficrab, 1 thread | 0.05 s, 54 MB | 0.35 s |
+| Oficrab, 8 threads | | 0.16 s |
+| LibreOffice, 1 process | 0.36 s, 184 MB | 5.34 s |
 
 ## Pages of CSV files match unless Oficrab keeps what Calc rewrites
 

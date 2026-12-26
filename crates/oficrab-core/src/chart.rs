@@ -296,7 +296,7 @@ pub enum ParentNames {
     #[default]
     None,
     /// In a strip above the group.
-    Banner(Frame),
+    Banner(Box<Frame>),
     /// On top of the group, in its corner.
     Inside,
 }

@@ -147,6 +147,15 @@ impl<'d, 'x: 'd> ShapeText<'_, 'd, 'x> {
         let mut mark = self.base.clone();
         mark.overlay(&styles.run_props_over(&chain, mark.size));
         let size = mark.size.unwrap_or_default();
+        // The formatting of letters that are not there makes an empty line as
+        // high as them.
+        let mut inside = item.n.descendants().skip(1);
+        if inside.all(|n| is(n, "text:span"))
+            && let Some(last) = item.n.descendants().skip(1).last()
+        {
+            let own = styles.chain("text", get(last, "text:style-name"));
+            mark.overlay(&styles.run_props_over(&own.without_default(), mark.size));
+        }
         let read = properties(&chain, size);
         let mut props = ParagraphProps {
             alignment: read.alignment,

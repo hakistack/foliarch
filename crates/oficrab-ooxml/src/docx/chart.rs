@@ -580,7 +580,7 @@ impl Reader<'_> {
         };
         out.width = width;
         if let Some(dash) = value(line, "prstDash") {
-            out.dash = Stroke::dashes(dash);
+            out.dash = Stroke::dashes(dash).into();
         }
         Some(out)
     }

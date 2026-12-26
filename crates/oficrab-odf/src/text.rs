@@ -212,7 +212,7 @@ impl Facts<'_> {
                     Some(shown.unwrap_or_else(|| {
                         let message = "a date is not the present one, because its format or the \
                                        time is not known";
-                        diagnostics.report(DiagnosticKind::Approximated, "odp.date", message);
+                        diagnostics.report(DiagnosticKind::Approximated, "odf.date", message);
                         stored
                     }))
                 }

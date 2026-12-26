@@ -13,7 +13,7 @@ use crate::word::{
 /// A presentation.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Presentation {
-    /// Width and height of every slide.
+    /// Width and height of the slides.
     pub size: [Twips; 2],
     /// Slides in order.
     pub slides: Vec<Slide>,
@@ -44,6 +44,9 @@ pub struct Slide {
     pub background: Option<DrawingContent>,
     /// Objects, the lowest first.
     pub objects: Vec<SlideObject>,
+    /// Width and height, if they are not those of the presentation. Pages of a
+    /// drawing can have different sizes.
+    pub size: Option<[Twips; 2]>,
 }
 
 /// Background and objects that slides have in common.

@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use oficrab_core::drawing::{
-    Canvas, CanvasItem, DrawingContent, Fill, Gradient, GradientShape, GradientStop, Halo, LineCap,
-    LineEnd, LineEndKind, Paint, Pattern, Picture, Stroke, Tiling,
+    Canvas, CanvasItem, Dashes, DrawingContent, Fill, Gradient, GradientForm, GradientShape,
+    GradientStop, Halo, Hatch, LineCap, Paint, Picture, Stroke, Tiling,
 };
 use oficrab_core::word::Rgb;
 use oficrab_core::{DiagnosticKind, Diagnostics, Limits, Result, Twips};
@@ -13,7 +13,7 @@ use oficrab_image::Image;
 use oficrab_package::{Package, normalize};
 use roxmltree::Node;
 
-use crate::geometry::view_box;
+use crate::marker::Marker;
 use crate::style::{Chain, Styles, degrees};
 use crate::xml::{child, color, get, length, number, percent, points};
 
@@ -24,6 +24,10 @@ const MAX_PARTS: usize = 1_000_000;
 const MAX_WIDTH: f64 = 20_000.0;
 /// Width of the end of a line in points where a document gives none.
 const END_WIDTH: f64 = 8.5;
+/// Most colours of a gradient, which many shapes can repeat.
+const MAX_STOPS: usize = 256;
+/// Least distance between the lines of a hatch in twips.
+const LEAST_DISTANCE: f64 = 5.0;
 
 /// The files in a document that drawings refer to.
 pub(crate) struct Files<'a> {
@@ -166,7 +170,7 @@ fn count(items: &[CanvasItem]) -> usize {
 }
 
 /// Decodes base64, in which space counts nothing.
-fn decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let (mut bits, mut count) = (0u32, 0);
     for c in text.bytes().filter(|c| !c.is_ascii_whitespace()) {
@@ -223,16 +227,13 @@ impl<'d, 'x: 'd> Look<'_, 'd, 'x> {
             "none" => return Ok(None),
             "gradient" => {
                 if let Some(n) = self.drawn("draw:fill-gradient-name") {
-                    fill.paint = Paint::Gradient(gradient(n, diagnostics));
+                    fill.paint = Paint::Gradient(gradient(n, self.styles.angles_in_tenths));
                 }
             }
             "hatch" => {
                 if let Some(n) = self.drawn("draw:fill-hatch-name") {
                     let is_solid = self.get("draw:fill-hatch-solid") == Some("true");
-                    let back = if is_solid { own } else { None };
-                    fill.paint = Paint::Pattern(hatch(n, back.unwrap_or(Rgb(255, 255, 255))));
-                    let message = "the lines of a hatch have other distances than in the document";
-                    diagnostics.report(DiagnosticKind::Approximated, "odf.hatch", message);
+                    fill.paint = Paint::Hatch(hatch(n, own.filter(|_| is_solid)));
                 }
             }
             "bitmap" => {
@@ -250,7 +251,7 @@ impl<'d, 'x: 'd> Look<'_, 'd, 'x> {
             let ends = [part("draw:start"), part("draw:end")];
             match fill.paint {
                 Paint::Solid(color) => {
-                    let mut own = gradient(n, diagnostics);
+                    let mut own = gradient(n, self.styles.angles_in_tenths);
                     // The first colour of a gradient is black here, the last white.
                     for stop in &mut own.stops {
                         let share = f32::from(stop.color.0) / 255.0;
@@ -258,6 +259,12 @@ impl<'d, 'x: 'd> Look<'_, 'd, 'x> {
                         stop.color = color;
                     }
                     fill.paint = Paint::Gradient(own);
+                }
+                Paint::Gradient(ref mut own)
+                    if gradient(n, self.styles.angles_in_tenths).shape == own.shape =>
+                {
+                    let other = gradient(n, self.styles.angles_in_tenths);
+                    *own = seen_through(own, &other, ends);
                 }
                 _ => {
                     fill.opacity = f32::midpoint(ends[0], ends[1]);
@@ -319,7 +326,7 @@ impl<'d, 'x: 'd> Look<'_, 'd, 'x> {
 
     /// The line. Without a word about it, there is one unless `is_drawn` says
     /// otherwise.
-    pub fn stroke(&self, is_drawn: bool, diagnostics: &mut Diagnostics) -> Option<Stroke> {
+    pub fn stroke(&self, is_drawn: bool) -> Option<Stroke> {
         let usual = if is_drawn { "solid" } else { "none" };
         let kind = self.get("draw:stroke").unwrap_or(usual);
         if kind == "none" {
@@ -327,6 +334,7 @@ impl<'d, 'x: 'd> Look<'_, 'd, 'x> {
         }
         let width = self.get("svg:stroke-width").and_then(points).unwrap_or(0.0);
         // The thinnest line there is has a width of 0.
+        let is_thinnest = width <= 0.0;
         let width = (width * 20.0).clamp(1.0, MAX_WIDTH) as f32;
         let own = self.get("svg:stroke-color").and_then(color);
         let mut stroke = Stroke::solid(own.unwrap_or(Rgb(0, 0, 0)), width);
@@ -340,46 +348,47 @@ impl<'d, 'x: 'd> Look<'_, 'd, 'x> {
         if kind == "dash"
             && let Some(n) = self.drawn("draw:stroke-dash")
         {
-            dash(n, &mut stroke, diagnostics);
+            dash(n, &mut stroke, is_thinnest);
         }
         Some(stroke)
     }
 
     /// What is at the start and the end of a line.
-    pub fn ends(&self, stroke: Option<Stroke>) -> [Option<LineEnd>; 2] {
-        let Some(stroke) = stroke else {
-            return [None; 2];
-        };
-        let names = [
-            ("draw:marker-start", "draw:marker-start-width"),
-            ("draw:marker-end", "draw:marker-end-width"),
-        ];
-        names.map(|(name, width)| {
-            let name = self.get(name).filter(|name| !name.is_empty())?;
-            let n = self.styles.drawn(name)?;
-            let size = self.get(width).and_then(points).unwrap_or(END_WIDTH);
-            let width = (size * 20.0) as f32 / stroke.width.max(LineEnd::THINNEST);
-            let shape = view_box(n).filter(|own| own[2] > 0.0 && own[3] > 0.0);
-            let shape = shape.map_or(1.0, |[_, _, width, height]| (height / width) as f32);
-            let name = name.to_lowercase();
-            let kind = match () {
-                () if name.contains("circle") => LineEndKind::Oval,
-                () if name.contains("square") || name.contains("diamond") => LineEndKind::Diamond,
-                () if name.contains("concave") => LineEndKind::Stealth,
-                () => LineEndKind::Triangle,
-            };
-            (width > 0.0).then_some(LineEnd {
-                kind,
-                width,
-                length: width * shape.clamp(0.1, 10.0),
-            })
+    pub fn marks(&self) -> [Option<Marker>; 2] {
+        ["start", "end"].map(|end| {
+            let own = |part: &str| self.get(&format!("draw:marker-{end}{part}"));
+            let name = own("").filter(|name| !name.is_empty())?;
+            let n = self.styles.drawn(name);
+            if n.is_none() && name != "Arrow" {
+                return None;
+            }
+            let width = own("-width").and_then(points).unwrap_or(END_WIDTH) * 20.0;
+            Marker::read(n, width, own("-center") == Some("true"))
         })
     }
 
     /// The shadow, if it shows.
     pub fn halos(&self) -> Vec<Halo> {
         let shows = self.get("draw:shadow") == Some("visible");
-        self.shadow().filter(|_| shows).into_iter().collect()
+        let shadow = self.shadow().filter(|_| shows);
+        self.glow().into_iter().chain(shadow).collect()
+    }
+
+    /// The glow around a shape (`GlowPrimitive2D` in LibreOffice).
+    fn glow(&self) -> Option<Halo> {
+        let radius = self.get("loext:glow-radius").and_then(length)?;
+        let half = Twips(radius.0 / 2);
+        let transparency = self.get("loext:glow-transparency").and_then(percent);
+        (half > Twips::ZERO).then_some(Halo {
+            color: self.get("loext:glow-color").and_then(color)?,
+            opacity: (1.0 - transparency.unwrap_or(0.0)).clamp(0.0, 1.0) as f32,
+            offset: [Twips::ZERO; 2],
+            scale: [1.0; 2],
+            skew: [0.0; 2],
+            origin: [0.5; 2],
+            spread: half,
+            blur: half,
+        })
     }
 
     /// The shadow, even if it is hidden.
@@ -407,17 +416,50 @@ impl<'d, 'x: 'd> Look<'_, 'd, 'x> {
     }
 }
 
-/// An angle of a gradient or a hatch. Without a unit, it is in tenths of a
+/// An angle of a gradient or a hatch. Without a unit, it can be in tenths of a
 /// degree, as OpenOffice.org wrote it.
-fn turn(n: Node, name: &str) -> f64 {
-    let is_plain = number::<f64>(n, name).is_some();
+fn turn(n: Node, name: &str, in_tenths: bool) -> f64 {
+    let is_plain = in_tenths && number::<f64>(n, name).is_some();
     let angle = degrees(n, name).unwrap_or(0.0);
     let angle = if is_plain { angle / 10.0 } else { angle };
     angle.rem_euclid(360.0)
 }
 
+/// A gradient whose opacity changes like the shades of another one, from the
+/// first of `ends` where that is black to the other where it is white.
+fn seen_through(colors: &Gradient, shades: &Gradient, ends: [f32; 2]) -> Gradient {
+    let at = |stops: &[GradientStop], position: f32| {
+        let after = stops.iter().position(|stop| stop.position >= position);
+        let after = after.unwrap_or(stops.len().saturating_sub(1));
+        let (a, b) = (stops[after.saturating_sub(1)], stops[after]);
+        let share = match b.position > a.position {
+            true => ((position - a.position) / (b.position - a.position)).clamp(0.0, 1.0),
+            false => 1.0,
+        };
+        let part = |a: u8, b: u8| f32::from(a) + (f32::from(b) - f32::from(a)) * share;
+        let (Rgb(r, g, b), Rgb(x, y, z)) = (a.color, b.color);
+        [part(r, x), part(g, y), part(b, z)]
+    };
+    let all = colors.stops.iter().chain(&shades.stops);
+    let mut positions: Vec<f32> = all.map(|stop| stop.position).collect();
+    positions.sort_by(f32::total_cmp);
+    let stops = positions.into_iter().map(|position| {
+        let [r, g, b] = at(&colors.stops, position).map(|v| v.round() as u8);
+        let share = at(&shades.stops, position)[0] / 255.0;
+        GradientStop {
+            position,
+            color: Rgb(r, g, b),
+            opacity: ends[0] + (ends[1] - ends[0]) * share,
+        }
+    });
+    Gradient {
+        stops: stops.collect(),
+        shape: colors.shape,
+    }
+}
+
 /// Reads `draw:gradient`, also with stops in between.
-fn gradient(n: Node, diagnostics: &mut Diagnostics) -> Gradient {
+fn gradient(n: Node, in_tenths: bool) -> Gradient {
     let shade = |name, intensity| {
         let color = get(n, name).and_then(color);
         let share = get(n, intensity).and_then(percent).unwrap_or(1.0);
@@ -435,6 +477,7 @@ fn gradient(n: Node, diagnostics: &mut Diagnostics) -> Gradient {
             let own = get(n, "loext:color-value").or_else(|| get(n, "svg:stop-color"));
             Some((offset.clamp(0.0, 1.0), color(own?)?))
         })
+        .take(MAX_STOPS)
         .collect();
     colors.sort_by(|a, b| a.0.total_cmp(&b.0));
     if colors.len() < 2 {
@@ -473,113 +516,72 @@ fn gradient(n: Node, diagnostics: &mut Diagnostics) -> Gradient {
         let part = get(n, name).and_then(percent).unwrap_or(0.5);
         part.clamp(0.0, 1.0) as f32
     };
-    let shape = match style {
-        "linear" | "axial" => GradientShape::Linear((90.0 - turn(n, "draw:angle")) as f32),
-        _ => GradientShape::Radial([part("draw:cx"), part("draw:cy")]),
+    // Positive angles turn counterclockwise.
+    let turn = turn(n, "draw:angle", in_tenths) as f32;
+    let around = |form| GradientShape::Around {
+        center: [part("draw:cx"), part("draw:cy")],
+        form,
+        angle: -turn,
     };
-    if !matches!(style, "linear" | "axial" | "radial") {
-        let message = "a gradient in the form of a box or an ellipse is round";
-        diagnostics.report(DiagnosticKind::Approximated, "odf.gradient", message);
-    }
+    let shape = match style {
+        "linear" | "axial" => GradientShape::Linear(90.0 - turn),
+        "ellipsoid" => around(GradientForm::Ellipse),
+        "square" => around(GradientForm::Square),
+        "rectangular" => around(GradientForm::Rectangle),
+        _ => around(GradientForm::Circle),
+    };
     Gradient { stops, shape }
 }
 
-/// The squares that are most like a hatch.
-fn hatch(n: Node, back: Rgb) -> Pattern {
-    let front = get(n, "draw:color").and_then(color);
-    let distance = get(n, "draw:distance").and_then(points).unwrap_or(3.0);
-    // Squares are 3/4 pt wide, and the pattern has eight of them.
-    let step = if distance < 4.5 { 4 } else { 8 };
-    let turn = (turn(n, "draw:rotation") / 45.0).round() as i64;
-    let lines = |turn: i64, row: i64, column: i64| match turn.rem_euclid(4) {
-        0 => row % step == 0,
-        1 => (row + column) % step == 0,
-        2 => column % step == 0,
-        _ => (row - column) % step == 0,
+fn hatch(n: Node, back: Option<Rgb>) -> Hatch {
+    let distance = get(n, "draw:distance").and_then(points).unwrap_or(0.0);
+    // Positive angles turn counterclockwise.
+    let turn = -turn(n, "draw:rotation", true) as f32;
+    let angles = match get(n, "draw:style") {
+        Some("double") => vec![turn, turn - 90.0],
+        Some("triple") => vec![turn, turn - 90.0, turn - 45.0],
+        _ => vec![turn],
     };
-    let count = match get(n, "draw:style") {
-        Some("double") => 2,
-        Some("triple") => 3,
-        _ => 1,
-    };
-    let turns = [turn, turn + 2, turn + 1];
-    let is_set = |row, column| {
-        let mut own = turns.iter().take(count);
-        own.any(|turn| lines(*turn, row, column))
-    };
-    let row = |row: usize| {
-        let bits = (0..8).filter(|column| is_set(row as i64, i64::from(*column)));
-        bits.fold(0, |bits, column| bits | 0x80u8 >> column)
-    };
-    Pattern {
-        rows: std::array::from_fn(row),
-        front: front.unwrap_or(Rgb(0, 0, 0)),
+    Hatch {
+        angles,
+        distance: (distance * 20.0).max(LEAST_DISTANCE) as f32,
+        color: get(n, "draw:color").and_then(color).unwrap_or(Rgb(0, 0, 0)),
         back,
     }
 }
 
-/// Finds the dashes that are most like those of `draw:stroke-dash`.
-fn dash(n: Node, stroke: &mut Stroke, diagnostics: &mut Diagnostics) {
-    const KNOWN: [&[f32]; 13] = [
-        &[1.0, 1.0],
-        &[2.0, 1.0],
-        &[3.0, 1.0],
-        &[4.0, 1.0],
-        &[8.0, 1.0],
-        &[1.0, 2.0],
-        &[1.0, 3.0],
-        &[4.0, 3.0],
-        &[8.0, 3.0],
-        &[1.0, 1.0, 3.0, 1.0],
-        &[1.0, 3.0, 8.0, 3.0],
-        &[1.0, 1.0, 1.0, 1.0, 3.0, 1.0],
-        &[1.0, 3.0, 1.0, 3.0, 8.0, 3.0],
-    ];
-    let line = f64::from(stroke.width).max(1.0);
+/// Reads `draw:stroke-dash` (`XDash::CreateDotDashArray` in LibreOffice).
+fn dash(n: Node, stroke: &mut Stroke, is_thinnest: bool) {
+    /// Most dashes of a kind that follow each other.
+    const MOST: usize = Dashes::MOST / 4;
+    /// Shortest dash in twips, 0.2695 mm.
+    const LEAST: f64 = 15.279;
+    let line = match is_thinnest {
+        true => LEAST,
+        false => f64::from(stroke.width),
+    };
     // Without a length, a dash is as long as the line is wide.
     let size = |name| {
         let value = get(n, name)?;
         let size = percent(value).map(|share| share * line);
-        size.or_else(|| Some(points(value)? * 20.0))
+        let length = || points(value).filter(|size| *size > 0.0);
+        size.or_else(|| Some((length()? * 20.0).max(LEAST)))
     };
-    let gap = size("draw:distance")
-        .filter(|gap| *gap > 0.0)
-        .unwrap_or(line);
+    let gap = size("draw:distance").filter(|gap| *gap > 0.0);
+    let gap = gap.unwrap_or(line);
     let mut parts = Vec::new();
     for (count, length) in [
         ("draw:dots1", "draw:dots1-length"),
         ("draw:dots2", "draw:dots2-length"),
     ] {
-        let count = number::<usize>(n, count).unwrap_or(0).min(3);
+        let count = number::<usize>(n, count).unwrap_or(0).min(MOST);
         let length = size(length).filter(|v| *v > 0.0).unwrap_or(line);
-        parts.extend(std::iter::repeat_n((length / gap) as f32, count));
+        parts.extend(std::iter::repeat_n([length, gap], count));
     }
-    if parts.is_empty() {
-        return;
-    }
-    if parts.iter().all(|part| *part == parts[0]) {
-        parts.truncate(1);
-    }
-    // The dash in proportion to the gap after it.
-    let difference = |known: &[f32]| {
-        let own = known
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|[dash, gap]| dash / gap);
-        let own = own.zip(&parts).map(|(a, b)| (a / b).ln().abs());
-        own.fold(0.0, f32::max)
-    };
-    let same = KNOWN.iter().filter(|known| known.len() == 2 * parts.len());
-    let best = same.min_by(|a, b| difference(a).total_cmp(&difference(b)));
-    let is_close = best.is_some_and(|known| difference(known) < 0.1);
-    let best = best.copied().unwrap_or(Stroke::DASHED);
-    stroke.dash = best;
-    stroke.dash_unit = Some(gap as f32 / best[1]);
-    if !is_close {
-        let message = "a line has other dashes than in the document";
-        diagnostics.report(DiagnosticKind::Approximated, "odf.dash", message);
-    }
+    let unit = stroke.width.max(1.0);
+    let parts: Vec<f32> = parts.concat().iter().map(|v| *v as f32 / unit).collect();
+    stroke.dash = parts.as_slice().into();
+    stroke.dash_unit = Some(unit);
 }
 
 #[cfg(test)]
@@ -609,7 +611,7 @@ mod tests {
         let found = read(
             "<g draw:style=\"linear\" draw:start-color=\"#ff0000\" draw:end-color=\"#0000ff\" \
              draw:end-intensity=\"50%\" draw:angle=\"300\" draw:border=\"20%\"/>",
-            |n| gradient(n, &mut Diagnostics::default()),
+            |n| gradient(n, true),
         );
         assert_eq!(found.shape, GradientShape::Linear(60.0));
         let stops: Vec<_> = found.stops.iter().map(|s| (s.position, s.color)).collect();
@@ -618,19 +620,17 @@ mod tests {
     }
 
     #[test]
-    fn dashes_are_the_nearest_ones() {
+    fn dashes_have_the_lengths_of_the_document() {
         let found = read(
-            "<g draw:dots1=\"2\" draw:dots1-length=\"0.071cm\" draw:dots2=\"1\" \
-             draw:dots2-length=\"0.568cm\" draw:distance=\"0.213cm\"/>",
+            "<g draw:dots1=\"2\" draw:dots1-length=\"200%\" draw:dots2=\"1\" \
+             draw:dots2-length=\"5pt\" draw:distance=\"3pt\"/>",
             |n| {
                 let mut stroke = Stroke::solid(Rgb(0, 0, 0), 20.0);
-                let mut diagnostics = Diagnostics::default();
-                dash(n, &mut stroke, &mut diagnostics);
-                (stroke, diagnostics.iter().count())
+                dash(n, &mut stroke, false);
+                stroke
             },
         );
-        assert_eq!(found.0.dash, [1.0, 3.0, 1.0, 3.0, 8.0, 3.0]);
-        assert!((found.0.dash_unit.unwrap() - 0.071 * 567.0).abs() < 0.1);
-        assert_eq!(found.1, 0);
+        assert_eq!(*found.dash, [2.0, 3.0, 2.0, 3.0, 5.0, 3.0]);
+        assert_eq!(found.dash_unit, Some(20.0));
     }
 }

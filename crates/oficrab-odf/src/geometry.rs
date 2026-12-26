@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use oficrab_core::drawing::PathCommand;
-use oficrab_core::geometry::{Geometry, GeometryPath, WHOLE, arc, parameter, quadratic, scaled};
+use oficrab_core::geometry::{
+    Geometry, GeometryPath, WHOLE, arc, numbered, parameter, preset, quadratic, scaled,
+};
 use roxmltree::Node;
 
 use crate::xml::{children, get, is_true};
@@ -18,21 +20,142 @@ const MAX_DEPTH: usize = 64;
 /// Most steps that a path is divided into.
 const MAX_STEPS: usize = 100_000;
 
+/// Numbers of the shapes that have a name of their own, instead of `mso-spt`
+/// and the number (`EnhancedCustomShapeTypeNames`).
+const NAMES: &[(&str, u16)] = &[
+    ("rectangle", 1),
+    ("round-rectangle", 2),
+    ("ellipse", 3),
+    ("diamond", 4),
+    ("isosceles-triangle", 5),
+    ("right-triangle", 6),
+    ("parallelogram", 7),
+    ("hexagon", 9),
+    ("octagon", 10),
+    ("cross", 11),
+    ("star5", 12),
+    ("right-arrow", 13),
+    ("pentagon-right", 15),
+    ("cube", 16),
+    ("can", 22),
+    ("ring", 23),
+    ("line-callout-1", 47),
+    ("line-callout-2", 48),
+    ("chevron", 55),
+    ("pentagon", 56),
+    ("forbidden", 57),
+    ("star8", 58),
+    ("rectangular-callout", 61),
+    ("round-rectangular-callout", 62),
+    ("round-callout", 63),
+    ("paper", 65),
+    ("left-arrow", 66),
+    ("down-arrow", 67),
+    ("up-arrow", 68),
+    ("left-right-arrow", 69),
+    ("up-down-arrow", 70),
+    ("bang", 72),
+    ("lightning", 73),
+    ("heart", 74),
+    ("quad-arrow", 76),
+    ("left-arrow-callout", 77),
+    ("right-arrow-callout", 78),
+    ("up-arrow-callout", 79),
+    ("down-arrow-callout", 80),
+    ("left-right-arrow-callout", 81),
+    ("up-down-arrow-callout", 82),
+    ("quad-arrow-callout", 83),
+    ("quad-bevel", 84),
+    ("left-bracket", 85),
+    ("right-bracket", 86),
+    ("left-brace", 87),
+    ("right-brace", 88),
+    ("star24", 92),
+    ("striped-right-arrow", 93),
+    ("notched-right-arrow", 94),
+    ("block-arc", 95),
+    ("smiley", 96),
+    ("vertical-scroll", 97),
+    ("horizontal-scroll", 98),
+    ("circular-arrow", 99),
+    ("cloud-callout", 106),
+    ("flowchart-process", 109),
+    ("flowchart-decision", 110),
+    ("flowchart-data", 111),
+    ("flowchart-predefined-process", 112),
+    ("flowchart-internal-storage", 113),
+    ("flowchart-document", 114),
+    ("flowchart-multidocument", 115),
+    ("flowchart-terminator", 116),
+    ("flowchart-preparation", 117),
+    ("flowchart-manual-input", 118),
+    ("flowchart-manual-operation", 119),
+    ("flowchart-connector", 120),
+    ("flowchart-card", 121),
+    ("flowchart-punched-tape", 122),
+    ("flowchart-summing-junction", 123),
+    ("flowchart-or", 124),
+    ("flowchart-collate", 125),
+    ("flowchart-sort", 126),
+    ("flowchart-extract", 127),
+    ("flowchart-merge", 128),
+    ("flowchart-stored-data", 130),
+    ("flowchart-sequential-access", 131),
+    ("flowchart-magnetic-disk", 132),
+    ("flowchart-direct-access-storage", 133),
+    ("flowchart-display", 134),
+    ("flowchart-delay", 135),
+    ("flowchart-alternate-process", 176),
+    ("flowchart-off-page-connector", 177),
+    ("line-callout-3", 181),
+    ("sun", 183),
+    ("moon", 184),
+    ("bracket-pair", 185),
+    ("brace-pair", 186),
+    ("star4", 187),
+];
+
+/// The usual form of a shape of which a document only says the type.
+fn usual(kind: &str, size: [f64; 2]) -> Option<Geometry> {
+    let number = NAMES.iter().find(|(name, _)| *name == kind);
+    let number = number.map(|(_, number)| *number);
+    let number = number.or_else(|| kind.strip_prefix("mso-spt")?.parse().ok());
+    let name = number.and_then(numbered).or(kind.strip_prefix("ooxml-"))?;
+    preset(
+        name,
+        size.map(|side| (side * 1440.0 / 2540.0) as i32),
+        Vec::new(),
+    )
+}
+
 /// Reads `draw:enhanced-geometry` for a shape of this size in 1/100 mm.
-pub(crate) fn read(n: Node, size: [f64; 2]) -> Geometry {
+/// `None` means that neither its path nor its type is known.
+pub(crate) fn read(n: Node, size: [f64; 2]) -> Option<Geometry> {
     let view = view_box(n).unwrap_or([0.0, 0.0, 21600.0, 21600.0]);
     let [left, top, mut width, mut height] = view;
     // Shapes of Office have the size of the shape itself as their units.
+    let kind = get(n, "draw:type").unwrap_or_default();
+    let is_office = kind.starts_with("ooxml-");
     if width <= 0.0 {
         width = size[0];
     }
     if height <= 0.0 {
         height = size[1];
     }
+    // The longer side of some shapes has more units instead of longer ones.
+    let ratio = |name, long: f64, short: f64| match get(n, name) {
+        Some(_) if short > 0.0 => (long / short).max(1.0),
+        _ => 1.0,
+    };
+    let stretch = [
+        ratio("draw:path-stretchpoint-x", size[0], size[1]),
+        ratio("draw:path-stretchpoint-y", size[1], size[0]),
+    ];
     let modifiers = get(n, "draw:modifiers").unwrap_or_default();
     let formulas = Formulas {
         size,
         view: [left, top, width, height],
+        stretch,
         modifiers: modifiers.split_whitespace().map(number).collect(),
         texts: children(Some(n), "draw:equation")
             .filter_map(|n| Some((get(n, "draw:name")?, get(n, "draw:formula")?)))
@@ -41,10 +164,28 @@ pub(crate) fn read(n: Node, size: [f64; 2]) -> Geometry {
     };
     let mirror =
         ["draw:mirror-horizontal", "draw:mirror-vertical"].map(|name| is_true(get(n, name)));
-    let path = get(n, "draw:enhanced-path").unwrap_or_default();
+    // LibreOffice writes what older programs do not understand apart.
+    let part = |new, old| get(n, new).or_else(|| get(n, old));
+    let path = part("loext:enhanced-path", "draw:enhanced-path").unwrap_or_default();
+    if path.trim().is_empty() {
+        let mut out = usual(kind, size)?;
+        mirrored(&mut out, mirror);
+        return Some(out);
+    }
+    let whole = [width * stretch[0], height * stretch[1]];
+    let sizes = part("loext:sub-view-size", "draw:sub-view-size").unwrap_or_default();
+    let sizes: Vec<f64> = sizes.split_whitespace().map(number).collect();
+    let sizes = sizes.as_chunks::<2>().0.iter().map(|own| match own {
+        [wide, high] if *wide > 0.0 && *high > 0.0 => [wide * stretch[0], high * stretch[1]],
+        [wide, _] if is_office && *wide > 0.0 => [*wide, whole[1]],
+        [_, high] if is_office && *high > 0.0 => [whole[0], *high],
+        _ => whole,
+    });
     let mut pen = Pen {
         origin: [left, top],
-        size: [width, height],
+        size: whole,
+        sizes: sizes.collect(),
+        whole,
         at: [left, top],
         start: [left, top],
         steps: Vec::new(),
@@ -61,15 +202,15 @@ pub(crate) fn read(n: Node, size: [f64; 2]) -> Geometry {
     };
     let area = get(n, "draw:text-areas").map(tokens).unwrap_or_default();
     if let [l, t, r, b, ..] = area[..] {
-        let part =
-            |token, i: usize| ((formulas.value(token) - view[i]) / [width, height][i]) as f32;
+        let units = if is_office { size } else { whole };
+        let part = |token, i: usize| ((formulas.place(token, i) - view[i]) / units[i]) as f32;
         let area = [part(l, 0), part(t, 1), part(r, 0), part(b, 1)];
         if area[2] > area[0] && area[3] > area[1] && area.iter().all(|v| v.abs() < 1e4) {
             out.text = area;
         }
     }
     mirrored(&mut out, mirror);
-    out
+    Some(out)
 }
 
 /// Turns a shape over from left to right and from top to bottom.
@@ -145,6 +286,8 @@ struct Formulas<'x> {
     /// Size of the shape in 1/100 mm.
     size: [f64; 2],
     view: [f64; 4],
+    /// How many times more units the sides have than the view.
+    stretch: [f64; 2],
     modifiers: Vec<f64>,
     texts: HashMap<&'x str, &'x str>,
     /// Results so far. A formula that is being calculated counts as 0, as they
@@ -153,6 +296,16 @@ struct Formulas<'x> {
 }
 
 impl<'x> Formulas<'x> {
+    /// A position across or down. The end of the view is that of the shape.
+    fn place(&self, token: &'x str, axis: usize) -> f64 {
+        let value = self.value(token);
+        let is_number = token.starts_with(|c: char| c.is_ascii_digit());
+        match is_number && value == self.view[2 + axis] {
+            true => value * self.stretch[axis],
+            false => value,
+        }
+    }
+
     /// The value of a number, a formula, a modifier or a name.
     fn value(&self, token: &'x str) -> f64 {
         self.nested_value(token, 0)
@@ -186,8 +339,8 @@ impl<'x> Formulas<'x> {
         match token {
             "left" => left,
             "top" => top,
-            "right" => left + width,
-            "bottom" => top + height,
+            "right" => (left + width) * self.stretch[0],
+            "bottom" => (top + height) * self.stretch[1],
             "width" => width,
             "height" => height,
             "logwidth" => self.size[0],
@@ -322,6 +475,9 @@ impl<'x> Terms<'_, 'x> {
 struct Pen {
     origin: [f64; 2],
     size: [f64; 2],
+    /// Sizes of the parts, and that of others.
+    sizes: Vec<[f64; 2]>,
+    whole: [f64; 2],
     at: [f64; 2],
     /// Start of the contour.
     start: [f64; 2],
@@ -340,16 +496,23 @@ impl Pen {
         };
         let mut rest = tokens;
         let mut count = 0;
+        self.size = self.sizes.first().copied().unwrap_or(self.whole);
+        let mut part = 0;
         while let [step, after @ ..] = rest {
             let end = after.iter().position(|token| is_step(token));
             let (values, next) = after.split_at(end.unwrap_or(after.len()));
-            let values = values.iter().map(|token| formulas.value(token));
+            let values = values.iter().enumerate();
+            let values = values.map(|(i, token)| formulas.place(token, i % 2));
             let values: Vec<f64> = values.collect();
             count += values.len() + 1;
             if count > MAX_STEPS {
                 return;
             }
             self.step(step, &values);
+            if *step == "N" {
+                part += 1;
+                self.size = self.sizes.get(part).copied().unwrap_or(self.whole);
+            }
             rest = next;
         }
     }
@@ -535,6 +698,13 @@ impl Pen {
     }
 }
 
+/// The stored way of a connector in 1/100 mm.
+pub(crate) fn way(n: Node) -> Option<Vec<PathCommand>> {
+    let path = get(n, "svg:d").filter(|path| !path.contains(['A', 'a']))?;
+    let out = svg_path(path, |[x, y]| [x as f32, y as f32]);
+    (out.len() > 1).then_some(out)
+}
+
 /// Reads `svg:d` or `draw:points` with positions as fractions of the shape.
 pub(crate) fn plain(n: Node, is_closed: bool) -> Option<Geometry> {
     let [left, top, width, height] = view_box(n)?;
@@ -574,7 +744,7 @@ pub(crate) fn plain(n: Node, is_closed: bool) -> Option<Geometry> {
 }
 
 /// Reads a path of SVG.
-fn svg_path(path: &str, place: impl Fn([f64; 2]) -> [f32; 2]) -> Vec<PathCommand> {
+pub(crate) fn svg_path(path: &str, place: impl Fn([f64; 2]) -> [f32; 2]) -> Vec<PathCommand> {
     let mut out = Vec::new();
     let (mut at, mut start) = ([0.0; 2], [0.0; 2]);
     // The last control point, which smooth curves go on from.
@@ -681,7 +851,7 @@ mod tests {
              {attributes}>{formulas}</g>"
         );
         let doc = parse_xml("test", &xml, &Default::default()).unwrap();
-        read(doc.root_element(), [2000.0, 1000.0])
+        read(doc.root_element(), [2000.0, 1000.0]).unwrap()
     }
 
     fn ends(path: &GeometryPath) -> Vec<[i32; 2]> {
@@ -708,6 +878,32 @@ mod tests {
         assert_eq!(own.paths[0].fill, None);
         assert_eq!(ends(&own.paths[1]), [[0, 0], [100, 50]]);
         assert_eq!(own.paths[1].fill, Some(0.0));
+    }
+
+    #[test]
+    fn longer_sides_have_more_units_and_parts_their_own() {
+        let own = shape(
+            "svg:viewBox=\"0 0 100 100\" draw:path-stretchpoint-x=\"50\" \
+             draw:path-stretchpoint-y=\"50\" draw:enhanced-path=\"M 50 0 L 100 100 ?a 50 N\"",
+            "<draw:equation draw:name=\"a\" draw:formula=\"right-20\"/>",
+        );
+        assert_eq!(ends(&own.paths[0]), [[25, 0], [100, 100], [90, 50]]);
+        let own = shape(
+            "svg:viewBox=\"0 0 0 0\" draw:type=\"ooxml-any\" draw:sub-view-size=\"5 4 0 0\" \
+             draw:enhanced-path=\"M 0 4 L 1 0 N M 0 0 L 500 500 N\" draw:text-areas=\"0 0 500 500\"",
+            "",
+        );
+        assert_eq!(ends(&own.paths[0]), [[0, 100], [20, 0]]);
+        assert_eq!(ends(&own.paths[1]), [[0, 0], [25, 50]]);
+        assert_eq!(own.text, [0.0, 0.0, 0.25, 0.5]);
+    }
+
+    #[test]
+    fn shapes_without_a_path_have_the_form_of_their_type() {
+        let own = shape("draw:type=\"diamond\"", "");
+        assert_eq!(ends(&own.paths[0])[..2], [[0, 50], [50, 0]]);
+        let same = shape("draw:type=\"mso-spt4\"", "");
+        assert_eq!(ends(&same.paths[0]), ends(&own.paths[0]));
     }
 
     #[test]

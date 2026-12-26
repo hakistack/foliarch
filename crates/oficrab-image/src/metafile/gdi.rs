@@ -584,7 +584,7 @@ impl Gdi {
             _ => &[],
         };
         let stroke = Stroke {
-            dash,
+            dash: dash.into(),
             // Dashes are multiples of the width, which needs a size then.
             ..Stroke::solid(
                 color,

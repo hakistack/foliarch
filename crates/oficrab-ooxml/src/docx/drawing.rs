@@ -538,7 +538,7 @@ impl BodyReader<'_, '_, '_> {
                 let own = bodies.iter().find_map(|n| emu(*n, name));
                 *inset = own.unwrap_or(*inset);
             }
-            let centered = is_set("anchorCtr");
+            let place = is_set("anchorCtr").then_some(Alignment::Center);
             // Nothing would fit into a box without a width.
             let is_line = width == Twips::ZERO && self.slide.is_some();
             let is_unwrapped = attribute("wrap") == Some("none") || is_line;
@@ -567,7 +567,7 @@ impl BodyReader<'_, '_, '_> {
                     Some("b") => CellAlign::Bottom,
                     _ => CellAlign::Top,
                 },
-                centered,
+                place,
                 columns: (columns > 1).then(|| {
                     (
                         columns.min(16) as u32,
@@ -1064,7 +1064,7 @@ impl BodyReader<'_, '_, '_> {
                     Some(v) if v.starts_with("bottom") => CellAlign::Bottom,
                     _ => CellAlign::Top,
                 },
-                centered: false,
+                place: None,
                 columns: None,
                 fit: TextFit::growing(style.get("mso-fit-shape-to-text") == Some(&"t")),
                 color: None,

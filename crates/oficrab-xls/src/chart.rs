@@ -839,7 +839,7 @@ impl<'a, 'r> ChartReader<'a, 'r> {
         };
         Some(Stroke {
             opacity,
-            dash,
+            dash: dash.into(),
             dash_unit: (!dash.is_empty()).then_some(DASH),
             ..Stroke::solid(self.color(node.word(10)), width)
         })

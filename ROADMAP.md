@@ -1,6 +1,6 @@
 # Roadmap
 
-State on 2026-12-25. The numbers come from [BENCHMARKS.md](BENCHMARKS.md), the
+State on 2026-12-26. The numbers come from [BENCHMARKS.md](BENCHMARKS.md), the
 state of each feature from [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Done: DOCX to PDF and text, first version
@@ -44,6 +44,11 @@ notes, fields, tracked changes, frames, shapes, charts and formulas.
 
 Masters, placeholders, outlines, tables, shapes, pictures, charts, formulas, and dates
 in many languages, one page for each slide.
+
+## Done: ODG to PDF and text, first version
+
+Pages of any size, layers, connectors, dimension lines, arrowheads, hatches, dashes,
+gradients in all forms, text along a path, and everything that slides have.
 
 ## Done: RTF to PDF and text, first version
 
@@ -164,23 +169,31 @@ Known differences without a diagnostic:
   (`performance_Text1`: 648 instead of 788).
 - Some fields show the value that the file stores (`TextFieldSampleDocument`).
 
-## Next: the rest of ODP
+## Next: the rest of ODP and ODG
 
-The number is that of files among the 386 of LibreOffice's tests.
+The numbers are those of files among the 386 presentations and 81 drawings of LibreOffice's
+tests.
 
-| Work | Files | Notes |
-|---|---|---|
-| Text along a path (Fontwork) | 15 | Stands in straight lines, reported as `odf.text-path` |
-| Solid shapes and scenes | 11 | Drawn flat, or left out as `odp.scene` |
-| Embedded media and frames | 9 | Left out and reported as `odf.object` |
-| Gradients in the form of a box or an ellipse | 5 | Drawn round, reported as `odf.gradient` |
-| Pictures as bullets | 5 | A usual sign, reported as `odf.picture-bullet` |
-| Notes and handouts | | As an option, like those of PPTX |
+| Work | ODP | ODG | Notes |
+|---|---|---|---|
+| Solid shapes and scenes | 11 | 5 | Drawn flat, reported as `odf.extrusion`, or left out as `odf.scene` |
+| Embedded media and frames | 9 | 0 | Left out and reported as `odf.object` |
+| Pictures as bullets | 5 | 0 | A usual sign, reported as `odf.picture-bullet` |
+| Text that follows the contour of its shape | 0 | 4 | Has straight sides, reported as `odf.contour` |
+| Opacity that changes in another direction than the colours | 0 | 1 | The same everywhere, reported as `odf.opacity` |
+| Soft edges | 0 | 1 | Hard, reported as `odf.soft-edge` |
+| Notes and handouts | | | As an option, like those of PPTX |
 
 Known differences without a diagnostic:
 
 - Lines can be closer together than in LibreOffice in files of OpenOffice 3 (`SlideTest2`).
 - Text of embedded documents is stretched with their frame.
+- Drawings without any style, which some programs write, are blue with black text. LibreOffice
+  gives them the green and the larger white text of its newest template.
+- PDF files as pictures show the picture that the document stores beside them. Without one they are
+  left out, which is reported.
+- Glows reach half as far as in LibreOffice.
+- Elliptical gradients that are transparent shrink in proportion towards a point, not a line.
 
 ## Next: the rest of RTF
 
@@ -331,11 +344,10 @@ Known differences without a diagnostic:
 
 ## Later
 
-1. Drawings of OpenDocument (ODG).
-2. Writing: DOCX and ODT from the model.
-3. Images and SVG as output, from the display list.
-4. PDF/A and tagged PDF. The layout has to keep the structure of the document.
-5. HTTP server and libraries for Python and WebAssembly, beside the one for .NET.
+1. Writing: DOCX and ODT from the model.
+2. Images and SVG as output, from the display list.
+3. PDF/A and tagged PDF. The layout has to keep the structure of the document.
+4. HTTP server and libraries for Python and WebAssembly, beside the one for .NET.
    The one for .NET lacks search, scans with the place of every word, macOS and ARM.
 
 ## Technical debt

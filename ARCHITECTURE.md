@@ -20,7 +20,7 @@ bytes ──► oficrab-ooxml ──► WordDocument ──► oficrab-layout �
 | `oficrab-xls` | Workbooks of Excel 97 to 2003: records, formulas, formats, charts | know about pages or fonts |
 | `oficrab-ppt` | Presentations of PowerPoint 97 to 2003: saved versions, masters, styles, text | know about pages or fonts |
 | `oficrab-art` | What binary Office files share: drawings and their pictures, title and author | know which program wrote the file |
-| `oficrab-odf` | OpenDocument: styles, texts, spreadsheets, presentations, shapes, charts | know about pages or fonts |
+| `oficrab-odf` | OpenDocument: styles, texts, spreadsheets, presentations, drawings, shapes, charts | know about pages or fonts |
 | `oficrab-rtf` | RTF: groups, code pages, formatting, tables, shapes | know about pages or fonts |
 | `oficrab-csv` | Tables in text files: encoding, separator, fields | know about pages or fonts |
 | `oficrab-scan` | Pages that are finished: PDF files and pictures | know about fonts of the output |
@@ -149,7 +149,10 @@ styles of the master and the presentation (`docx/plain_text.rs`).
 
 ODP files become the same `Presentation`, one slide for each page and one `SlideLayout` for each
 master and the fields it shows (`presentation.rs`). Their shapes and charts have the reader
-that spreadsheets use (`object.rs`).
+that spreadsheets use (`object.rs`). ODG files are read in the same way; each of their pages has
+a size of its own (`Slide::size`). The reader works out what a drawing only describes: the way of
+a connector (`connector.rs`), the parts of a dimension line (`measure.rs`) and the marks at the
+ends of a line (`marker.rs`), so that the layout gets plain outlines.
 
 PPT files become the same `Presentation`. Every save adds the parts that it changed to the
 end of such a file, so `oficrab-ppt` first finds the newest version of each (`file.rs`). A

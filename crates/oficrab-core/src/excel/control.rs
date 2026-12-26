@@ -177,7 +177,7 @@ impl Control {
             rotation: 0.0,
             clips: false,
             align,
-            centered: false,
+            place: None,
             columns: None,
             fit: TextFit::Spill,
             color: Some(BLACK),

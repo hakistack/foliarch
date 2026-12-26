@@ -1,6 +1,6 @@
 //! Styles and the properties that they inherit from each other.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use oficrab_core::Twips;
 use oficrab_core::word::{
@@ -15,6 +15,9 @@ use crate::xml::{
     child, children, color, font_name, get, is, is_true, length, local, number, percent, points,
 };
 
+/// Layer of the notes that people draw during a show, whose properties
+/// LibreOffice 6.2 to 6.4 wrote wrongly.
+pub(crate) const SHOW_LAYER: &str = "DrawnInSlideshow";
 /// Longest chain of styles that is followed.
 const MAX_CHAIN: usize = 64;
 
@@ -33,6 +36,8 @@ pub(crate) struct Styles<'d, 'x> {
     /// Designs of the tables on slides.
     pub templates: HashMap<&'d str, Node<'d, 'x>>,
     pub masters: Vec<Node<'d, 'x>>,
+    /// Layers of drawings whose objects are not printed.
+    pub hidden_layers: HashSet<&'d str>,
     /// Styles of lists, and that of headings.
     pub lists: HashMap<&'d str, Node<'d, 'x>>,
     pub outline: Option<Node<'d, 'x>>,
@@ -40,6 +45,8 @@ pub(crate) struct Styles<'d, 'x> {
     pub notes: Vec<Node<'d, 'x>>,
     /// The start of a line is its left side in old documents.
     pub start_is_left: bool,
+    /// Whether angles of gradients without a unit are in tenths of a degree.
+    pub angles_in_tenths: bool,
 }
 
 /// A style with those that it inherits from, the nearest first.
@@ -119,6 +126,15 @@ impl<'d, 'x: 'd> Styles<'d, 'x> {
                 _ if is(n, "table:table-template") => {
                     let name = get(n, "table:name").or_else(|| get(n, "text:style-name"));
                     out.templates.insert(name.unwrap_or_default(), n);
+                }
+                _ if is(n, "draw:layer-set") => {
+                    let is_hidden = |n: &Node| {
+                        matches!(get(*n, "draw:display"), Some("none" | "screen"))
+                            && get(*n, "draw:name") != Some(SHOW_LAYER)
+                    };
+                    let hidden = children(Some(n), "draw:layer").filter(is_hidden);
+                    out.hidden_layers
+                        .extend(hidden.filter_map(|n| get(n, "draw:name")));
                 }
                 _ if is(n, "text:list-style") => drop(out.lists.insert(name, n)),
                 _ if is(n, "text:notes-configuration") => out.notes.push(n),
@@ -294,6 +310,14 @@ impl<'d, 'x: 'd> Styles<'d, 'x> {
                 .map(|share| (share * 100.0).clamp(1.0, 600.0) as u16),
             kerning: own("style:letter-kerning").map(|v| v == "true"),
             border: box_around(n),
+            // It belongs to the colour, and means nothing without one.
+            transparency: color.map(|color| match (color, own("loext:opacity")) {
+                (Color::Auto, _) | (_, None) => 0,
+                (_, Some(share)) => {
+                    let share = percent(share).unwrap_or(1.0).clamp(0.0, 1.0);
+                    ((1.0 - share) * 100.0).round() as u8
+                }
+            }),
             ..Default::default()
         }
     }
@@ -305,6 +329,8 @@ impl<'d, 'x: 'd> Styles<'d, 'x> {
         for n in faces.filter(|n| is(*n, "style:font-face")) {
             let family = get(n, "svg:font-family").or_else(|| get(n, "style:name"));
             let class = match get(n, "style:font-family-generic") {
+                // LibreOffice also writes this if it does not know better.
+                Some("roman") if family.is_some_and(is_sans) => None,
                 Some("roman") => Some(FontClass::Serif),
                 Some("swiss") => Some(FontClass::Sans),
                 Some("modern") => Some(FontClass::Mono),
@@ -316,7 +342,10 @@ impl<'d, 'x: 'd> Styles<'d, 'x> {
                     class,
                     ..Default::default()
                 };
-                out.entry(family).or_insert(info);
+                let known = out.entry(family).or_insert_with(|| info.clone());
+                if known.class == Some(FontClass::Serif) {
+                    *known = info;
+                }
             }
         }
         out
@@ -418,6 +447,11 @@ pub(crate) fn degrees(n: Node, name: &str) -> Option<f64> {
     scaled("deg", 1.0)
         .or_else(|| scaled("grad", 0.9))
         .or_else(|| scaled("rad", 180.0 / std::f64::consts::PI))
+}
+
+/// Whether the name of a font says that it has no serifs.
+fn is_sans(family: &str) -> bool {
+    family.to_lowercase().contains("sans")
 }
 
 /// Lists with styles among the children of a root.

@@ -1,4 +1,4 @@
-//! Import of presentations.
+//! Import of presentations and drawings.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,13 +12,13 @@ use oficrab_core::{Diagnostics, Error, Limits, Result, Twips};
 use oficrab_package::parse_xml;
 use roxmltree::Node;
 
-use crate::document::{SETTINGS, generator, is_before_start, items};
-use crate::graphic::{Files, GRAPHIC, Look};
+use crate::document::{SETTINGS, generator, has_tenths, is_before_start, items};
+use crate::graphic::{Files, GRAPHIC, Look, decode};
 use crate::number::SlideDate;
 use crate::object::{FILL, Objects, twips};
 use crate::page::ALL;
 use crate::source::Source;
-use crate::style::{Chain, Styles, lists};
+use crate::style::{Chain, SHOW_LAYER, Styles, lists};
 use crate::text::{Facts, SlideFacts, target};
 use crate::xml::{child, children, get, is_true, length, local, number};
 use crate::{CONTENT, META, STYLES, metadata, open, optional};
@@ -26,6 +26,8 @@ use crate::{CONTENT, META, STYLES, metadata, open, optional};
 const PAGE: &str = "style:drawing-page-properties";
 /// Size of slides for which the document gives none, 28 cm by 15.75 cm.
 const SIZE: [Twips; 2] = [Twips(15874), Twips(8929)];
+/// Size of the pages of drawings for which the document gives none, A4.
+const PAPER: [Twips; 2] = [Twips(11906), Twips(16838)];
 /// Longest side of a slide in twips, 5 m.
 const MAX_LENGTH: i32 = 283_465;
 
@@ -46,8 +48,10 @@ struct Shows {
     number: bool,
 }
 
-/// Reads an ODP file, or one in a single XML file, into the model of
+/// Reads an ODP or ODG file, or one in a single XML file, into the model of
 /// presentations. Fields with the present date use the clock of `around`.
+///
+/// A drawing has a slide for every page.
 ///
 /// # Errors
 ///
@@ -73,8 +77,10 @@ pub fn import_odp(
     let meta = meta.as_ref().map_or(content, |doc| doc.root_element());
     let settings = settings.as_ref().map_or(content, |doc| doc.root_element());
     let body = child(content, "office:body");
-    let show = body.and_then(|n| child(n, "office:presentation"));
-    let show = show.ok_or_else(|| Error::invalid(CONTENT, "not a presentation"))?;
+    let find = |name| body.and_then(|n| child(n, name));
+    let drawing = find("office:drawing");
+    let show = drawing.or_else(|| find("office:presentation"));
+    let show = show.ok_or_else(|| Error::invalid(CONTENT, "not a presentation or drawing"))?;
 
     const SHARED: &[&str] = &["office:font-face-decls", "office:styles"];
     const OWN: &[&str] = &["office:font-face-decls", "office:automatic-styles"];
@@ -83,6 +89,7 @@ pub fn import_odp(
     let mut slide_styles = Styles::read(lists(shared, SHARED).chain(lists(content, OWN)));
     for styles in [&mut master_styles, &mut slide_styles] {
         styles.start_is_left = is_before_start(generator(meta));
+        styles.angles_in_tenths = has_tenths(content, generator(meta));
     }
 
     let mut metadata = child(meta, "office:meta").map(metadata).unwrap_or_default();
@@ -91,12 +98,28 @@ pub fn import_odp(
         metadata.language = slide_styles.run_props(&usual).language;
     }
     let settings = items(settings);
+    if let Some(mask) = settings
+        .get("PrintableLayers")
+        .and_then(|mask| decode(mask))
+    {
+        let own = child(shared, "office:master-styles");
+        let own = own.and_then(|n| child(n, "draw:layer-set"));
+        for (index, n) in children(own, "draw:layer").enumerate() {
+            let is_off = mask
+                .get(index / 8)
+                .is_some_and(|byte| byte >> (index % 8) & 1 == 0);
+            let name = get(n, "draw:name").filter(|name| is_off && *name != SHOW_LAYER);
+            master_styles.hidden_layers.extend(name);
+        }
+    }
+    slide_styles.hidden_layers = master_styles.hidden_layers.clone();
     let default_tab = settings.get("DefaultTabStop").and_then(|tab| {
         let hundredths: f64 = tab.parse().ok()?;
         (hundredths > 0.0).then(|| twips(hundredths * 1440.0 / 2540.0))
     });
     let mut reader = Reader {
         show,
+        is_drawing: drawing.is_some(),
         around,
         title: metadata.title.clone(),
         default_tab,
@@ -110,15 +133,19 @@ pub fn import_odp(
     let mut size = None;
     for page in children(Some(show), "draw:page") {
         let index = slides.len();
-        let (slide, own) = reader.slide(page, index, &slide_styles, &master_styles)?;
-        // All slides have the size of the first one.
+        let (mut slide, own) = reader.slide(page, index, &slide_styles, &master_styles)?;
+        // All slides have the size of the first one, but pages have their own.
         size = size.or(own);
+        slide.size = own.filter(|_| drawing.is_some());
         slides.push(slide);
     }
     let layouts = reader.layouts;
     let fonts = Styles::font_info(lists(shared, &OWN[..1]).chain(lists(content, &OWN[..1])));
     let out = Presentation {
-        size: size.unwrap_or(SIZE),
+        size: size.unwrap_or(match drawing {
+            Some(_) => PAPER,
+            None => SIZE,
+        }),
         slides,
         layouts,
         first_number: 1,
@@ -130,6 +157,7 @@ pub fn import_odp(
 
 struct Reader<'a, 'd, 'x> {
     show: Node<'d, 'x>,
+    is_drawing: bool,
     around: &'a Surroundings<'a>,
     title: Option<String>,
     default_tab: Option<Twips>,
@@ -184,6 +212,15 @@ impl<'d, 'x: 'd> Reader<'_, 'd, 'x> {
             None => None,
         };
         let mut background = self.background(&look)?;
+        let has_edge = master.is_some_and(|master| {
+            let name = get(master, "draw:style-name");
+            let chain = master_styles.chain("drawing-page", name);
+            chain.get(PAGE, "draw:background-size") == Some("border")
+        });
+        if has_edge {
+            let layout = master.and_then(|n| layout_of(n, master_styles));
+            background = background.map(|own| inside(own, layout));
+        }
         let back = color(background.as_ref()).or_else(|| {
             let layout = self.layouts.get(layout?)?;
             color(layout.background.as_ref())
@@ -210,6 +247,7 @@ impl<'d, 'x: 'd> Reader<'_, 'd, 'x> {
             shows_layout: is_on("presentation:background-objects-visible", true),
             background,
             objects: self.objects(page, styles, &facts, (name_of(master), back), None)?,
+            size: None,
         };
         Ok((slide, size))
     }
@@ -239,7 +277,13 @@ impl<'d, 'x: 'd> Reader<'_, 'd, 'x> {
             !name.is_empty() && !number.is_some_and(|rest| rest.parse::<u32>().is_ok())
         });
         SlideFacts {
-            name: name.map_or_else(|| format!("Slide {}", index + 1), str::to_owned),
+            name: name.map_or_else(
+                || {
+                    let kind = if self.is_drawing { "Page" } else { "Slide" };
+                    format!("{kind} {}", index + 1)
+                },
+                str::to_owned,
+            ),
             header: text(header),
             footer: text(footer),
             date: text(date),
@@ -350,6 +394,7 @@ impl<'d, 'x: 'd> Reader<'_, 'd, 'x> {
             adds_spacing: self.adds_spacing,
             back,
             master,
+            shapes: shapes(page),
             files: &mut self.files,
             diagnostics: self.diagnostics,
         };
@@ -368,7 +413,7 @@ impl<'d, 'x: 'd> Reader<'_, 'd, 'x> {
             if matches!(local(n, "draw"), "" | "glue-point" | "layer-set") {
                 let is_scene = n.tag_name().name() == "scene";
                 if is_scene {
-                    objects.dropped("odp.scene", "a scene with solid bodies was dropped");
+                    objects.dropped("odf.scene", "a scene with solid bodies was dropped");
                 }
                 continue;
             }
@@ -410,6 +455,20 @@ fn name_of<'d, 'x: 'd>(master: Option<Node<'d, 'x>>) -> &'d str {
     master
         .and_then(|n| get(n, "style:name"))
         .unwrap_or_default()
+}
+
+/// The shapes on a page by their names, if a connector needs them.
+fn shapes<'d, 'x: 'd>(page: Node<'d, 'x>) -> HashMap<&'d str, Node<'d, 'x>> {
+    let needs_shapes = |n: Node| local(n, "draw") == "connector" && get(n, "svg:d").is_none();
+    if !page.descendants().any(needs_shapes) {
+        return HashMap::new();
+    }
+    let all = page.descendants().filter_map(|n| {
+        let xml = "http://www.w3.org/XML/1998/namespace";
+        let name = get(n, "draw:id").or_else(|| n.attribute((xml, "id")))?;
+        Some((name, n))
+    });
+    all.collect()
 }
 
 /// The colour that a background has on the whole.

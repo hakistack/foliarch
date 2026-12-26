@@ -141,7 +141,7 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
     }
 
     fn stroke(&mut self, chain: &Chain<'d, 'x>, is_drawn: bool) -> Option<Stroke> {
-        self.look(chain).stroke(is_drawn, self.context.diagnostics)
+        self.look(chain).stroke(is_drawn)
     }
 
     /// Interior and outline of a style. Without a word about the interior, it
@@ -158,7 +158,7 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
                 }
                 false => None,
             },
-            stroke: look.stroke(line, context.diagnostics),
+            stroke: look.stroke(line),
             halos: look.halos(),
         })
     }

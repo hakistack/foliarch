@@ -3,7 +3,7 @@
 use oficrab_core::drawing::{
     DrawingContent, Fill, Table, TableCell, TableLine, TableRow, TextBox, TextFit,
 };
-use oficrab_core::word::{CellAlign, Rgb, TextDirection};
+use oficrab_core::word::{Alignment, CellAlign, Rgb, TextDirection};
 use oficrab_core::{Result, Twips};
 use roxmltree::{Document, Node};
 
@@ -468,7 +468,9 @@ impl BodyReader<'_, '_, '_> {
                     Some("b") => CellAlign::Bottom,
                     _ => CellAlign::Top,
                 },
-                centered: attribute("anchorCtr").is_some_and(|v| is_on(Some(v))),
+                place: attribute("anchorCtr")
+                    .is_some_and(|v| is_on(Some(v)))
+                    .then_some(Alignment::Center),
                 columns: None,
                 fit: TextFit::Spill,
                 color: None,

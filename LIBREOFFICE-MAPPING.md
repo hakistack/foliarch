@@ -19,7 +19,7 @@ without tests.
 | `filter` | 66,210 | Filter registry, assorted filters | `oficrab::format` |
 | `sc` | 833,612 | Calc: XLSX and XLS import, calculation, layout, UI | `oficrab-ooxml::xlsx`, `oficrab-xls`, `oficrab-csv`, `oficrab-core::sheet`, `oficrab-layout::sheet`; about 460 functions in `oficrab-calc` |
 | `sd` | 298,060 | Impress and Draw | `oficrab-ppt`, `oficrab-core::slide`, `oficrab-layout::slide` |
-| `xmloff` | 185,398 | ODF | `oficrab-odf`: texts, spreadsheets, presentations, shapes, charts |
+| `xmloff` | 185,398 | ODF | `oficrab-odf`: texts, spreadsheets, presentations, drawings, shapes, charts |
 | `starmath` | | Equations | `oficrab-core::math`, `oficrab-ooxml::docx::math`, `oficrab-layout::math` |
 | `chart2` | | Charts | `oficrab-core::chart`, `oficrab-ooxml::docx::chart`, `oficrab-layout::chart` |
 
@@ -30,8 +30,8 @@ export; 65 of them do both. By document type: 48 text, 50 spreadsheet,
 35 presentation, 62 drawing, 29 web, master document, formula, chart and
 database, and 70 without a document service, mostly images.
 
-Oficrab replaces the import filters of the DOCX, DOC, XLSX, XLS, PPTX, PPT, ODT, ODS, ODP and
-RTF families and three filters for export (PDF from Writer, Calc and Impress), and parts of the plain text export.
+Oficrab replaces the import filters of the DOCX, DOC, XLSX, XLS, PPTX, PPT, ODT, ODS, ODP,
+ODG and RTF families and three filters for export (PDF from Writer, Calc, Impress and Draw), and parts of the plain text export.
 
 Many import filters for old formats are wrappers in `writerperfect` around
 separate C++ libraries, such as `libmwaw`, `libwps`, `libvisio`, `libcdr`,
@@ -168,6 +168,12 @@ All paths are below the LibreOffice source, all rules are under the MPL 2.0.
 | Distances around text that is higher than its shape, turned text | `oox/source/drawingml/textbodyproperties.cxx`, `pushTextDistances` | `drawing.rs` in both crates |
 | SmartArt without a stored drawing | ECMA-376 Part 1, 21.4, and drawings by Office; compared with `oox/source/drawingml/diagram/diagramlayoutatoms.cxx`, `AlgAtom::layoutShape` | `diagram.rs` and `diagram/` in `oficrab-ooxml` and `oficrab-layout` |
 | Table styles that every presentation knows | `oox/source/drawingml/table/predefined-table-styles.cxx`, packed by `tools/drawing_table_styles.py` | `drawing_table_styles.txt` |
+| Dimension lines | `svx/source/svdraw/svdomeas.cxx`; `svx/source/sdr/primitive2d/sdrmeasureprimitive2d.cxx` | `measure.rs` |
+| Ways of connectors | `svx/source/svdraw/svdoedge.cxx`, `SdrEdgeObj::ImpCalcEdgeTrack` | `connector.rs` |
+| Marks at the ends of lines in OpenDocument | `basegfx/source/polygon/b2dlinegeometry.cxx`, `createAreaGeometryForLineStartEnd`; `drawinglayer/source/primitive2d/polygonprimitive2d.cxx`, `PolygonStrokeArrowPrimitive2D` | `marker.rs` |
+| Gradients around a point | `basegfx/source/tools/gradienttools.cxx`; `drawinglayer/source/texture/texture.cxx` | `graphic.rs`; `oficrab-pdf`: `lib.rs` |
+| Hatches | `drawinglayer/source/texture/texture.cxx`, `GeoTexSvxHatch` | `oficrab-pdf`: `lib.rs` |
+| Dashes of OpenDocument | `svx/source/xoutdev/xattr.cxx`, `XDash::CreateDotDashArray` | `graphic.rs` |
 
 Text wrap, column balancing, page breaking and row splitting are Oficrab's own
 algorithms. Their results were compared with LibreOffice.
@@ -329,6 +335,11 @@ In OpenDocument texts and presentations:
 
 - LibreOffice is the reference, as most of these files come from it.
 - Pictures and embedded documents that a file only names are not fetched. They are reported.
+
+In OpenDocument drawings:
+
+- Layers for the printer only are printed. `soffice --convert-to pdf` leaves them out.
+- Lines without a width are as thin as the printer allows. LibreOffice makes them 0.1 pt wide.
 
 In RTF files:
 

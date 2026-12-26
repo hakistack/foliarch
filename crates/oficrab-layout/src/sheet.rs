@@ -1126,7 +1126,7 @@ fn bar_items(bar: &Bar, area: Area) -> Vec<Item> {
         };
         let path = [PathCommand::Move([0.0, 0.0]), PathCommand::Line([0.0, 1.0])];
         let mut stroke = Stroke::solid(bar.axis_color, GRID_LINE);
-        stroke.dash = &[3.0, 3.0];
+        stroke.dash = (&[3.0, 3.0]).into();
         stroke.dash_unit = Some(MARK_MARGIN);
         out.push(stroked(line, &path, stroke));
     }

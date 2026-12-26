@@ -853,7 +853,7 @@ impl Reader<'_> {
                     .option("parentLabelLayout")
                     .and_then(|n| n.attribute("val"))
                 {
-                    Some("banner") => ParentNames::Banner(self.banner(looks)),
+                    Some("banner") => ParentNames::Banner(self.banner(looks).into()),
                     Some("overlapping") => ParentNames::Inside,
                     _ => ParentNames::None,
                 },

@@ -8,8 +8,8 @@ use oficrab_core::drawing::{
     Shape, Stroke, TextBox, TextFit, VerticalAnchor, Wrap,
 };
 use oficrab_core::word::{
-    Block, Border, Borders, CellAlign, Change, Color, Frame, Inline, PageGeometry, ParagraphProps,
-    RowHeight, RunProps, TextDirection,
+    Alignment, Block, Border, Borders, CellAlign, Change, Color, Frame, Inline, PageGeometry,
+    ParagraphProps, RowHeight, RunProps, TextDirection,
 };
 
 use oficrab_core::{DiagnosticKind, Result, Twips};
@@ -674,7 +674,7 @@ impl Flow<'_, '_> {
                 }
                 None => None,
             };
-            if source.fit == TextFit::Zoom {
+            if matches!(source.fit, TextFit::Zoom | TextFit::Stretch) {
                 text = self.zoomed_text(source, [left, top, width, height], &inner)?;
             } else if let Some(mut items) = bent {
                 for item in &mut items {
@@ -685,26 +685,31 @@ impl Flow<'_, '_> {
             } else {
                 let linked = source.continues || !source.before.is_empty();
                 let mut shift = 0;
+                let blocks = match source.fit {
+                    TextFit::Shrink if !linked => self.shrunk_text(source, depth, &inner)?,
+                    _ => source.blocks.clone(),
+                };
                 let (lines, needed, below) = match linked {
                     _ if source.columns.is_some() => {
-                        let (lines, needed) = self.text_columns(source, depth, &inner)?;
-                        (lines, needed, 0)
+                        self.text_columns(source, &blocks, depth, &inner)?
                     }
                     true => {
                         let (lines, needed) = self.linked_text(source, depth, &inner)?;
                         (lines, needed, 0)
                     }
                     false => {
-                        let blocks = match source.fit {
-                            TextFit::Shrink => self.shrunk_text(&source.blocks, depth, &inner)?,
-                            _ => source.blocks.clone(),
-                        };
                         let column = inner.clone();
                         let (mut lines, mut needed) = self.stack(&blocks, &mut inner)?;
-                        if source.centered && inner.extent < length {
+                        if let Some(place) = source.place
+                            && inner.extent < length
+                        {
                             // Repeat with the width of the text, for its alignment.
                             let extent = inner.extent + 1;
-                            shift = (length - extent) / 2;
+                            shift = match place {
+                                Alignment::Center => (length - extent) / 2,
+                                Alignment::End => length - extent,
+                                _ => 0,
+                            };
                             inner = column;
                             inner.width = extent;
                             (lines, needed) = self.stack(&blocks, &mut inner)?;
@@ -781,7 +786,7 @@ impl Flow<'_, '_> {
     }
 
     /// Text in the middle of an area, `[left, top, width, height]`, that is as
-    /// large as fits.
+    /// large as fits, or fills it.
     fn zoomed_text(
         &mut self,
         source: &TextBox,
@@ -789,7 +794,7 @@ impl Flow<'_, '_> {
         column: &Column,
     ) -> Result<Vec<Item>> {
         /// Room in which no line wraps.
-        const ROOM: i32 = 0x8000;
+        const ROOM: i32 = 0x8_0000;
         let mut inner = Column {
             width: ROOM,
             ..column.clone()
@@ -803,18 +808,22 @@ impl Flow<'_, '_> {
         };
         let (lines, needed) = self.stack(&source.blocks, &mut inner)?;
         let part = |room: i32, own: i32| room.max(1) as f32 / own.max(1) as f32;
-        let scale = part(width, own).min(part(height, needed));
-        let middle = |start: i32, room: i32, own: i32| {
+        let (mut across, mut down) = (part(width, own), part(height, needed));
+        if source.fit == TextFit::Zoom {
+            across = across.min(down);
+            down = across;
+        }
+        let middle = |start: i32, room: i32, own: i32, scale: f32| {
             start as f32 + (room as f32 - own as f32 * scale) / 2.0
         };
         Ok(vec![Item::Group(Group {
             transform: [
-                scale,
+                across,
                 0.0,
                 0.0,
-                scale,
-                middle(left, width, own),
-                middle(top, height, needed),
+                down,
+                middle(left, width, own, across),
+                middle(top, height, needed, down),
             ],
             clip: None,
             opacity: 1.0,
@@ -826,7 +835,7 @@ impl Flow<'_, '_> {
     /// into a depth.
     fn shrunk_text(
         &mut self,
-        blocks: &Arc<[Block]>,
+        source: &TextBox,
         depth: i32,
         column: &Column,
     ) -> Result<Arc<[Block]>> {
@@ -848,18 +857,16 @@ impl Flow<'_, '_> {
             [32.5, 80.0],
             [25.0, 80.0],
         ];
-        let mut out = blocks.clone();
+        let mut out = source.blocks.clone();
         for [letters, space] in STEPS {
             if letters < 100.0 || space < 100.0 {
-                let own = blocks.iter().map(|block| match block {
+                let own = source.blocks.iter().map(|block| match block {
                     Block::Paragraph(own) => Block::Paragraph(own.scaled(letters, space)),
                     block => block.clone(),
                 });
                 out = own.collect();
             }
-            let mut inner = column.clone();
-            let (_, needed) = self.stack(&out, &mut inner)?;
-            let below = inner.previous.as_ref().map_or(0, |p| p.space_below());
+            let (_, needed, below) = self.text_columns(source, &out, depth, column)?;
             if needed - below <= depth {
                 break;
             }
@@ -867,14 +874,16 @@ impl Flow<'_, '_> {
         Ok(out)
     }
 
-    /// Text in several columns, of which each is filled before the next one, and
-    /// the height of the highest.
+    /// Text in as many columns as a box has, of which each is filled before the
+    /// next one, the height of the highest, and the part of it that is only the
+    /// space below the last paragraph.
     fn text_columns(
         &mut self,
         source: &TextBox,
+        blocks: &[Block],
         depth: i32,
         column: &Column,
-    ) -> Result<(Vec<Placed>, i32)> {
+    ) -> Result<(Vec<Placed>, i32, i32)> {
         let (count, gap) = source.columns.unwrap_or((1, Twips::ZERO));
         let count = count.max(1) as i32;
         let width = ((column.width - (count - 1) * gap.0) / count).max(1);
@@ -882,7 +891,11 @@ impl Flow<'_, '_> {
             width,
             ..column.clone()
         };
-        let (mut rest, _) = self.stack(&source.blocks, &mut inner)?;
+        let (mut rest, whole) = self.stack(blocks, &mut inner)?;
+        let below = inner.previous.as_ref().map_or(0, |p| p.space_below());
+        if count == 1 {
+            return Ok((rest, whole, below));
+        }
         let (mut out, mut needed) = (Vec::new(), 0);
         for index in 0..count {
             let (mut own, next) = match index + 1 < count {
@@ -896,7 +909,7 @@ impl Flow<'_, '_> {
             }
             out.append(&mut own);
         }
-        Ok((out, needed))
+        Ok((out, needed, 0))
     }
 
     /// The part of a text that a box shows, and its height. The boxes before it

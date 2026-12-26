@@ -5,14 +5,17 @@ mod body;
 mod cell;
 mod chart;
 mod condition;
+mod connector;
 mod control;
 mod document;
 mod formula;
 mod geometry;
 mod graphic;
 mod list;
+mod marker;
 mod master;
 mod math;
+mod measure;
 mod number;
 mod object;
 mod page;
@@ -244,6 +247,7 @@ pub fn import_ods(
             adds_spacing: false,
             back: None,
             master: "",
+            shapes: HashMap::new(),
             files: &mut files,
             diagnostics: &mut diagnostics,
         };
