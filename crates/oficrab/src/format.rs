@@ -349,11 +349,10 @@ impl Format {
             let Some(mime) = oficrab_ooxml::declared_type(bytes, limits)? else {
                 return unknown("a ZIP archive that is not a document".into());
             };
-            // The main part's type is the document's with a suffix.
-            let base = mime
-                .strip_suffix("+xml")
-                .and_then(|mime| mime.strip_suffix(".main"))
-                .unwrap_or(&mime);
+            // The main part's type is the document's with a suffix. The part
+            // of a binary workbook is not XML.
+            let base = mime.strip_suffix("+xml").unwrap_or(&mime);
+            let base = base.strip_suffix(".main").unwrap_or(&mime);
             // LibreOffice also knows drawings by a name that is not a standard.
             let base = match base {
                 "application/vnd.oasis.opendocument.drawing" => Self::Odg.mime(),

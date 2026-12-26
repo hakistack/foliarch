@@ -176,6 +176,20 @@ fn formats_are_detected_by_content() {
     let result = engine().convert(&odg, &to(Format::Docx));
     assert!(matches!(result, Err(Error::UnsupportedConversion { .. })));
 
+    // The main part of a binary workbook is not XML, which its type shows.
+    let xlsb = zip(vec![
+        (
+            "[Content_Types].xml".into(),
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="application/vnd.ms-excel.sheet.binary.macroEnabled.main"/></Types>"#,
+        ),
+        (
+            "_rels/.rels".into(),
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.bin"/></Relationships>"#,
+        ),
+        ("xl/workbook.bin".into(), ""),
+    ]);
+    assert_eq!(detect(&xlsb).unwrap(), Format::Xlsb);
+
     let archive = zip(vec![("readme.txt".into(), "hello")]);
     for unknown in [&b""[..], b"hello", &archive] {
         assert!(matches!(detect(unknown), Err(Error::UnknownFormat(_))));
