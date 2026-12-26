@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cfb",
  "oficrab-core",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-art"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-calc"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "libm",
  "oficrab-core",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "clap",
  "jiff",
@@ -924,14 +924,14 @@ dependencies = [
 
 [[package]]
 name = "oficrab-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "oficrab-csv"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "oficrab-core",
@@ -939,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-doc"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cfb",
  "encoding_rs",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-embed"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "oficrab-core",
  "oficrab-net",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-image"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-layout"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "fontdb",
  "harfrust",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-native"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "oficrab",
  "serde_json",
@@ -999,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-net"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "pulp",
  "rayon",
@@ -1007,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-ocr"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "oficrab-core",
  "oficrab-image",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-odf"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "oficrab-calc",
  "oficrab-core",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-ooxml"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "oficrab-calc",
  "oficrab-core",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-package"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "oficrab-core",
  "roxmltree",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-pdf"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "imagesize",
  "krilla",
@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-ppt"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cfb",
  "oficrab-art",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-rtf"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "oficrab-art",
@@ -1080,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "oficrab-scan"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "hayro",
  "oficrab-core",
@@ -1090,14 +1090,14 @@ dependencies = [
 
 [[package]]
 name = "oficrab-search"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "oficrab-core",
 ]
 
 [[package]]
 name = "oficrab-xls"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cfb",
  "oficrab-art",
