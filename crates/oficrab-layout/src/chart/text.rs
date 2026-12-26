@@ -11,6 +11,9 @@ use crate::flow::Flow;
 /// Most characters in a block of text.
 const MAX_TEXT: usize = 2000;
 
+/// Bytes of a word that is probably longer than a line.
+const LONG_WORD: usize = 100;
+
 /// Side of a point where a block of text goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
@@ -216,11 +219,6 @@ impl Painter<'_, '_, '_> {
     ) -> Result<()> {
         let mut rest = text;
         while !rest.is_empty() {
-            let size = self.measure(rest, props)?;
-            if line.width + line.blank + size[0] <= limit {
-                line.push(rest, props, size);
-                return Ok(());
-            }
             // The longest start that fits, up to a place to break.
             let mut chars = rest.char_indices().peekable();
             let mut breaks = Vec::new();
@@ -231,8 +229,24 @@ impl Painter<'_, '_, '_> {
                     breaks.push(index + c.len_utf8());
                 }
             }
-            let fitting = self.fitting(rest, props, limit - line.width - line.blank, &breaks)?;
+            if breaks.last() != Some(&rest.len()) {
+                breaks.push(rest.len());
+            }
+            let ends: Vec<usize> = rest.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+            let room = limit - line.width - line.blank;
+            // A long word is not measured whole for each of its lines.
+            let is_beyond =
+                breaks[0] > LONG_WORD && self.fitting(rest, props, room, &ends)? < Some(breaks[0]);
+            let fitting = match is_beyond {
+                true => None,
+                false => self.fitting(rest, props, room, &breaks)?,
+            };
             let end = match fitting {
+                Some(end) if end == rest.len() => {
+                    let size = self.measure(rest, props)?;
+                    line.push(rest, props, size);
+                    return Ok(());
+                }
                 Some(end) => end,
                 None if !line.pieces.is_empty() => {
                     self.end_line(out, line, props)?;
@@ -240,8 +254,6 @@ impl Painter<'_, '_, '_> {
                 }
                 None => {
                     out.broken = true;
-                    let ends: Vec<usize> =
-                        rest.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
                     let first = ends.first().copied().unwrap_or(rest.len());
                     self.fitting(rest, props, limit, &ends)?.unwrap_or(first)
                 }
@@ -265,8 +277,11 @@ impl Painter<'_, '_, '_> {
         ends: &[usize],
     ) -> Result<Option<usize>> {
         let (mut low, mut high) = (0, ends.len());
+        // Long texts are not measured far beyond the end of the line.
+        let mut step = 1;
         while low < high {
-            let middle = (low + high) / 2;
+            let middle = ((low + high) / 2).min(low + step);
+            step *= 2;
             let start = text.get(..ends[middle]).unwrap_or(text);
             if self.measure(start.trim_end(), props)?[0] <= limit {
                 low = middle + 1;
