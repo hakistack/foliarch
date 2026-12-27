@@ -987,9 +987,10 @@ impl TextBox {
                 props: ParagraphProps {
                     alignment: Some(alignment),
                     ..Default::default()
-                },
+                }
+                .into(),
                 runs: vec![Run {
-                    props: props.clone(),
+                    props: props.clone().into(),
                     content: vec![Inline::Text(line.trim().to_owned())],
                     ..Default::default()
                 }],

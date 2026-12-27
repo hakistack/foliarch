@@ -388,7 +388,7 @@ impl<'a> Reader<'a> {
                     props.font = Some(font);
                 }
                 runs.push(Run {
-                    props,
+                    props: props.into(),
                     link: link.clone(),
                     content: vec![content],
                     ..Default::default()
@@ -398,7 +398,7 @@ impl<'a> Reader<'a> {
         }
         let mark = match runs.first() {
             Some(first) => first.props.clone(),
-            None => self.run_props(&letters(range.start), None),
+            None => self.run_props(&letters(range.start), None).into(),
         };
         let sizes = runs.iter().filter_map(|run| run.props.size);
         let size = sizes.max().or(mark.size).unwrap_or_default().0 as f32;
@@ -465,7 +465,7 @@ impl<'a> Reader<'a> {
             ..Default::default()
         };
         Paragraph {
-            props,
+            props: props.into(),
             mark,
             runs,
             ..Default::default()
@@ -615,7 +615,7 @@ impl<'a> Reader<'a> {
                 .unwrap_or(&"arabicPeriod");
             let number = numbers.next(level, kind, start.into());
             return Some(Run {
-                props,
+                props: props.into(),
                 content: vec![Inline::Text(number)],
                 ..Default::default()
             });
@@ -627,7 +627,7 @@ impl<'a> Reader<'a> {
             let size = props.size.unwrap_or_default();
             let drawing = Drawing::new(image.content([0.0; 4]), size, size);
             return Some(Run {
-                props,
+                props: props.into(),
                 content: vec![Inline::Drawing(Arc::new(drawing))],
                 ..Default::default()
             });
@@ -643,7 +643,7 @@ impl<'a> Reader<'a> {
             props.font_east_asia = Some(font.name.clone());
         }
         Some(Run {
-            props,
+            props: props.into(),
             content: vec![Inline::Text(bullet.into())],
             ..Default::default()
         })

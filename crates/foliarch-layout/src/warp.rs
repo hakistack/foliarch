@@ -169,7 +169,7 @@ fn paint(lines: &[Line], warp: &Warp, area: Area) -> Vec<Item> {
             fill,
             stroke: warp.stroke.or(bold),
         };
-        out.push(Item::Path(area, outline));
+        out.push(Item::Path(area, Box::new(outline)));
     }
     out
 }

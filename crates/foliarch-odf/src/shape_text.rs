@@ -205,8 +205,8 @@ impl<'d, 'x: 'd> ShapeText<'_, 'd, 'x> {
             place(&mut props, label, &level, &mut runs);
         }
         Paragraph {
-            props,
-            mark,
+            props: props.into(),
+            mark: mark.into(),
             runs,
             ..Default::default()
         }
@@ -337,7 +337,7 @@ fn label_run(label: String, level: &Level, mark: &RunProps, automatic: Color) ->
         props.raise = Some(Twips(shift.round() as i32));
     }
     Run {
-        props,
+        props: props.into(),
         content: vec![Inline::Text(label)],
         ..Default::default()
     }

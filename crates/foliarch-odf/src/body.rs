@@ -585,8 +585,8 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
         }
         let mut open = Open {
             model: Paragraph {
-                props,
-                mark: look.own.clone(),
+                props: props.into(),
+                mark: look.own.clone().into(),
                 start_change: out.mark_above.take(),
                 ..Default::default()
             },
@@ -724,7 +724,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
         }
         let changes: Vec<_> = self.active.iter().map(|(_, change)| *change).collect();
         if let Some(last) = open.model.runs.last_mut()
-            && last.props == span.look.own
+            && *last.props == span.look.own
             && last.changes == changes
             && last.link == span.link
         {
@@ -738,7 +738,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
             return;
         }
         open.model.runs.push(Run {
-            props: span.look.own.clone(),
+            props: span.look.own.clone().into(),
             changes,
             paragraph_style: None,
             link: span.link.clone(),
@@ -953,7 +953,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
         };
         const USUAL: &str = "Rubies";
         let run = |look: &TextLook, text: String| Run {
-            props: look.own.clone(),
+            props: look.own.clone().into(),
             content: vec![Inline::Text(text)],
             ..Default::default()
         };
@@ -1066,7 +1066,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
             // The number of the note stands in the place of a label.
             first.props.numbering = Numbering::default();
             let around = TextLook {
-                own: first.mark.clone(),
+                own: first.mark.clone().into_inner(),
                 size: first.mark.size.unwrap_or(Twips(200)),
             };
             let look = around.with(self.styles, rule.in_note);
@@ -1092,7 +1092,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
             first.runs.insert(
                 0,
                 Run {
-                    props: look.own,
+                    props: look.own.into(),
                     content,
                     ..Default::default()
                 },
@@ -1223,7 +1223,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
         let next = Open {
             model: Paragraph {
                 props,
-                mark: look.own.clone(),
+                mark: look.own.clone().into(),
                 start_change: self.active.last().map(|(_, change)| change.kind),
                 ..Default::default()
             },

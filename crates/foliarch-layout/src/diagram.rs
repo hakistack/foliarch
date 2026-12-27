@@ -154,7 +154,7 @@ fn sized(text: &DiagramText, sizes: FontSizes) -> Vec<Block> {
         for props in runs.chain([&mut paragraph.mark]) {
             (props.size, props.size_complex) = (own, own);
         }
-        let props = &mut paragraph.props;
+        let props = &mut *paragraph.props;
         for space in [&mut props.space_before, &mut props.space_after] {
             if let Some(ParagraphSpace::Fixed(space)) = space {
                 space.0 = space.0 * size / NOMINAL_SIZE;

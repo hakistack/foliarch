@@ -322,7 +322,8 @@ fn plain(text: &str) -> Paragraph {
                 font_complex: font,
                 size: Some(Twips(160)),
                 ..Default::default()
-            },
+            }
+            .into(),
             content: vec![Inline::Text(text.to_owned())],
             ..Default::default()
         }],

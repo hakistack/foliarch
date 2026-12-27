@@ -38,7 +38,7 @@ impl Reader<'_> {
         let changes = self.changes(look);
         let link = self.story.fields.link().cloned();
         let new_run = |props: &RunProps, item| foliarch_core::word::Run {
-            props: props.clone(),
+            props: props.clone().into(),
             changes: changes.clone(),
             paragraph_style: None,
             link: link.clone(),

@@ -457,7 +457,7 @@ impl BodyReader<'_, '_, '_> {
             },
         };
         Some(Run {
-            props,
+            props: props.into(),
             content: vec![content],
             ..Default::default()
         })
@@ -534,7 +534,7 @@ impl BodyReader<'_, '_, '_> {
                         props.font = Some(font.into());
                     }
                     runs.push(Run {
-                        props,
+                        props: props.into(),
                         link: link.clone(),
                         content: vec![part],
                         ..Default::default()
@@ -545,7 +545,9 @@ impl BodyReader<'_, '_, '_> {
         let is_empty = runs.iter().all(|run| run.content.is_empty());
         let mark = match runs.iter().find(|run| !run.content.is_empty()) {
             Some(first) => first.props.clone(),
-            None => self.plain_run_props(child(node, "endParaRPr"), &level, body),
+            None => self
+                .plain_run_props(child(node, "endParaRPr"), &level, body)
+                .into(),
         };
         let sizes = runs.iter().filter_map(|run| run.props.size);
         let size = match body.on_slide {
@@ -633,7 +635,7 @@ impl BodyReader<'_, '_, '_> {
             ..Default::default()
         };
         Ok(Paragraph {
-            props,
+            props: props.into(),
             mark,
             runs,
             ..Default::default()

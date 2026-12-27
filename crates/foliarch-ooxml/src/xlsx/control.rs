@@ -179,7 +179,8 @@ fn text(shape: Node) -> Vec<Paragraph> {
                         bold: Some(is("b")),
                         italic: Some(is("i")),
                         ..Default::default()
-                    },
+                    }
+                    .into(),
                     content: vec![content],
                     ..Default::default()
                 });
@@ -192,7 +193,8 @@ fn text(shape: Node) -> Vec<Paragraph> {
                         () => Alignment::Start,
                     }),
                     ..Default::default()
-                },
+                }
+                .into(),
                 runs,
                 ..Default::default()
             }

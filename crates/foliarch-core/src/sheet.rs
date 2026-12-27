@@ -883,11 +883,11 @@ impl PrintSetup {
                 Vec::new(),
                 vec![Paragraph {
                     runs: vec![Run {
-                        props: font.clone(),
+                        props: font.clone().into(),
                         content,
                         ..Default::default()
                     }],
-                    mark: font.clone(),
+                    mark: font.clone().into(),
                     ..Default::default()
                 }],
                 Vec::new(),

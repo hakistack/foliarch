@@ -380,9 +380,10 @@ impl MathReader<'_, '_, '_, '_> {
                         continue;
                     }
                 };
-                self.first.get_or_insert_with(|| run.props.clone());
+                self.first
+                    .get_or_insert_with(|| run.props.clone().into_inner());
                 out.push(MathNode {
-                    props: run.props.clone(),
+                    props: run.props.clone().into_inner(),
                     kind,
                 });
             }

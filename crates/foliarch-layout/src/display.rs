@@ -76,7 +76,7 @@ pub enum Item {
     /// Filled rectangle, also used for lines.
     Rect(Area, Rgb),
     /// Outline scaled to an area.
-    Path(Area, Outline),
+    Path(Area, Box<Outline>),
     /// Image scaled to an area.
     Image(Area, Picture),
     /// Page of a PDF file, counted from zero, scaled to an area.

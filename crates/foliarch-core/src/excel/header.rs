@@ -54,7 +54,7 @@ impl Parser<'_> {
 
     fn push(&mut self, item: Inline) {
         let run = Run {
-            props: self.font.clone(),
+            props: self.font.clone().into(),
             content: vec![item],
             ..Default::default()
         };
@@ -280,7 +280,7 @@ pub fn margin_text(text: &str, facts: &HeaderFacts, diagnostics: &mut Diagnostic
         parts: parser.parts.map(|part| {
             let paragraph = |runs| Paragraph {
                 runs,
-                mark: mark.clone(),
+                mark: mark.clone().into(),
                 ..Default::default()
             };
             part.lines.into_iter().map(paragraph).collect()

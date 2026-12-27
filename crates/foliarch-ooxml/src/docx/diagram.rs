@@ -677,8 +677,9 @@ fn arrange_paragraph(
             strike: Some(false),
             double_strike: Some(false),
             color: first.color.or(Some(Color::Rgb(Rgb(0, 0, 0)))),
-            ..first.clone()
-        },
+            ..first.clone().into_inner()
+        }
+        .into(),
         content,
         ..Default::default()
     };

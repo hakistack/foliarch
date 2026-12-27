@@ -1768,7 +1768,7 @@ impl Setter<'_, '_, '_> {
             ..Default::default()
         };
         out.place(base, 0.0, 0.0);
-        out.items.push(Item::Path(area, outline));
+        out.items.push(Item::Path(area, Box::new(outline)));
         match above {
             true => out.ascent += gap + height,
             false => out.descent += gap + height,
@@ -1900,7 +1900,7 @@ impl Setter<'_, '_, '_> {
                     fill: None,
                     stroke: Some(Stroke::solid(look.color, thickness)),
                 };
-                out.items.push(Item::Path(area, outline));
+                out.items.push(Item::Path(area, Box::new(outline)));
             }
         }
         out.width = area.width;

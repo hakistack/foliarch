@@ -119,8 +119,9 @@ impl Text {
             props: ParagraphProps {
                 alignment: Some(self.alignment),
                 ..Default::default()
-            },
-            mark: styles.font(0),
+            }
+            .into(),
+            mark: styles.font(0).into(),
             ..Default::default()
         };
         let mut out = vec![new()];
@@ -132,10 +133,10 @@ impl Text {
                 let Some(paragraph) = out.last_mut() else {
                     continue;
                 };
-                paragraph.mark = props.clone();
+                paragraph.mark = props.clone().into();
                 if !line.is_empty() {
                     paragraph.runs.push(Run {
-                        props: props.clone(),
+                        props: props.clone().into(),
                         content: vec![Inline::Text(line.to_owned())],
                         ..Default::default()
                     });

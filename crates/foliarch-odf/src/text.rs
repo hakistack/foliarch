@@ -270,7 +270,7 @@ pub(crate) fn paragraph<'d, 'x: 'd>(
     let mut mark = base.clone();
     mark.overlay(&styles.run_props(&own));
     let mut out = Paragraph {
-        mark: mark.clone(),
+        mark: mark.clone().into(),
         ..Default::default()
     };
     out.props.alignment = own
@@ -311,7 +311,7 @@ pub(crate) fn runs<'d, 'x: 'd>(
             },
         };
         out.push(Run {
-            props,
+            props: props.into(),
             link: piece.link.map(|address| Arc::new(target(address))),
             content: vec![content],
             ..Default::default()

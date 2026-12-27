@@ -5,7 +5,8 @@
 //! resolves the cascade when a consumer such as layout needs final values.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, LazyLock};
 
 use crate::Twips;
 use crate::drawing::{Drawing, Fill, Placement};
@@ -44,7 +45,65 @@ macro_rules! properties {
                 $name::overlay(self, upper);
             }
         }
+
+        impl Properties for $name {
+            fn none() -> &'static Self {
+                static NONE: LazyLock<$name> = LazyLock::new($name::default);
+                &NONE
+            }
+        }
     };
+}
+
+/// A set of optional properties.
+pub trait Properties: Clone + PartialEq + 'static {
+    /// The one that sets nothing.
+    fn none() -> &'static Self;
+}
+
+/// Properties that thousands of pieces of a document can share. They take no room if they set
+/// nothing. A piece whose properties change gets its own copy.
+#[derive(Clone, Debug)]
+pub struct Shared<T>(Option<Arc<T>>);
+
+impl<T: Properties> Shared<T> {
+    /// The properties on their own.
+    pub fn into_inner(self) -> T {
+        self.0
+            .map_or_else(|| T::none().clone(), Arc::unwrap_or_clone)
+    }
+}
+
+impl<T> Default for Shared<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Properties> From<T> for Shared<T> {
+    fn from(own: T) -> Self {
+        Self((own != *T::none()).then(|| Arc::new(own)))
+    }
+}
+
+impl<T: Properties> Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_deref().unwrap_or_else(|| T::none())
+    }
+}
+
+impl<T: Properties> DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        let own = self.0.get_or_insert_with(|| Arc::new(T::none().clone()));
+        Arc::make_mut(own)
+    }
+}
+
+impl<T: Properties> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
 }
 
 /// An sRGB colour.
@@ -804,7 +863,7 @@ pub struct Change {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Run {
     /// Direct formatting.
-    pub props: RunProps,
+    pub props: Shared<RunProps>,
     /// Tracked changes, oldest first.
     pub changes: Vec<Change>,
     /// Paragraph style that applies instead of the paragraph's own. Word
@@ -820,9 +879,9 @@ pub struct Run {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Paragraph {
     /// Direct formatting.
-    pub props: ParagraphProps,
+    pub props: Shared<ParagraphProps>,
     /// Formatting of the paragraph mark, which sizes empty paragraphs.
-    pub mark: RunProps,
+    pub mark: Shared<RunProps>,
     /// Tracked change of the paragraph mark.
     pub mark_change: Option<Change>,
     /// Tracked change of the paragraph mark above, which makes this paragraph
@@ -854,7 +913,8 @@ impl Paragraph {
             props.raise = props.raise.map(raise);
         };
         let mut out = self.clone();
-        for gap in [&mut out.props.space_before, &mut out.props.space_after] {
+        let props = &mut *out.props;
+        for gap in [&mut props.space_before, &mut props.space_after] {
             if let Some(ParagraphSpace::Fixed(length)) = gap {
                 *length = part(*length);
             }
@@ -1111,7 +1171,7 @@ pub struct TableCell {
     /// Preferred width.
     pub width: Option<Width>,
     /// Formatting.
-    pub props: CellProps,
+    pub props: Shared<CellProps>,
     /// Tracked change of the whole cell.
     pub change: Option<ChangeKind>,
     /// Content.
@@ -1193,10 +1253,6 @@ pub struct Table {
 
 /// Block-level content.
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "nearly all blocks are paragraphs, so a box saves nothing"
-)]
 pub enum Block {
     /// Paragraph.
     Paragraph(Paragraph),

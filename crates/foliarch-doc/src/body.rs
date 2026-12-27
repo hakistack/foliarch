@@ -306,8 +306,8 @@ impl<'a> Reader<'a> {
         }
 
         let mut out = Paragraph {
-            props,
-            mark: end.props,
+            props: props.into(),
+            mark: end.props.into(),
             mark_change,
             start_change: self.around.mark_above.take(),
             bookmarks: std::mem::take(&mut self.around.bookmarks),
@@ -586,7 +586,7 @@ impl<'a> Reader<'a> {
             props.style = None;
         }
         Run {
-            props,
+            props: props.into(),
             changes: changes.to_vec(),
             paragraph_style: None,
             link: self.around.fields.link().cloned(),

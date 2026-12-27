@@ -399,7 +399,7 @@ impl<'a> Reader<'a> {
         let changes = self.changes(look);
         let link = self.story.fields.link().cloned();
         if let Some(last) = self.story.runs.last_mut()
-            && last.props == props
+            && *last.props == props
             && last.changes == changes
             && last.link == link
         {
@@ -410,7 +410,7 @@ impl<'a> Reader<'a> {
             return;
         }
         self.story.runs.push(Run {
-            props,
+            props: props.into(),
             changes,
             paragraph_style: None,
             link,
@@ -487,7 +487,7 @@ impl<'a> Reader<'a> {
                 let props = look.props(&self.tables);
                 let text = Inline::Text(list.label(count));
                 vec![Run {
-                    props,
+                    props: props.into(),
                     content: vec![text, Inline::Tab],
                     ..Default::default()
                 }]
@@ -501,8 +501,8 @@ impl<'a> Reader<'a> {
         let mark_change = changes.into_iter().rev();
         let mark_change = { mark_change }.find(|change| change.kind != ChangeKind::Formatted);
         let mut out = Paragraph {
-            props,
-            mark: run.props(&self.tables),
+            props: props.into(),
+            mark: run.props(&self.tables).into(),
             mark_change,
             start_change: self.story.mark_above.take(),
             bookmarks: std::mem::take(&mut self.story.bookmarks),

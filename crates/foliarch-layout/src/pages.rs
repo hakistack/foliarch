@@ -1517,7 +1517,7 @@ fn painted([left, top, right, bottom]: [i32; 4], fill: Fill) -> Item {
         fill: Some(fill),
         stroke: None,
     };
-    Item::Path(area, outline)
+    Item::Path(area, Box::new(outline))
 }
 
 /// Whether the first rows of a table that have to stay together, or a part of

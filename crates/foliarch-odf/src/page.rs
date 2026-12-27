@@ -241,7 +241,7 @@ fn parts<'d, 'x: 'd>(
     // A header without text still takes its room.
     if out[1].is_empty() {
         out[1].push(Paragraph {
-            mark: font.clone(),
+            mark: font.clone().into(),
             ..Default::default()
         });
     }

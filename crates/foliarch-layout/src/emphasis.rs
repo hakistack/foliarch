@@ -68,7 +68,7 @@ impl Marks {
                     width: self.size,
                     height: self.size,
                 };
-                out.push(Item::Path(area, self.outline(color)));
+                out.push(Item::Path(area, Box::new(self.outline(color))));
             }
             x += width;
         }

@@ -237,7 +237,7 @@ pub(crate) fn stroked(area: Area, path: &[PathCommand], stroke: Stroke) -> Item 
         fill: None,
         stroke: Some(stroke),
     };
-    Item::Path(area, outline)
+    Item::Path(area, Box::new(outline))
 }
 
 /// Draws a wavy line that fills an area.

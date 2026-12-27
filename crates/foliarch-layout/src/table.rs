@@ -42,7 +42,7 @@ const MAX_PASSES: usize = 32;
 const MAX_TURNED_LINE: i32 = 5760;
 
 /// A horizontal border segment.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Rule {
     from: i32,
     to: i32,
@@ -215,11 +215,11 @@ impl BoxFace {
         let path = |path: &[PathCommand], fill, stroke| {
             Item::Path(
                 UNIT,
-                Outline {
+                Box::new(Outline {
                     path: path.into(),
                     fill,
                     stroke,
-                },
+                }),
             )
         };
         if self.is_whole == [true; 2] || stroke.is_none() {
@@ -561,7 +561,7 @@ impl Row {
                 width: (cell.to - cell.from) as f32,
                 height: height as f32,
             };
-            Item::Path(area, box_edge())
+            Item::Path(area, Box::new(box_edge()))
         });
         let edges: Vec<_> = edges.collect();
         for (i, cell) in self.cells.iter().enumerate() {
@@ -687,13 +687,6 @@ fn end_of(lines: &[Placed]) -> Option<i32> {
     lines.iter().map(|line| line.y + line.height).max()
 }
 
-/// Formatting of a cell after applying the regions of the table style.
-struct CellFormat {
-    paragraph: ParagraphProps,
-    run: RunProps,
-    cell: CellProps,
-}
-
 /// Regions of a table style with its ancestors, and how the table uses them.
 struct Regions {
     formats: BTreeMap<TableRegion, TableFormat>,
@@ -729,12 +722,15 @@ impl Regions {
 
     /// Combines the regions that contain a cell, as in LibreOffice's
     /// `DomainMapperTableHandler::endTableGetCellProperties`.
-    fn format(&self, table: &Table, r: usize, c: usize, inner: &Column) -> CellFormat {
-        let mut out = CellFormat {
-            paragraph: inner.paragraph.clone(),
-            run: inner.run.clone(),
-            cell: CellProps::default(),
-        };
+    /// The formatting of its text is added to `text`.
+    fn format(
+        &self,
+        table: &Table,
+        r: usize,
+        c: usize,
+        mut text: Option<(&mut ParagraphProps, &mut RunProps)>,
+    ) -> CellProps {
+        let mut out = CellProps::default();
         let row = &table.rows[r];
         let last = [table.rows.len() - 1, row.cells.len() - 1];
         let at = [r, c];
@@ -778,8 +774,10 @@ impl Regions {
             let Some([(top, bottom), (start, end)]) = area else {
                 continue;
             };
-            out.paragraph.overlay(&format.paragraph);
-            out.run.overlay(&format.run);
+            if let Some((paragraph, run)) = &mut text {
+                paragraph.overlay(&format.paragraph);
+                run.overlay(&format.run);
+            }
             let own = &format.cell.borders;
             let pick = |at_edge, edge, inside| if at_edge { edge } else { inside };
             let mut cell = format.cell.clone();
@@ -791,9 +789,9 @@ impl Regions {
                 inside_h: None,
                 inside_v: None,
             };
-            out.cell.overlay(&cell);
+            out.overlay(&cell);
         }
-        out.cell.overlay(&row.cells[c].props);
+        out.overlay(&row.cells[c].props);
         out
     }
 }
@@ -860,13 +858,7 @@ impl Flow<'_, '_> {
         }
 
         let regions = Regions::new(regions, &props);
-        let formats: Vec<Vec<_>> = (0..table.rows.len())
-            .map(|r| {
-                let cells = 0..table.rows[r].cells.len();
-                cells.map(|c| regions.format(table, r, c, &inner)).collect()
-            })
-            .collect();
-        let edges = table_edges(table, &props, &formats);
+        let edges = table_edges(table, &props, &regions);
         let first_edges = edges[0].first().copied().unwrap_or_default();
         let half_border = first_edges.start.map_or(0, |b| b.width.0 / 2);
         let geometry = self.geometry(table, &props, column, half_border, normal);
@@ -877,7 +869,7 @@ impl Flow<'_, '_> {
         }
         let rights = geometry.iter().flatten().map(|cell| cell.1);
         column.extent = rights.fold(column.extent, i32::max);
-        let mut rows = self.rows(table, &props, &geometry, &edges, &formats, &inner)?;
+        let mut rows = self.rows(table, &props, &geometry, &edges, &regions, &inner)?;
 
         let mut header_rows = table.rows.iter().take_while(|row| row.header).count();
         let header_height: i32 = rows
@@ -934,8 +926,9 @@ impl Flow<'_, '_> {
             // Nothing is in its way on the next page.
             column.displaced |= right != 0 || down != 0;
         }
-        // Lines below a row if the table ends there.
-        let end = |r: usize| {
+        // Lines below a row if the table ends there. Rows with the same lines share them.
+        let mut known: Option<(Vec<Rule>, Closing)> = None;
+        let mut end = |r: usize| {
             let ends = geometry[r].iter().zip(&edges[r]);
             let rules: Vec<_> = ends
                 .filter_map(|(&(from, to), edges)| {
@@ -944,14 +937,19 @@ impl Flow<'_, '_> {
                     Some(Rule { from, to, border })
                 })
                 .collect();
-            Closing {
+            if let Some((_, own)) = known.as_ref().filter(|(known, _)| *known == rules) {
+                return own.clone();
+            }
+            let own = Closing {
                 height: thickness(&rules),
                 items: rules
                     .iter()
                     .flat_map(Rule::items)
                     .collect::<Vec<_>>()
                     .into(),
-            }
+            };
+            known = Some((rules, own.clone()));
+            own
         };
         let body = body_end(table);
         let footer_height: i32 = rows[body..].iter().map(|(_, height)| height).sum();
@@ -1151,7 +1149,7 @@ impl Flow<'_, '_> {
         props: &TableProps,
         geometry: &Geometry,
         edges: &[Vec<Edges>],
-        formats: &[Vec<CellFormat>],
+        regions: &Regions,
         inner: &Column,
     ) -> Result<Vec<(Row, i32)>> {
         let mut rows: Vec<Row> = Vec::with_capacity(table.rows.len());
@@ -1173,14 +1171,16 @@ impl Flow<'_, '_> {
             let mut content = Vec::with_capacity(source.cells.len());
             for (c, cell) in source.cells.iter().enumerate() {
                 let (from, to) = geometry[r][c];
-                let format = &formats[r][c];
+                let (mut paragraph, mut run) = (inner.paragraph.clone(), inner.run.clone());
+                let text = Some((&mut paragraph, &mut run));
+                let format = regions.format(table, r, c, text);
                 let background = match source.change.or(cell.change) {
                     Some(change) => Some(changes::background(change)),
-                    None => format.cell.background.flatten(),
+                    None => format.background.flatten(),
                 };
                 let mut margins = props.cell_margins.clone();
                 margins.overlay(&source.overrides.cell_margins);
-                margins.overlay(&format.cell.margins);
+                margins.overlay(&format.margins);
                 let size = |m: Option<Twips>, default| m.map_or(default, |m| m.0);
                 let own = [margins.top, margins.bottom].map(|m| size(m, 0));
                 top = top.max(own[0]);
@@ -1189,7 +1189,7 @@ impl Flow<'_, '_> {
                     from,
                     to,
                     background,
-                    round: format.cell.round,
+                    round: format.round,
                     is_whole: [true; 2],
                     start: visible(edges[r][c].start),
                     end: visible(edges[r][c].end),
@@ -1219,8 +1219,8 @@ impl Flow<'_, '_> {
                 let mut column = Column {
                     width: (to - from - both).max(20),
                     background,
-                    paragraph: format.paragraph.clone(),
-                    run: format.run.clone(),
+                    paragraph,
+                    run,
                     bar: inner.bar - from - left,
                     room: inner.room.map(|room| room - own[0] - own[1] - lines),
                     site: Site {
@@ -1229,7 +1229,7 @@ impl Flow<'_, '_> {
                     },
                     ..inner.clone()
                 };
-                let direction = format.cell.direction.unwrap_or_default();
+                let direction = format.direction.unwrap_or_default();
                 if direction != TextDirection::Horizontal {
                     column.upright = direction.is_upright();
                     turned.push(Turned {
@@ -1334,7 +1334,7 @@ impl Flow<'_, '_> {
             let total: i32 = heights[r..=last].iter().sum();
             let top = rows[r].cells[c].top;
             let free = (total - top - height - rows[last].cells[at].bottom).max(0);
-            let align = match formats[r][c].cell.align.unwrap_or_default() {
+            let align = match regions.format(table, r, c, None).align.unwrap_or_default() {
                 // As in `SwCellFrame::Format`.
                 _ if first_beside(lines) < lines.len() => CellAlign::Top,
                 _ if last > r && loose[r..=last].contains(&true) => CellAlign::Top,
@@ -1451,7 +1451,7 @@ impl Flow<'_, '_> {
             let fitting = lines.partition_point(|line| line.y + line.height <= cell.width);
             lines.truncate(fitting.max(1));
             let free = (cell.width - needed).max(0);
-            let offset = match formats[r][c].cell.align.unwrap_or_default() {
+            let offset = match regions.format(table, r, c, None).align.unwrap_or_default() {
                 CellAlign::Top => 0,
                 CellAlign::Center => free / 2,
                 CellAlign::Bottom => free,
@@ -1480,11 +1480,11 @@ impl Flow<'_, '_> {
                 notes,
             });
         }
-        for (r, formats) in formats.iter().enumerate() {
-            for (c, format) in formats.iter().enumerate() {
+        for r in 0..rows.len() {
+            for c in 0..table.rows[r].cells.len() {
                 let CellProps {
                     falling, rising, ..
-                } = format.cell;
+                } = regions.format(table, r, c, None);
                 if table.rows[r].cells[c].vertical_merge == VerticalMerge::Continue {
                     continue;
                 }
@@ -1509,7 +1509,7 @@ impl Flow<'_, '_> {
                         fill: None,
                         stroke: Some(Stroke::solid(border.color, border.width.0 as f32)),
                     };
-                    Some(Item::Path(area, outline))
+                    Some(Item::Path(area, Box::new(outline)))
                 });
                 let target = rows[last].cells.iter_mut().find(|cell| cell.from == from);
                 if let Some(target) = target {
@@ -1531,6 +1531,7 @@ impl Flow<'_, '_> {
                     cell.below = (height - end).max(0);
                     if last == r {
                         (cell.align, cell.offset) = (align, moved);
+                        cell.lines.reserve_exact(lines.len());
                     }
                 }
                 for mut line in lines {
@@ -1633,7 +1634,7 @@ fn loosened(least: &[i32], loose: &[bool], merged: &[Merged]) -> Vec<i32> {
     heights
 }
 
-fn table_edges(table: &Table, props: &TableProps, formats: &[Vec<CellFormat>]) -> Vec<Vec<Edges>> {
+fn table_edges(table: &Table, props: &TableProps, regions: &Regions) -> Vec<Vec<Edges>> {
     let last_row = table.rows.len() - 1;
     let row_edges = |(r, row): (usize, &TableRow)| {
         let mut defaults = props.borders.clone();
@@ -1642,11 +1643,11 @@ fn table_edges(table: &Table, props: &TableProps, formats: &[Vec<CellFormat>]) -
         let upper = row.overrides.borders.top.or(defaults.inside_h);
         let lower = row.overrides.borders.bottom.or(defaults.inside_h);
         let last_cell = row.cells.len().saturating_sub(1);
-        let cell_edges = |(c, format): (usize, &CellFormat)| {
+        let cell_edges = |c: usize| {
             let pick = |own: Option<Border>, outer: bool, edge, inside| {
                 own.or(if outer { edge } else { inside })
             };
-            let own = &format.cell.borders;
+            let own = regions.format(table, r, c, None).borders;
             Edges {
                 top: pick(own.top, r == 0, defaults.top, upper),
                 start: pick(own.start, c == 0, defaults.start, defaults.inside_v),
@@ -1654,7 +1655,7 @@ fn table_edges(table: &Table, props: &TableProps, formats: &[Vec<CellFormat>]) -
                 end: pick(own.end, c == last_cell, defaults.end, defaults.inside_v),
             }
         };
-        formats[r].iter().enumerate().map(cell_edges).collect()
+        (0..row.cells.len()).map(cell_edges).collect()
     };
     table.rows.iter().enumerate().map(row_edges).collect()
 }

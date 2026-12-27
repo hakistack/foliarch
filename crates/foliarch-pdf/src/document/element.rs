@@ -20,13 +20,13 @@ pub enum Element {
     /// Content side by side.
     Row(Row),
     /// A table.
-    Table(Table),
+    Table(Box<Table>),
     /// A list.
     List(List),
     /// An image.
     Image(Image),
     /// A chart.
-    Chart(Chart),
+    Chart(Box<Chart>),
     /// A QR code or barcode.
     Code(Code),
     /// A horizontal line.
@@ -34,7 +34,7 @@ pub enum Element {
     /// A table of contents.
     Contents(Contents),
     /// Content that is drawn as one piece.
-    Figure(Figure),
+    Figure(Box<Figure>),
     /// Boxes side by side in as many lines as they need.
     Wrap(Wrap),
     /// More space between what is above and below, in points. It disappears
@@ -51,7 +51,7 @@ macro_rules! elements {
     ($($name:ident)*) => {$(
         impl From<$name> for Element {
             fn from(own: $name) -> Self {
-                Self::$name(own)
+                Self::$name(own.into())
             }
         }
 
@@ -172,6 +172,10 @@ impl Panel {
     /// Adds content at the end.
     #[must_use]
     pub fn with(mut self, element: impl Into<Element>) -> Self {
+        if self.content.is_empty() {
+            // Most boxes, such as the cells of tables, have nothing else.
+            self.content.reserve_exact(1);
+        }
         self.content.push(element.into());
         self
     }

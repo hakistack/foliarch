@@ -135,7 +135,7 @@ fn filled(area: Area, fill: &Fill) -> Item {
         fill: Some(fill.clone()),
         stroke: None,
     };
-    Item::Path(area, outline)
+    Item::Path(area, Box::new(outline))
 }
 
 /// The one or two lines of a border.
@@ -177,5 +177,5 @@ fn line(area: Area, stroke: Stroke, rises: bool) -> Item {
         fill: None,
         stroke: Some(stroke),
     };
-    Item::Path(area, outline)
+    Item::Path(area, Box::new(outline))
 }

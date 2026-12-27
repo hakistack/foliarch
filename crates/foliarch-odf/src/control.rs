@@ -125,7 +125,7 @@ pub(crate) fn draw(
     let mut paragraph = Paragraph::default();
     paragraph.props.alignment = own.and_then(alignment).or(Some(usual));
     paragraph.runs.push(Run {
-        props,
+        props: props.into(),
         content: vec![Inline::Text(words.clone())],
         ..Default::default()
     });

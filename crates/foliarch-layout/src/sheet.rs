@@ -1108,7 +1108,7 @@ fn bar_items(bar: &Bar, area: Area) -> Vec<Item> {
             false => Item::Rect(own, bar.color),
             true => Item::Path(
                 own,
-                Outline {
+                std::boxed::Box::new(Outline {
                     path: SQUARE.into(),
                     fill: Some(Fill {
                         paint: fill,
@@ -1116,7 +1116,7 @@ fn bar_items(bar: &Bar, area: Area) -> Vec<Item> {
                         even_odd: false,
                     }),
                     stroke: None,
-                },
+                }),
             ),
         });
     }

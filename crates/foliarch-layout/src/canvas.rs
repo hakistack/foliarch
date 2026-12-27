@@ -94,11 +94,11 @@ impl Flow<'_, '_> {
             out.push(match item {
                 CanvasItem::Path { path, fill, stroke } => Item::Path(
                     UNIT,
-                    Outline {
+                    Box::new(Outline {
                         path: path.as_slice().into(),
                         fill: fill.clone(),
                         stroke: *stroke,
-                    },
+                    }),
                 ),
                 CanvasItem::Picture([x, y, width, height], picture) => {
                     let area = Area {

@@ -446,7 +446,7 @@ impl Flow<'_, '_> {
                 fill: None,
                 stroke: Some(Stroke::solid(author_color(change.author), 10.0)),
             };
-            object.items.push(Item::Path(area, outline));
+            object.items.push(Item::Path(area, Box::new(outline)));
         }
         Ok(object)
     }
@@ -965,7 +965,7 @@ impl Flow<'_, '_> {
                 fill: outline.fill.clone(),
                 stroke: outline.stroke,
             };
-            object.items.push(Item::Path(area, drawn));
+            object.items.push(Item::Path(area, Box::new(drawn)));
         }
         object.items.append(&mut text);
         Ok(())

@@ -384,9 +384,9 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         };
         let mut reformatted = None;
         if let Some(props) = child(node, "pPr") {
-            out.props = self.ctx.paragraph_props(props);
+            out.props = self.ctx.paragraph_props(props).into();
             if let Some(mark) = child(props, "rPr") {
-                out.mark = self.ctx.run_props(mark);
+                out.mark = self.ctx.run_props(mark).into();
                 out.mark_change = self.mark_change(mark);
             }
             if let Some(n) = child(props, "pPrChange") {
@@ -619,7 +619,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
 
     pub fn new_run(&self, props: &RunProps, link: Option<&Arc<LinkTarget>>, item: Inline) -> Run {
         Run {
-            props: props.clone(),
+            props: props.clone().into(),
             changes: self.changes.open.clone(),
             paragraph_style: None,
             link: self.fields.link().or(link).cloned(),
@@ -787,7 +787,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             ..Default::default()
         };
         if let Some(props) = child(node, "tcPr") {
-            out.props = self.ctx.cell_props(props);
+            out.props = self.ctx.cell_props(props).into();
             for n in children(props) {
                 match n.tag_name().name() {
                     "gridSpan" => out.grid_span = count(n).unwrap_or(1).max(1),

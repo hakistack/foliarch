@@ -16,9 +16,9 @@ use foliarch_core::geometry::{WHOLE, rectangle, turned_inside};
 use foliarch_core::word::{
     Alignment, Block, Border, BorderStyle, Borders, BoxShadow, CellAlign, CellMargins, CellProps,
     EdgeTab, Inline, LabelSuffix, LineSpacing, LinkTarget, List as Numbers, ListLevel,
-    NumberFormat, PageGeometry, Paragraph, ParagraphProps, ParagraphSpace, Rgb, RoundBox,
-    RowHeight, Run, RunProps, Section, Table as Grid, TableCell, TableProps, TableRow,
-    TextDirection, VerticalMerge, Width, WordDocument,
+    NumberFormat, PageGeometry, Paragraph, ParagraphProps, ParagraphSpace, Properties, Rgb,
+    RoundBox, RowHeight, Run, RunProps, Section, Shared, Table as Grid, TableCell, TableProps,
+    TableRow, TextDirection, VerticalMerge, Width, WordDocument,
 };
 use foliarch_core::{Diagnostics, Error, Limits, Result, Twips};
 use foliarch_layout::{Destination, FontLibrary};
@@ -225,6 +225,26 @@ impl<'f> Drawings<'f> {
     }
 }
 
+/// Formatting used lately, which content that looks the same shares.
+struct Recent<T>(Vec<Shared<T>>);
+
+impl<T: Properties> Recent<T> {
+    /// More than the columns of most tables.
+    const MOST: usize = 24;
+
+    fn share(&mut self, own: T) -> Shared<T> {
+        if let Some(known) = self.0.iter().find(|known| ***known == own) {
+            return known.clone();
+        }
+        if self.0.len() == Self::MOST {
+            self.0.remove(0);
+        }
+        let own = Shared::from(own);
+        self.0.push(own.clone());
+        own
+    }
+}
+
 struct Builder<'r, 'd, 'f> {
     document: &'r Document,
     known: &'r Known,
@@ -234,6 +254,9 @@ struct Builder<'r, 'd, 'f> {
     lists: HashMap<u32, Numbers>,
     anchors: HashSet<&'r str>,
     targets: Vec<&'r str>,
+    runs: Recent<RunProps>,
+    paragraphs: Recent<ParagraphProps>,
+    cells: Recent<CellProps>,
 }
 
 pub(crate) fn build<'r>(
@@ -250,6 +273,9 @@ pub(crate) fn build<'r>(
         lists: HashMap::new(),
         anchors: HashSet::new(),
         targets: Vec::new(),
+        runs: Recent(Vec::new()),
+        paragraphs: Recent(Vec::new()),
+        cells: Recent(Vec::new()),
     };
     let is_shown = |own: &&Part| !own.content.is_empty() || document.parts.is_empty();
     let parts = Some(&document.own).filter(is_shown).into_iter();
@@ -471,8 +497,12 @@ impl<'r> Builder<'r, '_, '_> {
                 }
             }
             (more, breaks, room) = (0, false, Twips::ZERO);
-            blocks.append(&mut own);
+            match blocks.is_empty() {
+                true => blocks = own,
+                false => blocks.append(&mut own),
+            }
         }
+        blocks.shrink_to_fit();
         Ok(blocks)
     }
 
@@ -482,14 +512,17 @@ impl<'r> Builder<'r, '_, '_> {
             let styles = &self.document.headings;
             run.overlay(&styles[usize::from(level - 1).min(styles.len() - 1)].run);
         }
-        run.overlay(&text.run);
+        if let Some(own) = &text.run {
+            run.overlay(own);
+        }
+        let props = ParagraphProps {
+            keep_next: text.keep_next.then_some(true),
+            widow_control: Some(true),
+            ..place.props(text.alignment)
+        };
         let mut paragraph = Paragraph {
-            props: ParagraphProps {
-                keep_next: text.keep_next.then_some(true),
-                widow_control: Some(true),
-                ..place.props(text.alignment)
-            },
-            mark: run.clone(),
+            props: self.paragraphs.share(props),
+            mark: self.runs.share(run.clone()),
             ..Paragraph::default()
         };
         if let Some(spacing) = text.line_height {
@@ -514,14 +547,17 @@ impl<'r> Builder<'r, '_, '_> {
             }
             paragraph.bookmarks.push(anchor.clone());
         }
+        paragraph.runs.reserve_exact(text.spans.len());
         for span in &text.spans {
             let mut props = run.clone();
-            props.overlay(&span.run);
+            if let Some(own) = &span.run {
+                props.overlay(own);
+            }
             if let Some(LinkTarget::Bookmark(target)) = span.link.as_deref() {
                 self.targets.push(target);
             }
             paragraph.runs.push(Run {
-                props,
+                props: self.runs.share(props),
                 link: span.link.clone(),
                 content: span.content.clone(),
                 ..Run::default()
@@ -688,7 +724,8 @@ impl<'r> Builder<'r, '_, '_> {
                 align: panel.align,
                 round,
                 ..CellProps::default()
-            },
+            }
+            .into(),
             blocks: self.stack(&panel.content, &inner)?,
             ..TableCell::default()
         })
@@ -709,7 +746,8 @@ impl<'r> Builder<'r, '_, '_> {
                 margins: margins(vertical, horizontal),
                 align: panel.align,
                 ..CellProps::default()
-            },
+            }
+            .into(),
             blocks: self.panel(panel, &inner)?,
             ..blank()
         })
@@ -772,7 +810,7 @@ impl<'r> Builder<'r, '_, '_> {
         for cells in &table.header {
             let mut row = self.table_row(table, cells, &widths, &mut covered, &styled)?;
             row.header = true;
-            paint(&mut row, table.header_background);
+            self.paint(&mut row, table.header_background);
             rows.push(row);
         }
         if covered.iter().any(|(rows, _)| *rows > 0) {
@@ -780,7 +818,7 @@ impl<'r> Builder<'r, '_, '_> {
         }
         for (i, cells) in table.rows.iter().enumerate() {
             let mut row = self.table_row(table, cells, &widths, &mut covered, place)?;
-            paint(&mut row, table.stripes.filter(|_| i % 2 == 1));
+            self.paint(&mut row, table.stripes.filter(|_| i % 2 == 1));
             rows.push(row);
         }
         if covered.iter().any(|(rows, _)| *rows > 0) {
@@ -794,7 +832,7 @@ impl<'r> Builder<'r, '_, '_> {
         for cells in &table.footer {
             let mut row = self.table_row(table, cells, &widths, &mut covered, &styled)?;
             row.footer = true;
-            paint(&mut row, table.header_background);
+            self.paint(&mut row, table.header_background);
             rows.push(row);
         }
         if covered.iter().any(|(rows, _)| *rows > 0) {
@@ -886,6 +924,15 @@ impl<'r> Builder<'r, '_, '_> {
         })
     }
 
+    /// Colours the cells of a row that have no colour of their own.
+    fn paint(&mut self, row: &mut TableRow, color: Option<Rgb>) {
+        for cell in &mut row.cells {
+            let mut props = std::mem::take(&mut cell.props).into_inner();
+            props.background = props.background.or(color.map(Some));
+            cell.props = self.cells.share(props);
+        }
+    }
+
     fn list(&mut self, list: &'r List, place: &Place) -> Result<Vec<Block>> {
         let letter = self.usual(place).size.unwrap_or(size(10.0)).0 as f32;
         let last = list
@@ -913,7 +960,7 @@ impl<'r> Builder<'r, '_, '_> {
             let at = own.iter().take_while(|block| is_empty(block)).count();
             if !matches!(own.get(at), Some(Block::Paragraph(p)) if is_free(p)) {
                 let empty = Paragraph {
-                    mark: place.run.clone(),
+                    mark: place.run.clone().into(),
                     ..Paragraph::default()
                 };
                 own.insert(at, Block::Paragraph(empty));
@@ -1006,7 +1053,7 @@ impl<'r> Builder<'r, '_, '_> {
                 leader: Some('.'),
             };
             let run = Run {
-                props: place.run.clone(),
+                props: place.run.clone().into(),
                 link: Some(Arc::new(LinkTarget::Bookmark(Heading::bookmark(index)))),
                 content: vec![
                     Inline::Text(heading.text.clone()),
@@ -1021,8 +1068,9 @@ impl<'r> Builder<'r, '_, '_> {
                     alignment: None,
                     indent_start: Some(Twips(indent)),
                     ..place.props(None)
-                },
-                mark: place.run.clone(),
+                }
+                .into(),
+                mark: place.run.clone().into(),
                 runs: vec![run],
                 ..Paragraph::default()
             })];
@@ -1139,7 +1187,7 @@ impl<'r> Builder<'r, '_, '_> {
                 let mut props = tiny();
                 props.spacing = Some((across - Twips(6)).max(Twips::ZERO));
                 runs.push(Run {
-                    props,
+                    props: props.into(),
                     content: vec![Inline::Text(" ".into())],
                     ..Run::default()
                 });
@@ -1166,8 +1214,9 @@ impl<'r> Builder<'r, '_, '_> {
                 line_align: Some(wrap.align),
                 line_height: LineSpacing::Leading(down).into(),
                 ..place.props(wrap.alignment)
-            },
-            mark: tiny(),
+            }
+            .into(),
+            mark: tiny().into(),
             runs,
             ..Paragraph::default()
         })])
@@ -1253,9 +1302,9 @@ fn least_height(asked: Option<Twips>, cells: &[TableCell]) -> Option<RowHeight> 
 /// A paragraph that is only this object.
 fn alone(drawing: Drawing, alignment: Option<Alignment>, place: &Place) -> Paragraph {
     Paragraph {
-        props: place.props(alignment),
+        props: place.props(alignment).into(),
         // The line has no text, so nothing else gives it a height.
-        mark: tiny(),
+        mark: tiny().into(),
         runs: vec![object(drawing)],
         ..Paragraph::default()
     }
@@ -1263,7 +1312,7 @@ fn alone(drawing: Drawing, alignment: Option<Alignment>, place: &Place) -> Parag
 
 fn object(drawing: Drawing) -> Run {
     Run {
-        props: tiny(),
+        props: tiny().into(),
         content: vec![Inline::Drawing(Arc::new(drawing))],
         ..Run::default()
     }
@@ -1330,8 +1379,8 @@ fn thin(height: Twips, change: impl FnOnce(&mut ParagraphProps)) -> Block {
     };
     change(&mut props);
     Block::Paragraph(Paragraph {
-        props,
-        mark: tiny(),
+        props: props.into(),
+        mark: tiny().into(),
         ..Paragraph::default()
     })
 }
@@ -1361,15 +1410,6 @@ fn border(width: f32, color: Rgb) -> Border {
         width: length(width),
         color,
         space: Twips::ZERO,
-    }
-}
-
-/// Gives cells without a background this one.
-fn paint(row: &mut TableRow, color: Option<Rgb>) {
-    if let Some(color) = color {
-        for cell in &mut row.cells {
-            cell.props.background.get_or_insert(Some(color));
-        }
     }
 }
 

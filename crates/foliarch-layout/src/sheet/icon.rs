@@ -54,7 +54,7 @@ pub(super) fn draw(icon: Icon, area: Area) -> Vec<Item> {
             fill: fill.map(Into::into),
             stroke,
         };
-        out.push(Item::Path(area, outline));
+        out.push(Item::Path(area, Box::new(outline)));
     };
     let mut plain = |path: Vec<PathCommand>, tone: Tone| {
         let [fill, line] = colors(tone);

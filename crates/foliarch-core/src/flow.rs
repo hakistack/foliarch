@@ -375,7 +375,7 @@ fn finish_row(row: Row, grid: &[i32], table: &TableProps) -> TableRow {
             grid_span: span.unwrap_or(1),
             vertical_merge: own.vertical_merge,
             width: edges.map(|(a, b)| Width::Fixed(Twips(b - a))),
-            props: own.props,
+            props: own.props.into(),
             change: None,
             blocks,
         };

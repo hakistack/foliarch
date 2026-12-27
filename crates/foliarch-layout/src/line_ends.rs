@@ -34,7 +34,9 @@ pub(crate) fn with_ends(source: &ShapeOutline, area: Area) -> Vec<Item> {
         stroke: source.stroke,
     };
     let outlines = [line].into_iter().chain(marks);
-    outlines.map(|outline| Item::Path(UNIT, outline)).collect()
+    outlines
+        .map(|outline| Item::Path(UNIT, Box::new(outline)))
+        .collect()
 }
 
 /// Draws one mark, and shortens the line so that it ends inside of it.

@@ -1546,7 +1546,8 @@ impl Painter<'_> {
 
     /// Emits the text collected so far with its decorations.
     fn flush(&mut self) {
-        if let Some(run) = self.run.take() {
+        if let Some(mut run) = self.run.take() {
+            run.glyphs.glyphs.shrink_to_fit();
             let from = run.glyphs.x;
             self.decorate(run.style, from, Some(run.glyphs), run.is_bare);
         }

@@ -19,64 +19,69 @@ macro_rules! formatting {
             #[must_use]
             pub fn font(mut self, family: impl Into<String>) -> Self {
                 let family = Some(family.into());
-                self.run.font_east_asia = family.clone();
-                self.run.font_complex = family.clone();
-                self.run.font = family;
+                let run = self.run_mut();
+                run.font_east_asia = family.clone();
+                run.font_complex = family.clone();
+                run.font = family;
                 self
             }
 
             /// Size of the letters in points.
             #[must_use]
             pub fn size(mut self, points: f32) -> Self {
-                self.run.size = Some(size(points));
-                self.run.size_complex = self.run.size;
+                let run = self.run_mut();
+                run.size = Some(size(points));
+                run.size_complex = run.size;
                 self
             }
 
             /// Bold.
             #[must_use]
             pub fn bold(mut self) -> Self {
-                self.run.bold = Some(true);
-                self.run.bold_complex = Some(true);
+                let run = self.run_mut();
+                run.bold = Some(true);
+                run.bold_complex = Some(true);
                 self
             }
 
             /// Neither bold nor italic, in a place where text would be.
             #[must_use]
             pub fn regular(mut self) -> Self {
-                self.run.bold = Some(false);
-                self.run.bold_complex = Some(false);
-                self.run.italic = Some(false);
-                self.run.italic_complex = Some(false);
+                let run = self.run_mut();
+                run.bold = Some(false);
+                run.bold_complex = Some(false);
+                run.italic = Some(false);
+                run.italic_complex = Some(false);
                 self
             }
 
             /// Italic.
             #[must_use]
             pub fn italic(mut self) -> Self {
-                self.run.italic = Some(true);
-                self.run.italic_complex = Some(true);
+                let run = self.run_mut();
+                run.italic = Some(true);
+                run.italic_complex = Some(true);
                 self
             }
 
             /// With a line below.
             #[must_use]
             pub fn underline(mut self) -> Self {
-                self.run.underline = Some(Some(Underline::default()));
+                self.run_mut().underline = Some(Some(Underline::default()));
                 self
             }
 
             /// Crossed out.
             #[must_use]
             pub fn strike(mut self) -> Self {
-                self.run.strike = Some(true);
+                self.run_mut().strike = Some(true);
                 self
             }
 
             /// Colour behind the letters.
             #[must_use]
             pub fn highlight(mut self, color: Rgb) -> Self {
-                self.run.background = Some(Some(color));
+                self.run_mut().background = Some(Some(color));
                 self
             }
 
@@ -84,14 +89,14 @@ macro_rules! formatting {
             #[must_use]
             pub fn letter_spacing(mut self, points: f32) -> Self {
                 let space = (points * 20.0).round().clamp(-200.0, 2000.0);
-                self.run.spacing = Some(Twips(space as i32));
+                self.run_mut().spacing = Some(Twips(space as i32));
                 self
             }
 
             /// Colour of the letters.
             #[must_use]
             pub fn color(mut self, color: Rgb) -> Self {
-                self.run.color = Some(Color::Rgb(color));
+                self.run_mut().color = Some(Color::Rgb(color));
                 self
             }
         }
@@ -109,12 +114,17 @@ impl Style {
     pub fn new() -> Self {
         Self::default()
     }
+
+    fn run_mut(&mut self) -> &mut RunProps {
+        &mut self.run
+    }
 }
 
 /// A piece of a [`Text`] with formatting of its own.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Span {
-    pub(crate) run: RunProps,
+    /// Most pieces have none.
+    pub(crate) run: Option<Box<RunProps>>,
     pub(crate) link: Option<Arc<LinkTarget>>,
     pub(crate) content: Vec<Inline>,
 }
@@ -138,10 +148,15 @@ impl Span {
                 }
             }
         }
+        content.shrink_to_fit();
         Self {
             content,
             ..Self::default()
         }
+    }
+
+    fn run_mut(&mut self) -> &mut RunProps {
+        self.run.get_or_insert_default()
     }
 
     fn field(kind: FieldKind) -> Self {
@@ -178,14 +193,14 @@ impl Span {
     /// Smaller and raised.
     #[must_use]
     pub fn superscript(mut self) -> Self {
-        self.run.vertical_align = Some(VerticalAlign::Superscript);
+        self.run_mut().vertical_align = Some(VerticalAlign::Superscript);
         self
     }
 
     /// Smaller and lowered.
     #[must_use]
     pub fn subscript(mut self) -> Self {
-        self.run.vertical_align = Some(VerticalAlign::Subscript);
+        self.run_mut().vertical_align = Some(VerticalAlign::Subscript);
         self
     }
 }
@@ -206,7 +221,7 @@ impl<T: AsRef<str>> From<T> for Span {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Text {
     /// Formatting of the pieces that set none.
-    pub(crate) run: RunProps,
+    pub(crate) run: Option<Box<RunProps>>,
     pub(crate) spans: Vec<Span>,
     pub(crate) alignment: Option<Alignment>,
     pub(crate) line_height: Option<LineSpacing>,
@@ -224,8 +239,16 @@ impl Text {
     /// Adds a piece at the end.
     #[must_use]
     pub fn span(mut self, span: impl Into<Span>) -> Self {
+        if self.spans.is_empty() {
+            // Most texts have no other one.
+            self.spans.reserve_exact(1);
+        }
         self.spans.push(span.into());
         self
+    }
+
+    fn run_mut(&mut self) -> &mut RunProps {
+        self.run.get_or_insert_default()
     }
 
     fn aligned(mut self, alignment: Alignment) -> Self {

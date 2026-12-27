@@ -65,7 +65,7 @@ pub(crate) fn draw(math: Node, size: Twips) -> DrawingContent {
     };
     let paragraph = Paragraph {
         runs: vec![Run {
-            props,
+            props: props.into(),
             content: vec![Inline::Equation(equation.into())],
             ..Default::default()
         }],

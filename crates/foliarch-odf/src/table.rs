@@ -266,7 +266,7 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
                 let name = get(n, "table:style-name").or(usual);
                 let name = name.or_else(|| get(columns[at], "table:default-cell-style-name"));
                 let chain = self.styles.chain("table-cell", name);
-                cell.props = cell_props(&chain);
+                cell.props = cell_props(&chain).into();
                 if cell.props.background.flatten().is_none() {
                     cell.props.background = Some(fill);
                 }

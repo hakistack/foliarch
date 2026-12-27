@@ -682,6 +682,7 @@ impl Flow<'_, '_> {
             };
         }
         placed.append(&mut beside);
+        placed.shrink_to_fit();
         Ok((placed, y.max(lowest)))
     }
 
@@ -1044,8 +1045,9 @@ impl Flow<'_, '_> {
                                 num_id: Some(0),
                                 level: None,
                             },
-                            ..paragraph.props.clone()
-                        },
+                            ..paragraph.props.clone().into_inner()
+                        }
+                        .into(),
                         mark: paragraph.mark.clone(),
                         ..Default::default()
                     });
@@ -1074,7 +1076,7 @@ impl Flow<'_, '_> {
                 column.section_start = false;
             } else {
                 let props = &mut parts[0].props;
-                props.numbering = first.props.numbering;
+                props.numbering = first.props.numbering.clone();
                 props.first_line = first.props.first_line;
                 if settings.compatibility_mode < 15 {
                     props.space_before = first.props.space_before;
@@ -1225,6 +1227,7 @@ impl Flow<'_, '_> {
             if fills && let Some((color, [left, right])) = spacing.shade {
                 items.insert(0, rect(left, -between, right - left, between, color));
             }
+            items.shrink_to_fit();
             let mut notes = Vec::new();
             for note in line.notes {
                 match self.doc.notes.get(note).map(|note| note.kind) {
@@ -1344,7 +1347,12 @@ pub(crate) fn paragraph_props(
     let styles = &doc.styles;
     let id = styles.paragraph_style_id(&paragraph.props);
     let chain = styles.chain(id, StyleKind::Paragraph);
-    let layers = || chain.iter().map(|s| &s.paragraph).chain([&paragraph.props]);
+    let layers = || {
+        chain
+            .iter()
+            .map(|s| &s.paragraph)
+            .chain([&*paragraph.props])
+    };
     let mut out = styles.default_paragraph.clone();
     out.overlay(table_style);
     for layer in layers() {

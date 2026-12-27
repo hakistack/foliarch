@@ -128,7 +128,7 @@ fn silhouette(items: &[Item], color: Rgb, with_text: bool, budget: &mut u64) -> 
                         stroke
                     }),
                 };
-                Item::Path(*area, outline)
+                Item::Path(*area, Box::new(outline))
             }
             Item::Image(area, picture) => match shadow_picture(picture, color, budget) {
                 Some(picture) => Item::Image(*area, picture),
