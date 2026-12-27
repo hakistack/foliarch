@@ -30,8 +30,11 @@ mod table;
 mod text;
 mod watch;
 
+use std::collections::HashMap;
+
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use foliarch_core::word::Metadata;
+use foliarch_layout::{Destination, FontSet, PageSink};
 
 pub use assets::{Loader, Sources};
 pub use foliarch_core::{Diagnostic, Diagnostics, Error, Limits, Result};
@@ -144,19 +147,28 @@ impl Html {
         fonts: &'l FontLibrary,
         limits: &Limits,
     ) -> Result<(Layout<'l>, Metadata, Diagnostics)> {
-        let usual = self.page_box();
-        let is_continuous = self.page.is_continuous();
-        with_stack(|| {
-            let watch = Watch::new(limits, &self.stop);
-            let (text, sources) = (&self.text, &self.sources);
-            render::render(text, sources, usual, is_continuous, fonts, limits, &watch)
-        })
+        with_stack(|| self.layout_to(fonts, limits, None))
+    }
+
+    /// Divides the document into pages and gives them to the sink, if there is one.
+    fn layout_to<'l>(
+        &self,
+        fonts: &'l FontLibrary,
+        limits: &Limits,
+        sink: Option<&mut dyn PageSink>,
+    ) -> Result<(Layout<'l>, Metadata, Diagnostics)> {
+        let mut kept = Kept(Vec::new());
+        let sink = sink.unwrap_or(&mut kept);
+        let watch = Watch::new(limits, &self.stop);
+        let (mut layout, metadata, diagnostics) =
+            render::render(self, fonts, limits, &watch, sink)?;
+        layout.pages = kept.0;
+        Ok((layout, metadata, diagnostics))
     }
 
     /// Writes the document as a PDF file. See [`Html::layout`].
     pub fn pdf(&self, fonts: &FontLibrary, limits: &Limits) -> Result<Pdf> {
-        let (layout, metadata, diagnostics) = self.layout(fonts, limits)?;
-        Pdf::write(&layout, &metadata, limits, diagnostics)
+        with_stack(|| foliarch_pdf::write_pdf(limits, |sink| self.layout_to(fonts, limits, sink)))
     }
 
     /// Returns the text of the document, with one line for each block and tabs between cells.
@@ -175,5 +187,18 @@ impl Html {
             size: self.page.size().map(|side| side * PIXELS),
             margins: [vertical, horizontal, vertical, horizontal],
         }
+    }
+}
+
+/// Pages that stay in memory.
+struct Kept(Vec<foliarch_layout::Page>);
+
+impl PageSink for Kept {
+    fn page(&mut self, page: foliarch_layout::Page, _: &FontSet, _: &HashMap<String, Destination>) {
+        self.0.push(page);
+    }
+
+    fn restart(&mut self) {
+        self.0.clear();
     }
 }

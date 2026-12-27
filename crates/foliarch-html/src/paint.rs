@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use foliarch_core::drawing::{
@@ -30,6 +31,9 @@ use crate::table::Table;
 pub(crate) const TWIPS: f32 = 15.0;
 /// Part of a pixel over the end of a page that nobody sees.
 const SLIVER: f64 = 0.5;
+/// Pixels that lines of text and lines between cells are away from their places at the most. What
+/// is further away from a page is not looked at for it.
+const LINE_REACH: f64 = 1000.0;
 /// Most copies of an image behind a box.
 const MAX_TILES: usize = 10_000;
 /// Distance of the control points of a quarter circle from its ends.
@@ -106,6 +110,16 @@ pub(crate) struct Fixed {
     pub at: [f32; 2],
 }
 
+/// What to do with the boxes of a document. All of it at once needs all pages in memory.
+#[derive(Clone, Debug)]
+pub(crate) enum Pass {
+    All,
+    /// Only find the places of elements and report problems.
+    Places,
+    /// Only draw some pages, after [`Pass::Places`].
+    Pages(Range<usize>),
+}
+
 pub(crate) struct Painter<'s, 'a, 'd, 'l, 'p> {
     pub shared: Shared<'s, 'd, 'l>,
     boxes: &'a Boxes,
@@ -120,6 +134,7 @@ pub(crate) struct Painter<'s, 'a, 'd, 'l, 'p> {
     stack: Vec<Items>,
     /// Elements besides those with a name whose place counts.
     noted: HashSet<NodeId>,
+    pass: Pass,
 }
 
 /// What a box holds in the order in which it is drawn.
@@ -168,7 +183,41 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
             whole: None,
             stack: vec![Items::new()],
             noted,
+            pass: Pass::All,
         }
+    }
+
+    /// Does only a part of the work.
+    pub fn pass(mut self, pass: Pass) -> Self {
+        self.pass = pass;
+        self
+    }
+
+    /// Whether this pass draws on a page.
+    fn draws_on(&self, page: usize) -> bool {
+        match &self.pass {
+            Pass::All => true,
+            Pass::Places => false,
+            Pass::Pages(pages) => pages.contains(&page),
+        }
+    }
+
+    /// Whether a part of the strip is surely not on the pages that this pass draws. This only
+    /// saves time, because [`Self::emit`] decides.
+    fn is_elsewhere(&self, from: f64, to: f64) -> bool {
+        let Pass::Pages(pages) = &self.pass else {
+            return false;
+        };
+        if self.whole.is_some() || self.repeat.is_some() {
+            return false;
+        }
+        // Places in columns say nothing about the page.
+        if region(from).or(region(to)).is_some() {
+            return false;
+        }
+        let top = |page: usize| self.pages.get(page).map(|page| page.top);
+        let is_before = pages.start > 0 && top(pages.start).is_some_and(|top| to < top - 1.0);
+        is_before || top(pages.end).is_some_and(|top| from > top + 1.0)
     }
 
     /// Draws everything and returns it by page.
@@ -289,7 +338,9 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
     }
 
     fn emit(&mut self, spot: Spot, item: Item) {
-        if let Some(items) = self.stack.last_mut() {
+        if self.draws_on(spot.0)
+            && let Some(items) = self.stack.last_mut()
+        {
             items.entry(spot).or_default().push(item);
         }
     }
@@ -299,6 +350,9 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         let end = frame.y + f64::from(frame.height);
         let slices = self.slices(frame.y, end);
         for slice in slices {
+            if !self.draws_on(slice.spot.0) {
+                continue;
+            }
             let y = (frame.y + slice.dy) as f32;
             let area = area(frame.x + slice.dx as f32, y, frame.width, frame.height);
             let items = item(area);
@@ -526,6 +580,10 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         if !style.text.visible {
             return;
         }
+        let has_more = !style.shadows.is_empty() || matches!(own.kind, Kind::Table(_));
+        if !has_more && self.is_elsewhere(frame.y, frame.y + f64::from(frame.height)) {
+            return;
+        }
         let node = &self.trees[self.paged.places[id].tree].nodes[id];
         let table = match &own.kind {
             Kind::Table(table) => {
@@ -588,7 +646,9 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
     /// Remembers where an element is that is a heading, has a name for links, or that the
     /// content of the pages depends on.
     fn note(&mut self, element: Option<NodeId>, y: f64) {
-        let Some(element) = element else { return };
+        let Some(element) = element.filter(|_| !matches!(self.pass, Pass::Pages(_))) else {
+            return;
+        };
         let document = self.shared.document;
         let is_heading = || {
             let name = document.html_name(element);
@@ -641,6 +701,9 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
     }
 
     fn report(&mut self, code: &'static str, message: &str) {
+        if let Pass::Pages(_) = self.pass {
+            return;
+        }
         self.shared
             .diagnostics
             .report(DiagnosticKind::Unsupported, code, message);
@@ -1587,6 +1650,9 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         let rows = &self.paged.rows[&id];
         let [top, height] = rows[row];
         let cells = table.row_cells(row);
+        if cells.len() > 1 && self.is_elsewhere(top, top + height) {
+            return;
+        }
         let frames: Vec<Frame> = cells
             .iter()
             .filter_map(|cell| self.frame(cell.index))
@@ -1671,6 +1737,10 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         };
         // Equal lines next to each other are one, so that dashes go on.
         for row in start..=end {
+            let [first, last] = [row.max(1) - 1, row.min(rows.len() - 1)].map(|row| rows[row]);
+            if self.is_elsewhere(first[0] - LINE_REACH, last[0] + last[1] + LINE_REACH) {
+                continue;
+            }
             let mut column = 0;
             while column < columns {
                 let own = shared.above(row, column);
@@ -1765,6 +1835,11 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
             let Some(slice) = self.slices(own.page, own.page).first().copied() else {
                 continue;
             };
+            if let Pass::Pages(_) = self.pass
+                && !self.draws_on(slice.spot.0)
+            {
+                continue;
+            }
             self.repeat = Some((slice.spot, own.shift));
             let [start, end] = own.rows;
             for row in start..end {
@@ -1935,6 +2010,16 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
             return;
         };
         let node = &self.trees[paged.places[id].tree].nodes[id];
+        // Plain text is where its lines are, which can go on below the box.
+        let below = node.lines.last().map_or(0.0, |line| line.top + line.height);
+        let end = frame.y + f64::from(frame.height + below);
+        if self.is_elsewhere(frame.y - LINE_REACH, end + LINE_REACH)
+            && let Kind::Inline(own) = &self.boxes.all[id].kind
+            && matches!(own.pieces[..], [(_, Piece::Text(..))])
+            && !paged.has_divided_lines(id)
+        {
+            return;
+        }
         let left = node.layout.padding.left + node.layout.border.left;
         self.lines_at(id, frame.x + left, &paged.tops(id, node));
     }
@@ -1970,8 +2055,10 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
                         let color = style.text.color;
                         let opacity = color.opacity * span_opacity(inline, own.span);
                         let place = [x + own.x + dx, own.width];
+                        let is_drawn = !matches!(self.pass, Pass::Places)
+                            && !self.is_elsewhere(baseline, baseline);
                         self.decorations(style, *font, place, baseline, false);
-                        if opacity > 0.0 {
+                        if opacity > 0.0 && is_drawn {
                             let run = GlyphRun {
                                 font: *font,
                                 size: size * TWIPS,

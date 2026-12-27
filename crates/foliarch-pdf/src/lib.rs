@@ -14,8 +14,8 @@ use foliarch_core::drawing::{
 use foliarch_core::word::{LinkTarget, Metadata, Rgb};
 use foliarch_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use foliarch_layout::{
-    Area, Destination, DocumentFont, FontId, GlyphRun, Group, Heading, Item, Layout,
-    Outline as Shape, TextMode,
+    Area, Destination, DocumentFont, FontId, FontSet, GlyphRun, Group, Heading, Item, Layout,
+    Outline as Shape, Page, PageSink, TextMode,
 };
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{LinkAnnotation, Target};
@@ -63,73 +63,145 @@ pub fn export_pdf(
     limits: &Limits,
     diagnostics: &mut Diagnostics,
 ) -> Result<Vec<u8>> {
-    let mut exporter = Exporter {
-        layout,
-        limits,
-        diagnostics,
-        fonts: HashMap::new(),
-        images: HashMap::new(),
-        files: HashMap::new(),
-        damaged: HashSet::new(),
-        version: PdfVersion::Pdf17,
-    };
-    match exporter.document(metadata) {
+    let mut exporter = Exporter::new(limits);
+    let result = match exporter.finish(layout, metadata) {
         Err(KrillaError::Image(..)) => {
             // Pixels are decoded only at the end, and the error names just
             // one image, so find every damaged one before trying again.
-            exporter.find_damaged_images();
-            exporter.document(metadata)
+            exporter.painter.find_damaged_images();
+            exporter.finish(layout, metadata)
         }
         Err(KrillaError::Pdf(_, PdfError::VersionMismatch(version), _)) => {
-            exporter.version = version;
-            exporter.document(metadata)
+            exporter.painter.version = version;
+            exporter.document = new_document(version);
+            exporter.finish(layout, metadata)
         }
         result => result,
-    }
-    .map_err(|error| Error::Export {
-        format: "pdf",
-        message: error.to_string(),
+    };
+    diagnostics.extend(exporter.painter.diagnostics);
+    result.map_err(failure)
+}
+
+/// Lays out a document and writes its pages as PDF one after the other, as [`export_pdf`]
+/// does. Those that nothing refers to are never in memory together.
+///
+/// `lay_out` gives finished pages to the sink, if there is one, and returns the rest.
+pub fn write_pdf<'l>(
+    limits: &Limits,
+    mut lay_out: impl FnMut(Option<&mut dyn PageSink>) -> Result<(Layout<'l>, Metadata, Diagnostics)>,
+) -> Result<document::Pdf> {
+    let mut exporter = Exporter::new(limits);
+    let (layout, metadata, mut diagnostics) = lay_out(Some(&mut exporter))?;
+    let pages = exporter.pages + layout.pages.len();
+    let result = match exporter.lacks_links {
+        true => None,
+        false => Some(exporter.finish(&layout, &metadata)),
+    };
+    let bytes = match result {
+        None
+        | Some(Err(
+            KrillaError::Image(..) | KrillaError::Pdf(_, PdfError::VersionMismatch(_), _),
+        )) => {
+            // Targets of links, damaged images and other versions are only known at the end,
+            // and need all pages again.
+            drop(layout);
+            let layout;
+            (layout, _, diagnostics) = lay_out(None)?;
+            export_pdf(&layout, &metadata, limits, &mut diagnostics)?
+        }
+        Some(result) => {
+            diagnostics.extend(exporter.painter.diagnostics);
+            result.map_err(failure)?
+        }
+    };
+    Ok(document::Pdf {
+        bytes,
+        pages,
+        diagnostics,
     })
 }
 
-struct Exporter<'a, 'l> {
-    layout: &'a Layout<'l>,
-    limits: &'a Limits,
-    diagnostics: &'a mut Diagnostics,
-    fonts: HashMap<FontId, Option<Font>>,
-    /// Images by the address of their data, which pages share.
-    images: HashMap<*const u8, Option<Image>>,
-    /// PDF files by the address of their data.
-    files: HashMap<*const u8, Option<PdfDocument>>,
-    damaged: HashSet<*const u8>,
-    version: PdfVersion,
+fn failure(error: KrillaError) -> Error {
+    Error::Export {
+        format: "pdf",
+        message: error.to_string(),
+    }
 }
 
-impl Exporter<'_, '_> {
-    fn document(&mut self, metadata: &Metadata) -> Result<Vec<u8>, KrillaError> {
-        let configuration = ConfigurationBuilder::new().with_version(self.version);
-        let mut document = Document::new_with(SerializeSettings {
-            // Only validators can disagree with a version.
-            configuration: configuration.finish().unwrap_or_default(),
-            ..SerializeSettings::default()
-        });
-        document.set_metadata(pdf_metadata(metadata));
-        for page in &self.layout.pages {
-            let (width, height) = (page.width.to_points(), page.height.to_points());
-            let settings = PageSettings::from_wh(width.max(1.0), height.max(1.0));
-            let mut target = document.start_page_with(settings.unwrap_or_default());
-            let mut surface = target.surface();
-            self.items(&page.items, &mut surface);
-            surface.finish();
-            let mut links = Vec::new();
-            self.links(&page.items, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &mut links);
-            for link in links {
-                target.add_annotation(link.into());
-            }
-            target.finish();
-        }
+fn new_document(version: PdfVersion) -> Document {
+    let configuration = ConfigurationBuilder::new().with_version(version);
+    Document::new_with(SerializeSettings {
+        // Only validators can disagree with a version.
+        configuration: configuration.finish().unwrap_or_default(),
+        ..SerializeSettings::default()
+    })
+}
 
-        let mut headings = self.layout.headings.iter().peekable();
+struct Exporter<'a> {
+    document: Document,
+    /// Number of the pages that came one by one.
+    pages: usize,
+    /// Whether one of them has links whose targets are not known.
+    lacks_links: bool,
+    painter: Painter<'a>,
+}
+
+impl PageSink for Exporter<'_> {
+    fn page(&mut self, page: Page, fonts: &FontSet, places: &HashMap<String, Destination>) {
+        self.pages += 1;
+        self.lacks_links |= lacks_places(&page.items, places);
+        self.add_page(&page, fonts, places);
+    }
+
+    fn restart(&mut self) {
+        *self = Self::new(self.painter.limits);
+    }
+}
+
+impl<'a> Exporter<'a> {
+    fn new(limits: &'a Limits) -> Self {
+        let version = PdfVersion::Pdf17;
+        Self {
+            document: new_document(version),
+            pages: 0,
+            lacks_links: false,
+            painter: Painter {
+                limits,
+                diagnostics: Diagnostics::default(),
+                fonts: HashMap::new(),
+                images: HashMap::new(),
+                files: HashMap::new(),
+                damaged: HashSet::new(),
+                version,
+            },
+        }
+    }
+
+    fn add_page(&mut self, page: &Page, fonts: &FontSet, bookmarks: &HashMap<String, Destination>) {
+        let (width, height) = (page.width.to_points(), page.height.to_points());
+        let settings = PageSettings::from_wh(width.max(1.0), height.max(1.0));
+        let mut target = self.document.start_page_with(settings.unwrap_or_default());
+        let mut surface = target.surface();
+        self.painter.items(&page.items, fonts, &mut surface);
+        surface.finish();
+        let mut links = Vec::new();
+        let place = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        add_links(&page.items, bookmarks, &place, &mut links);
+        for link in links {
+            target.add_annotation(link.into());
+        }
+        target.finish();
+    }
+
+    /// Adds the pages of a layout after those that came one by one, and ends the file.
+    fn finish(&mut self, layout: &Layout, metadata: &Metadata) -> Result<Vec<u8>, KrillaError> {
+        for page in &layout.pages {
+            self.add_page(page, &layout.fonts, &layout.bookmarks);
+        }
+        let next = new_document(self.painter.version);
+        let mut document = std::mem::replace(&mut self.document, next);
+        document.set_metadata(pdf_metadata(metadata));
+        let mut headings = layout.headings.iter().peekable();
         let mut outline = Outline::new();
         while let Some(node) = outline_node(&mut headings) {
             outline.push_child(node);
@@ -137,11 +209,27 @@ impl Exporter<'_, '_> {
         document.set_outline(outline);
         document.finish()
     }
+}
 
-    fn items(&mut self, items: &[Item], surface: &mut Surface) {
+/// Draws the items of pages.
+struct Painter<'a> {
+    limits: &'a Limits,
+    diagnostics: Diagnostics,
+    fonts: HashMap<FontId, Option<Font>>,
+    /// Images by the address of their data, which pages share and which is kept so that the
+    /// address stays its own.
+    images: HashMap<*const u8, (Arc<[u8]>, Option<Image>)>,
+    /// PDF files by the address of their data.
+    files: HashMap<*const u8, (Arc<[u8]>, Option<PdfDocument>)>,
+    damaged: HashSet<*const u8>,
+    version: PdfVersion,
+}
+
+impl Painter<'_> {
+    fn items(&mut self, items: &[Item], fonts: &FontSet, surface: &mut Surface) {
         for item in items {
             match item {
-                Item::Text(run) => self.text(run, surface),
+                Item::Text(run) => self.text(run, fonts, surface),
                 Item::Rect(area, color) => fill(*area, *color, surface),
                 Item::Path(area, shape) => self.shape(*area, shape, surface),
                 Item::Image(area, picture) => self.image(*area, picture, surface),
@@ -163,7 +251,7 @@ impl Exporter<'_, '_> {
                     if group.opacity < 1.0 {
                         surface.push_opacity(share(group.opacity));
                     }
-                    self.items(&group.items, surface);
+                    self.items(&group.items, fonts, surface);
                     if group.opacity < 1.0 {
                         surface.pop();
                     }
@@ -176,27 +264,8 @@ impl Exporter<'_, '_> {
         }
     }
 
-    fn links(&self, items: &[Item], transform: &[f32; 6], out: &mut Vec<LinkAnnotation>) {
-        for item in items {
-            match item {
-                Item::Link(area, link) => {
-                    let rect = rect(turned_box(*area, transform));
-                    if let Some(rect) = rect
-                        && let Some(link) = self.link(link)
-                    {
-                        out.push(LinkAnnotation::new(rect, link));
-                    }
-                }
-                Item::Group(group) => {
-                    self.links(&group.items, &concat(transform, &group.transform), out);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn text(&mut self, run: &GlyphRun, surface: &mut Surface) {
-        let source = self.layout.fonts.get(run.font);
+    fn text(&mut self, run: &GlyphRun, fonts: &FontSet, surface: &mut Surface) {
+        let source = fonts.get(run.font);
         let font = self.fonts.entry(run.font).or_insert_with(|| {
             let data = Data::from(source.face.data().clone());
             let weight = source.face.weight().map(|own| (Tag::new(b"wght"), own));
@@ -302,9 +371,10 @@ impl Exporter<'_, '_> {
     }
 
     fn pdf_page(&mut self, area: Area, file: &Arc<[u8]>, index: usize, surface: &mut Surface) {
-        let document = self.files.entry(file.as_ptr()).or_insert_with(|| {
-            let pdf = Pdf::new(Arc::new(file.clone())).ok()?;
-            Some(PdfDocument::new(Arc::new(pdf)))
+        let (_, document) = self.files.entry(file.as_ptr()).or_insert_with(|| {
+            let pdf = Pdf::new(Arc::new(file.clone())).ok();
+            let document = pdf.map(|pdf| PdfDocument::new(Arc::new(pdf)));
+            (file.clone(), document)
         });
         let Some(document) = document else {
             let message = "the pages of a PDF file were left out, because it is damaged";
@@ -330,7 +400,7 @@ impl Exporter<'_, '_> {
                     None
                 }
             };
-            self.images.insert(key, image);
+            self.images.insert(key, (data.clone(), image));
         }
         let [left, top, right, bottom] = picture.crop;
         // The whole image, of which only the part inside `area` shows.
@@ -339,7 +409,7 @@ impl Exporter<'_, '_> {
         let clip = (picture.crop != [0.0; 4])
             .then(|| rect_path(area))
             .flatten();
-        if let Some(Some(image)) = self.images.get(&key)
+        if let Some((_, Some(image))) = self.images.get(&key)
             && !self.damaged.contains(&key)
             && let Some(size) = Size::from_wh(width / 20.0, height / 20.0)
         {
@@ -478,16 +548,11 @@ impl Exporter<'_, '_> {
 
     /// Exports every image on its own to see which ones fail.
     fn find_damaged_images(&mut self) {
-        for (key, image) in std::mem::take(&mut self.images) {
+        for (key, (data, image)) in std::mem::take(&mut self.images) {
             if let Some(image) = &image
                 && let Some(size) = Size::from_wh(1.0, 1.0)
             {
-                let configuration = ConfigurationBuilder::new().with_version(self.version);
-                let mut document = Document::new_with(SerializeSettings {
-                    // Only validators can disagree with a version.
-                    configuration: configuration.finish().unwrap_or_default(),
-                    ..SerializeSettings::default()
-                });
+                let mut document = new_document(self.version);
                 let mut page = document.start_page();
                 let mut surface = page.surface();
                 surface.draw_image(image.clone(), size);
@@ -498,18 +563,54 @@ impl Exporter<'_, '_> {
                     self.damaged.insert(key);
                 }
             }
-            self.images.insert(key, image);
+            self.images.insert(key, (data, image));
         }
     }
+}
 
-    fn link(&self, link: &LinkTarget) -> Option<Target> {
-        Some(match link {
-            LinkTarget::Uri(uri) => Target::Action(Action::Link(LinkAction::new(uri.clone()))),
-            LinkTarget::Bookmark(name) => {
-                Target::Destination(destination(*self.layout.bookmarks.get(name)?).into())
+fn add_links(
+    items: &[Item],
+    bookmarks: &HashMap<String, Destination>,
+    transform: &[f32; 6],
+    out: &mut Vec<LinkAnnotation>,
+) {
+    for item in items {
+        match item {
+            Item::Link(area, link) => {
+                let rect = rect(turned_box(*area, transform));
+                if let Some(rect) = rect
+                    && let Some(target) = link_target(link, bookmarks)
+                {
+                    out.push(LinkAnnotation::new(rect, target));
+                }
             }
-        })
+            Item::Group(group) => {
+                let transform = concat(transform, &group.transform);
+                add_links(&group.items, bookmarks, &transform, out);
+            }
+            _ => {}
+        }
     }
+}
+
+/// Whether items have links to places in the document that are not known.
+fn lacks_places(items: &[Item], places: &HashMap<String, Destination>) -> bool {
+    items.iter().any(|item| match item {
+        Item::Link(_, link) => {
+            matches!(&**link, LinkTarget::Bookmark(name) if !places.contains_key(name))
+        }
+        Item::Group(group) => lacks_places(&group.items, places),
+        _ => false,
+    })
+}
+
+fn link_target(link: &LinkTarget, bookmarks: &HashMap<String, Destination>) -> Option<Target> {
+    Some(match link {
+        LinkTarget::Uri(uri) => Target::Action(Action::Link(LinkAction::new(uri.clone()))),
+        LinkTarget::Bookmark(name) => {
+            Target::Destination(destination(*bookmarks.get(name)?).into())
+        }
+    })
 }
 
 fn pdf_metadata(source: &Metadata) -> krilla::metadata::Metadata {

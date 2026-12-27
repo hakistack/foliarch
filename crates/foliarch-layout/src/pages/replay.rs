@@ -119,7 +119,7 @@ impl Replay {
     }
 }
 
-impl Paginator<'_, '_> {
+impl Paginator<'_, '_, '_> {
     pub(super) fn checkpoint(&self, block: usize, column: &Column) -> Checkpoint {
         Checkpoint {
             block,
@@ -129,7 +129,7 @@ impl Paginator<'_, '_> {
             diagnostics: self.flow.diagnostics.clone(),
             halo_pixels: self.flow.halo_pixels,
             endnotes: self.flow.endnotes.len(),
-            pages: self.pages.len(),
+            pages: self.pages.count,
             headings: self.headings.len(),
             next_number: self.next_number,
             page_notes: self.page_notes,
@@ -145,7 +145,8 @@ impl Paginator<'_, '_> {
         self.flow.diagnostics = from.diagnostics.clone();
         self.flow.halo_pixels = from.halo_pixels;
         self.flow.endnotes.truncate(from.endnotes);
-        self.pages.truncate(from.pages);
+        self.pages.count = from.pages;
+        self.pages.kept.truncate(from.pages);
         self.headings.truncate(from.headings);
         self.bookmarks.retain(|_, target| target.page < from.pages);
         self.next_number = from.next_number;

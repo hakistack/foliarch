@@ -8,11 +8,13 @@
 use std::sync::LazyLock;
 
 use foliarch_core::drawing::PathCommand;
+use foliarch_core::word::Metadata;
 use foliarch_layout::{GlyphRun, Item};
 use foliarch_pdf::document::{
     Cell, Chart, Code, Column, Contents, Correction, Document, Element, Figure, FontLibrary, Image,
     Layer, Limits, List, Page, Panel, Part, Rgb, Row, Shadow, Span, Table, Text, Wrap,
 };
+use foliarch_pdf::export_pdf;
 
 static FONTS: LazyLock<FontLibrary> = LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
 
@@ -59,7 +61,8 @@ fn error(element: impl Into<Element>) -> String {
 
 #[test]
 fn the_header_of_a_table_is_on_every_page_with_the_number_of_pages() {
-    let rows = (1..=130).map(|number| [format!("row{number}"), number.to_string()]);
+    // More rows than are laid out together.
+    let rows = (1..=430).map(|number| [format!("row{number}"), number.to_string()]);
     let table = Table::new([Column::fill(), Column::fixed(60.0).right()]);
     let count = Text::new(Span::page_number())
         .span("/")
@@ -78,7 +81,7 @@ fn the_header_of_a_table_is_on_every_page_with_the_number_of_pages() {
         let rows = page.iter().filter(|(text, ..)| text.starts_with("row"));
         found.extend(rows.map(|(text, ..)| text.clone()));
     }
-    let expected: Vec<_> = (1..=130).map(|number| format!("row{number}")).collect();
+    let expected: Vec<_> = (1..=430).map(|number| format!("row{number}")).collect();
     assert_eq!(found, expected);
 }
 
@@ -850,6 +853,43 @@ fn an_empty_document_has_one_page_and_the_bytes_stay_the_same() {
     let pdf = write();
     assert!(pdf.starts_with(b"%PDF-"));
     assert_eq!(pdf, write());
+}
+
+#[test]
+fn pages_written_one_by_one_are_the_same_as_all_at_once() {
+    let mut damaged = image(20, 20);
+    let data = damaged.windows(4).position(|own| own == b"IDAT").unwrap();
+    damaged[data + 8] ^= 0x55;
+    let rows = (0..430).map(|row| [format!("row{row}"), "text".to_owned()]);
+    let table = Table::new([Column::fill(), Column::fill()]).header(["Name", "Text"]);
+    let count = Text::new(Span::page_number()).span(Span::page_count());
+    let plain = Document::new()
+        .title("Title")
+        .footer(count)
+        .with(Text::new("First").heading(1).anchor("first"))
+        .with(table.rows(rows));
+    let site = Span::new("site").link("https://example.com");
+    let back = Span::new("back").link_to("first");
+    let documents = [
+        plain.clone(),
+        plain.clone().with(Text::new(site)),
+        // These two are only complete once all pages are known.
+        plain.clone().with(Text::new(back)),
+        plain.with(Image::new(damaged)),
+    ];
+    let limits = Limits::default();
+    for (index, document) in documents.iter().enumerate() {
+        let (layout, mut diagnostics) = document.layout(&FONTS, &limits).unwrap();
+        let metadata = Metadata {
+            title: Some("Title".into()),
+            ..Metadata::default()
+        };
+        let expected = export_pdf(&layout, &metadata, &limits, &mut diagnostics).unwrap();
+        let pdf = document.pdf(&FONTS, &limits).unwrap();
+        assert!(pdf.bytes == expected, "document {index}");
+        assert_eq!(pdf.pages, layout.pages.len());
+        assert!(pdf.diagnostics.iter().eq(&diagnostics), "document {index}");
+    }
 }
 
 /// Pages of 500 by 300 points, with 400 by 200 between the margins.

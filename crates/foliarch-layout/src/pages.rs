@@ -13,15 +13,15 @@ use std::time::Instant;
 use foliarch_core::drawing::{Drawing, Fill, Offset, PathCommand, Placement, VerticalAnchor};
 use foliarch_core::word::{
     Alignment, Block, Border, BorderPages, BreakKind, CellAlign, FieldKind, GridCells,
-    HeaderFooter, Inline, LineNumberRestart, LineNumbers, MarginBox, NoteLine, PageEndHyphen,
-    PageGeometry, Paragraph, ParagraphProps, Rgb, Run, RunProps, Section, SectionStart, TextColumn,
-    TextDirection, WordDocument,
+    HeaderFooter, Inline, LineNumberRestart, LineNumbers, LinkTarget, MarginBox, NoteLine,
+    PageEndHyphen, PageGeometry, Paragraph, ParagraphProps, Rgb, Run, RunProps, Section,
+    SectionStart, Table, TextColumn, TextDirection, WordDocument,
 };
 use foliarch_core::{DiagnosticKind, Diagnostics, Error, Limits, Result, Twips};
 
 use crate::borders::box_items;
 use crate::columns::{Area, Region, TablePart, split_lines, stack_lines};
-use crate::display::{self, Destination, Heading, Item, Layout, Outline, Page};
+use crate::display::{self, Destination, Heading, Item, Layout, Outline, Page, PageSink};
 use crate::drawing::{Float, Object, Site, turned, turned_page};
 use crate::flow::{
     Column, Content, Flow, Mark, Placed, Previous, Strip, has_page_break, place_frames, rect,
@@ -32,7 +32,7 @@ use crate::halo::PIXEL_BUDGET;
 use crate::lines::{Obstacle, Turn};
 use crate::numbering::Counters;
 use crate::shape::{Cells, FieldValues};
-use crate::table::Division;
+use crate::table::{Division, PART, has_parts};
 use replay::{Replay, blocks_with_objects};
 
 /// Smallest height of a header or footer: 1 mm, as in LibreOffice.
@@ -49,6 +49,18 @@ pub fn layout_word<'l>(
     library: &'l FontLibrary,
     limits: &Limits,
 ) -> Result<(Layout<'l>, Diagnostics)> {
+    layout_word_to(doc, library, limits, None)
+}
+
+/// Paginates a word-processing document as [`layout_word`] does, and gives each page to the
+/// sink as soon as nothing can change it. The layout has the other pages: all of them if the
+/// document has objects outside of its text, notes or links to its own places.
+pub fn layout_word_to<'l>(
+    doc: &WordDocument,
+    library: &'l FontLibrary,
+    limits: &Limits,
+    mut sink: Option<&mut dyn PageSink>,
+) -> Result<(Layout<'l>, Diagnostics)> {
     let mut fonts = FontSet::new(library, doc.fonts.clone());
     let mut diagnostics = None;
     let mut page_count = 0;
@@ -59,6 +71,9 @@ pub fn layout_word<'l>(
             .sections
             .iter()
             .any(|section| !section.page_objects.is_empty() || blocks_with_objects(section) > 0);
+    if has_floats || !doc.notes.is_empty() || has_links(doc) {
+        sink = None;
+    }
     // The number of pages and the notes on each are known only after layout,
     // and showing them can change the layout, so repeat until it settles.
     for attempt in 0.. {
@@ -76,7 +91,14 @@ pub fn layout_word<'l>(
             },
             limits,
             page_count,
-            pages: Vec::new(),
+            pages: Pages {
+                count: 0,
+                kept: Vec::new(),
+                sink: match &mut sink {
+                    Some(sink) => Some(&mut **sink),
+                    None => None,
+                },
+            },
             headings: Vec::new(),
             bookmarks: HashMap::new(),
             next_number: 1,
@@ -95,14 +117,14 @@ pub fn layout_word<'l>(
             started,
         };
         paginator.document()?;
-        let found = paginator.pages.len() as u32;
+        let found = paginator.pages.count as u32;
         // Later passes find the same problems again.
         let diagnostics = diagnostics.get_or_insert(paginator.flow.diagnostics);
         let is_settled = (!paginator.flow.shows_page_count || found == page_count)
             && paginator.notes_before == paginator.flow.notes_before;
         if attempt == 2 || is_settled {
             let layout = Layout {
-                pages: paginator.pages,
+                pages: paginator.pages.kept,
                 fonts: paginator.flow.fonts,
                 headings: paginator.headings,
                 bookmarks: paginator.bookmarks,
@@ -112,8 +134,19 @@ pub fn layout_word<'l>(
         page_count = found;
         notes_before = paginator.notes_before;
         fonts = paginator.flow.fonts;
+        if let Some(sink) = &mut sink {
+            sink.restart();
+        }
     }
     unreachable!("the loop returns on its third pass")
+}
+
+/// Finished pages.
+struct Pages<'s> {
+    count: usize,
+    /// Those that a sink does not take.
+    kept: Vec<Page>,
+    sink: Option<&'s mut dyn PageSink>,
 }
 
 /// A page that is still being filled.
@@ -145,11 +178,11 @@ impl OpenPage {
     }
 }
 
-struct Paginator<'d, 'l> {
+struct Paginator<'d, 'l, 's> {
     flow: Flow<'d, 'l>,
     limits: &'d Limits,
     page_count: u32,
-    pages: Vec<Page>,
+    pages: Pages<'s>,
     headings: Vec<Heading>,
     bookmarks: HashMap<String, Destination>,
     next_number: u32,
@@ -199,7 +232,7 @@ struct DividedTable {
     width: i32,
 }
 
-impl<'d> Paginator<'d, '_> {
+impl<'d> Paginator<'d, '_, '_> {
     fn document(&mut self) -> Result<()> {
         let doc = self.flow.doc;
         let mut previous = None;
@@ -273,7 +306,7 @@ impl<'d> Paginator<'d, '_> {
             let mut start = None;
             let mut i = 0;
             while let Some(block) = section.blocks.get(i) {
-                let page = self.pages.len();
+                let page = self.pages.count;
                 let waits = !column.frames.is_empty();
                 let here = (i < with_objects || waits).then(|| self.checkpoint(i, &column));
                 let here = here.map(Rc::new);
@@ -298,7 +331,7 @@ impl<'d> Paginator<'d, '_> {
                     start = Some(from);
                     continue;
                 }
-                if self.pages.len() != page {
+                if self.pages.count != page {
                     start = here;
                 }
                 i += 1;
@@ -327,7 +360,7 @@ impl<'d> Paginator<'d, '_> {
             }
         }
         self.close_page()?;
-        let pages = self.pages.len() as u32;
+        let pages = self.pages.count as u32;
         if doc.page_objects.iter().any(|own| own.page > Some(pages)) {
             let message = "an object with a place on a page that does not exist was dropped";
             self.flow.diagnostics.report(
@@ -352,6 +385,14 @@ impl<'d> Paginator<'d, '_> {
     /// Lays out a block and adds it to the page.
     fn block(&mut self, block: &'d Block, column: &mut Column, section: &'d Section) -> Result<()> {
         self.check_time()?;
+        if let Block::Table(table) = block
+            && !self.has_floats
+            && self.flow.doc.notes.is_empty()
+            && column.frames.is_empty()
+            && has_parts(table)
+        {
+            return self.long_table(table, column, section);
+        }
         let mut strips = Vec::new();
         column.lines = 0;
         let is_paragraph = matches!(block, Block::Paragraph(_));
@@ -439,6 +480,28 @@ impl<'d> Paginator<'d, '_> {
         Ok(())
     }
 
+    /// Lays out a table in parts and adds each to the page before the next one.
+    fn long_table(
+        &mut self,
+        table: &'d Table,
+        column: &mut Column,
+        section: &'d Section,
+    ) -> Result<()> {
+        column.lines = 0;
+        self.set_site(column, section);
+        let Some(mut open) = self.flow.open_table(table, column) else {
+            return Ok(());
+        };
+        while !open.is_done() {
+            self.check_time()?;
+            let mut strips = Vec::new();
+            self.flow.table_rows(&mut open, PART, column, &mut strips)?;
+            self.add_all(strips, &mut None, section)?;
+        }
+        self.kept.clear();
+        Ok(())
+    }
+
     /// Whether a strip will start a new column.
     fn moves(&self, strip: &Strip) -> bool {
         let Some(open) = &self.open else {
@@ -480,7 +543,7 @@ impl<'d> Paginator<'d, '_> {
             obstacles: region
                 .obstacles()
                 .into_iter()
-                .chain(self.replay.obstacles(self.pages.len()))
+                .chain(self.replay.obstacles(self.pages.count))
                 .chain(
                     open.objects
                         .iter()
@@ -1009,7 +1072,7 @@ impl<'d> Paginator<'d, '_> {
             });
             if !waits && strip.height.max(strip.room) + extra <= available {
                 if !strip.floats.is_empty() {
-                    self.replay.placed = Some(self.pages.len());
+                    self.replay.placed = Some(self.pages.count);
                     let covers = region.covers(&strip.floats, y);
                     self.replay.covers = covers.or(self.replay.covers.take());
                 }
@@ -1129,7 +1192,7 @@ impl<'d> Paginator<'d, '_> {
 
     fn open_page(&mut self, section: &'d Section, first: bool, explicit: bool) -> Result<()> {
         self.check_time()?;
-        if self.pages.len() >= self.limits.max_pages {
+        if self.pages.count >= self.limits.max_pages {
             return Err(Error::LimitExceeded {
                 limit: "max_pages",
                 max: self.limits.max_pages as u64,
@@ -1153,7 +1216,7 @@ impl<'d> Paginator<'d, '_> {
 
         let geometry = &page_geometry(self.flow.doc, section, number);
         if let Some(numbers) = &section.line_numbers
-            && (numbers.restart == LineNumberRestart::Page || self.pages.is_empty())
+            && (numbers.restart == LineNumberRestart::Page || self.pages.count == 0)
         {
             self.next_line = numbers.start;
         }
@@ -1275,7 +1338,7 @@ impl<'d> Paginator<'d, '_> {
         number: u32,
         top: i32,
     ) -> Result<Vec<Float>> {
-        let page = self.pages.len() as u32 + 1;
+        let page = self.pages.count as u32 + 1;
         let all = self.flow.doc.page_objects.iter();
         let own = all.filter(|own| own.page.is_none_or(|own| own == page));
         let own = own.map(|own| &own.drawing).chain(&section.page_objects);
@@ -1308,7 +1371,7 @@ impl<'d> Paginator<'d, '_> {
 
     /// Turns the strips of the current region into items of the page.
     fn finish_region(&mut self) -> Result<()> {
-        let index = self.pages.len();
+        let index = self.pages.count;
         let separator = self.separator;
         let mode = self.flow.doc.settings.compatibility_mode;
         let style = self.note_line;
@@ -1486,9 +1549,43 @@ impl<'d> Paginator<'d, '_> {
                 page.items.push(turned(items.collect(), direction, area));
             }
         }
-        self.pages.push(page);
+        self.pages.count += 1;
+        match &mut self.pages.sink {
+            // This is not the last pass if the number of pages shows and is not known yet.
+            Some(_) if self.flow.shows_page_count && self.page_count == 0 => {}
+            Some(sink) => sink.page(page, &self.flow.fonts, &HashMap::new()),
+            None => self.pages.kept.push(page),
+        }
         Ok(())
     }
+}
+
+/// Whether a document has links to its own places, which are only known at the end.
+fn has_links(doc: &WordDocument) -> bool {
+    fn any(blocks: &[Block]) -> bool {
+        blocks.iter().any(|block| match block {
+            Block::Paragraph(paragraph) => paragraph
+                .runs
+                .iter()
+                .any(|run| matches!(run.link.as_deref(), Some(LinkTarget::Bookmark(_)))),
+            Block::Table(table) => {
+                let mut cells = table.rows.iter().flat_map(|row| &row.cells);
+                cells.any(|cell| match &cell.text {
+                    Some(own) => any(std::slice::from_ref(&own.like)),
+                    None => any(&cell.blocks),
+                })
+            }
+            Block::Frame(frame) => any(&frame.blocks),
+        })
+    }
+    doc.sections.iter().any(|section| {
+        let edges = [&section.headers, &section.footers];
+        let mut edges = edges
+            .into_iter()
+            .flat_map(|own| [&own.default, &own.first, &own.even])
+            .flatten();
+        any(&section.blocks) || edges.any(|blocks| any(blocks))
+    })
 }
 
 /// Draws the box around a header or footer: left, top, right and bottom.

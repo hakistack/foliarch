@@ -86,6 +86,11 @@ impl Paged {
             .collect()
     }
 
+    /// Whether the lines of a box are not one below the other.
+    pub fn has_divided_lines(&self, id: BoxId) -> bool {
+        self.lines.contains_key(&id)
+    }
+
     /// Height of what is on the last page.
     pub fn last_height(&self) -> f32 {
         let top = self.pages.last().map_or(0.0, |page| page.top);

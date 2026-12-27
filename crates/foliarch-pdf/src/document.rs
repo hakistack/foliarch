@@ -41,6 +41,8 @@ mod figure;
 mod table;
 mod text;
 
+use std::collections::HashMap;
+
 use foliarch_core::DiagnosticKind;
 use foliarch_core::word::{Metadata, PageGeometry};
 
@@ -50,7 +52,7 @@ pub use element::{Contents, Element, Image, Layer, Line, List, Panel, Row, Shado
 pub use figure::{Figure, Wrap};
 pub use foliarch_core::word::Rgb;
 pub use foliarch_core::{Diagnostic, Diagnostics, Error, Limits, Result};
-use foliarch_layout::Item;
+use foliarch_layout::{Destination, FontSet, Item, PageSink, layout_word_to};
 pub use foliarch_layout::{FontLibrary, Layout};
 pub use table::{Cell, Column, Table};
 pub use text::{Span, Style, Text};
@@ -71,23 +73,6 @@ pub struct Pdf {
     pub pages: usize,
     /// What looks different from what was asked for.
     pub diagnostics: Diagnostics,
-}
-
-impl Pdf {
-    /// Writes pages that have their layout as a PDF file.
-    pub fn write(
-        layout: &Layout,
-        metadata: &Metadata,
-        limits: &Limits,
-        mut diagnostics: Diagnostics,
-    ) -> Result<Self> {
-        let bytes = crate::export_pdf(layout, metadata, limits, &mut diagnostics)?;
-        Ok(Self {
-            bytes,
-            pages: layout.pages.len(),
-            diagnostics,
-        })
-    }
 }
 
 /// Size and margins of the pages, in points.
@@ -413,6 +398,17 @@ impl Document {
         fonts: &'l FontLibrary,
         limits: &Limits,
     ) -> Result<(Layout<'l>, Diagnostics)> {
+        self.layout_to(fonts, limits, None)
+    }
+
+    /// Divides the document into pages and gives them to the sink, if there is one, as far as
+    /// they do not have to be together.
+    fn layout_to<'l>(
+        &self,
+        fonts: &'l FontLibrary,
+        limits: &Limits,
+        sink: Option<&mut dyn PageSink>,
+    ) -> Result<(Layout<'l>, Diagnostics)> {
         let mut known = Known::default();
         let mut drawings = Drawings::new(fonts, limits);
         let mut built = build(self, &known, &mut drawings)?;
@@ -420,10 +416,18 @@ impl Document {
             known = built.known;
             built = build(self, &known, &mut drawings)?;
         }
+        // Page numbers in the content and pages without an end need all pages at once.
+        let is_known = |part: &Part| part.page.is_none_or(|page| !page.is_continuous);
+        let is_final = !built.shows_pages && is_known(&self.own) && self.parts.iter().all(is_known);
+        let mut checked = Checked {
+            sink: sink.filter(|_| is_final),
+            cut_off: 0,
+        };
         let mut attempts = 1;
         let (layout, mut diagnostics) = loop {
-            let (layout, mut diagnostics) =
-                foliarch_layout::layout_word(&built.doc, fonts, limits)?;
+            let given = checked.sink.is_some();
+            let sink = given.then_some(&mut checked as &mut dyn PageSink);
+            let (layout, mut diagnostics) = layout_word_to(&built.doc, fonts, limits, sink)?;
             let is_measured = built.measure(&layout.bookmarks);
             if !built.shows_pages && !is_measured {
                 break (layout, diagnostics);
@@ -449,19 +453,13 @@ impl Document {
             attempts += 1;
         };
         diagnostics.extend(drawings.diagnostics);
-        let is_below = |page: &foliarch_layout::Page, item: &Item| match item {
-            Item::Text(run) => run.y > page.height.0 as f32,
-            Item::Image(area, _) => area.y + area.height > page.height.0 as f32,
-            _ => false,
-        };
-        for page in &layout.pages {
-            if page.items.iter().any(|item| is_below(page, item)) {
-                diagnostics.report(
-                    DiagnosticKind::Unsupported,
-                    "document.overflow",
-                    "content that cannot be divided is higher than its page and was cut off",
-                );
-            }
+        let cut_off = layout.pages.iter().filter(|page| is_cut_off(page)).count();
+        for _ in 0..checked.cut_off + cut_off {
+            diagnostics.report(
+                DiagnosticKind::Unsupported,
+                "document.overflow",
+                "content that cannot be divided is higher than its page and was cut off",
+            );
         }
         Ok((layout, diagnostics))
     }
@@ -477,7 +475,46 @@ impl Document {
 
     /// Writes the document as a PDF file. See [`Document::layout`].
     pub fn pdf(&self, fonts: &FontLibrary, limits: &Limits) -> Result<Pdf> {
-        let (layout, diagnostics) = self.layout(fonts, limits)?;
-        Pdf::write(&layout, &self.metadata(), limits, diagnostics)
+        crate::write_pdf(limits, |sink| {
+            let (layout, diagnostics) = self.layout_to(fonts, limits, sink)?;
+            Ok((layout, self.metadata(), diagnostics))
+        })
     }
+}
+
+/// Looks for content below the end of the pages that it passes on.
+struct Checked<'s> {
+    sink: Option<&'s mut dyn PageSink>,
+    /// Number of pages with such content.
+    cut_off: usize,
+}
+
+impl PageSink for Checked<'_> {
+    fn page(
+        &mut self,
+        page: foliarch_layout::Page,
+        fonts: &FontSet,
+        places: &HashMap<String, Destination>,
+    ) {
+        self.cut_off += usize::from(is_cut_off(&page));
+        if let Some(sink) = &mut self.sink {
+            sink.page(page, fonts, places);
+        }
+    }
+
+    fn restart(&mut self) {
+        self.cut_off = 0;
+        if let Some(sink) = &mut self.sink {
+            sink.restart();
+        }
+    }
+}
+
+fn is_cut_off(page: &foliarch_layout::Page) -> bool {
+    let height = page.height.0 as f32;
+    page.items.iter().any(|item| match item {
+        Item::Text(run) => run.y > height,
+        Item::Image(area, _) => area.y + area.height > height,
+        _ => false,
+    })
 }

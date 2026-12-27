@@ -4,6 +4,7 @@
 //! optional and styles stay separate from direct formatting. [`Styles`]
 //! resolves the cascade when a consumer such as layout needs final values.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, LazyLock};
@@ -102,7 +103,11 @@ impl<T: Properties> DerefMut for Shared<T> {
 
 impl<T: Properties> PartialEq for Shared<T> {
     fn eq(&self, other: &Self) -> bool {
-        **self == **other
+        let is_same = match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        is_same || **self == **other
     }
 }
 
@@ -1176,9 +1181,41 @@ pub struct TableCell {
     pub change: Option<ChangeKind>,
     /// Content.
     pub blocks: Vec<Block>,
+    /// The only content instead of `blocks`, in few bytes. See [`Self::content`].
+    pub text: Option<CellText>,
+}
+
+/// A paragraph that differs from those of other cells only in its text, as in most cells of
+/// large tables.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellText {
+    /// The paragraph, with one run that has an empty text.
+    pub like: Arc<Block>,
+    /// The text.
+    pub text: Box<str>,
 }
 
 impl TableCell {
+    /// What the cell holds, whichever way it is stored.
+    pub fn content(&self) -> Cow<'_, [Block]> {
+        let Some(own) = &self.text else {
+            return Cow::Borrowed(&self.blocks);
+        };
+        let mut block = Block::clone(&own.like);
+        if let Block::Paragraph(paragraph) = &mut block
+            && let Some(run) = paragraph.runs.first_mut()
+        {
+            run.content = vec![Inline::Text((&*own.text).into())];
+        }
+        Cow::Owned(vec![block])
+    }
+
+    /// The first block. It can lack its text.
+    pub fn first(&self) -> Option<&Block> {
+        let like = self.text.as_ref().map(|own| &*own.like);
+        like.or(self.blocks.first())
+    }
+
     /// Takes the line of the last paragraph mark out of the cell, if it has
     /// nothing else in it. Returns the bookmarks of a paragraph that is gone.
     pub fn hide_mark(&mut self) -> Vec<String> {

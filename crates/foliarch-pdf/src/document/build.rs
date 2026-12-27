@@ -6,6 +6,7 @@
 //! side become tables, whose rows the layout can divide between pages.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
 use std::sync::Arc;
 
 use foliarch_core::drawing::{
@@ -15,10 +16,10 @@ use foliarch_core::drawing::{
 use foliarch_core::geometry::{WHOLE, rectangle, turned_inside};
 use foliarch_core::word::{
     Alignment, Block, Border, BorderStyle, Borders, BoxShadow, CellAlign, CellMargins, CellProps,
-    EdgeTab, Inline, LabelSuffix, LineSpacing, LinkTarget, List as Numbers, ListLevel,
-    NumberFormat, PageGeometry, Paragraph, ParagraphProps, ParagraphSpace, Properties, Rgb,
-    RoundBox, RowHeight, Run, RunProps, Section, Shared, Table as Grid, TableCell, TableProps,
-    TableRow, TextDirection, VerticalMerge, Width, WordDocument,
+    CellText, EdgeTab, Inline, LabelSuffix, LineSpacing, LinkTarget, List as Numbers, ListLevel,
+    NumberFormat, PageGeometry, Paragraph, ParagraphProps, ParagraphSpace, Rgb, RoundBox,
+    RowHeight, Run, RunProps, Section, Shared, Table as Grid, TableCell, TableProps, TableRow,
+    TextDirection, VerticalMerge, Width, WordDocument,
 };
 use foliarch_core::{Diagnostics, Error, Limits, Result, Twips};
 use foliarch_layout::{Destination, FontLibrary};
@@ -226,20 +227,24 @@ impl<'f> Drawings<'f> {
 }
 
 /// Formatting used lately, which content that looks the same shares.
-struct Recent<T>(Vec<Shared<T>>);
+struct Recent<S>(Vec<S>);
 
-impl<T: Properties> Recent<T> {
+impl<S: Deref<Target: PartialEq> + Clone> Recent<S> {
     /// More than the columns of most tables.
     const MOST: usize = 24;
 
-    fn share(&mut self, own: T) -> Shared<T> {
+    fn share(&mut self, own: S::Target) -> S
+    where
+        S: From<S::Target>,
+        S::Target: Sized,
+    {
         if let Some(known) = self.0.iter().find(|known| ***known == own) {
             return known.clone();
         }
         if self.0.len() == Self::MOST {
             self.0.remove(0);
         }
-        let own = Shared::from(own);
+        let own = S::from(own);
         self.0.push(own.clone());
         own
     }
@@ -254,9 +259,11 @@ struct Builder<'r, 'd, 'f> {
     lists: HashMap<u32, Numbers>,
     anchors: HashSet<&'r str>,
     targets: Vec<&'r str>,
-    runs: Recent<RunProps>,
-    paragraphs: Recent<ParagraphProps>,
-    cells: Recent<CellProps>,
+    runs: Recent<Shared<RunProps>>,
+    paragraphs: Recent<Shared<ParagraphProps>>,
+    cells: Recent<Shared<CellProps>>,
+    /// Paragraphs of cells without their text.
+    texts: Recent<Arc<Block>>,
 }
 
 pub(crate) fn build<'r>(
@@ -276,6 +283,7 @@ pub(crate) fn build<'r>(
         runs: Recent(Vec::new()),
         paragraphs: Recent(Vec::new()),
         cells: Recent(Vec::new()),
+        texts: Recent(Vec::new()),
     };
     let is_shown = |own: &&Part| !own.content.is_empty() || document.parts.is_empty();
     let parts = Some(&document.own).filter(is_shown).into_iter();
@@ -726,7 +734,27 @@ impl<'r> Builder<'r, '_, '_> {
                 ..CellProps::default()
             }
             .into(),
-            blocks: self.stack(&panel.content, &inner)?,
+            ..self.filled(&panel.content, &inner)?
+        })
+    }
+
+    /// A cell with content.
+    fn filled(&mut self, content: &'r [Element], place: &Place) -> Result<TableCell> {
+        let mut blocks = self.stack(content, place)?;
+        let mut text = None;
+        if let [Block::Paragraph(paragraph)] = &mut blocks[..]
+            && let [run] = &mut paragraph.runs[..]
+            && let [Inline::Text(own)] = &mut run.content[..]
+        {
+            let own = std::mem::take(own).into();
+            // The list gives its room back, which is more than all of the text.
+            let like = std::mem::take(&mut blocks).pop();
+            let like = like.map(|block| self.texts.share(block));
+            text = like.map(|like| CellText { like, text: own });
+        }
+        Ok(TableCell {
+            blocks,
+            text,
             ..TableCell::default()
         })
     }
@@ -1455,7 +1483,10 @@ fn first_paragraph(block: &mut Block) -> Option<&mut Paragraph> {
         Block::Paragraph(paragraph) => Some(paragraph),
         Block::Table(table) => {
             let cell = table.rows.first_mut()?.cells.first_mut()?;
-            first_paragraph(cell.blocks.first_mut()?)
+            match &mut cell.text {
+                Some(own) => first_paragraph(Arc::make_mut(&mut own.like)),
+                None => first_paragraph(cell.blocks.first_mut()?),
+            }
         }
         Block::Frame(_) => None,
     }

@@ -227,6 +227,12 @@ the diagram, or with too much work, is dropped and reported.
 links. A backend draws them and decides nothing about layout. An image or SVG
 backend can use the same pages.
 
+`write_pdf` does not wait for all pages. The layouts of texts and HTML give each finished page to a
+`PageSink`, which writes it and forgets it. `pages.rs` lays out tables of more than 200 rows in parts
+for the same reason, and `render.rs` draws at least 32 pages of HTML at a time. All pages stay
+together only if a later one can change them or a link leads to a place that is not known yet. The
+file is the same in both ways.
+
 ## Documents from code use the layout of Word documents
 
 `foliarch_pdf::document` turns a description into a `WordDocument` (`build.rs`), so it gets
@@ -285,7 +291,7 @@ output with everything else ([ADR 8](docs/adr/0008-lay-out-html-with-own-code.md
 4. `pages.rs` divides that page. It looks for the last place where a page can end, moves what comes
    after it and repeats the headers of tables. Rows of a grid or a flex box move together.
    `pages/columns.rs` does the same for columns.
-5. `paint.rs` draws the parts of each page, and `sheets.rs` and `render.rs` its margins and what is
+5. `paint.rs` finds the places of the elements and then draws the parts of each page, and `sheets.rs` and `render.rs` its margins and what is
    on every page.
 
 Page numbers in the text can change the text. The document is then laid out again until they stay

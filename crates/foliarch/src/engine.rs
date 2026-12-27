@@ -12,8 +12,8 @@ use foliarch_core::slide::Presentation;
 use foliarch_core::word::{Metadata, WordDocument};
 use foliarch_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use foliarch_layout::{
-    FontLibrary, Layout, layout_presentation, layout_scan, layout_word, layout_workbook,
-    presentation_text, scan_text, word_text, workbook_text,
+    FontLibrary, Layout, layout_presentation, layout_scan, layout_word, layout_word_to,
+    layout_workbook, presentation_text, scan_text, word_text, workbook_text,
 };
 use foliarch_ocr::Reader;
 use foliarch_pdf::document::Pdf;
@@ -298,6 +298,11 @@ impl Engine {
                 (text.into_bytes(), None)
             }
             _ if let Some(pages) = doc.finished_pages() => (input.to_vec(), Some(pages)),
+            _ if let Document::Word(doc) = &doc => {
+                let pdf = self.write_word(doc)?;
+                diagnostics.extend(pdf.diagnostics);
+                (pdf.bytes, Some(pdf.pages))
+            }
             _ => {
                 let (layout, metadata) = self.layout(&doc, &mut diagnostics)?;
                 let pdf =
@@ -429,12 +434,16 @@ impl Engine {
 
     /// Writes a document as PDF, whether it was read or built in code.
     pub fn write_pdf(&self, doc: &WordDocument) -> Result<(Vec<u8>, Diagnostics)> {
-        let mut diagnostics = Diagnostics::default();
-        let (layout, found) = layout_word(doc, self.fonts()?, self.limits())?;
-        diagnostics.extend(found);
-        let pdf =
-            foliarch_pdf::export_pdf(&layout, &doc.metadata, self.limits(), &mut diagnostics)?;
-        Ok((pdf, diagnostics))
+        let pdf = self.write_word(doc)?;
+        Ok((pdf.bytes, pdf.diagnostics))
+    }
+
+    fn write_word(&self, doc: &WordDocument) -> Result<Pdf> {
+        let (fonts, limits) = (self.fonts()?, self.limits());
+        foliarch_pdf::write_pdf(limits, |sink| {
+            let (layout, found) = layout_word_to(doc, fonts, limits, sink)?;
+            Ok((layout, doc.metadata.clone(), found))
+        })
     }
 
     /// Makes a PDF file of a document that is described in code, with the fonts and

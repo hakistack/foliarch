@@ -5,6 +5,7 @@
 //! `tabfrm.cxx` in `sw/source/core/layout`.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use foliarch_core::drawing::{PathCommand, Stroke, WrapSide};
@@ -25,10 +26,16 @@ use crate::flow::{
     rect, visible,
 };
 use crate::lines::Obstacle;
+use crate::numbering::Counters;
 
 /// With more header rows than this LibreOffice repeats none
 /// (`HEADER_ROW_LIMIT_FOR_MSO_WORKAROUND`).
 const MAX_HEADER_ROWS: usize = 10;
+/// Rows of a long table that are laid out together. More than [`MAX_HEADER_ROWS`].
+pub(crate) const PART: usize = 200;
+/// Tables with a footer and more rows than this are laid out in parts, which takes them more
+/// time, because the footer comes first.
+const LONG_WITH_FOOTER: usize = 10_000;
 
 /// Start and end padding of cells in tables that set none, if the document has
 /// a default table style. Without one Word gives them none.
@@ -816,6 +823,134 @@ struct Edges {
 /// Left and right edge of every cell, by row.
 type Geometry = Vec<Vec<(i32, i32)>>;
 
+/// A table whose rows are laid out in parts, so that those of a long one are never in memory
+/// together.
+pub(crate) struct OpenTable<'t> {
+    table: &'t Table,
+    props: TableProps,
+    regions: Regions,
+    edges: Vec<Vec<Edges>>,
+    geometry: Geometry,
+    /// Column of a cell, as far as it is the same for all.
+    inner: Column,
+    /// Width of the widest line that can end the table.
+    ends: i32,
+    /// The next row, and the one after the last that is not repeated.
+    next: usize,
+    end: usize,
+    header_rows: usize,
+    header: Option<Rc<Vec<Strip>>>,
+    /// Lines below a row if the table ends there, for those of the row before.
+    closing: Option<(Vec<Rule>, Closing)>,
+    /// What is below the last row of each page instead.
+    footer: Option<Closing>,
+    /// Whether all rows were laid out before to find out whether the last ones are repeated.
+    /// The problems of the table are known then.
+    is_measured: bool,
+    /// Numbers of lists after the footer, if that was laid out before the rows above it.
+    after: Option<Counters>,
+    keep_with_next: bool,
+    /// How far it is moved to the right.
+    right: i32,
+}
+
+/// Rows with their heights.
+type Rows = Vec<(Row, i32)>;
+
+impl OpenTable<'_> {
+    /// Whether all rows are laid out.
+    pub(crate) fn is_done(&self) -> bool {
+        self.next >= self.end
+    }
+
+    /// Rows with the same lines below them share these.
+    fn closing(&mut self, r: usize) -> Closing {
+        let ends = self.geometry[r].iter().zip(&self.edges[r]);
+        let rules: Vec<_> = ends
+            .filter_map(|(&(from, to), edges)| {
+                let border = visible(edges.bottom)?;
+                let (from, to) = (from + self.right, to + self.right);
+                Some(Rule { from, to, border })
+            })
+            .collect();
+        if let Some((_, own)) = self.closing.as_ref().filter(|(known, _)| *known == rules) {
+            return own.clone();
+        }
+        let own = Closing {
+            height: thickness(&rules),
+            items: rules
+                .iter()
+                .flat_map(Rule::items)
+                .collect::<Vec<_>>()
+                .into(),
+        };
+        self.closing = Some((rules, own.clone()));
+        own
+    }
+
+    /// Finds out how many rows every page repeats at its top.
+    fn find_header(&mut self, first: &Rows, column: &Column) {
+        let all = &self.table.rows;
+        let count = all.iter().take_while(|row| row.header).count();
+        let height: i32 = first.iter().take(count).map(|(_, height)| height).sum();
+        let page = column.site.page.as_ref();
+        let too_high = page.is_some_and(|(page, _)| {
+            height > page.height.0 - page.top.0.abs() - page.bottom.0.abs()
+        });
+        self.header_rows = match count == all.len() || count > MAX_HEADER_ROWS || too_high {
+            // Word repeats nothing when every row is a header, or when they
+            // take up more than a page.
+            true => 0,
+            false => count,
+        };
+    }
+
+    /// Whether the last rows are on every page: if they are neither too high nor leave less
+    /// room than the highest `piece` that cannot be divided needs.
+    fn repeats_footer(&mut self, height: i32, piece: impl Fn(i32) -> i32) -> bool {
+        let body = body_end(self.table);
+        let count = self.table.rows.len();
+        let last = self.closing(count - 1).height;
+        let room = self.inner.room;
+        body > self.header_rows
+            && body < count
+            && repeats(height, room)
+            && room.is_none_or(|room| piece(room) <= room - height - last)
+    }
+
+    /// Puts rows below the last one of each page.
+    fn set_footer(&mut self, rows: Rows) {
+        let (mut y, mut items) = (0, Vec::new());
+        for (mut row, height) in rows {
+            row.shift = self.right;
+            for mut item in row.render(height).0 {
+                item.translate(0.0, y as f32);
+                items.push(item);
+            }
+            y += height;
+        }
+        let last = self.closing(self.table.rows.len() - 1);
+        let height = y + last.height;
+        items.extend(last.take_items().into_iter().map(|mut item| {
+            item.translate(0.0, y as f32);
+            item
+        }));
+        let items = items.into();
+        self.footer = Some(Closing { height, items });
+        self.end = body_end(self.table);
+    }
+}
+
+/// Whether the rows of a table can be laid out in parts: if it is long and no cell goes over
+/// several of them.
+pub(crate) fn has_parts(table: &Table) -> bool {
+    let count = table.rows.len();
+    let has_footer = body_end(table) < count;
+    let most = if has_footer { LONG_WITH_FOOTER } else { PART };
+    let mut cells = table.rows.iter().flat_map(|row| &row.cells);
+    count > most && cells.all(|cell| cell.vertical_merge == VerticalMerge::None)
+}
+
 impl Flow<'_, '_> {
     pub(crate) fn table(
         &mut self,
@@ -823,6 +958,18 @@ impl Flow<'_, '_> {
         column: &mut Column,
         out: &mut Vec<Strip>,
     ) -> Result<()> {
+        if let Some(mut open) = self.open_table(table, column) {
+            self.table_rows(&mut open, table.rows.len(), column, out)?;
+        }
+        Ok(())
+    }
+
+    /// Starts a table, unless it has no rows.
+    pub(crate) fn open_table<'t>(
+        &mut self,
+        table: &'t Table,
+        column: &mut Column,
+    ) -> Option<OpenTable<'t>> {
         let styles = &self.doc.styles;
         let mut props = TableProps::default();
         let mut inner = Column::new(column.width, column.fields);
@@ -845,7 +992,7 @@ impl Flow<'_, '_> {
         }
         props.overlay(&table.props);
         if table.rows.is_empty() {
-            return Ok(());
+            return None;
         }
         let normal = styles.is_normal_table(id);
         let usual = if normal || styles.default_table_style.is_some() {
@@ -869,121 +1016,147 @@ impl Flow<'_, '_> {
         }
         let rights = geometry.iter().flatten().map(|cell| cell.1);
         column.extent = rights.fold(column.extent, i32::max);
-        let mut rows = self.rows(table, &props, &geometry, &edges, &regions, &inner)?;
+        let ends = edges.iter().flatten().filter_map(|own| visible(own.bottom));
+        let ends = ends.map(|border| border.width.0).max().unwrap_or(0);
+        Some(OpenTable {
+            table,
+            props,
+            regions,
+            edges,
+            geometry,
+            inner,
+            ends,
+            next: 0,
+            end: table.rows.len(),
+            header_rows: 0,
+            header: None,
+            closing: None,
+            footer: None,
+            is_measured: false,
+            after: None,
+            keep_with_next: false,
+            right: 0,
+        })
+    }
 
-        let mut header_rows = table.rows.iter().take_while(|row| row.header).count();
-        let header_height: i32 = rows
-            .iter()
-            .take(header_rows)
-            .map(|(_, height)| height)
-            .sum();
-        let page = column.site.page.as_ref();
-        let too_high = page.is_some_and(|(page, _)| {
-            header_height > page.height.0 - page.top.0.abs() - page.bottom.0.abs()
-        });
-        if header_rows == table.rows.len() || header_rows > MAX_HEADER_ROWS || too_high {
-            // Word repeats nothing when every row is a header, or when they
-            // take up more than a page.
-            header_rows = 0;
+    /// Lays out the footer of a table that is laid out in parts, which counts as if it came
+    /// after the rows above it.
+    fn footer_first(&mut self, open: &mut OpenTable, column: &Column) -> Result<()> {
+        let body = body_end(open.table);
+        let count = open.table.rows.len();
+        if body == count {
+            return Ok(());
         }
-        let previous = column.previous.take().unwrap_or_default();
-        let first = first_paragraph_props(self, &table.rows[0], &inner);
-        let forced = first.is_some_and(|p| p.page_break_before == Some(true));
-        let page_break = previous
-            .page_break
-            .or(forced.then_some(BreakKind::Page))
-            .or(column.pending_break.take());
-        let before = previous.space_below();
-        let (mut right, mut down) = (0, 0);
-        let site = &column.site;
-        let top = match site.top {
-            Some(_) => site.y,
-            None => site.y + site.closing + before,
-        };
-        let mut floats = place_frames(column, top);
-        if column.allows_breaks {
-            let own = floats.iter().filter_map(|f| f.obstacle(column.site.x, top));
-            let obstacles: Vec<_> = column.site.obstacles.iter().cloned().chain(own).collect();
-            let edges = geometry.iter().flatten();
-            let area = [
-                edges.clone().map(|cell| cell.0).min().unwrap_or(0),
-                top,
-                edges.map(|cell| cell.1).max().unwrap_or(0),
-                top + rows.iter().map(|(_, height)| height).sum::<i32>(),
-            ];
-            [right, down] = avoid(area, column, &obstacles);
-            // Below an object that reaches past the end of the paper, the first
-            // row would be lost.
-            let row = rows.first().map_or(0, |(_, height)| *height);
+        open.is_measured = true;
+        let counters = self.counters.clone();
+        let pixels = self.halo_pixels;
+        // The highest piece above it that cannot be divided.
+        let mut piece = 0;
+        for start in (0..body).step_by(PART) {
+            let rows = self.rows(open, start..body.min(start + PART))?;
+            if start == 0 {
+                open.find_header(&rows, column);
+            }
+            let room = open.inner.room.unwrap_or(i32::MAX);
+            let pieces = rows.iter().map(|(row, _)| row.piece(room));
+            piece = pieces.fold(piece, i32::max);
+        }
+        let rows = self.rows(open, body..count)?;
+        let height = rows.iter().map(|(_, height)| height).sum();
+        let after = std::mem::replace(&mut self.counters, counters);
+        self.halo_pixels = pixels;
+        if open.repeats_footer(height, |_| piece) {
+            open.set_footer(rows);
+            open.after = Some(after);
+        }
+        Ok(())
+    }
+
+    /// Lays out the next part of a table, or all of it if `most` is as many as its rows.
+    pub(crate) fn table_rows(
+        &mut self,
+        open: &mut OpenTable,
+        most: usize,
+        column: &mut Column,
+        out: &mut Vec<Strip>,
+    ) -> Result<()> {
+        let table = open.table;
+        let count = table.rows.len();
+        let start = open.next;
+        let is_first = start == 0;
+        let is_whole = most >= count;
+        if is_first && !is_whole {
+            self.footer_first(open, column)?;
+        }
+        let end = open.end.min(start.saturating_add(most));
+        let known = open.is_measured.then(|| self.diagnostics.clone());
+        let mut rows = self.rows(open, start..end)?;
+        if let Some(known) = known {
+            self.diagnostics = known;
+        }
+        open.next = end;
+
+        let (mut page_break, mut before, mut down) = (None, 0, 0);
+        let mut floats = Vec::new();
+        if is_first {
+            open.find_header(&rows, column);
+            let previous = column.previous.take().unwrap_or_default();
+            let first = first_paragraph_props(self, &table.rows[0], &open.inner);
+            let forced = first.is_some_and(|p| p.page_break_before == Some(true));
+            page_break = previous
+                .page_break
+                .or(forced.then_some(BreakKind::Page))
+                .or(column.pending_break.take());
+            before = previous.space_below();
             let site = &column.site;
-            let end = site.paper_end().filter(|_| site.top.is_some());
-            if end.is_some_and(|end| top + down + row > end) {
-                down = 0;
-            }
-            for float in &mut floats {
-                float.stay(down);
-            }
-            // Nothing is in its way on the next page.
-            column.displaced |= right != 0 || down != 0;
-        }
-        // Lines below a row if the table ends there. Rows with the same lines share them.
-        let mut known: Option<(Vec<Rule>, Closing)> = None;
-        let mut end = |r: usize| {
-            let ends = geometry[r].iter().zip(&edges[r]);
-            let rules: Vec<_> = ends
-                .filter_map(|(&(from, to), edges)| {
-                    let border = visible(edges.bottom)?;
-                    let (from, to) = (from + right, to + right);
-                    Some(Rule { from, to, border })
-                })
-                .collect();
-            if let Some((_, own)) = known.as_ref().filter(|(known, _)| *known == rules) {
-                return own.clone();
-            }
-            let own = Closing {
-                height: thickness(&rules),
-                items: rules
-                    .iter()
-                    .flat_map(Rule::items)
-                    .collect::<Vec<_>>()
-                    .into(),
+            let top = match site.top {
+                Some(_) => site.y,
+                None => site.y + site.closing + before,
             };
-            known = Some((rules, own.clone()));
-            own
-        };
-        let body = body_end(table);
-        let footer_height: i32 = rows[body..].iter().map(|(_, height)| height).sum();
-        let mut footer = None;
-        let last = end(rows.len() - 1);
-        // It gives way to what would not fit on any page above it.
-        let has_room = inner.room.is_none_or(|room| {
-            let left = room - footer_height - last.height;
-            rows[..body].iter().all(|(row, _)| row.piece(room) <= left)
-        });
-        if body > header_rows && body < rows.len() && repeats(footer_height, inner.room) && has_room
-        {
-            let (mut y, mut items) = (0, Vec::new());
-            for (mut row, height) in rows.split_off(body) {
-                row.shift = right;
-                for mut item in row.render(height).0 {
-                    item.translate(0.0, y as f32);
-                    items.push(item);
+            floats = place_frames(column, top);
+            if column.allows_breaks {
+                let own = floats.iter().filter_map(|f| f.obstacle(column.site.x, top));
+                let obstacles: Vec<_> = column.site.obstacles.iter().cloned().chain(own).collect();
+                let edges = open.geometry.iter().flatten();
+                let area = [
+                    edges.clone().map(|cell| cell.0).min().unwrap_or(0),
+                    top,
+                    edges.map(|cell| cell.1).max().unwrap_or(0),
+                    top + rows.iter().map(|(_, height)| height).sum::<i32>(),
+                ];
+                [open.right, down] = avoid(area, column, &obstacles);
+                // Below an object that reaches past the end of the paper, the first
+                // row would be lost.
+                let row = rows.first().map_or(0, |(_, height)| *height);
+                let site = &column.site;
+                let end = site.paper_end().filter(|_| site.top.is_some());
+                if end.is_some_and(|end| top + down + row > end) {
+                    down = 0;
                 }
-                y += height;
+                for float in &mut floats {
+                    float.stay(down);
+                }
+                // Nothing is in its way on the next page.
+                column.displaced |= open.right != 0 || down != 0;
             }
-            let height = y + last.height;
-            items.extend(last.take_items().into_iter().map(|mut item| {
-                item.translate(0.0, y as f32);
-                item
-            }));
-            let items = items.into();
-            footer = Some(Closing { height, items });
+            open.keep_with_next = !previous.allows_break();
         }
+        if is_whole {
+            let body = body_end(table);
+            let height = rows[body..].iter().map(|(_, height)| height).sum();
+            let piece = |room| {
+                let pieces = rows[..body].iter().map(|(row, _)| row.piece(room));
+                pieces.max().unwrap_or(0)
+            };
+            // It gives way to what would not fit on any page above it.
+            if open.repeats_footer(height, piece) {
+                open.set_footer(rows.split_off(body));
+            }
+        }
+        let header_rows = open.header_rows;
         let mut header = Vec::new();
-        let mut shared_header = None;
-        let mut keep_with_next = !previous.allows_break();
-        for (r, (mut row, height)) in rows.into_iter().enumerate() {
-            row.shift = right;
+        for (r, (mut row, height)) in (start..).zip(rows) {
+            row.shift = open.right;
             let joined = row.joined;
             row.avoids_widows = column.floating || self.doc.settings.compatibility_mode >= 15;
             let strip = Strip {
@@ -1001,28 +1174,36 @@ impl Flow<'_, '_> {
                 baseline: None,
                 based: None,
                 floats: std::mem::take(&mut floats),
-                can_break: !keep_with_next && !joined && (r == 0 || r > header_rows),
+                can_break: !open.keep_with_next && !joined && (r == 0 || r > header_rows),
                 force_break: match r {
                     0 => page_break,
                     _ => None,
                 },
                 continues: r > 0,
                 fills: false,
-                closing: footer.clone().unwrap_or_else(|| end(r)),
-                header: shared_header.clone(),
+                closing: match &open.footer {
+                    Some(footer) => footer.clone(),
+                    None => open.closing(r),
+                },
+                header: open.header.clone(),
                 hyphen: None,
             };
             if r < header_rows {
                 header.push(strip.clone());
             }
             if r + 1 == header_rows {
-                shared_header = Some(Rc::new(std::mem::take(&mut header)));
+                open.header = Some(Rc::new(std::mem::take(&mut header)));
             }
             out.push(strip);
-            keep_with_next = first_paragraph_props(self, &table.rows[r], &inner)
+            open.keep_with_next = first_paragraph_props(self, &table.rows[r], &open.inner)
                 .is_some_and(|p| p.keep_next == Some(true));
         }
-        column.previous = Some(Previous::table());
+        if open.is_done() {
+            if let Some(counters) = open.after.take() {
+                self.counters = counters;
+            }
+            column.previous = Some(Previous::table());
+        }
         Ok(())
     }
 
@@ -1143,27 +1324,31 @@ impl Flow<'_, '_> {
         geometry
     }
 
-    fn rows(
-        &mut self,
-        table: &Table,
-        props: &TableProps,
-        geometry: &Geometry,
-        edges: &[Vec<Edges>],
-        regions: &Regions,
-        inner: &Column,
-    ) -> Result<Vec<(Row, i32)>> {
-        let mut rows: Vec<Row> = Vec::with_capacity(table.rows.len());
+    /// Lays out some of the rows. No cell goes on beyond them.
+    fn rows(&mut self, open: &OpenTable, range: Range<usize>) -> Result<Rows> {
+        let OpenTable {
+            table,
+            props,
+            regions,
+            inner,
+            ends,
+            ..
+        } = open;
+        // From here on, rows count from the first of these.
+        let first = range.start;
+        let sources = &table.rows[range.clone()];
+        let geometry = &open.geometry[range.clone()];
+        let edges = &open.edges[range];
+        let mut rows: Vec<Row> = Vec::with_capacity(sources.len());
         // Content of every cell with its height, before it is positioned.
-        let mut contents = Vec::with_capacity(table.rows.len());
+        let mut contents = Vec::with_capacity(sources.len());
         let mut turned = Vec::new();
         let rtl = props.rtl == Some(true);
         let are_boxes = self.doc.settings.cells_are_boxes;
-        let ends = edges.iter().flatten().filter_map(|own| visible(own.bottom));
-        let ends = ends.map(|border| border.width.0).max().unwrap_or(0);
         // From start and end to left and right.
         let sides = |start: i32, end: i32| if rtl { (end, start) } else { (start, end) };
-        for (r, source) in table.rows.iter().enumerate() {
-            let rules = top_rules(table, geometry, edges, r);
+        for (r, source) in sources.iter().enumerate() {
+            let rules = top_rules(table, &open.geometry, &open.edges, first + r);
             // Those above the row, and those that end the table where a page ends.
             let lines = thickness(&rules) + ends;
             let (mut top, mut bottom) = (0, 0);
@@ -1173,7 +1358,7 @@ impl Flow<'_, '_> {
                 let (from, to) = geometry[r][c];
                 let (mut paragraph, mut run) = (inner.paragraph.clone(), inner.run.clone());
                 let text = Some((&mut paragraph, &mut run));
-                let format = regions.format(table, r, c, text);
+                let format = regions.format(table, first + r, c, text);
                 let background = match source.change.or(cell.change) {
                     Some(change) => Some(changes::background(change)),
                     None => format.background.flatten(),
@@ -1243,7 +1428,7 @@ impl Flow<'_, '_> {
                     content.push((Vec::new(), 0));
                     continue;
                 }
-                let (mut lines, height) = self.stack(&cell.blocks, &mut column)?;
+                let (mut lines, height) = self.stack(&cell.content(), &mut column)?;
                 for line in &mut lines {
                     line.move_right((from + left) as f32);
                 }
@@ -1275,14 +1460,14 @@ impl Flow<'_, '_> {
             contents.push(content);
         }
 
-        let is_exact = |r: usize| matches!(table.rows[r].height, Some(RowHeight::Exact(_)));
+        let is_exact = |r: usize| matches!(sources[r].height, Some(RowHeight::Exact(_)));
         // Row and place in it of each cell that a merged one covers.
         let covered = |r: usize, c: usize| {
-            let is_start = table.rows[r].cells[c].vertical_merge == VerticalMerge::Start;
-            let below = if is_start { table.rows.len() } else { r + 1 };
+            let is_start = sources[r].cells[c].vertical_merge == VerticalMerge::Start;
+            let below = if is_start { sources.len() } else { r + 1 };
             (r + 1..below).map_while(move |row| {
                 let at = geometry[row].iter().position(|g| g.0 == geometry[r][c].0)?;
-                let merge = table.rows[row].cells[at].vertical_merge;
+                let merge = sources[row].cells[at].vertical_merge;
                 (merge == VerticalMerge::Continue).then_some((row, at))
             })
         };
@@ -1334,7 +1519,11 @@ impl Flow<'_, '_> {
             let total: i32 = heights[r..=last].iter().sum();
             let top = rows[r].cells[c].top;
             let free = (total - top - height - rows[last].cells[at].bottom).max(0);
-            let align = match regions.format(table, r, c, None).align.unwrap_or_default() {
+            let align = match regions
+                .format(table, first + r, c, None)
+                .align
+                .unwrap_or_default()
+            {
                 // As in `SwCellFrame::Format`.
                 _ if first_beside(lines) < lines.len() => CellAlign::Top,
                 _ if last > r && loose[r..=last].contains(&true) => CellAlign::Top,
@@ -1348,7 +1537,9 @@ impl Flow<'_, '_> {
             (align, moved)
         };
         let mut loose = vec![false; rows.len()];
-        if let Some(room) = inner.room.filter(|_| are_boxes) {
+        let mut cells = sources.iter().flat_map(|row| &row.cells);
+        let has_merged = cells.any(|cell| cell.vertical_merge != VerticalMerge::None);
+        if let Some(room) = inner.room.filter(|_| are_boxes && has_merged) {
             let least = heights.clone();
             let merged: Vec<Merged> = (0..rows.len())
                 .flat_map(|r| (0..rows[r].cells.len()).map(move |c| (r, c)))
@@ -1363,13 +1554,13 @@ impl Flow<'_, '_> {
                     })
                 })
                 .collect();
-            let headers = table.rows.iter().take_while(|row| row.header).count();
+            let headers = sources.iter().take_while(|row| row.header).count();
             let body = body_end(table);
             merge(&mut heights);
             // Rows that stay with the one above them.
             let mut kept = vec![false; rows.len()];
             for r in 1..rows.len() {
-                kept[r] = first_paragraph_props(self, &table.rows[r - 1], inner)
+                kept[r] = first_paragraph_props(self, &sources[r - 1], inner)
                     .is_some_and(|props| props.keep_next == Some(true));
             }
             for _ in 0..MAX_PASSES {
@@ -1424,7 +1615,7 @@ impl Flow<'_, '_> {
             let Turned {
                 row: r, cell: c, ..
             } = cell;
-            let blocks = &table.rows[r].cells[c].blocks;
+            let blocks = &sources[r].cells[c].content();
             let (last, at) = lowest(r, c);
             let top = rows[r].cells[c].top;
             let margins = top + rows[last].cells[at].bottom;
@@ -1451,7 +1642,11 @@ impl Flow<'_, '_> {
             let fitting = lines.partition_point(|line| line.y + line.height <= cell.width);
             lines.truncate(fitting.max(1));
             let free = (cell.width - needed).max(0);
-            let offset = match regions.format(table, r, c, None).align.unwrap_or_default() {
+            let offset = match regions
+                .format(table, first + r, c, None)
+                .align
+                .unwrap_or_default()
+            {
                 CellAlign::Top => 0,
                 CellAlign::Center => free / 2,
                 CellAlign::Bottom => free,
@@ -1481,11 +1676,11 @@ impl Flow<'_, '_> {
             });
         }
         for r in 0..rows.len() {
-            for c in 0..table.rows[r].cells.len() {
+            for c in 0..sources[r].cells.len() {
                 let CellProps {
                     falling, rising, ..
-                } = regions.format(table, r, c, None);
-                if table.rows[r].cells[c].vertical_merge == VerticalMerge::Continue {
+                } = regions.format(table, first + r, c, None);
+                if sources[r].cells[c].vertical_merge == VerticalMerge::Continue {
                     continue;
                 }
                 let last = last_row(r, c);
@@ -1696,7 +1891,7 @@ fn first_paragraph_props(
     row: &TableRow,
     inner: &Column,
 ) -> Option<foliarch_core::word::ParagraphProps> {
-    match row.cells.first()?.blocks.first()? {
+    match row.cells.first()?.first()? {
         Block::Paragraph(paragraph) => Some(paragraph_props(flow.doc, paragraph, &inner.paragraph)),
         Block::Table(_) | Block::Frame(_) => None,
     }

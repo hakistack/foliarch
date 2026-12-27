@@ -199,9 +199,19 @@ pub struct Heading {
     pub target: Destination,
 }
 
+/// Takes the pages of a document one after the other, so that they are never in memory
+/// together.
+pub trait PageSink {
+    /// Takes the next page with the fonts that it refers to and the places in the document that
+    /// are known, which links can lead to.
+    fn page(&mut self, page: Page, fonts: &FontSet, places: &HashMap<String, Destination>);
+    /// Forgets all pages so far, because the document is laid out again.
+    fn restart(&mut self);
+}
+
 /// A paginated document.
 pub struct Layout<'l> {
-    /// Pages in order.
+    /// Pages in order, without those that a [`PageSink`] took.
     pub pages: Vec<Page>,
     /// Fonts the pages refer to.
     pub fonts: FontSet<'l>,

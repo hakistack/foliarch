@@ -3,8 +3,8 @@
 use foliarch_core::drawing::{Drawing, DrawingContent};
 use foliarch_core::slide::Presentation;
 use foliarch_core::word::{
-    Block, BreakKind, FieldKind, Inline, LabelSuffix, ParagraphProps, RunProps, Table,
-    VerticalMerge, WordDocument,
+    Block, BreakKind, CellText, FieldKind, Inline, LabelSuffix, Paragraph, ParagraphProps,
+    RunProps, Table, VerticalMerge, WordDocument,
 };
 
 use crate::flow::paragraph_props;
@@ -115,68 +115,75 @@ impl<'d> Writer<'d> {
     fn blocks(&mut self, blocks: &'d [Block]) {
         for block in blocks {
             match block {
-                Block::Paragraph(paragraph) => {
-                    let props = paragraph_props(self.doc, paragraph, &ParagraphProps::default());
-                    let label = props.numbering.item().and_then(|item| {
-                        let change = paragraph.start_change;
-                        self.counters.next(&self.doc.lists, item, change)
-                    });
-                    if let Some(label) = label.filter(|label| !label.text.is_empty()) {
-                        self.text(&label.text, &label.level.run);
-                        if label.level.suffix != LabelSuffix::Nothing {
-                            self.out.push(' ');
-                        }
-                    }
-                    for run in &paragraph.runs {
-                        let styles = &self.doc.styles;
-                        let base =
-                            styles.paragraph_run_props(&styles.default_run, &paragraph.props);
-                        let props = styles.resolve_run(&base, &run.props);
-                        if props.hidden == Some(true) {
-                            continue;
-                        }
-                        for item in &run.content {
-                            match item {
-                                Inline::Text(text) => self.text(text, &props),
-                                Inline::Tab | Inline::EdgeTab(_) => self.out.push('\t'),
-                                Inline::Break(BreakKind::Line | BreakKind::Clear) => {
-                                    self.out.push('\n')
-                                }
-                                Inline::Field(FieldKind::Note {
-                                    overall, format, ..
-                                }) => self.out.push_str(&format.format(*overall)),
-                                Inline::Break(_) | Inline::Field(_) => {}
-                                Inline::Drawing(drawing) => self.drawing(drawing),
-                                Inline::Equation(equation) => {
-                                    self.out.push_str(&equation.to_string());
-                                }
-                                Inline::Ruby(ruby) => {
-                                    let (base, text) = (ruby.base_text(), ruby.ruby_text());
-                                    self.text(&format!("{base}({text})"), &props);
-                                }
-                                Inline::Note(note) => {
-                                    if !self.notes.contains(note) {
-                                        self.notes.push(*note);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    self.out.push('\n');
-                    for blocks in std::mem::take(&mut self.boxes) {
-                        self.blocks(blocks);
-                    }
-                }
+                Block::Paragraph(paragraph) => self.paragraph(paragraph, None),
                 Block::Table(table) => self.table(table),
                 Block::Frame(frame) => self.blocks(&frame.blocks),
             }
         }
     }
 
+    /// Writes a paragraph, or one like it with another text.
+    fn paragraph(&mut self, paragraph: &'d Paragraph, instead: Option<&str>) {
+        let props = paragraph_props(self.doc, paragraph, &ParagraphProps::default());
+        let label = props.numbering.item().and_then(|item| {
+            let change = paragraph.start_change;
+            self.counters.next(&self.doc.lists, item, change)
+        });
+        if let Some(label) = label.filter(|label| !label.text.is_empty()) {
+            self.text(&label.text, &label.level.run);
+            if label.level.suffix != LabelSuffix::Nothing {
+                self.out.push(' ');
+            }
+        }
+        for run in &paragraph.runs {
+            let styles = &self.doc.styles;
+            let base = styles.paragraph_run_props(&styles.default_run, &paragraph.props);
+            let props = styles.resolve_run(&base, &run.props);
+            if props.hidden == Some(true) {
+                continue;
+            }
+            for item in &run.content {
+                match item {
+                    Inline::Text(text) => self.text(instead.unwrap_or(text), &props),
+                    Inline::Tab | Inline::EdgeTab(_) => self.out.push('\t'),
+                    Inline::Break(BreakKind::Line | BreakKind::Clear) => self.out.push('\n'),
+                    Inline::Field(FieldKind::Note {
+                        overall, format, ..
+                    }) => self.out.push_str(&format.format(*overall)),
+                    Inline::Break(_) | Inline::Field(_) => {}
+                    Inline::Drawing(drawing) => self.drawing(drawing),
+                    Inline::Equation(equation) => {
+                        self.out.push_str(&equation.to_string());
+                    }
+                    Inline::Ruby(ruby) => {
+                        let (base, text) = (ruby.base_text(), ruby.ruby_text());
+                        self.text(&format!("{base}({text})"), &props);
+                    }
+                    Inline::Note(note) => {
+                        if !self.notes.contains(note) {
+                            self.notes.push(*note);
+                        }
+                    }
+                }
+            }
+        }
+        self.out.push('\n');
+        for blocks in std::mem::take(&mut self.boxes) {
+            self.blocks(blocks);
+        }
+    }
+
     fn table(&mut self, table: &'d Table) {
         let cells = table.rows.iter().flat_map(|row| &row.cells);
         for cell in cells.filter(|cell| cell.vertical_merge != VerticalMerge::Continue) {
-            self.blocks(&cell.blocks);
+            match &cell.text {
+                Some(CellText { like, text }) => {
+                    if let Block::Paragraph(paragraph) = &**like {
+                        self.paragraph(paragraph, Some(text));
+                    }
+                }
+                None => self.blocks(&cell.blocks),
+            }
         }
     }
 }

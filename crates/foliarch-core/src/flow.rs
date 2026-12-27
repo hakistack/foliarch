@@ -378,6 +378,7 @@ fn finish_row(row: Row, grid: &[i32], table: &TableProps) -> TableRow {
             props: own.props.into(),
             change: None,
             blocks,
+            text: None,
         };
         if own.hides_mark {
             // The bookmarks of a paragraph that is gone lead nowhere.

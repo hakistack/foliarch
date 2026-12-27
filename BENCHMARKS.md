@@ -835,8 +835,9 @@ templates in `docs/templates`, with more lines where the table says so. Each num
 | Statement with 3,000 rows | 132 | 17 ms | 66 ms | 115 ms | 91 ms | 289 ms |
 | Statement with 30,000 rows | 1,313 | 0.20 s | 0.9 s | 1.3 s | 0.6 s | 3.0 s |
 
-Compiling a template with its layout takes 0.3 ms, once. The statement with 30,000 rows needs
-662 MB of memory, that with 3,000 rows 91 MB, and the small documents 51 MB with the fonts.
+Compiling a template with its layout takes 0.3 ms, once. As a command, the statement with
+30,000 rows needs 554 MB of memory and that with 3,000 rows 92 MB. The small documents need 51 MB
+with the fonts.
 
 1,000 invoices with 12 lines each, from one compiled template and one engine:
 
@@ -850,7 +851,7 @@ As a command that starts anew for each document, Foliarch takes 0.08 to 0.09 s f
 templates and headless Chrome 0.45 to 0.52 s (median of 7 runs, from the same HTML). Most of
 Foliarch's time goes to listing the fonts of the system.
 
-## A table with 50,000 rows needs 700 MB, and Chrome runs out of memory
+## A table with 50,000 rows needs 243 MB from code and 611 MB from HTML
 
 Measured on 2026-12-27 on 8 processors with 16 GB of memory. The table has five columns, borders,
 rows of two colours, a repeated header and page numbers, on Letter pages. Each number is one run
@@ -858,18 +859,21 @@ of a program that reads the rows from a JSON file and lists the fonts. The memor
 the largest the process had, that of Chrome 161 the largest of all its processes together, with
 shared memory counted once and without tags in the PDF. Its HTML lacks only the line of totals.
 
-| Rows | | HTML | From code | Chrome, same HTML |
-|---|---|---|---|---|
-| 1,000 | Time | 0.14 s | 0.19 s | 0.70 s |
-| | Memory | 52 MB | 52 MB | 524 MB |
-| 10,000 | Time | 0.83 s | 1.5 s | 4.5 s |
-| | Memory | 171 MB | 139 MB | 1,917 MB |
-| 50,000 | Time | 4.0 s | 7.0 s | Not finished |
-| | Memory | 704 MB | 639 MB | More than 13,600 MB |
+| Rows | | From code | From code, totals on each page | HTML | Chrome, same HTML |
+|---|---|---|---|---|---|
+| 1,000 | Time | 0.19 s | 0.18 s | 0.16 s | 0.70 s |
+| | Memory | 52 MB | 52 MB | 52 MB | 524 MB |
+| 10,000 | Time | 1.3 s | 1.9 s | 0.93 s | 4.5 s |
+| | Memory | 60 MB | 60 MB | 152 MB | 1,917 MB |
+| 50,000 | Time | 6.4 s | 9.4 s | 4.5 s | Not finished |
+| | Memory | 243 MB | 245 MB | 611 MB | More than 13,600 MB |
 
-Memory still grows with the rows, by about 14 KB for each, because all pages are laid out before
-the first is written. An engine that writes each page as soon as it is full needs 62 MB for the
-same 50,000 rows.
+Finished pages are written at once and leave memory. From code, long tables are also laid out 200
+rows at a time, so that a row costs less than 5 KB: its description, its cells and the data that the
+program read. A footer that is on each page has to be known before the first one, so a table with
+more than 10,000 rows and a footer is laid out twice. In HTML a row costs about 11 KB, because its elements and boxes stay in
+memory until the last page. An engine that also reads the rows one by one needs 62 MB for the same
+50,000 rows.
 
 ## HTML looks like in Chrome with a few exceptions
 

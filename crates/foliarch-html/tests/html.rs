@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use foliarch_core::word::LinkTarget;
 use foliarch_html::{Error, FontLibrary, Html, Limits, Page, Sources, Stop};
 use foliarch_layout::{Area, Item};
+use foliarch_pdf::export_pdf;
 
 static FONTS: LazyLock<FontLibrary> = LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
 
@@ -502,6 +503,46 @@ fn lists_and_counters_number_their_items() {
     let text = found.page(0).join(" ");
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(text, "9. nine 10. ten a. letter I. one II. two");
+}
+
+#[test]
+fn pages_written_one_by_one_are_the_same_as_all_at_once() {
+    // More pages than are drawn together.
+    let row = |row: usize| {
+        format!(
+            "<tr id=r{row}><td>row{row}<td><a href='#r{}'>go</a>",
+            699 - row
+        )
+    };
+    let rows: String = (0..700).map(row).collect();
+    let html = format!(
+        "{START}<style>@page {{ margin: 40px; @top-left {{ content: string(part) }}
+            @bottom-right {{ content: counter(page) ' of ' counter(pages) }} }}
+        h1 {{ string-set: part content() }} tr:nth-child(even) {{ background: #020000 }}
+        .stamp {{ position: fixed; top: 0; width: 30px; height: 10px; background: #010000 }}
+        </style><div class=stamp></div><h1>One</h1><p style='opacity: 0.5; height: 900px'>high</p>
+        <table><thead><tr><th>Name<th>Link</thead>{rows}</table><h1>Two</h1><a href='x'>no</a>"
+    );
+    let (html, limits) = (Html::new(html), Limits::default());
+    let (layout, metadata, mut diagnostics) = html.layout(&FONTS, &limits).unwrap();
+    assert!(layout.pages.len() > 64);
+    let expected = export_pdf(&layout, &metadata, &limits, &mut diagnostics).unwrap();
+    let pdf = html.pdf(&FONTS, &limits).unwrap();
+    assert!(pdf.bytes == expected);
+    assert!(pdf.diagnostics.iter().eq(&diagnostics));
+
+    // Nothing is lost or drawn twice where the next pages start.
+    let found = found(&html);
+    let names = found.words.iter().filter(|own| own.text.starts_with("row"));
+    let names: Vec<_> = names.map(|own| own.text.clone()).collect();
+    let rows: Vec<_> = (0..700).map(|row| format!("row{row}")).collect();
+    assert_eq!(names, rows);
+    assert_eq!(found.links.len(), 700);
+    let stamps: Vec<_> = found.colored(0x010000).iter().map(|own| own.0).collect();
+    assert_eq!(stamps, (0..found.pages).collect::<Vec<_>>());
+    let codes: Vec<_> = found.problems.iter().map(|(code, _)| *code).collect();
+    assert_eq!(codes, ["html.link"]);
+    assert_eq!(diagnostics.iter().map(|own| own.count).sum::<usize>(), 1);
 }
 
 #[test]
