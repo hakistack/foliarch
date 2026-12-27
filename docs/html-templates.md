@@ -108,8 +108,8 @@ h2, h3 { break-after: avoid }
 ```
 
 `<thead>` and `<tfoot>` repeat on every page of a table. Give `tfoot` the style
-`display: table-row-group` if it should only be at the end. Headings become the outline of the PDF file, and links work, also those inside of the
-document.
+`display: table-row-group` if it should only be at the end. Headings become the outline of the PDF
+file, and links work, also those inside of the document.
 
 A header or footer with more than a line of text is easier to write as an element. Give a
 `<header>` or `<footer>` that is directly in `<body>` the attribute `data-repeat`, and it is in the
@@ -149,6 +149,24 @@ reported as `html.scale`.
 
 Codes take their colour from `color`, and their size from `width` and `height`. A code that
 cannot be made is left out and reported as `html.code`.
+
+## Archives and screen readers
+
+`foliarch render --pdf-standard a-2a,ua-1`, `Html::standards` or `TemplateOptions.Standards` make
+files that follow PDF/A-2 and PDF/UA-1. The elements say what the content is, so most of the work is
+usual good HTML:
+
+- `<html lang="en">` and `<title>`; `lang` on text in another language.
+- `<h1>` to `<h6>` without skipping a level. They can look as you like.
+- `<img alt="…">`, and `alt=""` for decoration. An `<svg>` needs a `<title>` or `aria-label`, or
+  `aria-hidden="true"`.
+- `<th>` for header cells, with `scope="row"` for those of a row.
+
+What `::before` and `::after` write is read, too. Headers and footers of the pages are not, and
+neither are elements with `aria-hidden="true"`, which suits a watermark: an element with
+`position: fixed` is read once otherwise. A document in which something is missing fails with a list
+of it. [The README](../README.md#pdf-for-archives-and-for-screen-readers)
+describes the standards.
 
 ## What works, and what does not
 

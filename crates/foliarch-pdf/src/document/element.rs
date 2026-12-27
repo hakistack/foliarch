@@ -500,6 +500,7 @@ pub struct Image {
     pub(crate) width: Option<f32>,
     pub(crate) height: Option<f32>,
     pub(crate) alignment: Option<Alignment>,
+    pub(crate) description: Option<String>,
 }
 
 impl Image {
@@ -510,7 +511,23 @@ impl Image {
             width: None,
             height: None,
             alignment: None,
+            description: None,
         }
+    }
+
+    /// What the image shows, for people who do not see it. [`Standards::accessible`] needs it.
+    ///
+    /// [`Standards::accessible`]: super::Standards::accessible
+    #[must_use]
+    pub fn description(mut self, text: impl Into<String>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    /// Tells that the image is only decoration, which nobody misses who does not see it.
+    #[must_use]
+    pub fn decoration(self) -> Self {
+        self.description("")
     }
 
     /// Width in points. With a height too, it is the largest one.

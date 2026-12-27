@@ -21,11 +21,13 @@ mod math_symbols;
 mod numbering;
 mod pages;
 mod plain;
+mod reading;
 mod ruby;
 mod scan;
 mod shape;
 mod sheet;
 mod slide;
+pub mod structure;
 mod symbols;
 mod table;
 mod text;
@@ -33,12 +35,13 @@ mod warp;
 
 pub use display::{
     Area, Destination, Glyph, GlyphRun, Group, Heading, Item, Layout, Outline, Page, PageSink,
-    TextMode,
+    Tagged, TextMode,
 };
 pub use fonts::{DocumentFont, Face, FontId, FontLibrary, FontSet};
 pub use halo::{PIXEL_BUDGET, add_halos};
 pub use pages::{layout_word, layout_word_to};
 pub use plain::{FontMetrics, ShapeStyle};
+pub use reading::read_structure;
 pub use scan::{layout_scan, scan_text};
 pub use sheet::{layout_workbook, workbook_text};
 pub use slide::layout_presentation;

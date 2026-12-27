@@ -591,6 +591,7 @@ impl<'a> Reader<'a> {
             paragraph_style: None,
             link: self.around.fields.link().cloned(),
             content: vec![item],
+            tag: 0,
         }
     }
 

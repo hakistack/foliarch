@@ -162,6 +162,9 @@ internal sealed record RequestMessage(
     string? FileName,
     string? Folder,
     string? Assets,
+    string? Standards,
+    string? Title,
+    string? Language,
     string Now,
     string? InputPath,
     string? OutputPath);
@@ -173,7 +176,7 @@ internal sealed record FileMessage(string Name, int Length);
 /// <summary>Size of a page. Without a height it is as high as its content.</summary>
 internal sealed record PageSizeMessage(float Width, float? Height, float[] Margins);
 
-internal sealed record HtmlMessage(AssetsMessage? Assets, PageSizeMessage? Page);
+internal sealed record HtmlMessage(AssetsMessage? Assets, PageSizeMessage? Page, string? Standards, string Now);
 
 internal sealed record TemplateMessage(
     string Name,
@@ -182,7 +185,7 @@ internal sealed record TemplateMessage(
     bool AllowRawHtml,
     string Now);
 
-internal sealed record FillingMessage(string To, string Now, PageSizeMessage? Page);
+internal sealed record FillingMessage(string To, string Now, PageSizeMessage? Page, string? Standards);
 
 internal sealed record PageMessage(int Page, float DotsPerInch);
 

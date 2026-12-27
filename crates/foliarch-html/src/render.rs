@@ -22,6 +22,7 @@ use crate::fonts::{FontUnits, Fonts};
 use crate::layout::{Tree, right_edge};
 use crate::pages::{PageInfo, Paged, Paginator, first_name, names};
 use crate::paint::{Fixed, Painter, Pass, Shared, TWIPS, plain_text};
+use crate::reading::Reading;
 use crate::rows::{Laid, Loader, Placing};
 use crate::sheets::{BandHeights, PageBox, PageForm, PageForms};
 use crate::watch::Watch;
@@ -68,6 +69,7 @@ struct Run<'r, 'd, 'l> {
     scale: f32,
     limits: &'d Limits,
     watch: &'d Watch,
+    reading: Option<&'d Reading<'d>>,
 }
 
 /// What is known about the pages.
@@ -76,6 +78,8 @@ struct Attempt {
     known: Known,
     /// Whether the text depends on what is known.
     depends: bool,
+    /// Parts of tables that style sheets hide.
+    unseen: HashSet<NodeId>,
     diagnostics: Diagnostics,
 }
 
@@ -92,6 +96,7 @@ pub(crate) fn render<'l>(
     let is_continuous = own.page.is_continuous();
     let document = Document::parse(html, limits)?;
     let mut assets = Assets::new(&own.sources, fonts, limits);
+    assets.keeps_svg = !own.standards.is_empty();
     let mut diagnostics = Diagnostics::default();
     let initial = Rc::new(Style::initial());
 
@@ -118,6 +123,10 @@ pub(crate) fn render<'l>(
         fonts: &own_fonts,
         faces: &sheets.fonts,
     };
+    let reading = own
+        .standards
+        .needs_structure()
+        .then(|| Reading::new(&document));
     let mut run = Run {
         document: &document,
         sheets: &sheets,
@@ -132,6 +141,7 @@ pub(crate) fn render<'l>(
         scale: 1.0,
         limits,
         watch,
+        reading: reading.as_ref(),
     };
     let mut known = Known::default();
     let mut attempts = 1;
@@ -182,12 +192,14 @@ pub(crate) fn render<'l>(
             });
         }
     }
+    let structure = reading.map(|own| own.structure(&last.unseen, &mut diagnostics).into());
     let metadata = metadata(&document);
     let layout = Layout {
         pages: Vec::new(),
         fonts: own_fonts.into_inner().set,
         headings,
         bookmarks,
+        structure,
     };
     Ok((layout, metadata, diagnostics))
 }
@@ -348,6 +360,7 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
                 positions,
                 known: Known::default(),
                 depends: false,
+                unseen: HashSet::new(),
                 diagnostics,
             });
         };
@@ -478,6 +491,7 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
                     diagnostics: &mut diagnostics,
                     positions: &mut positions,
                     budget: &mut budget,
+                    reading: self.reading,
                 }
             };
         }
@@ -514,7 +528,11 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
                 let mut items = Vec::new();
                 let mut backdrop =
                     |style: &Style, at: [f32; 2], size: [f32; 2], has_border: bool| {
-                        let fixed = Some(Fixed { page: index, at });
+                        let fixed = Some(Fixed {
+                            page: index,
+                            at,
+                            is_read: false,
+                        });
                         let shared = shared.again();
                         let painter = laid.painter(shared, fixed);
                         painter.backdrop(style, size, has_border)
@@ -593,6 +611,7 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
                 ..Known::default()
             },
             depends,
+            unseen: laid.boxes.unseen.iter().copied().collect(),
             diagnostics,
         })
     }
@@ -762,6 +781,7 @@ impl Small<'_, '_, '_, '_, '_> {
         at: &[(usize, [f32; 2])],
         fit: impl FnOnce(&mut Tree),
         pages: &[PageInfo],
+        is_read: bool,
     ) -> Result<PageItems> {
         let run = &mut *self.run;
         let faces = &run.sheets.fonts;
@@ -783,10 +803,12 @@ impl Small<'_, '_, '_, '_, '_> {
                 diagnostics: self.diagnostics,
                 positions: self.positions,
                 budget: self.budget,
+                reading: run.reading,
             };
             let fixed = Some(Fixed {
                 page: *page,
                 at: *at,
+                is_read: is_read && *page == 0,
             });
             let items = Painter::new(shared, boxes, &trees, &paged, pages, fixed).run();
             out.push((*page, items.into_values().flatten().collect()));
@@ -811,7 +833,7 @@ impl Small<'_, '_, '_, '_, '_> {
                 (area, form.band_origin(side))
             };
             let make = |builder: Builder, area: [f32; 2]| builder.band(*id, parent, area[0]);
-            let (_, items) = self.repeated(infos, range.clone(), spot, make)?;
+            let (_, items) = self.repeated(infos, range.clone(), spot, make, false)?;
             for (page, items) in items {
                 pages[page - range.start].items.extend(items);
             }
@@ -824,7 +846,7 @@ impl Small<'_, '_, '_, '_, '_> {
             done += 1;
             let spot = |form: &PageForm| (form.area(), form.origin());
             let make = |builder: Builder, area: [f32; 2]| builder.fixed(id, &parent, area);
-            let (last, items) = self.repeated(infos, range.clone(), spot, make)?;
+            let (last, items) = self.repeated(infos, range.clone(), spot, make, true)?;
             let Some(own) = last else { continue };
             for inner in &own.fixed {
                 if !open.iter().any(|(known, _)| known == &inner.0) {
@@ -856,6 +878,7 @@ impl Small<'_, '_, '_, '_, '_> {
         range: Range<usize>,
         spot: impl Fn(&PageForm) -> ([f32; 2], [f32; 2]),
         make: impl Fn(Builder, [f32; 2]) -> Boxes,
+        is_read: bool,
     ) -> Result<(Option<Boxes>, PageItems)> {
         // Pages that look the same share their boxes.
         let mut groups: Vec<(_, Vec<_>)> = Vec::new();
@@ -886,7 +909,7 @@ impl Small<'_, '_, '_, '_, '_> {
                 let count = if own.has_page_number { 1 } else { rest.len() };
                 let (now, later) = rest.split_at(count);
                 rest = later;
-                all.extend(self.draw(&own, area, now, |_| {}, infos)?);
+                all.extend(self.draw(&own, area, now, |_| {}, infos, is_read)?);
                 let found = std::mem::replace(self.diagnostics, before);
                 // The same box on later pages has the same problems.
                 if range.start == 0 || own.has_page_number {
@@ -966,7 +989,7 @@ impl Small<'_, '_, '_, '_, '_> {
                     node.shift = spare.max(0.0) * share_above(style.vertical_align);
                 };
                 let at = [(index, [x, y])];
-                for (page, items) in self.draw(boxes, [wide, high], &at, fit, infos)? {
+                for (page, items) in self.draw(boxes, [wide, high], &at, fit, infos, false)? {
                     pages[page - range.start].items.extend(items);
                 }
             }

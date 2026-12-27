@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use foliarch_core::word::LinkTarget;
 use foliarch_html::{Error, FontLibrary, Html, Limits, Page, Sources, Stop};
 use foliarch_layout::{Area, Item};
-use foliarch_pdf::export_pdf;
+use foliarch_pdf::{Standards, export_pdf};
 
 static FONTS: LazyLock<FontLibrary> = LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
 
@@ -105,6 +105,7 @@ impl Found {
                 }
                 Item::Image(area, _) | Item::PdfPage(area, ..) => self.images.push(place(area)),
                 Item::Link(_, target) => self.links.push((page, (**target).clone())),
+                Item::Tagged(own) => self.read(page, &own.items, [sx, sy, dx, dy]),
                 Item::Group(group) => {
                     let [a, _, _, d, e, f] = group.transform;
                     let inner = [sx * a, sy * d, dx + sx * e, dy + sy * f];
@@ -725,7 +726,14 @@ fn pages_written_one_by_one_are_the_same_as_all_at_once() {
     let (html, limits) = (Html::new(html), Limits::default());
     let (layout, metadata, mut diagnostics) = html.layout(&FONTS, &limits).unwrap();
     assert!(layout.pages.len() > 64);
-    let expected = export_pdf(&layout, &metadata, &limits, &mut diagnostics).unwrap();
+    let expected = export_pdf(
+        &layout,
+        &metadata,
+        Standards::new(),
+        &limits,
+        &mut diagnostics,
+    )
+    .unwrap();
     let pdf = html.pdf(&FONTS, &limits).unwrap();
     assert!(pdf.bytes == expected);
     assert!(pdf.diagnostics.iter().eq(&diagnostics));

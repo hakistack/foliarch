@@ -145,6 +145,10 @@ fn silhouette(items: &[Item], color: Rgb, with_text: bool, budget: &mut u64) -> 
                 items: silhouette(&group.items, color, with_text, budget),
                 ..group.clone()
             }),
+            Item::Tagged(own) => Item::Group(Group {
+                items: silhouette(&own.items, color, with_text, budget),
+                ..Group::plain()
+            }),
             Item::Rect(..) | Item::Text(_) | Item::PdfPage(..) | Item::Link(..) => return None,
         })
     };
@@ -394,6 +398,7 @@ fn collect(items: &[Item], fonts: &FontSet, transform: Transform, out: &mut Vec<
                 collect(&group.items, fonts, transform.pre_concat(inner), out);
             }
             Item::Text(run) => out.extend(text(run, fonts, transform)),
+            Item::Tagged(own) => collect(&own.items, fonts, transform, out),
             Item::PdfPage(..) | Item::Link(..) => {}
         }
     }

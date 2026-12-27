@@ -743,6 +743,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
             paragraph_style: None,
             link: span.link.clone(),
             content: vec![content],
+            tag: 0,
         });
     }
 

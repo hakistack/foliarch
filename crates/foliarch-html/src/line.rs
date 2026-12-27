@@ -117,6 +117,16 @@ pub(crate) struct Part {
 }
 
 impl Part {
+    /// Its width in a size.
+    pub fn width(&self, size: f32) -> f32 {
+        self.glyphs(size).map(|glyph| glyph.advance * size).sum()
+    }
+
+    /// Bytes of the text of the block that it stands for.
+    pub fn range(&self) -> Range<usize> {
+        self.range[0] as usize..self.range[1] as usize
+    }
+
     fn new(word: &Rc<Word>, range: &Range<usize>, extra: f32) -> Self {
         Self {
             word: word.clone(),
@@ -340,7 +350,7 @@ pub(crate) fn prepare(
                 });
                 wraps_before = style.white_space.wraps();
             }
-            Piece::Text(span, small) => {
+            Piece::Text(span, small, _) => {
                 let style = inline.spans[*span].style.clone();
                 let wraps = style.text.white_space.wraps();
                 let part = TextPart {

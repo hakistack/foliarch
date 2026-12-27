@@ -14,8 +14,9 @@ use crate::css::style::{
     WhiteSpace,
 };
 use crate::css::value::{Color, Length};
-use crate::dom::{Content, Document, NodeId};
+use crate::dom::{Content, Document, NodeId, ROOT};
 use crate::paint::plain_text;
+use crate::reading::{Origin, Slot};
 use crate::table::{Before, CellBorders, CellStyle, LONG, Source, Table, TableCell, TableRow};
 
 /// Position of a box in [`Boxes`].
@@ -81,7 +82,7 @@ pub(crate) struct Span {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Piece {
     /// Text of a span up to the next piece; the second value tells smaller capitals.
-    Text(usize, bool),
+    Text(usize, bool, Origin),
     Open(usize),
     Close(usize),
     Box(BoxId, usize),
@@ -119,6 +120,8 @@ pub(crate) struct Boxes {
     pub wanted: Vec<NodeId>,
     /// Names and texts that elements store.
     pub strings: Vec<(NodeId, String, String)>,
+    /// Rows, cells and other parts of tables that style sheets hide.
+    pub unseen: Vec<NodeId>,
     /// Whether the content differs from page to page.
     pub has_page_number: bool,
     /// Whether the content tells how many pages there are.
@@ -134,6 +137,8 @@ pub(crate) struct Builder<'a, 'c> {
     pub counters: Counters,
     pub boxes: Boxes,
     quotes: usize,
+    /// Where the next text comes from.
+    origin: Origin,
     /// Styles of the boxes around lines, by the address of the style of the block that they are
     /// in, which is kept so that the address stays its own. Thousands of cells share one.
     around_lines: HashMap<*const Style, [Rc<Style>; 2]>,
@@ -189,7 +194,7 @@ impl Inline {
     /// Whether nothing would show with this text.
     fn is_empty(&self, text: &str) -> bool {
         self.pieces.iter().all(|(at, piece)| match piece {
-            Piece::Text(span, _) => {
+            Piece::Text(span, ..) => {
                 let space = self.spans[*span].style.text.white_space;
                 space.collapses() && text[*at..].trim_matches(' ').is_empty()
             }
@@ -234,6 +239,7 @@ impl Boxes {
             bands: [None, None],
             wanted: Vec::new(),
             strings: Vec::new(),
+            unseen: Vec::new(),
             has_page_number: false,
             has_total: false,
         }
@@ -288,6 +294,7 @@ impl<'a, 'c> Builder<'a, 'c> {
             counters: Counters::default(),
             boxes: Boxes::new(),
             quotes: 0,
+            origin: Origin::new(ROOT, Slot::Own),
             around_lines: HashMap::new(),
             in_parts: false,
             in_columns: 0,
@@ -500,7 +507,7 @@ impl<'a, 'c> Builder<'a, 'c> {
     fn inside(&mut self, id: NodeId, added: &Added, flow: &mut Flow) {
         self.counters.open();
         if let Some(style) = &added[0] {
-            self.added(id, style, flow);
+            self.added(id, style, Slot::Before, flow);
         }
         let name = self.document.html_name(id).map(|name| &**name);
         let has = |name: &str| self.document.attribute(id, name).is_some();
@@ -517,7 +524,10 @@ impl<'a, 'c> Builder<'a, 'c> {
                 let title: Vec<_> = children.filter(is_title).take(1).collect();
                 self.children(&title, flow);
             }
-            _ => match self.own_text(id) {
+            _ => match self
+                .own_text(id)
+                .inspect(|_| self.origin = Origin::new(id, Slot::Own))
+            {
                 Some(text) if !has("value") && has("placeholder") => {
                     let parent = flow.span();
                     let mut style = Style::inside(&flow.line.spans[parent].style);
@@ -531,7 +541,7 @@ impl<'a, 'c> Builder<'a, 'c> {
             },
         }
         if let Some(style) = &added[1] {
-            self.added(id, style, flow);
+            self.added(id, style, Slot::After, flow);
         }
         self.counters.close();
     }
@@ -634,6 +644,7 @@ impl<'a, 'c> Builder<'a, 'c> {
             match &self.document.nodes[id].content {
                 Content::Text(text) => {
                     let text = text.clone();
+                    self.origin = Origin::new(id, Slot::Own);
                     self.text(&text, flow);
                 }
                 Content::Element(_) => {
@@ -693,7 +704,8 @@ impl<'a, 'c> Builder<'a, 'c> {
         if let Some(name @ ("br" | "wbr")) = self.document.html_name(id).map(|name| &**name) {
             let c = if name == "br" { '\n' } else { '\u{200b}' };
             let at = flow.text.len();
-            flow.line.pieces.push((at, Piece::Text(flow.span(), false)));
+            let piece = Piece::Text(flow.span(), false, Origin::new(id, Slot::Own));
+            flow.line.pieces.push((at, piece));
             flow.text.push(c);
             flow.after_blank = name == "br" || flow.after_blank;
             return;
@@ -945,7 +957,9 @@ impl<'a, 'c> Builder<'a, 'c> {
             {
                 let text: String = part.concat();
                 let small = is_small(&text);
-                flow.line.pieces.push((at, Piece::Text(span, small)));
+                flow.line
+                    .pieces
+                    .push((at, Piece::Text(span, small, self.origin)));
                 match small {
                     true => flow.text.push_str(&text.to_uppercase()),
                     false => flow.text.push_str(&text),
@@ -953,7 +967,9 @@ impl<'a, 'c> Builder<'a, 'c> {
                 at = flow.text.len();
             }
         } else {
-            flow.line.pieces.push((start, Piece::Text(span, false)));
+            flow.line
+                .pieces
+                .push((start, Piece::Text(span, false, self.origin)));
             flow.text.push_str(&out);
         }
         if flow.is_apart {
@@ -963,10 +979,11 @@ impl<'a, 'c> Builder<'a, 'c> {
     }
 
     /// Adds the box that a style sheet puts before or after the content of an element.
-    fn added(&mut self, id: NodeId, style: &Rc<Style>, flow: &mut Flow) {
+    fn added(&mut self, id: NodeId, style: &Rc<Style>, slot: Slot, flow: &mut Flow) {
         if style.content.is_none() || style.display == Display::None {
             return;
         }
+        self.origin = Origin::new(id, slot);
         self.count(ROOT_LIKE, style);
         if style.display == Display::Inline && !flow.is_apart {
             let parent = flow.span();
@@ -1108,6 +1125,9 @@ impl<'a, 'c> Builder<'a, 'c> {
             own.text.white_space = WhiteSpace::Pre;
         }
         let own = Rc::new(own);
+        if let Some(id) = self.boxes.all[index].element {
+            self.origin = Origin::new(id, Slot::Marker);
+        }
         let form = &own.text.list_style;
         let image = own.text.list_image.clone();
         let image = image.and_then(|address| self.assets.image(&address));
@@ -1152,7 +1172,7 @@ impl<'a, 'c> Builder<'a, 'c> {
             flow.line.spans.extend(spans);
             let pieces = content.line.pieces.into_iter().map(|(at, piece)| {
                 let piece = match piece {
-                    Piece::Text(span, small) => Piece::Text(span + offset, small),
+                    Piece::Text(span, small, origin) => Piece::Text(span + offset, small, origin),
                     Piece::Leader(span) => Piece::Leader(span + offset),
                     Piece::Box(id, span) => Piece::Box(id, span + offset),
                     other => other,
@@ -1251,6 +1271,7 @@ impl<'a, 'c> Builder<'a, 'c> {
         let index = self.boxes.add(Some(id), style.clone(), Kind::Block);
         let mut flow = Flow::new(style, false);
         let text = self.document.attribute(id, "alt").unwrap_or("").to_owned();
+        self.origin = Origin::new(id, Slot::Own);
         self.text(&text, &mut flow);
         let children = self.finish(flow);
         self.boxes.all[index].children = children;
@@ -1543,6 +1564,7 @@ impl<'a, 'c> Builder<'a, 'c> {
                         table.columns.extend(vec![style; count]);
                     }
                 }
+                Display::None => self.boxes.unseen.push(id),
                 _ => {}
             }
         }
@@ -1638,6 +1660,7 @@ impl<'a, 'c> Builder<'a, 'c> {
                     continue;
                 }
                 if own.display == Display::None {
+                    self.boxes.unseen.push(id);
                     continue;
                 }
             }

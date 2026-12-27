@@ -29,7 +29,7 @@ bytes ──► foliarch-ooxml ──► WordDocument ──► foliarch-layout 
 | `foliarch-embed` | What texts are about, as vectors: tokens, the network, its file | know about documents |
 | `foliarch-search` | Finding words in many documents, with errors, and passages by their vectors | read files, run networks |
 | `foliarch-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
-| `foliarch-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
+| `foliarch-layout` | Fonts, shaping, lines, tables, pages, plain text, what the content means (`structure`) | know about file formats |
 | `foliarch-pdf` | PDF output; documents described in code (`document`) | move anything on the page |
 | `foliarch-html` | HTML and CSS: elements, styles, boxes, lines, pages | run scripts, open what the caller does not allow |
 | `foliarch-template` | Templates of several files, their data, and Scribra, which fills them | know about pages |

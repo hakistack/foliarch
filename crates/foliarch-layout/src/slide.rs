@@ -122,6 +122,7 @@ pub fn layout_presentation<'l>(
         fonts: flow.fonts,
         headings,
         bookmarks,
+        structure: None,
     };
     Ok((layout, flow.diagnostics))
 }

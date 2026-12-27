@@ -12,7 +12,7 @@
     <PackageId>Foliarch</PackageId>
     <Authors>Hakistack</Authors>
     <Description>Converts DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF and CSV to PDF and text, and makes PDF documents from HTML templates or code, without Microsoft Office, LibreOffice or a browser</Description>
-    <PackageTags>docx;xlsx;pptx;pdf;html;html-to-pdf;template;converter;pdf-generation;invoice;report;barcode;chart</PackageTags>
+    <PackageTags>docx;xlsx;pptx;pdf;html;html-to-pdf;template;converter;pdf-generation;invoice;report;barcode;chart;pdf-a;pdf-ua;accessibility</PackageTags>
     <PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageOutputPath>../artifacts</PackageOutputPath>

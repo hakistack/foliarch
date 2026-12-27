@@ -95,11 +95,19 @@ HTML with CSS on pages, without a browser: blocks, flex, grid, floats, tables, c
 `@page` with headers and page numbers, QR codes and barcodes. Templates with layouts and
 parts that Scribra fills, for Rust, .NET and the command line.
 
+## Done: PDF/A and accessible PDF files, first version
+
+PDF/A-2b and 2u from every format. PDF/A-2a and PDF/UA-1 from text documents, HTML, templates and
+code, with headings, lists, tables, links, notes, descriptions and languages.
+
+Next is the structure of workbooks and slides: tables with the names of their sheets, and the
+order in which a slide is read.
+
 ## Next: the rest of HTML
 
 1. `clip-path`, `filter`, `mix-blend-mode`, `::first-letter`, `writing-mode` and `subgrid`.
 2. Looking faster for the rules of an element, by the classes of the elements around it.
-3. Tagged PDF files, for which HTML already says what is a heading, a list or a table.
+3. The text of `<svg>` as text. It is drawn as shapes, which nobody can search or copy.
 
 Known limits are in [the guide](docs/html-templates.md#what-works-and-what-does-not).
 
@@ -109,8 +117,7 @@ In this order:
 
 1. Word documents as templates, with fields, repeated rows and parts that depend on data. Sheets
    and slides inside of a document.
-2. PDF/A, PDF/UA and electronic invoices (Factur-X). The layout has to keep what is a
-   heading, a table or a paragraph.
+2. Electronic invoices (Factur-X), which are PDF/A-3 files with the data in XML.
 3. Existing PDF files: joining, dividing, stamping, encrypting, signing, forms.
 
 Known limits: a table in a cell over several rows does not repeat its header where a page

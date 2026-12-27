@@ -151,6 +151,28 @@ Run the program with `dotnet watch`. The document opens in the browser and chang
 save the code. If the code fails, the page shows the error and keeps the last pages that worked. The preview
 only answers your own computer. Leave it out of what you ship.
 
+## PDF/A and accessible files
+
+`Standards` makes PDF files for archives (PDF/A-2) and for screen readers (PDF/UA-1):
+
+```csharp
+const PdfStandards Both = PdfStandards.PdfA2a | PdfStandards.PdfUA1;
+
+converter.ConvertFile("contract.docx", "contract.pdf",
+    new ConversionOptions { Standards = Both, Title = "Contract", Language = "en" });
+
+converter.Templates.FromFile("templates/invoice.html", new TemplateOptions { Standards = Both });
+
+new Document("Invoice 42").Language("en").Standards(Both).Add(
+    new Text("Invoice 42").Heading(1),
+    Image.FromFile("logo.png").Description("Logo of the company"));
+```
+
+A document that cannot follow them throws a `FoliarchException` of the kind `Export`, whose message
+says what is missing. PDF/UA-1 needs a title, a language, descriptions of images and charts, and
+headings that skip no level. `PdfA2a` and `PdfUA1` work with text documents, HTML and documents
+from code; workbooks and slides can follow `PdfA2b` and `PdfA2u`.
+
 ## Requirements
 
 .NET 8 or later, on Windows x64 or Linux x64 with glibc 2.28 or later. .NET Framework,

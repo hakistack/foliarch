@@ -143,7 +143,7 @@ public sealed class DocumentConverter : IDisposable
         ArgumentNullException.ThrowIfNull(document);
         var (assets, input) = Assets.Write(document.Assets, document.Html);
         var request = JsonSerializer.SerializeToUtf8Bytes(
-            new HtmlMessage(assets, document.Page?.Message),
+            new HtmlMessage(assets, document.Page?.Message, Names(document.Standards), Moment(document.Now)),
             Messages.Default.HtmlMessage);
         return Pdf(Stoppable(cancellation, stop =>
         {
@@ -183,7 +183,7 @@ public sealed class DocumentConverter : IDisposable
         CancellationToken cancellation)
     {
         var request = JsonSerializer.SerializeToUtf8Bytes(
-            new FillingMessage(to, Moment(options.Now), options.Page?.Message),
+            new FillingMessage(to, Moment(options.Now), options.Page?.Message, Names(options.Standards)),
             Messages.Default.FillingMessage);
         return Pdf(Stoppable(cancellation, stop =>
         {
@@ -226,7 +226,21 @@ public sealed class DocumentConverter : IDisposable
         TimeSpan.FromMilliseconds(done.Report.Milliseconds),
         Diagnostics(done.Report));
 
-    private static string Moment(DateTime? now) => (now ?? DateTime.Now)
+    /// <summary>The standards as the engine reads them.</summary>
+    internal static string? Names(PdfStandards standards)
+    {
+        (PdfStandards, string)[] known =
+        [
+            (PdfStandards.PdfA2b, "a-2b"),
+            (PdfStandards.PdfA2u, "a-2u"),
+            (PdfStandards.PdfA2a, "a-2a"),
+            (PdfStandards.PdfUA1, "ua-1"),
+        ];
+        var names = known.Where(own => standards.HasFlag(own.Item1)).Select(own => own.Item2);
+        return standards == PdfStandards.None ? null : string.Join(',', names);
+    }
+
+    internal static string Moment(DateTime? now) => (now ?? DateTime.Now)
         .ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>Draws a page of a PDF file as a PNG image.</summary>
@@ -275,6 +289,9 @@ public sealed class DocumentConverter : IDisposable
                 options.FileName,
                 options.Folder,
                 options.Assets,
+                Names(options.Standards),
+                options.Title,
+                options.Language,
                 Moment(options.Now),
                 input,
                 output),

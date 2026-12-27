@@ -16,6 +16,8 @@ text itself.
 
 ## Consequences
 
-- PDF/A and tagged PDF are options of krilla, once the layout keeps the
-  structure of the document.
+- krilla checks PDF/A and PDF/UA while it writes, and Foliarch turns what it finds into
+  messages. `Layout::structure` says what the content is; the layout only gives it names
+  (`Item::Tagged`), and `foliarch-pdf` puts both together. Without a standard there are no names,
+  and files stay as small as before.
 - EMF, WMF and TIFF images need a converter before krilla can draw them.

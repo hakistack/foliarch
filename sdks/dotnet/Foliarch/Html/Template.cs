@@ -22,6 +22,12 @@ public sealed record TemplateOptions
     public Page? Page { get; init; }
 
     /// <summary>
+    /// Standards that the PDF files follow; none by default. Their title is the <c>title</c> of the
+    /// template and their language the <c>lang</c> of <c>html</c>.
+    /// </summary>
+    public PdfStandards Standards { get; init; }
+
+    /// <summary>
     /// Write nothing for names that the model does not have. By default they are an error.
     /// </summary>
     public bool AllowMissing { get; init; }

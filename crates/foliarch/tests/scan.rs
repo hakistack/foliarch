@@ -7,7 +7,7 @@ use common::{Docx, close, codes, find_words, flatten_pages, p, word};
 use foliarch::layout::{FontLibrary, layout_scan};
 use foliarch::scan::{LineGap, PagePicture, Scan, ScanPage, TextLine, TextWord};
 use foliarch::{ConvertOptions, Engine, Error, Format, Limits, Twips};
-use foliarch_pdf::export_pdf;
+use foliarch_pdf::{Standards, export_pdf};
 
 fn engine() -> Engine {
     Engine::builder().build()
@@ -204,7 +204,14 @@ fn pages_of_a_pdf_2_file_get_text_too() {
     }];
     let library = FontLibrary::new(true, &[] as &[&str]).unwrap();
     let (layout, mut found) = layout_scan(&scan, &library).unwrap();
-    let out = export_pdf(&layout, &scan.metadata, &Limits::default(), &mut found).unwrap();
+    let out = export_pdf(
+        &layout,
+        &scan.metadata,
+        Standards::new(),
+        &Limits::default(),
+        &mut found,
+    )
+    .unwrap();
     assert!(out.starts_with(b"%PDF-2.0"));
     assert_eq!(text(&out), "found\n");
 }

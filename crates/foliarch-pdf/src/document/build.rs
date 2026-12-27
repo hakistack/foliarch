@@ -197,16 +197,19 @@ fn edge_of(section: usize, edge: &str) -> String {
 pub(crate) struct Drawings<'f> {
     fonts: &'f FontLibrary,
     max_pixels: u64,
+    /// Whether the file follows a standard.
+    keeps_svg: bool,
     /// By the address of their data.
     pages: HashMap<*const u8, svg::Page>,
     pub diagnostics: Diagnostics,
 }
 
 impl<'f> Drawings<'f> {
-    pub fn new(fonts: &'f FontLibrary, limits: &Limits) -> Self {
+    pub fn new(fonts: &'f FontLibrary, limits: &Limits, keeps_svg: bool) -> Self {
         Self {
             fonts,
             max_pixels: limits.max_image_pixels,
+            keeps_svg,
             pages: HashMap::new(),
             diagnostics: Diagnostics::default(),
         }
@@ -216,7 +219,13 @@ impl<'f> Drawings<'f> {
         if let Some(page) = self.pages.get(&data.as_ptr()) {
             return Ok(page.clone());
         }
-        let read = svg::read(data, self.fonts, self.max_pixels, &mut self.diagnostics);
+        let read = svg::read(
+            data,
+            self.fonts,
+            self.max_pixels,
+            self.keeps_svg,
+            &mut self.diagnostics,
+        );
         let page = match read {
             Ok(page) => page,
             Err(error) => return wrong(format!("an SVG image cannot be read: {error}")),
@@ -750,7 +759,11 @@ impl<'r> Builder<'r, '_, '_> {
             // The list gives its room back, which is more than all of the text.
             let like = std::mem::take(&mut blocks).pop();
             let like = like.map(|block| self.texts.share(block));
-            text = like.map(|like| CellText { like, text: own });
+            text = like.map(|like| CellText {
+                like,
+                text: own,
+                tag: 0,
+            });
         }
         Ok(TableCell {
             blocks,
@@ -868,6 +881,7 @@ impl<'r> Builder<'r, '_, '_> {
         }
         let mut out = grid(widths, rows, place.indent, place.rtl);
         if let Block::Table(own) = &mut out {
+            own.is_layout = false;
             let line = table.lines.map(|(width, color)| border(width, color));
             let around = table.grid.map(|(width, color)| border(width, color));
             own.props.borders = Borders {
@@ -1035,7 +1049,8 @@ impl<'r> Builder<'r, '_, '_> {
         let scale = limits.filter_map(|(most, side)| Some(most? / side));
         let scale = scale.fold(natural, f32::min);
         let sides = [width, height].map(|side| Twips((side * scale) as i32).max(Twips(1)));
-        let drawing = Drawing::new(content, sides[0], sides[1]);
+        let mut drawing = Drawing::new(content, sides[0], sides[1]);
+        drawing.description.clone_from(&image.description);
         Ok(alone(drawing, image.alignment, place))
     }
 
@@ -1055,7 +1070,8 @@ impl<'r> Builder<'r, '_, '_> {
             return wrong("a chart has no room");
         }
         let content = DrawingContent::Chart(Arc::new(model));
-        let drawing = Drawing::new(content, Twips(width), Twips(height));
+        let mut drawing = Drawing::new(content, Twips(width), Twips(height));
+        drawing.description.clone_from(&chart.description);
         Ok(alone(drawing, chart.alignment, place))
     }
 
@@ -1475,6 +1491,7 @@ fn grid(columns: Vec<i32>, rows: Vec<TableRow>, indent: i32, rtl: bool) -> Block
         },
         grid: columns.into_iter().map(Twips).collect(),
         rows,
+        is_layout: true,
     })
 }
 

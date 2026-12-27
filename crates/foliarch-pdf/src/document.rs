@@ -52,11 +52,12 @@ pub use element::{Contents, Element, Image, Layer, Line, List, Panel, Row, Shado
 pub use figure::{Figure, Wrap};
 pub use foliarch_core::word::Rgb;
 pub use foliarch_core::{Diagnostic, Diagnostics, Error, Limits, Result};
-use foliarch_layout::{Destination, FontSet, Item, PageSink, layout_word_to};
+use foliarch_layout::{Destination, FontSet, Item, PageSink, layout_word_to, read_structure};
 pub use foliarch_layout::{FontLibrary, Layout};
 pub use table::{Cell, Column, Table};
 pub use text::{Span, Style, Text};
 
+pub use crate::standard::{Archive, Standards};
 use build::{Drawings, Heading, Known, MAX_PAGE, build, length};
 
 /// The page number of a heading can change the table of contents, which can
@@ -289,6 +290,7 @@ pub struct Document {
     gap: f32,
     rtl: bool,
     shows_boxes: bool,
+    standards: Standards,
     /// Its pages before the other parts.
     own: Part,
     parts: Vec<Part>,
@@ -313,6 +315,7 @@ impl Document {
             gap: 8.0,
             rtl: false,
             shows_boxes: false,
+            standards: Standards::new(),
             own: Part::new(),
             parts: Vec::new(),
         }
@@ -381,6 +384,14 @@ impl Document {
         self
     }
 
+    /// Sets the standards that the PDF file follows, such as PDF/A. [`Document::pdf`] fails if
+    /// the document cannot follow them.
+    #[must_use]
+    pub fn standards(mut self, standards: Standards) -> Self {
+        self.standards = standards;
+        self
+    }
+
     /// Adds pages that start after those of the document and of the parts before.
     #[must_use]
     pub fn part(mut self, part: Part) -> Self {
@@ -410,11 +421,19 @@ impl Document {
         sink: Option<&mut dyn PageSink>,
     ) -> Result<(Layout<'l>, Diagnostics)> {
         let mut known = Known::default();
-        let mut drawings = Drawings::new(fonts, limits);
-        let mut built = build(self, &known, &mut drawings)?;
+        let mut drawings = Drawings::new(fonts, limits, !self.standards.is_empty());
+        let mut structure = None;
+        let mut build = |known: &Known| {
+            let mut built = build(self, known, &mut drawings)?;
+            if self.standards.needs_structure() {
+                structure = Some(read_structure(&mut built.doc));
+            }
+            Ok::<_, Error>(built)
+        };
+        let mut built = build(&known)?;
         if built.shows_pages {
             known = built.known;
-            built = build(self, &known, &mut drawings)?;
+            built = build(&known)?;
         }
         // Page numbers in the content and pages without an end need all pages at once.
         let is_known = |part: &Part| part.page.is_none_or(|page| !page.is_continuous);
@@ -449,10 +468,15 @@ impl Document {
                 break (layout, diagnostics);
             }
             known = built.known;
-            built = build(self, &known, &mut drawings)?;
+            built = build(&known)?;
             attempts += 1;
         };
         diagnostics.extend(drawings.diagnostics);
+        let mut layout = layout;
+        if let Some((structure, found)) = structure {
+            layout.structure = Some(structure.into());
+            diagnostics.extend(found);
+        }
         let cut_off = layout.pages.iter().filter(|page| is_cut_off(page)).count();
         for _ in 0..checked.cut_off + cut_off {
             diagnostics.report(
@@ -475,7 +499,7 @@ impl Document {
 
     /// Writes the document as a PDF file. See [`Document::layout`].
     pub fn pdf(&self, fonts: &FontLibrary, limits: &Limits) -> Result<Pdf> {
-        crate::write_pdf(limits, |sink| {
+        crate::write_pdf(self.standards, limits, |sink| {
             let (layout, diagnostics) = self.layout_to(fonts, limits, sink)?;
             Ok((layout, self.metadata(), diagnostics))
         })
@@ -511,10 +535,15 @@ impl PageSink for Checked<'_> {
 }
 
 fn is_cut_off(page: &foliarch_layout::Page) -> bool {
-    let height = page.height.0 as f32;
-    page.items.iter().any(|item| match item {
-        Item::Text(run) => run.y > height,
-        Item::Image(area, _) => area.y + area.height > height,
+    are_below(&page.items, page.height.0 as f32)
+}
+
+/// Whether some of the items are below a place.
+fn are_below(items: &[Item], end: f32) -> bool {
+    items.iter().any(|item| match item {
+        Item::Text(run) => run.y > end,
+        Item::Image(area, _) => area.y + area.height > end,
+        Item::Tagged(own) => are_below(&own.items, end),
         _ => false,
     })
 }

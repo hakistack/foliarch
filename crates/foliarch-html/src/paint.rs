@@ -11,7 +11,10 @@ use foliarch_core::drawing::{
 };
 use foliarch_core::word::{LinkTarget, Rgb};
 use foliarch_core::{DiagnosticKind, Diagnostics, Twips};
-use foliarch_layout::{Area, GlyphRun, Group, Item, Outline, TextMode, add_halos};
+use foliarch_layout::structure::ContentId;
+use foliarch_layout::{
+    Area, FontId, Glyph, GlyphRun, Group, Item, Outline, Tagged, TextMode, add_halos,
+};
 
 use crate::assets::{Assets, LoadedContent};
 use crate::boxes::{BoxId, Boxes, Inline, Kind, Marker, Piece};
@@ -23,8 +26,9 @@ use crate::css::value::{Color, Gradient, GradientShape, Image, Length, Reach};
 use crate::dom::{Document, NodeId};
 use crate::fonts::Fonts;
 use crate::layout::Node;
-use crate::line::{PlacedContent, glyphs};
+use crate::line::{Part, PlacedContent, glyphs};
 use crate::pages::{Column, PageInfo, Paged, Place, region};
+use crate::reading::{Origin, Reading, Slot, leads_somewhere};
 use crate::table::{Table, TableCell};
 
 /// Twips in a pixel.
@@ -86,6 +90,8 @@ pub(crate) struct Shared<'s, 'd, 'l> {
     pub positions: &'s mut HashMap<NodeId, (usize, f32)>,
     /// Pixels that blurred shadows can still take.
     pub budget: &'s mut u64,
+    /// What is read of the document, if the file needs its structure.
+    pub reading: Option<&'s Reading<'d>>,
 }
 
 impl<'d, 'l> Shared<'_, 'd, 'l> {
@@ -98,6 +104,7 @@ impl<'d, 'l> Shared<'_, 'd, 'l> {
             diagnostics: self.diagnostics,
             positions: self.positions,
             budget: self.budget,
+            reading: self.reading,
         }
     }
 }
@@ -108,6 +115,8 @@ pub(crate) struct Fixed {
     pub page: usize,
     /// Place of their origin on the page.
     pub at: [f32; 2],
+    /// Whether they are content and no decoration.
+    pub is_read: bool,
 }
 
 /// What to do with the boxes of a document. All of it at once needs all pages in memory.
@@ -348,6 +357,57 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         {
             items.entry(spot).or_default().push(item);
         }
+    }
+
+    /// The name of what is drawn next, if it is content that is read.
+    fn content(&self, origin: Origin) -> Option<ContentId> {
+        // What is on many pages is only read once.
+        let is_read = match self.fixed {
+            Some(own) => own.is_read,
+            None => self.repeat.is_none(),
+        };
+        self.shared.reading.filter(|_| is_read)?.id(origin)
+    }
+
+    /// Draws content that has a place in the structure of the document.
+    fn tagged(&mut self, origin: Origin, at: usize, draw: impl FnOnce(&mut Self)) {
+        let Some(id) = self.content(origin) else {
+            return draw(self);
+        };
+        for (spot, items) in self.collect(draw) {
+            let own = Tagged {
+                id,
+                at: at as u32,
+                description: None,
+                items,
+            };
+            self.emit(spot, Item::Tagged(Box::new(own)));
+        }
+    }
+
+    /// Makes an area lead to where an element does.
+    fn link(&mut self, element: Option<NodeId>, frame: Frame) {
+        let Some(id) = element else { return };
+        let Some(target) = self.target(id) else {
+            return;
+        };
+        let content = self.content(Origin::new(id, Slot::Own));
+        let content = content.zip(self.shared.reading).map(|(content, reading)| {
+            let description = reading.link_text(id);
+            (content, description.map(Arc::from))
+        });
+        self.draw(frame, |area| {
+            let link = Item::Link(area, target.clone());
+            match &content {
+                Some((id, description)) => vec![Item::Tagged(Box::new(Tagged {
+                    id: *id,
+                    at: u32::MAX,
+                    description: description.clone(),
+                    items: vec![link],
+                }))],
+                None => vec![link],
+            }
+        });
     }
 
     /// Draws something in a frame, cut off at the ends of its pages.
@@ -626,23 +686,22 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         }
         self.borders(style, borders, frame, radii);
         let around = [0, 1, 2, 3].map(|side| widths[side] + padding[side]);
-        match &own.kind {
+        let inner = frame.inset(around);
+        let draw = |this: &mut Self| match &own.kind {
             Kind::Image(image) => {
-                let inner = frame.inset(around);
-                self.image(
-                    &image.content,
-                    image.size,
-                    style,
-                    inner,
-                    inner_radii(radii, around),
-                );
+                let radii = inner_radii(radii, around);
+                this.image(&image.content, image.size, style, inner, radii);
             }
-            Kind::Code(code) => self.code(code, frame.inset(around)),
+            Kind::Code(code) => this.code(code, inner),
             _ => {}
+        };
+        match (&own.kind, own.element) {
+            (Kind::Image(_) | Kind::Code(_), Some(id)) => {
+                self.tagged(Origin::new(id, Slot::Own), 0, draw);
+            }
+            _ => draw(self),
         }
-        if let Some(target) = own.element.and_then(|id| self.target(id)) {
-            self.draw(frame, |area| vec![Item::Link(area, target.clone())]);
-        }
+        self.link(own.element, frame);
     }
 
     /// Remembers where an element is that is a heading, has a name for links, or that the
@@ -683,23 +742,16 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
                 .element_named(self.shared.document, name)?;
             return Some(Arc::new(LinkTarget::Bookmark(format!("{own}"))));
         }
-        let scheme = address
-            .split_once(':')
-            .map(|(scheme, _)| scheme.to_ascii_lowercase());
-        match scheme.as_deref() {
-            Some("http" | "https" | "mailto" | "tel") => {
-                Some(Arc::new(LinkTarget::Uri(address.to_owned())))
-            }
-            // Relative ones lead nowhere from a PDF file, and scripts never run.
-            _ => {
-                if !address.is_empty() {
-                    let message = "links to other addresses than `http`, `https`, `mailto`, `tel` \
-                                   and places in the document do not lead anywhere";
-                    self.report("html.link", message);
-                }
-                None
-            }
+        if leads_somewhere(address) {
+            return Some(Arc::new(LinkTarget::Uri(address.to_owned())));
         }
+        // Relative ones lead nowhere from a PDF file, and scripts never run.
+        if !address.is_empty() {
+            let message = "links to other addresses than `http`, `https`, `mailto`, `tel` and \
+                           places in the document do not lead anywhere";
+            self.report("html.link", message);
+        }
+        None
     }
 
     fn report(&mut self, code: &'static str, message: &str) {
@@ -2042,6 +2094,11 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
                 let area = [x + own.x[0], x + own.x[1]];
                 self.fragment(id, inline, own.span, area, baseline, [own.starts, own.ends]);
             }
+            let last = line.placed.iter().map(|own| match &own.content {
+                PlacedContent::Glyphs { parts, .. } => end_of(parts),
+                PlacedContent::Box(_) => 0,
+            });
+            let last = last.max().unwrap_or(0);
             for own in &line.placed {
                 match &own.content {
                     PlacedContent::Box(inner) => {
@@ -2064,27 +2121,71 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
                             && !self.is_elsewhere(baseline, baseline);
                         self.decorations(style, *font, place, baseline, false);
                         if opacity > 0.0 && is_drawn {
-                            let run = GlyphRun {
-                                font: *font,
-                                size: size * TWIPS,
-                                color: color.rgb,
-                                x: place[0] * TWIPS,
-                                y: 0.0,
-                                // Blanks and ends of lines that the source has count as one blank
-                                // when copied.
-                                text: inline.text.clone(),
-                                glyphs: glyphs(parts, *size),
-                                upright: false,
-                                stretch: 1.0,
-                                mode: TextMode::Filled,
-                            };
-                            self.text(run, baseline, opacity);
+                            let mut left = place[0];
+                            for (origin, parts) in self.sources(inline, parts) {
+                                let mut glyphs = glyphs(parts, *size);
+                                if origin.and_then(|own| self.content(own)).is_some()
+                                    && last == end_of(parts)
+                                {
+                                    glyphs.extend(self.blank_after(*font, inline, last));
+                                }
+                                let run = GlyphRun {
+                                    font: *font,
+                                    size: size * TWIPS,
+                                    color: color.rgb,
+                                    x: left * TWIPS,
+                                    y: 0.0,
+                                    // Blanks and ends of lines that the source has count as one
+                                    // blank when copied.
+                                    text: inline.text.clone(),
+                                    glyphs,
+                                    upright: false,
+                                    stretch: 1.0,
+                                    mode: TextMode::Filled,
+                                };
+                                match origin {
+                                    Some(origin) => {
+                                        let starts = parts.iter().map(|part| part.range().start);
+                                        let at = starts.min().unwrap_or(0);
+                                        self.tagged(origin, at, |this| {
+                                            this.text(run, baseline, opacity);
+                                        });
+                                    }
+                                    None => self.text(run, baseline, opacity),
+                                }
+                                left += parts.iter().map(|part| part.width(*size)).sum::<f32>();
+                            }
                         }
                         self.decorations(style, *font, place, baseline, true);
                     }
                 }
             }
         }
+    }
+
+    /// Parts of a line that come from different places, if the file needs its structure.
+    fn sources<'t>(&self, inline: &Inline, parts: &'t [Part]) -> Vec<(Option<Origin>, &'t [Part])> {
+        if self.shared.reading.is_none() {
+            return vec![(None, parts)];
+        }
+        let groups = parts.chunk_by(|a, b| origin(inline, a) == origin(inline, b));
+        groups.map(|own| (origin(inline, &own[0]), own)).collect()
+    }
+
+    /// The blank at which a line ends. Nobody sees it, but it keeps the words of two lines apart
+    /// when they are read.
+    fn blank_after(&self, font: FontId, inline: &Inline, end: usize) -> Option<Glyph> {
+        let next = inline.text[end..].chars().next()?;
+        if !matches!(next, ' ' | '\n') {
+            return None;
+        }
+        let style = &inline.spans[0].style.text;
+        let word = self.shared.fonts.borrow_mut().word(font, " ", style, false);
+        let glyph = word.glyphs.first()?.clone();
+        Some(Glyph {
+            text: end..end + 1,
+            ..glyph
+        })
     }
 
     /// How far the baseline of a span is above that of its line.
@@ -2167,9 +2268,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
                 self.outline_around(style, frame);
             }
         }
-        if let Some(target) = own.element.and_then(|id| self.target(id)) {
-            self.draw(frame, |area| vec![Item::Link(area, target.clone())]);
-        }
+        self.link(own.element, frame);
     }
 
     /// Draws lines below, above or through text.
@@ -2242,6 +2341,23 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
             }
         }
     }
+}
+
+/// Where the text of a part of a line comes from. `None` for signs that only fill the line.
+fn origin(inline: &Inline, part: &Part) -> Option<Origin> {
+    let start = part.range().start;
+    let end = inline.pieces.partition_point(|(at, _)| *at <= start);
+    let mut before = inline.pieces[..end].iter().rev();
+    before.find_map(|(_, piece)| match piece {
+        Piece::Text(.., origin) => Some(Some(*origin)),
+        Piece::Leader(_) => Some(None),
+        _ => None,
+    })?
+}
+
+/// The byte of the text of a block at which parts of a line end.
+fn end_of(parts: &[Part]) -> usize {
+    parts.iter().map(|part| part.range().end).max().unwrap_or(0)
 }
 
 fn span_opacity(inline: &Inline, mut span: usize) -> f32 {

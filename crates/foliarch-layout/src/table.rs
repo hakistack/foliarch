@@ -439,6 +439,12 @@ impl Row {
         lines.flat_map(Placed::take_marks).collect()
     }
 
+    /// Makes its content decoration, for a copy.
+    pub fn untag(&mut self) {
+        let lines = self.cells.iter_mut().flat_map(|cell| &mut cell.lines);
+        lines.for_each(Placed::untag);
+    }
+
     /// Divides the row, and gives both parts with their heights. It moves the
     /// lines, as a row can go on over many pages. The second part goes to a page
     /// with this much `room`.
@@ -842,8 +848,8 @@ pub(crate) struct OpenTable<'t> {
     header: Option<Rc<Vec<Strip>>>,
     /// Lines below a row if the table ends there, for those of the row before.
     closing: Option<(Vec<Rule>, Closing)>,
-    /// What is below the last row of each page instead.
-    footer: Option<Closing>,
+    /// What is below the last row instead, and below the last one of the other pages.
+    footer: Option<[Closing; 2]>,
     /// Whether all rows were laid out before to find out whether the last ones are repeated.
     /// The problems of the table are known then.
     is_measured: bool,
@@ -936,7 +942,8 @@ impl OpenTable<'_> {
             item
         }));
         let items = items.into();
-        self.footer = Some(Closing { height, items });
+        let own = Closing { height, items };
+        self.footer = Some([own.clone(), own.unread()]);
         self.end = body_end(self.table);
     }
 }
@@ -1182,14 +1189,14 @@ impl Flow<'_, '_> {
                 continues: r > 0,
                 fills: false,
                 closing: match &open.footer {
-                    Some(footer) => footer.clone(),
+                    Some(footer) => footer[usize::from(r + 1 < open.end)].clone(),
                     None => open.closing(r),
                 },
                 header: open.header.clone(),
                 hyphen: None,
             };
             if r < header_rows {
-                header.push(strip.clone());
+                header.push(strip.repeated());
             }
             if r + 1 == header_rows {
                 open.header = Some(Rc::new(std::mem::take(&mut header)));

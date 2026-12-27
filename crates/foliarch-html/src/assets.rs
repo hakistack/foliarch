@@ -247,6 +247,8 @@ pub(crate) struct Assets<'a> {
     limits: &'a Limits,
     images: HashMap<String, Option<Rc<Loaded>>>,
     drawings: HashMap<Vec<u8>, Option<Rc<Loaded>>>,
+    /// Whether the PDF file follows a standard, so that it cannot contain others.
+    pub keeps_svg: bool,
     /// Elements by their `id`.
     names: Option<HashMap<String, NodeId>>,
     sheets: HashMap<String, Option<String>>,
@@ -265,6 +267,7 @@ impl<'a> Assets<'a> {
             limits,
             images: HashMap::new(),
             drawings: HashMap::new(),
+            keeps_svg: false,
             names: None,
             sheets: HashMap::new(),
             budget: limits.max_expanded_bytes,
@@ -343,7 +346,7 @@ impl<'a> Assets<'a> {
             return known.clone();
         }
         let max = self.limits.max_image_pixels;
-        let image = match svg::read(data, self.fonts, max, &mut self.found) {
+        let image = match svg::read(data, self.fonts, max, self.keeps_svg, &mut self.found) {
             Ok(page) => {
                 let [width, height] = page.size;
                 Some(Rc::new(Loaded {

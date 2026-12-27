@@ -91,7 +91,7 @@ Recognised but not readable: txt.
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, Word documents with PDF files that Word wrote, and HTML with Chrome | 83 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, Word documents with PDF files that Word wrote, and HTML with Chrome | 85 |
 | supported | Implemented and compared with LibreOffice on the reference corpus, or HTML with Chrome; no test of its own | 6 |
 | partial | Works with the listed limitations | 27 |
 | experimental | Implemented, but not compared with a reference | 1 |
@@ -218,7 +218,9 @@ Recognised but not readable: txt.
 | Scans | Searchable PDF files | validated | Pages keep their appearance. Links, comments, forms, bookmarks and the protection of a PDF file that gets text are left out and reported |
 | Scans | PNG, JPEG, TIFF, BMP and GIF as pages | validated | All pages of a TIFF file, the first picture of a GIF file. Photos are turned as their Exif data say |
 | PDF | Subset fonts, text extraction, links, outline, metadata | experimental |  |
-| PDF | PDF/A, tagged PDF, encryption, forms | missing |  |
+| PDF | PDF/A-2b and PDF/A-2u | validated | Not for finished PDF files. No PDF/A-1, 3 or 4 |
+| PDF | PDF/A-2a and PDF/UA-1 with headings, lists, tables, links, notes, descriptions and languages | validated | From text documents, HTML and code; not from workbooks, slides, drawings and scans |
+| PDF | Encryption, forms | missing |  |
 | Search | Words with typing and reading errors, phrases, excluded words | validated | Every word of a query counts the same. Chinese and Japanese text is not divided into words |
 | Search | Places of the words on scanned pages | validated | Other documents have no pages in the index |
 | Search | Filters by folder, kind and day | validated | The day is that of the last change of the file |

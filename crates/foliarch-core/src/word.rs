@@ -878,6 +878,8 @@ pub struct Run {
     pub link: Option<Arc<LinkTarget>>,
     /// Content.
     pub content: Vec<Inline>,
+    /// Name of its text in the structure that the file gets, or zero.
+    pub tag: u32,
 }
 
 /// A paragraph.
@@ -896,6 +898,8 @@ pub struct Paragraph {
     pub bookmarks: Vec<String>,
     /// Height that has to be left on the page. Otherwise it starts on the next one.
     pub room: Twips,
+    /// Name of its list label in the structure that the file gets, or zero.
+    pub tag: u32,
     /// Content.
     pub runs: Vec<Run>,
 }
@@ -1193,6 +1197,8 @@ pub struct CellText {
     pub like: Arc<Block>,
     /// The text.
     pub text: Box<str>,
+    /// Name of the text in the structure that the file gets, or zero.
+    pub tag: u32,
 }
 
 impl TableCell {
@@ -1206,6 +1212,7 @@ impl TableCell {
             && let Some(run) = paragraph.runs.first_mut()
         {
             run.content = vec![Inline::Text((&*own.text).into())];
+            run.tag = own.tag;
         }
         Cow::Owned(vec![block])
     }
@@ -1286,6 +1293,8 @@ pub struct Table {
     pub grid: Vec<Twips>,
     /// Rows.
     pub rows: Vec<TableRow>,
+    /// Whether it only arranges content that is no table.
+    pub is_layout: bool,
 }
 
 /// Block-level content.

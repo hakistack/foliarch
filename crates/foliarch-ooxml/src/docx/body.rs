@@ -624,6 +624,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             paragraph_style: None,
             link: self.fields.link().or(link).cloned(),
             content: vec![item],
+            tag: 0,
         }
     }
 

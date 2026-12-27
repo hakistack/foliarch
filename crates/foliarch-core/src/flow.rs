@@ -339,6 +339,7 @@ fn finish(mut rows: Vec<Row>, is_outer: bool) -> Table {
         rows: rows.collect(),
         props,
         grid,
+        is_layout: false,
     }
 }
 

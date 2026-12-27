@@ -17,7 +17,7 @@ use foliarch_core::{Diagnostics, Result, Twips};
 
 use crate::borders::{border_items, box_items};
 use crate::changes;
-use crate::display::{Area, Item};
+use crate::display::{Area, Item, is_tagged, untag};
 use crate::drawing::{Float, Object, Site, Top};
 use crate::fonts::FontSet;
 use crate::lines::{Line, LineFormat, Turn, break_lines};
@@ -44,6 +44,15 @@ pub(crate) struct Closing {
 impl Closing {
     pub fn take_items(self) -> Vec<Item> {
         Rc::unwrap_or_clone(self.items)
+    }
+
+    /// The same for the end of a page inside of the table, where it is not read.
+    pub fn unread(&self) -> Self {
+        let mut out = self.clone();
+        if self.items.iter().any(is_tagged) {
+            untag(Rc::make_mut(&mut out.items));
+        }
+        out
     }
 }
 
@@ -162,6 +171,17 @@ impl Strip {
         if self.floats.is_empty() {
             self.pushed = 0;
         }
+    }
+
+    /// The same for other pages, where it is not read again.
+    pub fn repeated(&self) -> Self {
+        let mut out = self.clone();
+        out.closing = self.closing.unread();
+        match &mut out.content {
+            Content::Items(items) => untag(items),
+            Content::Row(row) => row.untag(),
+        }
+        out
     }
 
     /// Adapts the strip to being the first on a page.
@@ -383,12 +403,20 @@ impl Placed {
         marks
     }
 
+    /// Makes it decoration.
+    pub fn untag(&mut self) {
+        untag(&mut self.items);
+        if let Some(nested) = &mut self.row {
+            nested.row.untag();
+        }
+    }
+
     /// Draws the end of the table below a row, where a page divides it.
     pub fn close(&mut self) {
         let Some(nested) = &mut self.row else {
             return;
         };
-        let closing = std::mem::take(&mut nested.closing);
+        let closing = std::mem::take(&mut nested.closing).unread();
         self.items
             .extend(closing.take_items().into_iter().map(|mut item| {
                 item.translate(nested.left, self.height as f32);
@@ -826,6 +854,7 @@ impl Flow<'_, '_> {
             props.overlay(&level.run);
             // Word does not underline labels, whatever the paragraph mark says.
             props.underline = None;
+            shaper.tag = paragraph.tag;
             if label.renumbered {
                 props.color = Some(Color::Rgb(changes::RENUMBERED));
             }
@@ -854,6 +883,7 @@ impl Flow<'_, '_> {
             let is_count = |item: &Inline| matches!(item, Inline::Field(FieldKind::PageCount(_)));
             self.shows_page_count |= run.content.iter().any(is_count);
             shaper.changed = !run.changes.is_empty();
+            shaper.tag = run.tag;
             let mut content = Cow::Borrowed(&run.content);
             for (index, item) in run.content.iter().enumerate() {
                 if let Inline::Field(FieldKind::Note {
@@ -1049,6 +1079,7 @@ impl Flow<'_, '_> {
                         }
                         .into(),
                         mark: paragraph.mark.clone(),
+                        tag: paragraph.tag,
                         ..Default::default()
                     });
                     part += 1;
@@ -1398,7 +1429,7 @@ pub(crate) fn has_page_break(paragraph: &Paragraph) -> bool {
     content.any(|item| matches!(item, Inline::Break(BreakKind::Page | BreakKind::Column)))
 }
 
-fn plain_text(paragraph: &Paragraph) -> String {
+pub(crate) fn plain_text(paragraph: &Paragraph) -> String {
     let removed = |run: &&Run| run.changes.iter().any(|change| change.kind.removes());
     let runs = paragraph.runs.iter().filter(|run| !removed(run));
     let content = runs.flat_map(|run| &run.content);

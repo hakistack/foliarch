@@ -59,6 +59,8 @@ pub(crate) struct TextStyle {
     /// Distance of the baseline above that of the line.
     pub raise: f32,
     pub link: Option<Arc<LinkTarget>>,
+    /// Name of the text in the structure of the document, or zero.
+    pub tag: u32,
     /// Whether the text has tracked changes.
     pub changed: bool,
     /// Height above the baseline and total height the text gives its line.
@@ -120,7 +122,8 @@ pub(crate) struct ShapedText {
     pub label_width: f32,
     /// Number of atoms in the list label and its separator.
     pub label_atoms: usize,
-    /// Glyphs of tab leaders, by style and character.
+    /// Glyphs of tab leaders, by style and character, and blanks where text that is read has
+    /// a tab or a line ends.
     pub leaders: HashMap<(usize, char), Glyph>,
     /// Notes with the end of the text they belong to.
     pub notes: Vec<(usize, usize)>,
@@ -355,6 +358,8 @@ pub(crate) struct Shaper<'s, 'l> {
     pub fixed_lines: bool,
     /// Whether the content added next has tracked changes.
     pub changed: bool,
+    /// Name of the content added next in the structure of the document, or zero.
+    pub tag: u32,
     text: String,
     spans: Vec<Span>,
     styles: Vec<TextStyle>,
@@ -458,6 +463,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             word_lines: false,
             fixed_lines: false,
             changed: false,
+            tag: 0,
             text: String::new(),
             spans: Vec::new(),
             styles: Vec::new(),
@@ -580,6 +586,7 @@ impl<'s, 'l> Shaper<'s, 'l> {
             stretch: f32::from(props.scale.unwrap_or(100)) / 100.0,
             raise: raise * (1.0 - script_scale) + own_raise as f32,
             link: link.cloned(),
+            tag: self.tag,
             changed: self.changed,
             ascent: above + around + if is_above { marks } else { 0 },
             height: raised_height + 2 * around + marks,
@@ -818,6 +825,11 @@ impl<'s, 'l> Shaper<'s, 'l> {
                             ((span.style, leader), glyph)
                         }));
                     }
+                }
+                let is_blank = matches!(kind, AtomKind::Tab(_) | AtomKind::Break(_));
+                if is_blank && self.styles[span.style].tag != 0 {
+                    let glyph = self.fonts.get(font).face.glyph(' ');
+                    leaders.extend(glyph.map(|glyph| ((span.style, ' '), glyph)));
                 }
                 let width = match &kind {
                     AtomKind::Object(object) => object.width as f32,

@@ -67,6 +67,7 @@ pub fn layout_scan<'l>(scan: &Scan, library: &'l FontLibrary) -> Result<(Layout<
         fonts,
         headings: Vec::new(),
         bookmarks: HashMap::new(),
+        structure: None,
     };
     Ok((layout, diagnostics))
 }

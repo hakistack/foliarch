@@ -19,6 +19,18 @@ public sealed record HtmlDocument(string Html)
     /// </summary>
     public Assets? Assets { get; init; }
 
+    /// <summary>
+    /// Standards that the PDF file follows; none by default. Its title is the <c>title</c> of the
+    /// document and its language the <c>lang</c> of <c>html</c>.
+    /// </summary>
+    public PdfStandards Standards { get; init; }
+
+    /// <summary>
+    /// When the file is made, which is only in files that follow <see cref="Standards"/>; by default
+    /// the present.
+    /// </summary>
+    public DateTime? Now { get; init; }
+
     /// <summary>Reads a document that can use the files in its folder.</summary>
     /// <param name="path">Path of the file, in UTF-8.</param>
     public static HtmlDocument FromFile(string path)

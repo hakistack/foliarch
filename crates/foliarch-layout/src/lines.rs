@@ -8,17 +8,19 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use foliarch_core::Twips;
 use foliarch_core::drawing::WrapSide;
 use foliarch_core::word::{
-    Alignment, Border, Color, EdgeTab, Hyphenation, LineAlign, LineSpacing, Relief, Rgb, TabAlign,
-    TabStops,
+    Alignment, Border, Color, EdgeTab, Hyphenation, LineAlign, LineSpacing, LinkTarget, Relief,
+    Rgb, TabAlign, TabStops,
 };
 
 use crate::borders::{box_items, underline_items};
-use crate::display::{Area, Glyph, GlyphRun, Group, Item, TextMode};
-use crate::shape::{Atom, AtomKind, SOFT_HYPHEN, ShapedText};
+use crate::display::{Area, Glyph, GlyphRun, Group, Item, Tagged, TextMode};
+use crate::shape::{Atom, AtomKind, SOFT_HYPHEN, ShapedText, TextStyle};
+use crate::structure::ContentId;
 
 /// How much of their width the spaces of a justified line give up to fit another
 /// word in documents of Word 2013 and later.
@@ -1250,6 +1252,12 @@ impl LineFormat<'_> {
             at_end = shaped.cut_edge(i);
         }
         painter.flush();
+        // Nobody sees the blank at which a line ends, but it keeps words apart when they are
+        // read.
+        let hidden = &shaped.atoms[visible.end..measured.atoms.end];
+        if let Some(blank) = hidden.first() {
+            painter.blank(blank);
+        }
         painter.x += at_end;
         painter.close_box();
     }
@@ -1340,6 +1348,8 @@ struct OpenRun {
     style: usize,
     /// Whether it consists of blanks that are not underlined.
     is_bare: bool,
+    /// Where it starts in the text.
+    at: usize,
     glyphs: GlyphRun,
 }
 
@@ -1468,9 +1478,7 @@ impl Painter<'_> {
                     item
                 });
                 self.line.items.extend(items);
-                if let Some(link) = &self.shaped.styles[atom.style].link {
-                    self.line.items.push(Item::Link(area, link.clone()));
-                }
+                self.link(atom, area);
                 self.x += area.width;
             }
             AtomKind::Piece(piece) => {
@@ -1480,16 +1488,16 @@ impl Painter<'_> {
                     item.translate(self.x, baseline);
                     item
                 });
+                let style = &self.shaped.styles[atom.style];
+                let items = self.read(style, atom.text.start, items.collect());
                 self.line.items.extend(items);
-                if let Some(link) = &self.shaped.styles[atom.style].link {
-                    let area = Area {
-                        x: self.x,
-                        y: baseline - piece.ascent as f32,
-                        width: atom.width,
-                        height: (piece.ascent + piece.descent) as f32,
-                    };
-                    self.line.items.push(Item::Link(area, link.clone()));
-                }
+                let area = Area {
+                    x: self.x,
+                    y: baseline - piece.ascent as f32,
+                    width: atom.width,
+                    height: (piece.ascent + piece.descent) as f32,
+                };
+                self.link(atom, area);
                 self.x += atom.width;
             }
         }
@@ -1525,10 +1533,15 @@ impl Painter<'_> {
             self.run = Some(OpenRun {
                 style: atom.style,
                 is_bare,
+                at: atom.text.start,
                 glyphs,
             });
         }
-        if let Some(OpenRun { glyphs: run, .. }) = &mut self.run {
+        if let Some(OpenRun {
+            glyphs: run, at, ..
+        }) = &mut self.run
+        {
+            *at = atom.text.start.min(*at);
             run.glyphs.extend_from_slice(&self.shaped.glyphs[glyphs]);
             if let Some(glyph) = run.glyphs.last_mut() {
                 glyph.advance += stretch / run.size.max(1.0);
@@ -1549,7 +1562,7 @@ impl Painter<'_> {
         if let Some(mut run) = self.run.take() {
             run.glyphs.glyphs.shrink_to_fit();
             let from = run.glyphs.x;
-            self.decorate(run.style, from, Some(run.glyphs), run.is_bare);
+            self.decorate(run.style, from, Some(run.glyphs), run.is_bare, Some(run.at));
         }
     }
 
@@ -1564,7 +1577,90 @@ impl Painter<'_> {
         }
     }
 
-    fn decorate(&mut self, index: usize, from: f32, content: Option<GlyphRun>, is_bare: bool) {
+    /// Names a piece of content that starts at a place in the text, if it is read.
+    fn read(&self, style: &TextStyle, at: usize, items: Vec<Item>) -> Vec<Item> {
+        if style.tag == 0 || items.is_empty() {
+            return items;
+        }
+        let description = style.link.as_ref().map(|link| self.link_text(link));
+        vec![Item::Tagged(Box::new(Tagged {
+            id: ContentId(style.tag),
+            at: at as u32,
+            description,
+            items,
+        }))]
+    }
+
+    /// What a link of the paragraph says.
+    fn link_text(&self, link: &Arc<LinkTarget>) -> Arc<str> {
+        let is_own = |atom: &&Atom| {
+            let own = self.shaped.styles[atom.style].link.as_ref();
+            own.is_some_and(|own| own == link)
+        };
+        let atoms = self.shaped.atoms.iter().filter(is_own);
+        let text: String = atoms
+            .map(|atom| &self.shaped.text[atom.text.clone()])
+            .collect();
+        let is_shown = |c: char| c.is_alphanumeric() || c.is_ascii_graphic();
+        let words = text
+            .split_whitespace()
+            .filter(|word| word.contains(is_shown));
+        let words: Vec<_> = words.collect();
+        match (words.is_empty(), &**link) {
+            (false, _) => words.join(" ").into(),
+            (true, LinkTarget::Uri(own) | LinkTarget::Bookmark(own)) => own.as_str().into(),
+        }
+    }
+
+    /// Makes the area of an object a link.
+    fn link(&mut self, atom: &Atom, area: Area) {
+        let style = &self.shaped.styles[atom.style];
+        if let Some(link) = &style.link {
+            let link = vec![Item::Link(area, link.clone())];
+            let link = self.read(style, atom.text.start, link);
+            self.line.items.extend(link);
+        }
+    }
+
+    /// Adds a blank that is only read, for one at the end of a line, a tab or a line break.
+    fn blank(&mut self, atom: &Atom) {
+        let style = &self.shaped.styles[atom.style];
+        let glyph = match &atom.kind {
+            AtomKind::Space(own) => self.shaped.glyphs.get(own.start),
+            AtomKind::Tab(_) | AtomKind::Break(_) => self.shaped.leaders.get(&(atom.style, ' ')),
+            _ => None,
+        };
+        let Some(glyph) = glyph.filter(|_| style.tag != 0) else {
+            return;
+        };
+        let run = GlyphRun {
+            font: atom.font,
+            size: style.size,
+            color: self.color(atom.style),
+            x: self.x,
+            y: self.baseline(style.ascent, style.height) - style.raise,
+            text: " ".into(),
+            glyphs: vec![Glyph {
+                text: 0..1,
+                ..glyph.clone()
+            }],
+            upright: false,
+            stretch: style.stretch,
+            mode: TextMode::Filled,
+        };
+        let items = self.read(style, atom.text.start, vec![Item::Text(run)]);
+        self.line.items.extend(items);
+    }
+
+    /// `at` tells where the content is in the text. Without it, it only fills a tab.
+    fn decorate(
+        &mut self,
+        index: usize,
+        from: f32,
+        content: Option<GlyphRun>,
+        is_bare: bool,
+        at: Option<usize>,
+    ) {
         let style = &self.shaped.styles[index];
         let text_box = self.text_box(index, from);
         if let Some(background) = style.background {
@@ -1612,11 +1708,19 @@ impl Painter<'_> {
                 items: text,
             })];
         }
-        let items = &mut self.line.items;
-        items.append(&mut text);
-        if let Some(link) = &style.link {
-            items.push(Item::Link(text_box, link.clone()));
-        }
+        let link = style.link.as_ref();
+        let link = link.map(|link| Item::Link(text_box, link.clone()));
+        let items = match at {
+            Some(at) => {
+                text.extend(link);
+                self.read(style, at, text)
+            }
+            None => {
+                let link = self.read(style, 0, link.into_iter().collect());
+                text.into_iter().chain(link).collect()
+            }
+        };
+        self.line.items.extend(items);
     }
 
     /// Adds the shadow or relief of text behind it, as LibreOffice's
@@ -1696,7 +1800,8 @@ impl Painter<'_> {
         });
         self.x += tab.width;
         let is_bare = style.underline.is_some_and(|underline| underline.words);
-        self.decorate(atom.style, from, leader, is_bare);
+        self.decorate(atom.style, from, leader, is_bare, None);
         self.x = from;
+        self.blank(atom);
     }
 }

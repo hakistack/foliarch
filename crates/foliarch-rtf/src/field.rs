@@ -43,6 +43,7 @@ impl Reader<'_> {
             paragraph_style: None,
             link: link.clone(),
             content: vec![item],
+            tag: 0,
         };
         if let Some(choice) = choice {
             // It looks like the name of the field.

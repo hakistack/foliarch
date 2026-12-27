@@ -26,6 +26,7 @@ public sealed class Chart : Element
     private readonly string[] categories;
     private readonly List<(string Name, double?[] Values)> series = [];
     private string? title;
+    private string? description;
     private string? categoryTitle;
     private string? valueTitle;
     private string? legend;
@@ -101,6 +102,16 @@ public sealed class Chart : Element
     public Chart Title(string title)
     {
         this.title = title;
+        return this;
+    }
+
+    /// <summary>
+    /// What the chart tells, for people who do not see it. <see cref="PdfStandards.PdfUA1"/>
+    /// needs it.
+    /// </summary>
+    public Chart Description(string text)
+    {
+        description = text;
         return this;
     }
 
@@ -238,6 +249,7 @@ public sealed class Chart : Element
             to.End();
         });
         to.Member("title", title);
+        to.Member("description", description);
         to.Member("category_title", categoryTitle);
         to.Member("value_title", valueTitle);
         to.Member("legend", legend);

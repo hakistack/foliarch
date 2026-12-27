@@ -18,11 +18,12 @@ use foliarch_core::{DiagnosticKind, Result, Twips};
 use crate::borders::box_items;
 use crate::changes::author_color;
 use crate::columns::split_lines;
-use crate::display::{Area, Group, Item, Outline};
+use crate::display::{Area, Group, Item, Outline, Tagged};
 use crate::flow::{Column, Flow, Mark, Placed, paragraph_props, visible};
 use crate::halo::add_halos;
 use crate::line_ends::with_ends;
 use crate::lines::{Contour, MIN_BESIDE, MIN_BESIDE_TABLE, Obstacle, Turn};
+use crate::structure::ContentId;
 use crate::table::BoxFace;
 
 /// Longest line of a [`Stage`]: 1000 inches.
@@ -576,6 +577,15 @@ impl Flow<'_, '_> {
                 &self.fonts,
                 budget,
             );
+        }
+        if drawing.tag != 0 {
+            let own = Tagged {
+                id: ContentId(drawing.tag),
+                at: 0,
+                description: None,
+                items: std::mem::take(&mut object.items),
+            };
+            object.items.push(Item::Tagged(Box::new(own)));
         }
         Ok(object)
     }

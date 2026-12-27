@@ -14,7 +14,7 @@ use foliarch_pdf::document::{
     Cell, Chart, Code, Column, Contents, Correction, Document, Element, Figure, FontLibrary, Image,
     Layer, Limits, List, Page, Panel, Part, Rgb, Row, Shadow, Span, Table, Text, Wrap,
 };
-use foliarch_pdf::export_pdf;
+use foliarch_pdf::{Standards, export_pdf};
 
 static FONTS: LazyLock<FontLibrary> = LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
 
@@ -884,7 +884,14 @@ fn pages_written_one_by_one_are_the_same_as_all_at_once() {
             title: Some("Title".into()),
             ..Metadata::default()
         };
-        let expected = export_pdf(&layout, &metadata, &limits, &mut diagnostics).unwrap();
+        let expected = export_pdf(
+            &layout,
+            &metadata,
+            Standards::new(),
+            &limits,
+            &mut diagnostics,
+        )
+        .unwrap();
         let pdf = document.pdf(&FONTS, &limits).unwrap();
         assert!(pdf.bytes == expected, "document {index}");
         assert_eq!(pdf.pages, layout.pages.len());

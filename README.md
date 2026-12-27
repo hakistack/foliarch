@@ -213,6 +213,36 @@ reported. Three examples show whole documents: `cargo run -p foliarch-pdf --exam
 The library for .NET has the same, with tables from lists of objects and a preview that
 follows changes in the code: [its README](sdks/dotnet/README.md) shows how.
 
+## PDF for archives and for screen readers
+
+```sh
+foliarch convert contract.docx --pdf-standard a-2a,ua-1 --title "Contract" --language en -o contract.pdf
+foliarch render invoice.html --data invoice.json --pdf-standard a-2b -o invoice.pdf
+```
+
+| Name | Standard | What it adds | From |
+|---|---|---|---|
+| `a-2b` | PDF/A-2b | The pages look the same in many years | every format |
+| `a-2u` | PDF/A-2u | Their text can also be found and copied | every format |
+| `a-2a` | PDF/A-2a | The structure is in the file, too | text documents, HTML, code |
+| `ua-1` | PDF/UA-1 | A screen reader can read the document | text documents, HTML, code |
+
+A level of PDF/A can be combined with `ua-1`. A document that cannot follow a standard fails and
+says why; it never becomes a file that only claims to. `ua-1` needs a title, a language, a
+description of every image, and headings that skip no level. `--title` and `--language` add the
+first two if the document has none. Workbooks, slides, drawings and scans have no structure yet,
+and a finished PDF file cannot be changed.
+
+The structure has headings, paragraphs, lists, tables with their header cells, links, notes,
+equations, images and languages. In text documents, header cells are those of the rows that are
+repeated on every page. Headers and footers of pages count as decoration.
+
+A program can check the form of a file, for example veraPDF, which finds no errors in the examples
+of this repository. Only a person can tell whether a description is good or an order makes sense.
+
+In the library these are `ConvertOptions::standards`, `Html::standards` and
+`Document::standards`. The date in the file is the one you pass, as Foliarch never reads the clock.
+
 ## Foliarch was called Oficrab
 
 The name changed after version 0.3.0. The crates `oficrab*` on crates.io stay as they are, and

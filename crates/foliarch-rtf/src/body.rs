@@ -415,6 +415,7 @@ impl<'a> Reader<'a> {
             paragraph_style: None,
             link,
             content: vec![item],
+            tag: 0,
         });
     }
 

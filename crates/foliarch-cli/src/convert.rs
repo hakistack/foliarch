@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use clap::Args;
-use foliarch::{ConvertOptions, Engine, Error, Format, Moment, Report, Result};
+use foliarch::{ConvertOptions, Engine, Error, Format, Moment, Report, Result, Standards};
 use serde_json::json;
 
 use crate::{EngineArgs, diagnostics_json, folder_of, local_time, print_diagnostics, processors};
@@ -54,6 +54,18 @@ pub(crate) struct Convert {
     /// folder of each file].
     #[arg(long, value_name = "DIR")]
     assets: Option<PathBuf>,
+    /// Standards that PDF files follow: a-2b, a-2u or a-2a for archives, ua-1 for people who
+    /// cannot see the pages, or one of the first with the last, such as a-2a,ua-1. Fails for
+    /// documents that cannot follow them.
+    #[arg(long, value_name = "NAMES")]
+    pdf_standard: Option<Standards>,
+    /// Title in the properties of PDF files instead of that of the document.
+    #[arg(long, value_name = "TEXT")]
+    title: Option<String>,
+    /// Language in the properties of PDF files, such as es-PR, instead of that of the
+    /// document.
+    #[arg(long, value_name = "TAG")]
+    language: Option<String>,
     /// Print one JSON object per file.
     #[arg(long)]
     json: bool,
@@ -91,6 +103,9 @@ impl Convert {
             .overwrite(self.overwrite)
             .accept_changes(self.accept_changes);
         options.now = self.now.or_else(local_time);
+        options.standards = self.pdf_standard.unwrap_or_default();
+        options.title.clone_from(&self.title);
+        options.language.clone_from(&self.language);
         let threads = self.jobs.or(processors());
         let threads = threads.map_or(1, NonZeroUsize::get).min(jobs.len());
         let engine = self.engine.build();

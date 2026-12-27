@@ -24,6 +24,7 @@ mod legacy;
 mod line;
 mod pages;
 mod paint;
+mod reading;
 mod render;
 mod rows;
 mod sheets;
@@ -40,7 +41,7 @@ use foliarch_layout::{Destination, FontSet, PageSink};
 pub use assets::{Loader, Sources};
 pub use foliarch_core::{Diagnostic, Diagnostics, Error, Limits, Result};
 pub use foliarch_layout::{FontLibrary, Layout};
-pub use foliarch_pdf::document::{Page, Pdf};
+pub use foliarch_pdf::document::{Archive, Page, Pdf, Standards};
 pub use watch::Stop;
 
 use sheets::PageBox;
@@ -80,6 +81,7 @@ pub struct Html {
     text: String,
     sources: Sources,
     page: Page,
+    standards: Standards,
     stop: Stop,
 }
 
@@ -91,6 +93,7 @@ impl Html {
             text: html.into(),
             sources: Sources::new(),
             page: Page::letter().margins(28.35, 28.35),
+            standards: Standards::new(),
             stop: Stop::new(),
         }
     }
@@ -133,6 +136,14 @@ impl Html {
         self
     }
 
+    /// Sets the standards that the PDF file follows, such as PDF/A. [`Html::pdf`] fails if the
+    /// document cannot follow them.
+    #[must_use]
+    pub fn standards(mut self, standards: Standards) -> Self {
+        self.standards = standards;
+        self
+    }
+
     /// Lets another thread end the work on the document.
     #[must_use]
     pub fn stop(mut self, stop: Stop) -> Self {
@@ -169,7 +180,11 @@ impl Html {
 
     /// Writes the document as a PDF file. See [`Html::layout`].
     pub fn pdf(&self, fonts: &FontLibrary, limits: &Limits) -> Result<Pdf> {
-        with_stack(|| foliarch_pdf::write_pdf(limits, |sink| self.layout_to(fonts, limits, sink)))
+        with_stack(|| {
+            foliarch_pdf::write_pdf(self.standards, limits, |sink| {
+                self.layout_to(fonts, limits, sink)
+            })
+        })
     }
 
     /// Returns the text of the document, with one line for each block and tabs between cells.

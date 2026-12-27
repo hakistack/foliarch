@@ -448,6 +448,7 @@ public sealed class List : Element
 public sealed class Image(byte[] file) : Element
 {
     private readonly byte[] file = file ?? throw new ArgumentNullException(nameof(file));
+    private string? description;
     private float? width;
     private float? height;
     private string? align;
@@ -457,6 +458,21 @@ public sealed class Image(byte[] file) : Element
 
     /// <summary>An image from the text of an SVG file.</summary>
     public static Image FromSvg(string svg) => new(System.Text.Encoding.UTF8.GetBytes(svg));
+
+    /// <summary>
+    /// What the image shows, for people who do not see it. <see cref="PdfStandards.PdfUA1"/>
+    /// needs it.
+    /// </summary>
+    public Image Description(string text)
+    {
+        description = text;
+        return this;
+    }
+
+    /// <summary>
+    /// Tells that the image is only decoration, which nobody misses who does not see it.
+    /// </summary>
+    public Image Decoration() => Description("");
 
     /// <summary>Width in points. With a height too, it is the largest one.</summary>
     public Image Width(float points)
@@ -490,6 +506,7 @@ public sealed class Image(byte[] file) : Element
     {
         to.Start("image");
         to.Member("image", (int?)to.Image(file));
+        to.Member("description", description);
         to.Member("width", width);
         to.Member("height", height);
         to.Member("align", align);

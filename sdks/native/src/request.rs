@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use foliarch::{
     ConvertOptions, DiagnosticKind, Diagnostics, Engine, Error, Format, Limits, Moment, Report,
-    TemplateProblem,
+    Standards, TemplateProblem,
 };
 use serde_json::{Value, json};
 
@@ -43,6 +43,18 @@ fn member<'a, T>(
             None => Err(wrong(&format!("{name} has a wrong value"))),
         },
     }
+}
+
+/// Reads the names of the standards that a PDF file follows, and when it is made.
+pub(crate) fn standards(names: Option<&str>, now: Option<&str>) -> Result<Standards, String> {
+    let Some(names) = names else {
+        return Ok(Standards::new());
+    };
+    let standards: Standards = names.parse()?;
+    Ok(match now {
+        Some(now) => standards.date(Moment::parse(now).ok_or("now has a wrong value")?),
+        None => standards,
+    })
 }
 
 /// Creates an engine with some settings.
@@ -108,6 +120,9 @@ pub(crate) fn convert(
             "folder",
             "now",
             "assets",
+            "standards",
+            "title",
+            "language",
             "input_path",
             "output_path",
         ],
@@ -125,6 +140,9 @@ pub(crate) fn convert(
     options.folder = text("folder")?.map(str::to_owned);
     options.assets = text("assets")?.map(Into::into);
     options.now = member(&all, "now", |value| Moment::parse(value.as_str()?))?;
+    options.standards = standards(text("standards")?, None).map_err(|message| wrong(&message))?;
+    options.title = text("title")?.map(str::to_owned);
+    options.language = text("language")?.map(str::to_owned);
 
     let done = match (text("input_path")?, text("output_path")?) {
         (Some(input), Some(output)) => engine

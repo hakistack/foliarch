@@ -53,7 +53,7 @@ pub use foliarch_embed::Embedder;
 #[cfg(feature = "html")]
 pub use foliarch_html as html;
 pub use foliarch_layout as layout;
-pub use foliarch_pdf::document;
+pub use foliarch_pdf::{Archive, Standards, document};
 pub use foliarch_search as search;
 #[cfg(feature = "templates")]
 pub use foliarch_template as template;

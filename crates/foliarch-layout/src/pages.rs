@@ -128,6 +128,7 @@ pub fn layout_word_to<'l>(
                 fonts: paginator.flow.fonts,
                 headings: paginator.headings,
                 bookmarks: paginator.bookmarks,
+                structure: None,
             };
             return Ok((layout, std::mem::take(diagnostics)));
         }
@@ -1124,7 +1125,8 @@ impl<'d> Paginator<'d, '_, '_> {
                 rest.continues = true;
                 rest.floats.clear();
                 rest.pushed = 0;
-                let head = part(head);
+                let mut head = part(head);
+                head.closing = head.closing.unread();
                 let footnotes = self.footnotes(&head, section)?;
                 if let Some(open) = &mut self.open {
                     open.region.push(head, footnotes);

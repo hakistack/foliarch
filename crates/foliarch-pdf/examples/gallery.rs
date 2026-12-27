@@ -217,7 +217,11 @@ fn catalogue() -> Result<Document, png::EncodingError> {
                     .round(8.0)
                     .padding(8.0, 8.0)
                     .gap(4.0)
-                    .with(Image::new(picture(number)?).width(400.0))
+                    .with(
+                        Image::new(picture(number)?)
+                            .width(400.0)
+                            .description(format!("Foto del producto {number}")),
+                    )
                     .with(Text::new(format!("Producto {number}")).bold())
                     .with(
                         Text::new("Hecho a mano, en tres tamaños.")
@@ -283,28 +287,34 @@ fn figures() -> Document {
     };
     let sales = two_years(Chart::columns(months).title("Ventas por mes"))
         .value_title("Miles de dólares")
-        .format("$#,##0");
+        .format("$#,##0")
+        .description("Columnas: cada mes de 2026 vendió más que el mismo mes de 2025.");
     let bars = Chart::bars(regions)
         .title("Pedidos por región")
         .series("Pedidos", [1240.0, 1985.0, 870.0, 1530.0])
         .colors([GREEN])
-        .labels();
-    let lines = two_years(Chart::lines(months).title("Tendencia"));
+        .labels()
+        .description("Barras: la segunda región tiene más pedidos, 1985, y la tercera menos, 870.");
+    let lines = two_years(Chart::lines(months).title("Tendencia"))
+        .description("Líneas: las ventas de 2025 y 2026 suben de enero a junio.");
     let areas = Chart::areas(months)
         .title("Costos acumulados")
         .stacked()
         .series("Personal", [120.0, 122.0, 125.0, 131.0, 130.0, 134.0])
         .series("Materiales", [80.0, 72.0, 90.0, 95.0, 84.0, 102.0])
-        .series("Envíos", [31.0, 28.0, 36.0, 40.0, 37.0, 45.0]);
+        .series("Envíos", [31.0, 28.0, 36.0, 40.0, 37.0, 45.0])
+        .description("Áreas: el personal es el mayor de los tres costos en todos los meses.");
     let pie = Chart::pie(regions)
         .title("Parte de cada región")
         .series("Ventas", [1.1, 1.9, 0.8, 1.4])
         .legend(Side::Right)
-        .labels();
+        .labels()
+        .description("Círculo: la segunda región tiene la parte más grande.");
     let ring = Chart::doughnut(["Pagadas", "Pendientes", "Vencidas"])
         .title("Facturas")
         .series("Facturas", [182.0, 41.0, 12.0])
-        .labels();
+        .labels()
+        .description("Anillo: 182 facturas pagadas, 41 pendientes y 12 vencidas.");
     let codes = [
         ("QR", Code::qr("https://example.com/facturas/2026-0042")),
         ("Code 128", Code::code_128("PKG-2026-004213")),

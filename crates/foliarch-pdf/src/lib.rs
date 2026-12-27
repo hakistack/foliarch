@@ -2,8 +2,11 @@
 //! documents in code.
 
 pub mod document;
+mod standard;
 pub mod svg;
+mod tags;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -15,12 +18,12 @@ use foliarch_core::word::{LinkTarget, Metadata, Rgb};
 use foliarch_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use foliarch_layout::{
     Area, Destination, DocumentFont, FontId, FontSet, GlyphRun, Group, Heading, Item, Layout,
-    Outline as Shape, Page, PageSink, TextMode,
+    Outline as Shape, Page, PageSink, Tagged, TextMode, structure::ContentId,
 };
 use krilla::action::{Action, LinkAction};
-use krilla::annotation::{LinkAnnotation, Target};
+use krilla::annotation::{Annotation, LinkAnnotation, Target};
 use krilla::color::rgb;
-use krilla::configure::{ConfigurationBuilder, PdfVersion};
+use krilla::configure::{ConfigurationBuilder, PdfVersion, ValidationError};
 use krilla::destination::XyzDestination;
 use krilla::error::KrillaError;
 use krilla::geom::{PathBuilder, Point, Rect, Size, Transform};
@@ -34,8 +37,12 @@ use krilla::paint::{
 };
 use krilla::pdf::{Pdf, PdfDocument, PdfError};
 use krilla::surface::Surface;
+use krilla::tagging::{Artifact, ContentTag};
 use krilla::text::{Font, GlyphId, KrillaGlyph, Tag};
 use krilla::{Data, Document, SerializeSettings};
+
+pub use standard::{Archive, Standards};
+use tags::{Piece, Tags};
 
 /// Width of the outline of hollow letters, in points.
 const HOLLOW_STROKE: f32 = 0.25;
@@ -56,14 +63,16 @@ pub fn image_size(data: &[u8]) -> Option<[f32; 2]> {
 /// outline, or as PDF 2.0 if they contain pages of such a file. The same input
 /// always gives the same bytes.
 ///
-/// Images that cannot be decoded are left out and reported.
+/// Images that cannot be decoded are left out and reported. A document that cannot follow the
+/// standards is an error.
 pub fn export_pdf(
     layout: &Layout,
     metadata: &Metadata,
+    standards: Standards,
     limits: &Limits,
     diagnostics: &mut Diagnostics,
 ) -> Result<Vec<u8>> {
-    let mut exporter = Exporter::new(limits);
+    let mut exporter = Exporter::new(limits, standards);
     let result = match exporter.finish(layout, metadata) {
         Err(KrillaError::Image(..)) => {
             // Pixels are decoded only at the end, and the error names just
@@ -71,15 +80,17 @@ pub fn export_pdf(
             exporter.painter.find_damaged_images();
             exporter.finish(layout, metadata)
         }
-        Err(KrillaError::Pdf(_, PdfError::VersionMismatch(version), _)) => {
+        // Files that follow a standard contain no pages of others, whatever their version.
+        Err(KrillaError::Pdf(_, PdfError::VersionMismatch(version), _)) if standards.is_empty() => {
             exporter.painter.version = version;
-            exporter.document = new_document(version);
+            exporter.document = new_document(version, standards);
             exporter.finish(layout, metadata)
         }
         result => result,
     };
+    let result = exporter.checked(result, &layout.fonts);
     diagnostics.extend(exporter.painter.diagnostics);
-    result.map_err(failure)
+    result
 }
 
 /// Lays out a document and writes its pages as PDF one after the other, as [`export_pdf`]
@@ -87,10 +98,11 @@ pub fn export_pdf(
 ///
 /// `lay_out` gives finished pages to the sink, if there is one, and returns the rest.
 pub fn write_pdf<'l>(
+    standards: Standards,
     limits: &Limits,
     mut lay_out: impl FnMut(Option<&mut dyn PageSink>) -> Result<(Layout<'l>, Metadata, Diagnostics)>,
 ) -> Result<document::Pdf> {
-    let mut exporter = Exporter::new(limits);
+    let mut exporter = Exporter::new(limits, standards);
     let (layout, metadata, mut diagnostics) = lay_out(Some(&mut exporter))?;
     let pages = exporter.pages + layout.pages.len();
     let result = match exporter.lacks_links {
@@ -107,11 +119,12 @@ pub fn write_pdf<'l>(
             drop(layout);
             let layout;
             (layout, _, diagnostics) = lay_out(None)?;
-            export_pdf(&layout, &metadata, limits, &mut diagnostics)?
+            export_pdf(&layout, &metadata, standards, limits, &mut diagnostics)?
         }
         Some(result) => {
+            let bytes = exporter.checked(result, &layout.fonts)?;
             diagnostics.extend(exporter.painter.diagnostics);
-            result.map_err(failure)?
+            bytes
         }
     };
     Ok(document::Pdf {
@@ -121,17 +134,10 @@ pub fn write_pdf<'l>(
     })
 }
 
-fn failure(error: KrillaError) -> Error {
-    Error::Export {
-        format: "pdf",
-        message: error.to_string(),
-    }
-}
-
-fn new_document(version: PdfVersion) -> Document {
-    let configuration = ConfigurationBuilder::new().with_version(version);
+fn new_document(version: PdfVersion, standards: Standards) -> Document {
+    let configuration = standards.configure(ConfigurationBuilder::new().with_version(version));
     Document::new_with(SerializeSettings {
-        // Only validators can disagree with a version.
+        // All standards allow PDF 1.7, and with one of them there is no other version.
         configuration: configuration.finish().unwrap_or_default(),
         ..SerializeSettings::default()
     })
@@ -143,6 +149,11 @@ struct Exporter<'a> {
     pages: usize,
     /// Whether one of them has links whose targets are not known.
     lacks_links: bool,
+    standards: Standards,
+    /// Names of the images in the structure.
+    figures: Vec<String>,
+    /// Why the document cannot follow the standards, besides what the writer finds.
+    problems: Vec<String>,
     painter: Painter<'a>,
 }
 
@@ -154,17 +165,20 @@ impl PageSink for Exporter<'_> {
     }
 
     fn restart(&mut self) {
-        *self = Self::new(self.painter.limits);
+        *self = Self::new(self.painter.limits, self.standards);
     }
 }
 
 impl<'a> Exporter<'a> {
-    fn new(limits: &'a Limits) -> Self {
+    fn new(limits: &'a Limits, standards: Standards) -> Self {
         let version = PdfVersion::Pdf17;
         Self {
-            document: new_document(version),
+            document: new_document(version, standards),
             pages: 0,
             lacks_links: false,
+            standards,
+            figures: Vec::new(),
+            problems: Vec::new(),
             painter: Painter {
                 limits,
                 diagnostics: Diagnostics::default(),
@@ -173,6 +187,14 @@ impl<'a> Exporter<'a> {
                 files: HashMap::new(),
                 damaged: HashSet::new(),
                 version,
+                drawings: HashMap::new(),
+                is_named: !standards.is_empty(),
+                names: HashMap::new(),
+                is_tagged: standards.needs_structure(),
+                contents: Vec::new(),
+                is_inside: false,
+                has_outlines: false,
+                is_hidden: false,
             },
         }
     }
@@ -186,9 +208,27 @@ impl<'a> Exporter<'a> {
         surface.finish();
         let mut links = Vec::new();
         let place = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        add_links(&page.items, bookmarks, &place, &mut links);
-        for link in links {
-            target.add_annotation(link.into());
+        add_links(&page.items, bookmarks, &place, None, &mut links);
+        for (link, own) in links {
+            match own {
+                _ if !self.painter.is_tagged => target.add_annotation(link.into()),
+                Some(own) => {
+                    let description = own.description.as_deref().map(str::to_owned);
+                    let link = Annotation::new_link(link, description);
+                    let identifier = target.add_tagged_annotation(link);
+                    self.painter.contents.push(Piece {
+                        id: own.id,
+                        at: own.at,
+                        identifier,
+                        is_link: true,
+                    });
+                }
+                None => self.painter.diagnostics.report(
+                    DiagnosticKind::Unsupported,
+                    "pdf.link",
+                    "links in parts of the pages that are not read out lead nowhere",
+                ),
+            }
         }
         target.finish();
     }
@@ -198,18 +238,74 @@ impl<'a> Exporter<'a> {
         for page in &layout.pages {
             self.add_page(page, &layout.fonts, &layout.bookmarks);
         }
-        let next = new_document(self.painter.version);
+        let next = new_document(self.painter.version, self.standards);
         let mut document = std::mem::replace(&mut self.document, next);
-        document.set_metadata(pdf_metadata(metadata));
+        document.set_metadata(pdf_metadata(metadata, self.standards));
         let mut headings = layout.headings.iter().peekable();
         let mut outline = Outline::new();
         while let Some(node) = outline_node(&mut headings) {
             outline.push_child(node);
         }
         document.set_outline(outline);
+        if let Some(structure) = layout.structure.as_ref().filter(|_| self.painter.is_tagged) {
+            let tags = Tags::new(structure, std::mem::take(&mut self.painter.contents));
+            self.problems.clear();
+            if self.standards.is_accessible {
+                self.problems.extend(tags.skipped_levels());
+                if metadata.language.is_none() {
+                    self.problems.push(standard::NO_LANGUAGE.into());
+                }
+            }
+            self.figures = tags.figures;
+            document.set_tag_tree(tags.tree);
+        }
         document.finish()
     }
+
+    /// The file, if it follows the standards.
+    fn checked(&self, result: Result<Vec<u8>, KrillaError>, fonts: &FontSet) -> Result<Vec<u8>> {
+        match result {
+            Ok(bytes) if self.problems.is_empty() => Ok(bytes),
+            Ok(_) => Err(self.refusal(&[], fonts)),
+            Err(error) => Err(self.failure(error, fonts)),
+        }
+    }
+
+    /// Tells why the document cannot follow the standards.
+    fn refusal(&self, errors: &[&ValidationError], fonts: &FontSet) -> Error {
+        let name = |own: &Font| {
+            let mut all = self.painter.fonts.iter();
+            let known = all.find(|(_, font)| font.as_ref() == Some(own));
+            known.map_or_else(|| "an unknown font".into(), |(id, _)| fonts.name(*id))
+        };
+        let mut problems = self.problems.clone();
+        let errors = errors.iter();
+        problems.extend(errors.map(|error| standard::problem(error, &self.figures, name)));
+        Error::Export {
+            format: "pdf",
+            message: standard::explain(self.standards, problems),
+        }
+    }
+
+    fn failure(&self, error: KrillaError, fonts: &FontSet) -> Error {
+        match &error {
+            KrillaError::Validation(errors) => {
+                let errors: Vec<_> = errors.iter().map(|(error, _)| error).collect();
+                self.refusal(&errors, fonts)
+            }
+            KrillaError::Pdf(_, PdfError::VersionMismatch(_), _) if !self.standards.is_empty() => {
+                self.refusal(&[&ValidationError::EmbeddedPDF(None)], fonts)
+            }
+            other => Error::Export {
+                format: "pdf",
+                message: other.to_string(),
+            },
+        }
+    }
 }
+
+/// Data of an SVG image and what it shows, unless it is damaged.
+type Drawing = (Arc<[u8]>, Option<Arc<usvg::Tree>>);
 
 /// Draws the items of pages.
 struct Painter<'a> {
@@ -223,45 +319,144 @@ struct Painter<'a> {
     files: HashMap<*const u8, (Arc<[u8]>, Option<PdfDocument>)>,
     damaged: HashSet<*const u8>,
     version: PdfVersion,
+    /// SVG images by the address of their data.
+    drawings: HashMap<*const u8, Drawing>,
+    /// Whether every glyph has to stand for a character.
+    is_named: bool,
+    /// Characters of glyphs that stand for no text.
+    names: HashMap<(FontId, u32), char>,
+    /// Whether the file has a structure.
+    is_tagged: bool,
+    /// Content of the pages so far, for the structure.
+    contents: Vec<Piece>,
+    /// Whether what is drawn belongs to content or decoration that was started.
+    is_inside: bool,
+    /// Whether letters are shapes that nobody finds.
+    has_outlines: bool,
+    /// Whether only the letters of content are drawn, so that nobody sees them.
+    is_hidden: bool,
 }
 
 impl Painter<'_> {
     fn items(&mut self, items: &[Item], fonts: &FontSet, surface: &mut Surface) {
+        if !self.is_tagged || self.is_inside {
+            for item in items {
+                self.item(item, fonts, surface);
+            }
+            return;
+        }
+        // All decoration up to the next content is one part of the page.
+        let mut is_open = false;
         for item in items {
-            match item {
-                Item::Text(run) => self.text(run, fonts, surface),
-                Item::Rect(area, color) => fill(*area, *color, surface),
-                Item::Path(area, shape) => self.shape(*area, shape, surface),
-                Item::Image(area, picture) => self.image(*area, picture, surface),
-                Item::PdfPage(area, file, index) => self.pdf_page(*area, file, *index, surface),
-                Item::Link(..) => {}
-                Item::Group(group) => {
-                    let clip = match &group.clip {
-                        Some((area, path)) => match outline(*area, path) {
-                            Some(path) => Some(path),
-                            // Nothing shows through an empty outline.
-                            None => continue,
-                        },
-                        None => None,
-                    };
-                    surface.push_transform(&matrix(group));
-                    if let Some(clip) = &clip {
-                        surface.push_clip_path(clip, &FillRule::NonZero);
+            let is_content = contents(std::slice::from_ref(item)).next().is_some();
+            if !is_content && (self.is_hidden || !is_drawn(item)) {
+                continue;
+            }
+            if is_content == is_open {
+                match is_content {
+                    true => surface.end_tagged(),
+                    false => {
+                        surface.start_tagged(ContentTag::Artifact(Artifact::default()));
                     }
-                    if group.opacity < 1.0 {
-                        surface.push_opacity(share(group.opacity));
-                    }
-                    self.items(&group.items, fonts, surface);
-                    if group.opacity < 1.0 {
-                        surface.pop();
-                    }
-                    if clip.is_some() {
-                        surface.pop();
-                    }
-                    surface.pop();
                 }
+                is_open = !is_content;
+            }
+            self.is_inside = is_open;
+            self.item(item, fonts, surface);
+            self.is_inside = false;
+        }
+        if is_open {
+            surface.end_tagged();
+        }
+    }
+
+    fn item(&mut self, item: &Item, fonts: &FontSet, surface: &mut Surface) {
+        match item {
+            Item::Group(group) => self.group(group, fonts, surface),
+            Item::Tagged(own) if self.is_inside || !self.is_tagged => {
+                self.items(&own.items, fonts, surface);
+            }
+            Item::Tagged(own) => self.content((own.id, own.at), surface, |this, surface| {
+                this.items(&own.items, fonts, surface);
+            }),
+            Item::Text(run) => self.text(run, fonts, surface),
+            _ if self.is_hidden => {}
+            Item::Rect(area, color) => fill(*area, *color, surface),
+            Item::Path(area, shape) => self.shape(*area, shape, surface),
+            Item::Image(area, picture) => self.image(*area, picture, surface),
+            Item::PdfPage(area, file, index) => self.pdf_page(*area, file, *index, surface),
+            Item::Link(..) => {}
+        }
+    }
+
+    /// Draws a piece of content.
+    fn content(
+        &mut self,
+        (id, at): (ContentId, u32),
+        surface: &mut Surface,
+        draw: impl FnOnce(&mut Self, &mut Surface),
+    ) {
+        let identifier = surface.start_tagged(ContentTag::Other);
+        self.contents.push(Piece {
+            id,
+            at,
+            identifier,
+            is_link: false,
+        });
+        self.is_inside = true;
+        draw(self, surface);
+        self.is_inside = false;
+        surface.end_tagged();
+    }
+
+    fn group(&mut self, group: &Group, fonts: &FontSet, surface: &mut Surface) {
+        let is_open = self.is_tagged && !self.is_inside && !self.is_hidden;
+        if group.opacity < 1.0 && is_open {
+            // It is drawn on its own, where content cannot start or end.
+            let mut ids = contents(&group.items);
+            if let Some(first) = ids.next() {
+                if ids.all(|(id, _)| id == first.0) {
+                    return self.content(first, surface, |this, surface| {
+                        this.group(group, fonts, surface);
+                    });
+                }
+                // Everybody sees shapes, and the letters are in front of them for those who read
+                // and search.
+                surface.start_tagged(ContentTag::Artifact(Artifact::default()));
+                (self.is_inside, self.has_outlines) = (true, true);
+                self.group(group, fonts, surface);
+                (self.is_inside, self.has_outlines) = (false, false);
+                surface.end_tagged();
+                self.is_hidden = true;
+                self.group(group, fonts, surface);
+                self.is_hidden = false;
+                return;
             }
         }
+        let clip = match &group.clip {
+            Some((area, path)) => match outline(*area, path) {
+                Some(path) => Some(path),
+                // Nothing shows through an empty outline.
+                None => return,
+            },
+            None => None,
+        };
+        let is_opaque = group.opacity >= 1.0 || self.is_hidden;
+        surface.push_transform(&matrix(group));
+        if let Some(clip) = &clip {
+            surface.push_clip_path(clip, &FillRule::NonZero);
+        }
+        if !is_opaque {
+            surface.push_opacity(share(group.opacity));
+        }
+        self.items(&group.items, fonts, surface);
+        if !is_opaque {
+            surface.pop();
+        }
+        if clip.is_some() {
+            surface.pop();
+        }
+        surface.pop();
     }
 
     fn text(&mut self, run: &GlyphRun, fonts: &FontSet, surface: &mut Surface) {
@@ -280,13 +475,28 @@ impl Painter<'_> {
             return;
         };
         let count = u32::from(source.face.glyph_count());
+        let mut text = Cow::Borrowed(&*run.text);
         let glyphs: Vec<_> = run
             .glyphs
             .iter()
             .map(|glyph| KrillaGlyph {
                 // One unknown glyph would make the whole export fail.
                 glyph_id: GlyphId::new(if glyph.id < count { glyph.id } else { 0 }),
-                text_range: glyph.text.clone(),
+                text_range: match glyph.text.is_empty() && self.is_named {
+                    true => {
+                        let name = self.names.entry((run.font, glyph.id)).or_insert_with(|| {
+                            match source.face.character(glyph.id) {
+                                // Only the end of the line divides the word.
+                                Some('-' | '\u{2010}') => '\u{ad}',
+                                own => own.unwrap_or(' '),
+                            }
+                        });
+                        let start = text.len();
+                        text.to_mut().push(*name);
+                        start..text.len()
+                    }
+                    false => glyph.text.clone(),
+                },
                 x_advance: glyph.advance / run.stretch,
                 x_offset: glyph.x_offset / run.stretch,
                 y_offset: glyph.y_offset,
@@ -301,7 +511,7 @@ impl Painter<'_> {
         } else {
             run.color
         };
-        let is_hidden = run.mode == TextMode::Hidden;
+        let is_hidden = run.mode == TextMode::Hidden || self.is_hidden;
         surface.set_fill(Some(Fill {
             opacity: share(if is_hidden { 0.0 } else { 1.0 }),
             ..solid(inside)
@@ -331,7 +541,7 @@ impl Painter<'_> {
             start = Point::from_xy(0.0, 0.0);
         }
         // Decoration is drawn as shapes, so that nobody finds its text.
-        let as_shapes = run.mode == TextMode::Decoration;
+        let as_shapes = run.mode == TextMode::Decoration || self.has_outlines;
         if run.upright {
             let mut from = start.x;
             for glyph in &glyphs {
@@ -350,19 +560,12 @@ impl Painter<'_> {
                     x_offset: 0.0,
                     ..glyph.clone()
                 };
-                surface.draw_glyphs(
-                    at,
-                    &[glyph_in_square],
-                    font.clone(),
-                    &run.text,
-                    size,
-                    as_shapes,
-                );
+                surface.draw_glyphs(at, &[glyph_in_square], font.clone(), &text, size, as_shapes);
                 surface.pop();
                 from += glyph.x_advance * size;
             }
         } else {
-            surface.draw_glyphs(start, &glyphs, font.clone(), &run.text, size, as_shapes);
+            surface.draw_glyphs(start, &glyphs, font.clone(), &text, size, as_shapes);
         }
         if is_transformed {
             surface.pop();
@@ -370,7 +573,30 @@ impl Painter<'_> {
         surface.set_stroke(None);
     }
 
+    fn drawing(&mut self, area: Area, file: &Arc<[u8]>, surface: &mut Surface) {
+        let (_, tree) = self
+            .drawings
+            .entry(file.as_ptr())
+            .or_insert_with(|| (file.clone(), svg::prepared(file).map(Arc::new)));
+        let Some(size) = Size::from_wh(area.width / 20.0, area.height / 20.0) else {
+            return;
+        };
+        let Some(tree) = tree else {
+            let message = "an SVG image was left out, because it is damaged";
+            self.diagnostics
+                .report(DiagnosticKind::Unsupported, "pdf.svg", message);
+            return;
+        };
+        let most = self.limits.max_image_pixels;
+        surface.push_transform(&Transform::from_translate(area.x / 20.0, area.y / 20.0));
+        svg::draw(tree, size, most, &mut self.diagnostics, surface);
+        surface.pop();
+    }
+
     fn pdf_page(&mut self, area: Area, file: &Arc<[u8]>, index: usize, surface: &mut Surface) {
+        if !file.starts_with(b"%PDF") && svg::is_svg(file) {
+            return self.drawing(area, file, surface);
+        }
         let (_, document) = self.files.entry(file.as_ptr()).or_insert_with(|| {
             let pdf = Pdf::new(Arc::new(file.clone())).ok();
             let document = pdf.map(|pdf| PdfDocument::new(Arc::new(pdf)));
@@ -552,7 +778,7 @@ impl Painter<'_> {
             if let Some(image) = &image
                 && let Some(size) = Size::from_wh(1.0, 1.0)
             {
-                let mut document = new_document(self.version);
+                let mut document = new_document(self.version, Standards::new());
                 let mut page = document.start_page();
                 let mut surface = page.surface();
                 surface.draw_image(image.clone(), size);
@@ -568,11 +794,39 @@ impl Painter<'_> {
     }
 }
 
-fn add_links(
-    items: &[Item],
+/// Whether an item is more than a link, which is not drawn.
+fn is_drawn(item: &Item) -> bool {
+    match item {
+        Item::Link(..) => false,
+        Item::Tagged(own) => own.items.iter().any(is_drawn),
+        _ => true,
+    }
+}
+
+/// Names of the content in items, with their places in it.
+fn contents(items: &[Item]) -> impl Iterator<Item = (ContentId, u32)> {
+    let mut open: Vec<_> = items.iter().rev().collect();
+    std::iter::from_fn(move || {
+        while let Some(item) = open.pop() {
+            match item {
+                Item::Tagged(own) if own.items.iter().any(is_drawn) => {
+                    return Some((own.id, own.at));
+                }
+                Item::Group(group) => open.extend(group.items.iter().rev()),
+                _ => {}
+            }
+        }
+        None
+    })
+}
+
+/// Collects links with the content that they are in.
+fn add_links<'i>(
+    items: &'i [Item],
     bookmarks: &HashMap<String, Destination>,
     transform: &[f32; 6],
-    out: &mut Vec<LinkAnnotation>,
+    around: Option<&'i Tagged>,
+    out: &mut Vec<(LinkAnnotation, Option<&'i Tagged>)>,
 ) {
     for item in items {
         match item {
@@ -581,13 +835,14 @@ fn add_links(
                 if let Some(rect) = rect
                     && let Some(target) = link_target(link, bookmarks)
                 {
-                    out.push(LinkAnnotation::new(rect, target));
+                    out.push((LinkAnnotation::new(rect, target), around));
                 }
             }
             Item::Group(group) => {
                 let transform = concat(transform, &group.transform);
-                add_links(&group.items, bookmarks, &transform, out);
+                add_links(&group.items, bookmarks, &transform, around, out);
             }
+            Item::Tagged(own) => add_links(&own.items, bookmarks, transform, Some(own), out),
             _ => {}
         }
     }
@@ -600,6 +855,7 @@ fn lacks_places(items: &[Item], places: &HashMap<String, Destination>) -> bool {
             matches!(&**link, LinkTarget::Bookmark(name) if !places.contains_key(name))
         }
         Item::Group(group) => lacks_places(&group.items, places),
+        Item::Tagged(own) => lacks_places(&own.items, places),
         _ => false,
     })
 }
@@ -613,7 +869,7 @@ fn link_target(link: &LinkTarget, bookmarks: &HashMap<String, Destination>) -> O
     })
 }
 
-fn pdf_metadata(source: &Metadata) -> krilla::metadata::Metadata {
+fn pdf_metadata(source: &Metadata, standards: Standards) -> krilla::metadata::Metadata {
     let mut out = krilla::metadata::Metadata::new()
         .producer(concat!("Foliarch ", env!("CARGO_PKG_VERSION")).to_owned())
         .title(source.title.clone().unwrap_or_default())
@@ -622,6 +878,9 @@ fn pdf_metadata(source: &Metadata) -> krilla::metadata::Metadata {
         .authors(source.author.clone().into_iter().collect());
     if let Some(language) = &source.language {
         out = out.language(language.clone());
+    }
+    if let Some(date) = standards.date_time() {
+        out = out.creation_date(date);
     }
     out
 }

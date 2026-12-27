@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use clap::{Args, Subcommand};
 use foliarch::html::{self, Page};
 use foliarch::template::{Model, Sources, Template, Templates};
-use foliarch::{Diagnostics, Engine, Error, Format, Moment, Result, write_atomically};
+use foliarch::{Diagnostics, Engine, Error, Format, Moment, Result, Standards, write_atomically};
 use serde_json::{Value, json};
 
 use crate::convert::{parse_format, parse_moment};
@@ -48,6 +48,11 @@ pub(crate) struct Render {
     /// Fail when the pages would differ from what the document asks for in a known way.
     #[arg(long)]
     strict: bool,
+    /// Standards that PDF files follow: a-2b, a-2u or a-2a for archives, ua-1 for people who
+    /// cannot see the pages, or one of the first with the last, such as a-2a,ua-1. Fails for
+    /// documents that cannot follow them.
+    #[arg(long, value_name = "NAMES")]
+    pdf_standard: Option<Standards>,
     /// Print one JSON object per document.
     #[arg(long)]
     json: bool,
@@ -287,6 +292,12 @@ impl Render {
                 }
                 if let Some(page) = page {
                     html = html.page(page);
+                }
+                if let Some(mut standards) = self.pdf_standard {
+                    if let Some(now) = self.templates.now.or_else(local_time) {
+                        standards = standards.date(now);
+                    }
+                    html = html.standards(standards);
                 }
                 let pdf = engine.write_html(&html)?;
                 (pdf.bytes, Some(pdf.pages), pdf.diagnostics)

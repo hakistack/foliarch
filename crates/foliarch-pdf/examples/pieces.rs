@@ -28,7 +28,11 @@ const LOGO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" heigh
 </svg>"##;
 
 fn main() -> Result<(), Error> {
-    let logo = || Image::new(LOGO.as_bytes().to_vec()).height(36.0);
+    let logo = || {
+        Image::new(LOGO.as_bytes().to_vec())
+            .height(36.0)
+            .description("Logo of the company")
+    };
     let small = |text: &str| Text::new(text).size(8.0).color(GREY);
     let tag = |text: &str| {
         let label = Text::new(text).size(9.0).color(BLUE);

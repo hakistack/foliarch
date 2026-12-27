@@ -44,6 +44,33 @@ public enum OutputFormat
     Text,
 }
 
+/// <summary>
+/// Standards that a PDF file follows. A document that cannot follow them fails with
+/// <see cref="FoliarchErrorKind.Export"/> and says why; it never becomes a file that only claims to.
+/// One level of PDF/A can be combined with <see cref="PdfUA1"/>.
+/// </summary>
+[Flags]
+public enum PdfStandards
+{
+    /// <summary>A usual PDF file.</summary>
+    None = 0,
+
+    /// <summary>PDF/A-2b, for archives: the pages always look the same.</summary>
+    PdfA2b = 1,
+
+    /// <summary>PDF/A-2u: their text can also be found and copied.</summary>
+    PdfA2u = 2,
+
+    /// <summary>PDF/A-2a: the structure of the document is in the file, too.</summary>
+    PdfA2a = 4,
+
+    /// <summary>
+    /// PDF/UA-1, so that people who cannot see the pages can read them. The document needs a title,
+    /// a language, descriptions of its images, and headings that skip no level.
+    /// </summary>
+    PdfUA1 = 8,
+}
+
 /// <summary>What to convert to, and how.</summary>
 public sealed record ConversionOptions
 {
@@ -89,6 +116,17 @@ public sealed record ConversionOptions
     /// the document has only what it brings itself, and what is missing is reported.
     /// </summary>
     public string? Assets { get; init; }
+
+    /// <summary>Standards that the PDF file follows; none by default.</summary>
+    public PdfStandards Standards { get; init; }
+
+    /// <summary>Title in the properties of the PDF file instead of that of the document.</summary>
+    public string? Title { get; init; }
+
+    /// <summary>
+    /// Language of the text as a tag, such as <c>es-PR</c>, instead of that of the document.
+    /// </summary>
+    public string? Language { get; init; }
 
     /// <summary>
     /// Date and time for headers, conditions and slides that show the present; by default

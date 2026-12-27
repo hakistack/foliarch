@@ -177,7 +177,7 @@ impl<'d> Writer<'d> {
         let cells = table.rows.iter().flat_map(|row| &row.cells);
         for cell in cells.filter(|cell| cell.vertical_merge != VerticalMerge::Continue) {
             match &cell.text {
-                Some(CellText { like, text }) => {
+                Some(CellText { like, text, .. }) => {
                     if let Block::Paragraph(paragraph) = &**like {
                         self.paragraph(paragraph, Some(text));
                     }

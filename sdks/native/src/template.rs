@@ -7,12 +7,12 @@ use std::time::Instant;
 
 use foliarch::html::{Html, Page, Sources, Stop};
 use foliarch::template::{Model, Template, Templates};
-use foliarch::{Engine, Moment};
+use foliarch::{Engine, Moment, Standards};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::request::{failed, list, wrong};
+use crate::request::{failed, list, standards, wrong};
 
 /// What a document or a template can use.
 #[derive(Default, Deserialize)]
@@ -45,6 +45,10 @@ struct Document {
     #[serde(default)]
     assets: Assets,
     page: Option<PageForm>,
+    /// Names of the standards that the file follows.
+    standards: Option<String>,
+    /// When the file is made, for the standards.
+    now: Option<String>,
 }
 
 /// A template that is compiled.
@@ -70,6 +74,8 @@ struct Filling {
     to: String,
     now: Option<String>,
     page: Option<PageForm>,
+    /// Names of the standards that the file follows.
+    standards: Option<String>,
 }
 
 fn read<T: DeserializeOwned>(request: &[u8]) -> Result<T, Value> {
@@ -117,6 +123,7 @@ fn pdf(
     engine: &Engine,
     html: Html,
     page: Option<PageForm>,
+    standards: Standards,
     stop: Option<&Stop>,
     started: Instant,
 ) -> Result<(Vec<u8>, Value), Value> {
@@ -124,6 +131,7 @@ fn pdf(
         Some(page) => html.page(page.into()),
         None => html,
     };
+    let html = html.standards(standards);
     let html = html.stop(stop.cloned().unwrap_or_default());
     let pdf = engine.write_html(&html).map_err(|error| failed(&error))?;
     let report = json!({
@@ -145,10 +153,12 @@ pub(crate) fn write_html(
     input: &[u8],
 ) -> Result<(Vec<u8>, Value), Value> {
     let started = Instant::now();
-    let Document { assets, page } = read(request)?;
-    let (sources, input) = assets.sources(input)?;
+    let own: Document = read(request)?;
+    let standards = standards(own.standards.as_deref(), own.now.as_deref());
+    let standards = standards.map_err(|message| wrong(&message))?;
+    let (sources, input) = own.assets.sources(input)?;
     let html = Html::from_bytes(input).sources(sources);
-    pdf(engine, html, page, stop, started)
+    pdf(engine, html, own.page, standards, stop, started)
 }
 
 /// Compiles a template.
@@ -179,7 +189,14 @@ pub(crate) fn render(
     input: &[u8],
 ) -> Result<(Vec<u8>, Value), Value> {
     let started = Instant::now();
-    let Filling { to, now, page } = read(request)?;
+    let Filling {
+        to,
+        now,
+        page,
+        standards: names,
+    } = read(request)?;
+    let standards = standards(names.as_deref(), now.as_deref());
+    let standards = standards.map_err(|message| wrong(&message))?;
     let mut model = Model::from_json(text(input)?).map_err(|error| failed(&error))?;
     if let Some(now) = now {
         model = model.now(moment(&now)?);
@@ -187,7 +204,7 @@ pub(crate) fn render(
     match &*to {
         "pdf" => {
             let html = template.html(&model).map_err(|error| failed(&error))?;
-            pdf(engine, html, page, stop, started)
+            pdf(engine, html, page, standards, stop, started)
         }
         "html" => {
             let html = template.render(&model).map_err(|error| failed(&error))?;

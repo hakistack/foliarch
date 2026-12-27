@@ -493,6 +493,14 @@ impl Face {
         self.font.charmap().map_unicode(c).is_some()
     }
 
+    /// A character that has a glyph.
+    pub fn character(&self, id: u32) -> Option<char> {
+        let font = skrifa::FontRef::from_index((*self.data).as_ref(), self.index).ok()?;
+        let mut all = font.charmap().mappings();
+        let (code, _) = all.find(|(_, own)| own.to_u32() == id)?;
+        char::from_u32(code)
+    }
+
     /// The glyph of one character on its own.
     pub(crate) fn glyph(&self, c: char) -> Option<Glyph> {
         let id = self.font.charmap().map_unicode(c)?;

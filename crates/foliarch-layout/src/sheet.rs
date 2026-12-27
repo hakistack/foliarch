@@ -219,6 +219,7 @@ pub fn layout_workbook<'l>(
         fonts: composer.flow.fonts,
         headings,
         bookmarks: HashMap::new(),
+        structure: None,
     };
     Ok((layout, composer.flow.diagnostics))
 }

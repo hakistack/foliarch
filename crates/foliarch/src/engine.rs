@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use foliarch_core::calendar::Moment;
@@ -13,10 +13,11 @@ use foliarch_core::word::{Metadata, WordDocument};
 use foliarch_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use foliarch_layout::{
     FontLibrary, Layout, layout_presentation, layout_scan, layout_word, layout_word_to,
-    layout_workbook, presentation_text, scan_text, word_text, workbook_text,
+    layout_workbook, presentation_text, read_structure, scan_text, structure::Structure, word_text,
+    workbook_text,
 };
 use foliarch_ocr::Reader;
-use foliarch_pdf::document::Pdf;
+use foliarch_pdf::{Standards, document::Pdf};
 
 use crate::Format;
 
@@ -120,6 +121,15 @@ pub struct ConvertOptions {
     /// Without it, the document has only what it brings itself, and what is missing is
     /// reported.
     pub assets: Option<PathBuf>,
+    /// Standards that a PDF file follows, such as PDF/A; none by default. A document that
+    /// cannot follow them is an error. The file has the date [`now`](Self::now) if they have
+    /// none. Text output ignores them.
+    pub standards: Standards,
+    /// Title in the properties of a PDF file instead of that of the document.
+    pub title: Option<String>,
+    /// Language tag in the properties of a PDF file, such as `es-PR`, instead of that of the
+    /// document.
+    pub language: Option<String>,
 }
 
 impl ConvertOptions {
@@ -135,6 +145,9 @@ impl ConvertOptions {
             folder: None,
             now: None,
             assets: None,
+            standards: Standards::new(),
+            title: None,
+            language: None,
         }
     }
 
@@ -184,6 +197,45 @@ impl ConvertOptions {
     pub fn assets(mut self, folder: impl Into<PathBuf>) -> Self {
         self.assets = Some(folder.into());
         self
+    }
+
+    /// Sets [`standards`](Self::standards).
+    pub fn standards(mut self, standards: Standards) -> Self {
+        self.standards = standards;
+        self
+    }
+
+    /// Sets [`title`](Self::title).
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Sets [`language`](Self::language).
+    pub fn language(mut self, tag: impl Into<String>) -> Self {
+        self.language = Some(tag.into());
+        self
+    }
+
+    /// Puts the title and the language into the properties of a document.
+    fn describe(&self, metadata: &mut Metadata) {
+        let own = [
+            (&self.title, &mut metadata.title),
+            (&self.language, &mut metadata.language),
+        ];
+        for (own, to) in own {
+            if own.is_some() {
+                to.clone_from(own);
+            }
+        }
+    }
+
+    /// The standards with a date, if there is one.
+    fn dated_standards(&self) -> Standards {
+        match self.now {
+            Some(now) if !self.standards.has_date() => self.standards.date(now),
+            _ => self.standards,
+        }
     }
 
     fn surroundings(&self) -> Surroundings<'_> {
@@ -286,7 +338,8 @@ impl Engine {
             });
         }
         let accept_changes = options.accept_changes || to == Format::Txt;
-        let (doc, mut diagnostics) = self.import(input, from, accept_changes, options)?;
+        let (mut doc, mut diagnostics) = self.import(input, from, accept_changes, options)?;
+        let standards = options.dated_standards();
         let (output, pages) = match to {
             Format::Txt => {
                 if doc.is_unread() {
@@ -297,16 +350,33 @@ impl Engine {
                 diagnostics.extend(found);
                 (text.into_bytes(), None)
             }
-            _ if let Some(pages) = doc.finished_pages() => (input.to_vec(), Some(pages)),
-            _ if let Document::Word(doc) = &doc => {
-                let pdf = self.write_word(doc)?;
+            _ if let Some(pages) = doc.finished_pages() => {
+                if !standards.is_empty() {
+                    let message = format!("a finished PDF file cannot be changed to {standards}");
+                    return Err(Error::Export {
+                        format: "pdf",
+                        message,
+                    });
+                }
+                (input.to_vec(), Some(pages))
+            }
+            _ if let Document::Word(doc) = &mut doc => {
+                options.describe(&mut doc.metadata);
+                let pdf = self.write_word(doc, standards)?;
                 diagnostics.extend(pdf.diagnostics);
                 (pdf.bytes, Some(pdf.pages))
             }
             _ => {
                 let (layout, metadata) = self.layout(&doc, &mut diagnostics)?;
-                let pdf =
-                    foliarch_pdf::export_pdf(&layout, &metadata, self.limits(), &mut diagnostics)?;
+                let mut metadata = metadata.into_owned();
+                options.describe(&mut metadata);
+                let pdf = foliarch_pdf::export_pdf(
+                    &layout,
+                    &metadata,
+                    standards,
+                    self.limits(),
+                    &mut diagnostics,
+                )?;
                 (pdf, Some(layout.pages.len()))
             }
         };
@@ -434,14 +504,31 @@ impl Engine {
 
     /// Writes a document as PDF, whether it was read or built in code.
     pub fn write_pdf(&self, doc: &WordDocument) -> Result<(Vec<u8>, Diagnostics)> {
-        let pdf = self.write_word(doc)?;
+        let pdf = self.write_pages(doc, Standards::new(), None)?;
         Ok((pdf.bytes, pdf.diagnostics))
     }
 
-    fn write_word(&self, doc: &WordDocument) -> Result<Pdf> {
+    /// Writes a document with the structure that the standards need.
+    fn write_word(&self, doc: &mut WordDocument, standards: Standards) -> Result<Pdf> {
+        if !standards.needs_structure() {
+            return self.write_pages(doc, standards, None);
+        }
+        let (structure, found) = read_structure(doc);
+        let mut pdf = self.write_pages(doc, standards, Some(structure.into()))?;
+        pdf.diagnostics.extend(found);
+        Ok(pdf)
+    }
+
+    fn write_pages(
+        &self,
+        doc: &WordDocument,
+        standards: Standards,
+        structure: Option<Arc<Structure>>,
+    ) -> Result<Pdf> {
         let (fonts, limits) = (self.fonts()?, self.limits());
-        foliarch_pdf::write_pdf(limits, |sink| {
-            let (layout, found) = layout_word_to(doc, fonts, limits, sink)?;
+        foliarch_pdf::write_pdf(standards, limits, |sink| {
+            let (mut layout, found) = layout_word_to(doc, fonts, limits, sink)?;
+            layout.structure = structure.clone();
             Ok((layout, doc.metadata.clone(), found))
         })
     }
@@ -492,6 +579,7 @@ impl Engine {
         #[cfg(feature = "html")]
         if from == Format::Html {
             let mut html = foliarch_html::Html::from_bytes(input);
+            html = html.standards(options.dated_standards());
             if let Some(assets) = &options.assets {
                 html = html.sources(foliarch_html::Sources::new().folder(assets));
             }

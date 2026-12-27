@@ -28,8 +28,10 @@ pub struct Drawing {
     /// Height of its lower edge above the line of the text, for an object in
     /// the text.
     pub raise: Twips,
-    /// Alternative text.
+    /// Alternative text. An empty one says that the object is only decoration.
     pub description: Option<String>,
+    /// Name of the object in the structure that the file gets, or zero.
+    pub tag: u32,
     /// Position of a floating object; `None` places it in the line.
     pub placement: Option<Placement>,
     /// Outline that text beside the object follows instead of its box, in
@@ -123,6 +125,7 @@ impl Drawing {
             overflow: [Twips::ZERO; 4],
             raise: Twips::ZERO,
             description: None,
+            tag: 0,
             placement: None,
             wrap_outline: None,
         }

@@ -1,4 +1,5 @@
-//! SVG images, which become pages of small PDF files, so that they stay sharp.
+//! SVG images, which become pages of small PDF files, so that they stay sharp. Files that follow
+//! a standard cannot contain those of others, so that the images are drawn on their pages.
 //!
 //! `usvg` reads them and turns their text into outlines. How clip paths that PDF does
 //! not have become masks follows `krilla-svg` 0.8.1 (MIT or Apache-2.0).
@@ -26,7 +27,7 @@ use krilla::{Document, SerializeSettings};
 use usvg::tiny_skia_path::PathSegment;
 use usvg::{
     FontData, FontFamily, FontKey, FontResolver, FontStyle, ImageHrefResolver, ImageKind, Node,
-    Options, Resolvers, Tree,
+    Options, Resolvers, Tree, WriteOptions,
 };
 
 /// How deep elements can be inside of others. Real images have less than 50, and drawing
@@ -36,10 +37,10 @@ const MAX_DEPTH: u32 = 200;
 /// Longest side of an image, in points.
 const MAX_SIDE: f32 = 14_400.0;
 
-/// An SVG image as a PDF file with one page.
+/// An SVG image that is ready to be drawn.
 #[derive(Clone, Debug)]
 pub struct Page {
-    /// The file.
+    /// A PDF file with one page, or an SVG file whose text is outlines.
     pub file: Arc<[u8]>,
     /// Width and height in pixels.
     pub size: [f32; 2],
@@ -56,11 +57,12 @@ pub fn is_svg(data: &[u8]) -> bool {
 }
 
 /// Reads an SVG image. It never opens other files or addresses. The error says in words
-/// why the image cannot be read.
+/// why the image cannot be read. `keeps_svg` is for PDF files that follow a standard.
 pub fn read(
     data: &[u8],
     fonts: &FontLibrary,
     max_pixels: u64,
+    keeps_svg: bool,
     diagnostics: &mut Diagnostics,
 ) -> Result<Page, String> {
     let font = Fonts(Mutex::new(Chosen {
@@ -105,6 +107,11 @@ pub fn read(
     }
     diagnostics.extend(font.chosen().diagnostics.clone());
     let size = [tree.size().width(), tree.size().height()];
+    if keeps_svg {
+        let file = tree.to_string(&WriteOptions::default());
+        let file = file.into_bytes().into();
+        return Ok(Page { file, size });
+    }
     // A file can claim any size. The page is as large as its shape allows.
     let scale = (MAX_SIDE / size[0].max(size[1])).min(1.0);
     let [width, height] = size.map(|side| (side * scale).max(0.01));
@@ -128,6 +135,39 @@ pub fn read(
     let file = document.finish().map_err(|error| error.to_string())?;
     let file = file.into();
     Ok(Page { file, size })
+}
+
+/// Reads an image that [`read`] prepared.
+pub(crate) fn prepared(file: &[u8]) -> Option<Tree> {
+    let options = Options {
+        max_depth: 2 * MAX_DEPTH,
+        ..Options::default()
+    };
+    Tree::from_data(file, &options, &Resolvers::default()).ok()
+}
+
+/// Draws an image from [`prepared`] in a size.
+pub(crate) fn draw(
+    tree: &Tree,
+    size: Size,
+    max_pixels: u64,
+    diagnostics: &mut Diagnostics,
+    surface: &mut Surface,
+) {
+    let own = tree.size();
+    let scale = [size.width() / own.width(), size.height() / own.height()];
+    let mut painter = Painter {
+        max_pixels,
+        diagnostics,
+    };
+    let area = krilla::geom::Rect::from_xywh(0.0, 0.0, own.width(), own.height());
+    let Some(area) = rectangle(area) else { return };
+    surface.push_transform(&Transform::from_scale(scale[0], scale[1]));
+    // As on a page of its own, nothing is outside of it.
+    surface.push_clip_path(&area, &FillRule::NonZero);
+    painter.group(tree.root(), surface);
+    surface.pop();
+    surface.pop();
 }
 
 /// Chooses the fonts of an image as for other text.
@@ -293,6 +333,8 @@ impl Painter<'_> {
                 surface.set_fill(fill);
                 surface.set_stroke(stroke);
                 surface.draw_path(&outline);
+                // What is drawn after the image has no outline.
+                surface.set_stroke(None);
             }
         };
         match path.paint_order() {

@@ -9,6 +9,8 @@ use std::sync::Arc;
 use foliarch::document as out;
 use serde::Deserialize;
 
+use crate::request::standards;
+
 /// Changes something if there is a value for it.
 fn set<T, V>(value: T, by: Option<V>, change: impl FnOnce(T, V) -> T) -> T {
     match by {
@@ -49,6 +51,10 @@ pub(crate) struct Document {
     title: Option<String>,
     author: Option<String>,
     language: Option<String>,
+    /// Names of the standards that the file follows.
+    standards: Option<String>,
+    /// When the file is made, for the standards.
+    now: Option<String>,
     page: Option<Page>,
     style: Option<Style>,
     /// Those of the levels from 1.
@@ -327,6 +333,8 @@ struct List {
 struct Image {
     /// Position in [`Document::images`].
     image: usize,
+    /// What it shows. Decoration has an empty one.
+    description: Option<String>,
     width: Option<f32>,
     height: Option<f32>,
     align: Option<Align>,
@@ -361,6 +369,7 @@ struct Chart {
     #[serde(default)]
     series: Vec<Series>,
     title: Option<String>,
+    description: Option<String>,
     category_title: Option<String>,
     value_title: Option<String>,
     legend: Option<Legend>,
@@ -498,6 +507,7 @@ impl Document {
         document = set(document, self.title, out::Document::title);
         document = set(document, self.author, out::Document::author);
         document = set(document, self.language, out::Document::language);
+        document = document.standards(standards(self.standards.as_deref(), self.now.as_deref())?);
         if self.style.is_some() {
             document = document.style(styled!(out::Style::new(), self.style));
         }
@@ -754,6 +764,7 @@ impl Image {
     fn build(self, images: &Images) -> Result<out::Image, String> {
         let data = images.get(self.image).ok_or("an image is missing")?;
         let image = out::Image::new(data.clone());
+        let image = set(image, self.description, out::Image::description);
         let image = set(image, self.width, out::Image::width);
         let image = set(image, self.height, out::Image::height);
         Ok(aligned!(image, self.align))
@@ -774,6 +785,7 @@ impl Chart {
         let add = |chart: out::Chart, series: Series| chart.series(series.name, series.values);
         let chart = self.series.into_iter().fold(chart, add);
         let chart = set(chart, self.title, out::Chart::title);
+        let chart = set(chart, self.description, out::Chart::description);
         let chart = set(chart, self.category_title, out::Chart::category_title);
         let chart = set(chart, self.value_title, out::Chart::value_title);
         let chart = set(chart, self.legend, |chart, legend| match legend {

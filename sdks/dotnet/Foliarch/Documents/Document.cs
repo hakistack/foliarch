@@ -202,6 +202,8 @@ public sealed class Document(string? title = null) : Pages<Document>
     private readonly SortedDictionary<int, Style> headings = [];
     private string? author;
     private string? language;
+    private PdfStandards standards;
+    private DateTime? made;
     private Style? style;
     private readonly List<Part> parts = [];
     private float? gap;
@@ -219,6 +221,18 @@ public sealed class Document(string? title = null) : Pages<Document>
     public Document Language(string tag)
     {
         language = tag;
+        return this;
+    }
+
+    /// <summary>
+    /// Standards that the PDF file follows, such as
+    /// <c>PdfStandards.PdfA2a | PdfStandards.PdfUA1</c>.
+    /// </summary>
+    /// <param name="standards">The standards.</param>
+    /// <param name="now">When the file is made; by default the present.</param>
+    public Document Standards(PdfStandards standards, DateTime? now = null)
+    {
+        (this.standards, made) = (standards, now);
         return this;
     }
 
@@ -306,6 +320,11 @@ public sealed class Document(string? title = null) : Pages<Document>
         to.Member("title", title);
         to.Member("author", author);
         to.Member("language", language);
+        if (standards != PdfStandards.None)
+        {
+            to.Member("standards", DocumentConverter.Names(standards));
+            to.Member("now", DocumentConverter.Moment(made));
+        }
         if (style is not null)
         {
             to.Member("style", style.Format);

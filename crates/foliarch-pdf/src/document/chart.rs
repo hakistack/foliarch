@@ -91,6 +91,7 @@ pub struct Chart {
     pub(crate) width: Option<f32>,
     pub(crate) height: f32,
     pub(crate) alignment: Option<Alignment>,
+    pub(crate) description: Option<String>,
 }
 
 impl Chart {
@@ -111,7 +112,17 @@ impl Chart {
             width: None,
             height: 200.0,
             alignment: None,
+            description: None,
         }
+    }
+
+    /// What the chart tells, for people who do not see it. [`Standards::accessible`] needs it.
+    ///
+    /// [`Standards::accessible`]: super::Standards::accessible
+    #[must_use]
+    pub fn description(mut self, text: impl Into<String>) -> Self {
+        self.description = Some(text.into());
+        self
     }
 
     /// Upright bars for these categories.

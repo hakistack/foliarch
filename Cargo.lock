@@ -590,6 +590,7 @@ dependencies = [
  "foliarch-search",
  "foliarch-template",
  "foliarch-xls",
+ "png",
  "serde",
  "tempfile",
  "zip",

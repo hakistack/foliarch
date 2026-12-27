@@ -11,6 +11,7 @@ use foliarch_core::drawing::{Fill, PathCommand, Picture, Stroke};
 use foliarch_core::word::{LinkTarget, Rgb};
 
 use crate::fonts::{FontId, FontSet};
+use crate::structure::{ContentId, Structure};
 
 /// A positioned glyph. Distances are fractions of the font size.
 #[derive(Clone, Debug)]
@@ -79,12 +80,29 @@ pub enum Item {
     Path(Area, Box<Outline>),
     /// Image scaled to an area.
     Image(Area, Picture),
-    /// Page of a PDF file, counted from zero, scaled to an area.
+    /// Page of a PDF file, counted from zero, or an SVG image without text, scaled to an area.
     PdfPage(Area, Arc<[u8]>, usize),
     /// Clickable area.
     Link(Area, Arc<LinkTarget>),
     /// Items that are turned, scaled or cut off together.
     Group(Group),
+    /// Content that has a place in the [`Structure`] of the document. What is in none of these
+    /// is decoration if the document has a structure.
+    Tagged(Box<Tagged>),
+}
+
+/// Items that are a piece of content.
+#[derive(Clone, Debug)]
+pub struct Tagged {
+    /// Name of the content.
+    pub id: ContentId,
+    /// Place in the content, whose pieces are read in this order. Lines from right to left are
+    /// drawn in another one.
+    pub at: u32,
+    /// What the links in it say to people who do not see them.
+    pub description: Option<Arc<str>>,
+    /// The items, in drawing order. None of them is tagged itself.
+    pub items: Vec<Item>,
 }
 
 /// Items with coordinates of their own.
@@ -103,6 +121,16 @@ pub struct Group {
 }
 
 impl Group {
+    /// No items, where they would be without a group.
+    pub(crate) fn plain() -> Self {
+        Self {
+            transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            clip: None,
+            opacity: 1.0,
+            items: Vec::new(),
+        }
+    }
+
     /// Turns items clockwise by an angle in degrees around a point.
     pub(crate) fn turned(items: Vec<Item>, degrees: f32, [x, y]: [f32; 2]) -> Self {
         let (sin, cos) = degrees.to_radians().sin_cos();
@@ -147,9 +175,38 @@ pub struct Area {
     pub height: f32,
 }
 
+/// Whether an item has content that is read.
+pub(crate) fn is_tagged(item: &Item) -> bool {
+    match item {
+        Item::Tagged(_) => true,
+        Item::Group(group) => group.items.iter().any(is_tagged),
+        _ => false,
+    }
+}
+
+/// Makes items decoration, for a copy of content that is read elsewhere.
+pub(crate) fn untag(items: &mut Vec<Item>) {
+    for item in items.iter_mut() {
+        if let Item::Group(group) = item {
+            untag(&mut group.items);
+        }
+    }
+    if items.iter().any(|item| matches!(item, Item::Tagged(_))) {
+        let own = std::mem::take(items).into_iter();
+        items.extend(own.flat_map(|item| match item {
+            Item::Tagged(own) => own.items,
+            item => vec![item],
+        }));
+    }
+}
+
 impl Item {
     pub(crate) fn translate(&mut self, dx: f32, dy: f32) {
         let (x, y) = match self {
+            Item::Tagged(own) => {
+                own.items.iter_mut().for_each(|item| item.translate(dx, dy));
+                return;
+            }
             Item::Text(run) => (&mut run.x, &mut run.y),
             Item::Rect(area, _)
             | Item::Path(area, _)
@@ -219,4 +276,6 @@ pub struct Layout<'l> {
     pub headings: Vec<Heading>,
     /// Bookmark positions by name.
     pub bookmarks: HashMap<String, Destination>,
+    /// What the content means, if that was asked for and the document says it.
+    pub structure: Option<Arc<Structure>>,
 }
