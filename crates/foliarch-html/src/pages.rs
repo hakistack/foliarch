@@ -8,11 +8,12 @@ use std::rc::Rc;
 
 use foliarch_core::{Error, Limits, Result};
 
-use crate::boxes::{BoxId, Boxes, Kind, Piece};
+use crate::boxes::{BoxId, Boxes, Kind, Marker, Piece};
 use crate::css::style::{BreakAround, Size, Style};
-use crate::layout::{Node, Tree};
+use crate::layout::Node;
+use crate::rows::{Form, Loaded, Loads};
 use crate::sheets::{PageForm, PageForms};
-use crate::table::Table;
+use crate::table::{Shows, Table, TableCell};
 use crate::watch::Watch;
 
 mod columns;
@@ -61,6 +62,7 @@ pub(crate) struct Repeat {
 }
 
 /// Boxes with their places.
+#[derive(Default)]
 pub(crate) struct Paged {
     pub pages: Vec<PageInfo>,
     pub places: Vec<Place>,
@@ -71,6 +73,17 @@ pub(crate) struct Paged {
     pub repeats: Vec<Repeat>,
     /// Columns by the number of their box.
     pub columns: Vec<Vec<Column>>,
+    /// What was around the rows of each long table.
+    around: HashMap<BoxId, Around>,
+}
+
+/// What counts for the rows of a table besides their places.
+#[derive(Clone)]
+struct Around {
+    reserved: [f32; 2],
+    solid: usize,
+    name: Option<Rc<str>>,
+    inherited: Option<Rc<str>>,
 }
 
 impl Paged {
@@ -84,6 +97,12 @@ impl Paged {
         lines
             .map(|line| self.places[id].y + f64::from(line.top + edge))
             .collect()
+    }
+
+    /// Drops the places of all boxes from one on.
+    pub fn forget(&mut self, base: usize) {
+        self.places.truncate(base);
+        self.lines.retain(|id, _| *id < base);
     }
 
     /// Whether the lines of a box are not one below the other.
@@ -103,17 +122,18 @@ impl Paged {
     }
 }
 
-pub(crate) struct Paginator<'p, 'a, 'd, 'l> {
+pub(crate) struct Paginator<'p, 'a, 'd> {
     boxes: &'a Boxes,
     /// Layouts for each width of pages.
-    trees: &'p [Tree<'a, 'l>],
+    trees: &'p [Vec<Node>],
     /// The layout for each kind of page.
     of_name: &'p HashMap<Option<Rc<str>>, usize>,
     /// The layout for the first page if that has another width.
     first: Option<usize>,
     forms: &'p mut PageForms<'d>,
     limits: &'p Limits,
-    watch: &'a Watch,
+    watch: &'p Watch,
+    loader: Option<&'p dyn Loads>,
     paged: Paged,
     tree: usize,
     name: Option<Rc<str>>,
@@ -123,6 +143,8 @@ pub(crate) struct Paginator<'p, 'a, 'd, 'l> {
     reserved: [f32; 2],
     /// Above zero while nothing is divided.
     solid: usize,
+    /// Where a box around ends that cuts off what is below.
+    clip: f64,
     /// Above zero inside of boxes that are not one below the other.
     beside: usize,
     /// Boxes whose break came with that of the box around them.
@@ -133,86 +155,23 @@ pub(crate) struct Paginator<'p, 'a, 'd, 'l> {
     regions: HashMap<BoxId, usize>,
 }
 
-/// How far the content of a box moved, by its distance from the top before.
-type Moves = Vec<(f32, f64)>;
+/// Boxes with their layout, for questions that change nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct Laid<'a> {
+    pub boxes: &'a Boxes,
+    pub nodes: &'a [Node],
+    /// Makes the rows of long tables.
+    pub loader: Option<&'a dyn Loads>,
+}
 
-impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
-    pub fn new(
-        boxes: &'a Boxes,
-        trees: &'p [Tree<'a, 'l>],
-        of_name: &'p HashMap<Option<Rc<str>>, usize>,
-        first: Option<usize>,
-        forms: &'p mut PageForms<'d>,
-        limits: &'p Limits,
-        watch: &'a Watch,
-    ) -> Self {
-        Self {
-            boxes,
-            trees,
-            of_name,
-            first,
-            forms,
-            limits,
-            watch,
-            paged: Paged {
-                pages: Vec::new(),
-                places: vec![Place::default(); boxes.all.len()],
-                lines: HashMap::new(),
-                rows: HashMap::new(),
-                repeats: Vec::new(),
-                columns: Vec::new(),
-            },
-            tree: 0,
-            name: None,
-            inherited: None,
-            reserved: [0.0; 2],
-            solid: 0,
-            beside: 0,
-            done: HashSet::new(),
-            flow: None,
-            regions: HashMap::new(),
-        }
-    }
-
-    /// Gives all boxes their places on one page without an end.
-    pub fn on_one_page(mut self) -> Result<Paged> {
-        let form = self.forms.form(None, 0, false);
-        self.paged.pages.push(PageInfo {
-            top: 0.0,
-            height: f32::MAX,
-            form,
-            is_used: true,
-            is_blank: false,
-            end: 0.0,
-        });
-        self.solid = 1;
-        let root = self.boxes.root;
-        let at = self.trees[0].nodes[root].layout.location;
-        self.place(root, at.x, f64::from(at.y))?;
-        Ok(self.paged)
-    }
-
-    pub fn run(mut self) -> Result<Paged> {
-        let root = self.boxes.root;
-        self.name = first_name(self.boxes, root);
-        self.tree = self.tree_at(0);
-        self.page_at(0.0)?;
-        let at = self.trees[self.tree].nodes[root].layout.location;
-        self.mark(root);
-        self.place(root, at.x, f64::from(at.y))?;
-        // Pages at the end that only looking for room brought.
-        let used = self.paged.pages.iter().rposition(|page| page.is_used);
-        self.paged.pages.truncate(used.map_or(1, |last| last + 1));
-        Ok(self.paged)
-    }
-
-    /// The breaks before a box and before the first boxes inside of it are the same one.
-    fn mark(&mut self, id: BoxId) {
-        let mut own = Some(id);
-        while let Some(id) = own {
-            self.done.insert(id);
-            own = self.first(id);
-        }
+impl<'a> Laid<'a> {
+    /// Makes the boxes of a row of a long table, with their layout.
+    fn load(&self, id: BoxId, table: &Table, row: usize) -> Result<Loaded> {
+        let form = Form::new(self.boxes, self.nodes, id);
+        let (Some(loader), Some(form)) = (self.loader, form) else {
+            return Ok(Loaded::new());
+        };
+        loader.load(vec![(row, table.rows[row].clone())], &form, Loaded::new())
     }
 
     fn style(&self, id: BoxId) -> &'a Style {
@@ -239,6 +198,359 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
             .flatten()
     }
 
+    /// Whether a box stays on one page if one has the room.
+    fn is_whole(&self, id: BoxId) -> bool {
+        let own = &self.boxes.all[id];
+        let style = &own.style;
+        let clips = style.clips[1] && matches!(style.height, Size::Length(_));
+        matches!(own.kind, Kind::Image(_) | Kind::Code(_))
+            || style.break_inside_avoid
+            || clips
+            || !style.transform.is_empty()
+    }
+
+    /// Height from the top of a box to the end of its first part that is not divided.
+    fn lead(&self, id: BoxId, room: f64) -> f64 {
+        let node = &self.nodes[id];
+        let own = &self.boxes.all[id];
+        let height = f64::from(node.layout.size.height);
+        if self.is_whole(id) && height <= room {
+            return height;
+        }
+        match &own.kind {
+            Kind::Image(_) | Kind::Code(_) => height,
+            Kind::Inline(inline) => {
+                let lines = &node.lines;
+                let style = &inline.spans[0].style.text;
+                let mut count = style.orphans.max(1);
+                // What would be left alone on the next page goes along.
+                if count + style.widows > lines.len() {
+                    count = lines.len();
+                }
+                let whole = lines.last().map_or(0.0, |line| line.top + line.height);
+                match lines.get(count - 1) {
+                    Some(line) if f64::from(line.top + line.height) <= room => {
+                        f64::from(line.top + line.height)
+                    }
+                    _ => lines
+                        .first()
+                        .map_or(0.0, |line| f64::from(line.top + line.height))
+                        .min(f64::from(whole)),
+                }
+            }
+            Kind::Columns(_) => self.lead(own.children[0], room),
+            Kind::Table(table) => {
+                let Some(grid) = &node.grid else {
+                    return height;
+                };
+                let head = table.repeated()[0].map_or(0, |rows| rows[1]);
+                let first = head.min(table.rows.len().saturating_sub(1));
+                match grid.rows.get(first) {
+                    Some([top, _]) => f64::from(*top) + self.row_lead(id, table, first, room),
+                    None => 0.0,
+                }
+            }
+            Kind::Block => {
+                let mut end = 0.0;
+                let mut children = self.in_flow(id).peekable();
+                while let Some(child) = children.next() {
+                    let layout = &self.nodes[child].layout;
+                    let top = f64::from(layout.location.y + node.shift);
+                    let next = children.peek().copied();
+                    if next.is_some_and(|next| self.are_kept(child, next))
+                        && top + f64::from(layout.size.height) <= room
+                    {
+                        end = top + f64::from(layout.size.height);
+                        continue;
+                    }
+                    let lead = top + self.lead(child, room);
+                    return if lead <= room { lead } else { end.max(top) };
+                }
+                height.min(f64::from(node.layout.padding.top + node.layout.border.top))
+            }
+            Kind::Flex | Kind::Grid => {
+                let rows = self.bands(id);
+                let Some((top, row)) = rows.first() else {
+                    return height;
+                };
+                self.band_lead(*top, row, room) + f64::from(*top)
+            }
+        }
+    }
+
+    /// Whether two boxes that follow each other should be on the same page.
+    fn are_kept(&self, before: BoxId, after: BoxId) -> bool {
+        let is_avoid = |id: BoxId, of: fn(&Style) -> BreakAround, next: fn(&Self, BoxId) -> _| {
+            let mut own = Some(id);
+            while let Some(id) = own {
+                match of(self.style(id)) {
+                    BreakAround::Avoid => return true,
+                    BreakAround::Auto => own = next(self, id),
+                    _ => return false,
+                }
+            }
+            false
+        };
+        is_avoid(before, |style| style.break_after, Self::last)
+            || is_avoid(after, |style| style.break_before, Self::first)
+    }
+
+    fn row_lead(&self, id: BoxId, table: &Table, row: usize, room: f64) -> f64 {
+        let height = self.nodes[id]
+            .grid
+            .as_ref()
+            .map_or(0.0, |grid| f64::from(grid.rows[row][1]));
+        if table.rows[row].style.break_inside_avoid && height <= room {
+            return height;
+        }
+        if table.rows[row].source.is_some() {
+            let Ok(own) = self.load(id, table, row) else {
+                // Whatever ended the work ends it at the next page, too.
+                return height;
+            };
+            let inside = own.laid();
+            let leads = own.cells.iter().map(|cell| inside.lead(cell.index, room));
+            return leads.fold(0.0, f64::max).min(height);
+        }
+        let cells = table.row_cells(row).iter();
+        cells
+            .map(|cell| self.lead(cell.index, room))
+            .fold(0.0, f64::max)
+            .min(height)
+    }
+
+    /// Boxes of a flex container or grid in rows, with the tops of these.
+    fn bands(&self, id: BoxId) -> Vec<(f32, Vec<BoxId>)> {
+        let nodes = self.nodes;
+        let mut children: Vec<BoxId> = self.in_flow(id).collect();
+        let top = |id: &BoxId| nodes[*id].layout.location.y;
+        children.sort_by(|a, b| top(a).total_cmp(&top(b)));
+        let mut rows: Vec<(f32, Vec<BoxId>)> = Vec::new();
+        let mut end = f32::NEG_INFINITY;
+        for child in children {
+            let own = top(&child);
+            match rows.last_mut() {
+                Some((_, row)) if own < end - 0.01 => row.push(child),
+                _ => rows.push((own, vec![child])),
+            }
+            end = end.max(own + nodes[child].layout.size.height);
+        }
+        rows
+    }
+
+    fn band_lead(&self, top: f32, row: &[BoxId], room: f64) -> f64 {
+        let nodes = self.nodes;
+        let leads = row.iter().map(|id| {
+            let shift = f64::from(nodes[*id].layout.location.y - top);
+            (shift, self.lead(*id, room))
+        });
+        // Boxes further down in the same row can go to the next page on their own.
+        leads
+            .filter(|(shift, lead)| *shift == 0.0 || shift + lead <= room / 2.0)
+            .map(|(shift, lead)| shift + lead)
+            .fold(0.0, f64::max)
+    }
+}
+
+/// How far the content of a box moved, by its distance from the top before.
+type Moves = Vec<(f32, f64)>;
+
+impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
+    pub fn new(
+        boxes: &'a Boxes,
+        trees: &'p [Vec<Node>],
+        of_name: &'p HashMap<Option<Rc<str>>, usize>,
+        first: Option<usize>,
+        forms: &'p mut PageForms<'d>,
+        limits: &'p Limits,
+        watch: &'p Watch,
+    ) -> Self {
+        Self {
+            boxes,
+            trees,
+            of_name,
+            first,
+            forms,
+            limits,
+            watch,
+            loader: None,
+            paged: Paged {
+                places: vec![Place::default(); boxes.all.len()],
+                ..Paged::default()
+            },
+            tree: 0,
+            name: None,
+            inherited: None,
+            reserved: [0.0; 2],
+            solid: 0,
+            clip: f64::INFINITY,
+            beside: 0,
+            done: HashSet::new(),
+            flow: None,
+            regions: HashMap::new(),
+        }
+    }
+
+    /// Lets long tables have rows without boxes.
+    pub fn with_rows(mut self, loader: &'p dyn Loads) -> Self {
+        self.loader = Some(loader);
+        self
+    }
+
+    /// Gives the cells of rows that were loaded again the places that their rows have.
+    pub fn again(mut self, paged: Paged, id: BoxId, cells: &[TableCell]) -> Result<Paged> {
+        self.paged = paged;
+        let place = self.paged.places[id];
+        let known = self.paged.rows.get(&id).cloned();
+        let (Some(around), Some(rows)) = (self.paged.around.get(&id).cloned(), known) else {
+            return Ok(self.paged);
+        };
+        let count = self.paged.pages.len();
+        self.tree = place.tree;
+        self.reserved = around.reserved;
+        self.solid = around.solid;
+        self.name = around.name;
+        self.inherited = around.inherited;
+        self.beside = 1;
+        for row in cells.chunk_by(|a, b| a.row == b.row) {
+            let [top, height] = rows[row[0].row];
+            self.cells(id, row, place.x, top)?;
+            for cell in row {
+                let own = &mut self.paged.places[cell.index];
+                own.height = (top + height - own.y) as f32;
+            }
+        }
+        // Only looking for room brings more.
+        self.paged.pages.truncate(count);
+        Ok(self.paged)
+    }
+
+    /// Gives the cells of a row their places, and returns how much higher these made it.
+    fn cells(&mut self, id: BoxId, cells: &[TableCell], x: f32, at: f64) -> Result<f64> {
+        let Some(cell) = cells.first() else {
+            return Ok(0.0);
+        };
+        let nodes = &self.trees[self.tree];
+        let height = match &nodes[id].grid {
+            Some(grid) => grid.rows[cell.row][1],
+            None => nodes[cell.index].layout.size.height,
+        };
+        let is_divided = self.is_divided(at, height)?;
+        self.solid += usize::from(!is_divided);
+        let mut grown = 0.0_f64;
+        for cell in cells {
+            let own = nodes[cell.index].layout;
+            let new = self.place(cell.index, x + own.location.x, at)?;
+            // Cells that end in this row are as high as it is afterwards.
+            if cell.down == 1 {
+                grown = grown.max(f64::from(new - own.size.height));
+            }
+        }
+        self.solid -= usize::from(!is_divided);
+        Ok(real(grown))
+    }
+
+    /// Whether a page ends within a row.
+    fn is_divided(&mut self, at: f64, height: f32) -> Result<bool> {
+        let page = self.page_at(at)?;
+        Ok(at + f64::from(height) > self.bottom(page) + TOLERANCE)
+    }
+
+    /// Gives what is in a row of a long table its places, and returns how much higher these
+    /// made the row.
+    fn look(
+        &mut self,
+        id: BoxId,
+        table: &Table,
+        row: usize,
+        x: f32,
+        at: f64,
+        is_divided: bool,
+    ) -> Result<f64> {
+        let own = self.laid().load(id, table, row)?;
+        let trees = [own.nodes];
+        let mut inner = Paginator::new(
+            &own.boxes,
+            &trees,
+            self.of_name,
+            None,
+            self.forms,
+            self.limits,
+            self.watch,
+        );
+        inner.paged.pages = std::mem::take(&mut self.paged.pages);
+        inner.reserved = self.reserved;
+        inner.solid = self.solid + usize::from(!is_divided);
+        inner.clip = self.clip;
+        inner.name.clone_from(&self.name);
+        inner.inherited.clone_from(&self.inherited);
+        inner.beside = 1;
+        let mut grown = 0.0_f64;
+        let mut failed = None;
+        for cell in &own.cells {
+            let layout = trees[0][cell.index].layout;
+            match inner.place(cell.index, x + layout.location.x, at) {
+                Ok(new) => grown = grown.max(f64::from(new - layout.size.height)),
+                Err(error) => failed = Some(error),
+            }
+        }
+        self.paged.pages = inner.paged.pages;
+        failed.map_or(Ok(real(grown)), Err)
+    }
+
+    /// Gives all boxes their places on one page without an end.
+    pub fn on_one_page(mut self) -> Result<Paged> {
+        let form = self.forms.form(None, 0, false);
+        self.paged.pages.push(PageInfo {
+            top: 0.0,
+            height: f32::MAX,
+            form,
+            is_used: true,
+            is_blank: false,
+            end: 0.0,
+        });
+        self.solid = 1;
+        let root = self.boxes.root;
+        let at = self.trees[0][root].layout.location;
+        self.place(root, at.x, f64::from(at.y))?;
+        Ok(self.paged)
+    }
+
+    pub fn run(mut self) -> Result<Paged> {
+        let root = self.boxes.root;
+        self.name = first_name(self.boxes, root);
+        self.tree = self.tree_at(0);
+        self.page_at(0.0)?;
+        let at = self.trees[self.tree][root].layout.location;
+        self.mark(root);
+        self.place(root, at.x, f64::from(at.y))?;
+        // Pages at the end that only looking for room brought.
+        let used = self.paged.pages.iter().rposition(|page| page.is_used);
+        self.paged.pages.truncate(used.map_or(1, |last| last + 1));
+        Ok(self.paged)
+    }
+
+    /// The breaks before a box and before the first boxes inside of it are the same one.
+    fn mark(&mut self, id: BoxId) {
+        let mut own = Some(id);
+        while let Some(id) = own {
+            self.done.insert(id);
+            own = self.laid().first(id);
+        }
+    }
+
+    fn laid(&self) -> Laid<'_> {
+        Laid {
+            boxes: self.boxes,
+            nodes: &self.trees[self.tree],
+            loader: self.loader,
+        }
+    }
+
+    fn style(&self, id: BoxId) -> &'a Style {
+        &self.boxes.all[id].style
+    }
+
     fn is_forced(&self, own: BreakAround) -> bool {
         match own {
             BreakAround::Page | BreakAround::Left | BreakAround::Right => true,
@@ -255,7 +567,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
             if self.is_forced(style.break_before) && !self.done.contains(&id) {
                 return Some(style.break_before);
             }
-            own = self.first(id);
+            own = self.laid().first(id);
         }
         None
     }
@@ -267,7 +579,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
             if self.is_forced(style.break_after) {
                 return Some(style.break_after);
             }
-            own = self.last(id);
+            own = self.laid().last(id);
         }
         None
     }
@@ -369,6 +681,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
     }
 
     fn mark_used(&mut self, from: f64, to: f64) -> Result<()> {
+        let to = to.min(self.clip);
         if to - from <= 0.0 {
             return Ok(());
         }
@@ -379,151 +692,6 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
             page.is_used = true;
         }
         Ok(())
-    }
-
-    /// Whether a box stays on one page if one has the room.
-    fn is_whole(&self, id: BoxId) -> bool {
-        let own = &self.boxes.all[id];
-        let style = &own.style;
-        let clips = style.clips[1] && matches!(style.height, Size::Length(_));
-        matches!(own.kind, Kind::Image(_) | Kind::Code(_))
-            || style.break_inside_avoid
-            || clips
-            || !style.transform.is_empty()
-    }
-
-    /// Height from the top of a box to the end of its first part that is not divided.
-    fn lead(&self, id: BoxId, room: f64) -> f64 {
-        let node = &self.trees[self.tree].nodes[id];
-        let own = &self.boxes.all[id];
-        let height = f64::from(node.layout.size.height);
-        if self.is_whole(id) && height <= room {
-            return height;
-        }
-        match &own.kind {
-            Kind::Image(_) | Kind::Code(_) => height,
-            Kind::Inline(inline) => {
-                let lines = &node.lines;
-                let style = &inline.spans[0].style.text;
-                let mut count = style.orphans.max(1);
-                // What would be left alone on the next page goes along.
-                if count + style.widows > lines.len() {
-                    count = lines.len();
-                }
-                let whole = lines.last().map_or(0.0, |line| line.top + line.height);
-                match lines.get(count - 1) {
-                    Some(line) if f64::from(line.top + line.height) <= room => {
-                        f64::from(line.top + line.height)
-                    }
-                    _ => lines
-                        .first()
-                        .map_or(0.0, |line| f64::from(line.top + line.height))
-                        .min(f64::from(whole)),
-                }
-            }
-            Kind::Columns(_) => self.lead(own.children[0], room),
-            Kind::Table(table) => {
-                let Some(grid) = &node.grid else {
-                    return height;
-                };
-                let head = table.repeated()[0].map_or(0, |rows| rows[1]);
-                let first = head.min(table.rows.len().saturating_sub(1));
-                match grid.rows.get(first) {
-                    Some([top, _]) => f64::from(*top) + self.row_lead(id, table, first, room),
-                    None => 0.0,
-                }
-            }
-            Kind::Block => {
-                let mut end = 0.0;
-                let mut children = self.in_flow(id).peekable();
-                while let Some(child) = children.next() {
-                    let layout = &self.trees[self.tree].nodes[child].layout;
-                    let top = f64::from(layout.location.y + node.shift);
-                    let next = children.peek().copied();
-                    if next.is_some_and(|next| self.are_kept(child, next))
-                        && top + f64::from(layout.size.height) <= room
-                    {
-                        end = top + f64::from(layout.size.height);
-                        continue;
-                    }
-                    let lead = top + self.lead(child, room);
-                    return if lead <= room { lead } else { end.max(top) };
-                }
-                height.min(f64::from(node.layout.padding.top + node.layout.border.top))
-            }
-            Kind::Flex | Kind::Grid => {
-                let rows = self.bands(id);
-                let Some((top, row)) = rows.first() else {
-                    return height;
-                };
-                self.band_lead(*top, row, room) + f64::from(*top)
-            }
-        }
-    }
-
-    /// Whether two boxes that follow each other should be on the same page.
-    fn are_kept(&self, before: BoxId, after: BoxId) -> bool {
-        let is_avoid = |id: BoxId, of: fn(&Style) -> BreakAround, next: fn(&Self, BoxId) -> _| {
-            let mut own = Some(id);
-            while let Some(id) = own {
-                match of(self.style(id)) {
-                    BreakAround::Avoid => return true,
-                    BreakAround::Auto => own = next(self, id),
-                    _ => return false,
-                }
-            }
-            false
-        };
-        is_avoid(before, |style| style.break_after, Self::last)
-            || is_avoid(after, |style| style.break_before, Self::first)
-    }
-
-    fn row_lead(&self, id: BoxId, table: &Table, row: usize, room: f64) -> f64 {
-        let nodes = &self.trees[self.tree].nodes;
-        let height = nodes[id]
-            .grid
-            .as_ref()
-            .map_or(0.0, |grid| f64::from(grid.rows[row][1]));
-        if table.rows[row].style.break_inside_avoid && height <= room {
-            return height;
-        }
-        let cells = table.row_cells(row).iter();
-        cells
-            .map(|cell| self.lead(cell.index, room))
-            .fold(0.0, f64::max)
-            .min(height)
-    }
-
-    /// Boxes of a flex container or grid in rows, with the tops of these.
-    fn bands(&self, id: BoxId) -> Vec<(f32, Vec<BoxId>)> {
-        let nodes = &self.trees[self.tree].nodes;
-        let mut children: Vec<BoxId> = self.in_flow(id).collect();
-        let top = |id: &BoxId| nodes[*id].layout.location.y;
-        children.sort_by(|a, b| top(a).total_cmp(&top(b)));
-        let mut rows: Vec<(f32, Vec<BoxId>)> = Vec::new();
-        let mut end = f32::NEG_INFINITY;
-        for child in children {
-            let own = top(&child);
-            match rows.last_mut() {
-                Some((_, row)) if own < end - 0.01 => row.push(child),
-                _ => rows.push((own, vec![child])),
-            }
-            end = end.max(own + nodes[child].layout.size.height);
-        }
-        rows
-    }
-
-    fn band_lead(&self, top: f32, row: &[BoxId], room: f64) -> f64 {
-        let nodes = &self.trees[self.tree].nodes;
-        let leads = row.iter().map(|id| {
-            let shift = f64::from(nodes[*id].layout.location.y - top);
-            (shift, self.lead(*id, room))
-        });
-        // Boxes further down in the same row can go to the next page on their own.
-        leads
-            .filter(|(shift, lead)| *shift == 0.0 || shift + lead <= room / 2.0)
-            .map(|(shift, lead)| shift + lead)
-            .fold(0.0, f64::max)
     }
 
     /// Where something starts whose first part has a height: here, or on the next page.
@@ -547,7 +715,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
     /// Gives a box and what is inside of it their places, and returns its height.
     fn place(&mut self, id: BoxId, x: f32, y: f64) -> Result<f32> {
         let tree = &self.trees[self.tree];
-        let node = &tree.nodes[id];
+        let node = &tree[id];
         let own = &self.boxes.all[id];
         let old = node.layout.size.height;
         let is_beside = usize::from(!matches!(own.kind, Kind::Block));
@@ -556,16 +724,20 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
         if own.style.page.is_some() {
             self.inherited.clone_from(&own.style.page);
         }
-        let is_solid = self.is_whole(id) && {
+        let is_solid = self.laid().is_whole(id) && {
             let page = self.page_at(y)?;
             y + f64::from(old) <= self.bottom(page) + TOLERANCE
         };
-        let is_cut = !is_solid && self.solid == 0 && self.is_whole(id);
+        let is_cut = !is_solid && self.solid == 0 && self.laid().is_whole(id);
         if let Some(flow) = &mut self.flow {
             flow.is_cut |= is_cut;
         }
         let is_solid = is_solid || matches!(own.kind, Kind::Image(_) | Kind::Code(_));
         self.solid += usize::from(is_solid);
+        let clip = self.clip;
+        if own.style.clips[1] && matches!(own.style.height, Size::Length(_)) {
+            self.clip = clip.min(y + f64::from(old));
+        }
         let mut moves = Moves::new();
         let mut height = match &own.kind {
             Kind::Image(_) | Kind::Code(_) => old,
@@ -590,6 +762,10 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
             tree: self.tree,
             is_set: true,
         };
+        if let Some(Marker::Box(marker)) = own.marker.as_deref() {
+            // It is where the item is, in the same layout.
+            self.paged.places[*marker].tree = self.tree;
+        }
         if shows(&own.style) || matches!(own.kind, Kind::Image(_) | Kind::Code(_)) {
             self.mark_used(y, y + f64::from(height))?;
         }
@@ -600,7 +776,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
             self.reach(y, height, is_leaf)?;
         }
         for hoisted in &node.hoisted {
-            let own = tree.nodes[*hoisted].layout;
+            let own = tree[*hoisted].layout;
             let style = self.style(*hoisted);
             let shift = match (style.inset[0], style.inset[2]) {
                 (Some(_), _) => 0.0,
@@ -622,6 +798,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
             }
         }
         self.solid -= usize::from(is_solid);
+        self.clip = clip;
         self.beside -= is_beside;
         self.inherited = outer;
         Ok(height)
@@ -629,18 +806,18 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
 
     /// Blocks one below the other.
     fn block(&mut self, id: BoxId, x: f32, y: f64, moves: &mut Moves) -> Result<f32> {
-        let node = &self.trees[self.tree].nodes[id];
+        let node = &self.trees[self.tree][id];
         let (old, down) = (node.layout.size.height, node.shift);
         let mut shift = 0.0;
         let mut lowest = 0.0_f64;
         let mut before: Option<(BoxId, f64)> = None;
-        let children: Vec<BoxId> = self.in_flow(id).collect();
+        let children: Vec<BoxId> = self.laid().in_flow(id).collect();
         for (index, child) in children.iter().copied().enumerate() {
             let style = self.style(child);
             let is_new_page = self.solid == 0
                 && !style.float.is_floated()
                 && self.change_page(child, before.map(|(id, _)| id), y, &mut shift)?;
-            let mut own = self.trees[self.tree].nodes[child].layout;
+            let mut own = self.trees[self.tree][child].layout;
             let mut top = own.location.y + down;
             let mut at = y + f64::from(top) + shift;
             if self.solid == 0 {
@@ -654,11 +831,20 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
                     }
                 }
                 let page = self.page_at(at)?;
-                let lead = self.lead_with_next(&children[index..], self.room(page));
+                let room = self.room(page);
+                // The first box of several that are kept together has decided where these start. If
+                // a page has no room for all of them, they go on as others do.
+                let is_kept = before
+                    .filter(|_| !is_new_page)
+                    .is_some_and(|(before, _)| self.laid().are_kept(before, child));
+                let lead = match is_kept {
+                    true => self.laid().lead(child, room),
+                    false => self.lead_with_next(&children[index..], room),
+                };
                 at = self.fitted(at, lead)?;
                 if self.first == Some(self.tree) && self.beside == 0 && self.page_at(at)? > 0 {
                     self.tree = self.tree_at(1);
-                    own = self.trees[self.tree].nodes[child].layout;
+                    own = self.trees[self.tree][child].layout;
                     top = own.location.y + down;
                 }
             }
@@ -677,7 +863,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
         let grown = old + shift.max(0.0);
         // Floats only make a box higher that was high enough for them.
         Ok(
-            match lowest + inside > grown && lowest + inside > old && shift != 0.0 {
+            match lowest + inside > grown && lowest + inside > old && real(shift.abs()) != 0.0 {
                 true if self.is_apart(id) => lowest + inside,
                 _ => grown,
             } as f32,
@@ -694,7 +880,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
 
     /// The lead of the first of several boxes with those that it should not be parted from.
     fn lead_with_next(&self, children: &[BoxId], room: f64) -> f64 {
-        let nodes = &self.trees[self.tree].nodes;
+        let nodes = &self.trees[self.tree];
         let first = nodes[children[0]].layout.location.y;
         let mut end = 0.0;
         for (index, child) in children.iter().copied().enumerate() {
@@ -702,11 +888,11 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
             let top = f64::from(layout.location.y - first);
             let bottom = top + f64::from(layout.size.height);
             let next = children.get(index + 1);
-            if next.is_some_and(|next| self.are_kept(child, *next)) && bottom <= room {
+            if next.is_some_and(|next| self.laid().are_kept(child, *next)) && bottom <= room {
                 end = bottom;
                 continue;
             }
-            let lead = top + self.lead(child, room);
+            let lead = top + self.laid().lead(child, room);
             return if lead <= room || index == 0 {
                 lead
             } else {
@@ -733,7 +919,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
         if asked.is_none() && !is_other {
             return Ok(false);
         }
-        let node = &self.trees[self.tree].nodes[id];
+        let node = &self.trees[self.tree][id];
         let at = y + f64::from(node.layout.location.y) + *shift;
         let at = match before {
             Some(before) => {
@@ -758,7 +944,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
         }
         let top = self.forced(at, kind)?;
         self.change_tree(top)?;
-        let layout = &self.trees[self.tree].nodes[id].layout;
+        let layout = &self.trees[self.tree][id].layout;
         let margin = f64::from(layout.margin.top.max(0.0));
         *shift = top + margin - y - f64::from(layout.location.y);
         Ok(true)
@@ -781,11 +967,11 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
 
     /// Rows of boxes side by side.
     fn bands_of(&mut self, id: BoxId, x: f32, y: f64, moves: &mut Moves) -> Result<f32> {
-        let nodes = &self.trees[self.tree].nodes;
+        let nodes = &self.trees[self.tree];
         let old = nodes[id].layout.size.height;
         let mut shift = 0.0;
         let mut before: Option<Vec<BoxId>> = None;
-        for (top, row) in self.bands(id) {
+        for (top, row) in self.laid().bands(id) {
             let mut at = y + f64::from(top) + shift;
             if self.solid == 0 {
                 let asked = before
@@ -799,7 +985,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
                 if let Some(kind) = asked.filter(|_| !is_start) {
                     at = self.forced(at, kind)?;
                 } else {
-                    let lead = self.band_lead(top, &row, self.room(page));
+                    let lead = self.laid().band_lead(top, &row, self.room(page));
                     at = self.fitted(at, lead)?;
                 }
             }
@@ -814,7 +1000,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
                 let mut own_at = at + f64::from(own.location.y - top) + grown;
                 if self.solid == 0 && own.location.y > top {
                     let page = self.page_at(own_at)?;
-                    let lead = self.lead(*child, self.room(page));
+                    let lead = self.laid().lead(*child, self.room(page));
                     own_at = self.fitted(own_at, lead)?;
                 }
                 let height = self.place(*child, x + own.location.x, own_at)?;
@@ -851,7 +1037,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
         y: f64,
         moves: &mut Moves,
     ) -> Result<f32> {
-        let node = &self.trees[self.tree].nodes[id];
+        let node = &self.trees[self.tree][id];
         let lines = node.lines.clone();
         let style = &inline.spans[0].style.text;
         let edge = node.layout.padding.top + node.layout.border.top;
@@ -910,7 +1096,7 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
         for (line, top) in lines.iter().zip(&tops) {
             for own in &line.placed {
                 if let crate::line::PlacedContent::Box(id) = own.content {
-                    let at = self.trees[self.tree].nodes[id].layout.location;
+                    let at = self.trees[self.tree][id].layout.location;
                     let inside = f64::from(at.y - line.top - edge);
                     self.place(id, x + at.x, top + inside)?;
                 }
@@ -919,14 +1105,14 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
         self.solid -= 1;
         for (_, piece) in &inline.pieces {
             if let Piece::Float(id) = piece {
-                let at = self.trees[self.tree].nodes[*id].layout.location;
+                let at = self.trees[self.tree][*id].layout.location;
                 let line = lines.iter().rposition(|line| line.top <= at.y + 0.01);
                 let moved = line.map_or(0.0, |line| {
                     tops[line] - y - f64::from(lines[line].top + edge)
                 });
                 let own = y + f64::from(at.y) + moved;
                 let page = self.page_at(own)?;
-                let lead = self.lead(*id, self.room(page));
+                let lead = self.laid().lead(*id, self.room(page));
                 let own = self.fitted(own, lead)?;
                 self.place(*id, x + at.x, own)?;
             }
@@ -938,9 +1124,9 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
     }
 
     fn table(&mut self, id: BoxId, table: &Table, x: f32, y: f64) -> Result<f32> {
-        let nodes = &self.trees[self.tree].nodes;
+        let nodes = &self.trees[self.tree];
         let layout = nodes[id].layout;
-        let Some(grid) = &nodes[id].grid else {
+        let Some(grid) = nodes[id].grid.clone() else {
             return Ok(layout.size.height);
         };
         for caption in &table.captions {
@@ -999,7 +1185,20 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
                     at = self.forced(at, kind)? + f64::from(self.reserved[0]);
                 } else if row > head_end || head_end == 0 {
                     let room = self.room(page);
-                    let mut lead = self.row_lead(id, table, row, room);
+                    let start = self.paged.pages[page].top + f64::from(self.reserved[0]);
+                    let left = self.bottom(page) + TOLERANCE - at.max(start);
+                    // The first part of a row that starts some way below this one. If the whole
+                    // row fits, nothing has to be known about what is in it.
+                    let lead_of = |this: &Self, row: usize| {
+                        let [own, height] = grid.rows[row];
+                        let down = f64::from(own - top);
+                        let whole = down + f64::from(height);
+                        match whole <= left && table.rows[row].source.is_some() {
+                            true => whole,
+                            false => down + this.laid().row_lead(id, table, row, room),
+                        }
+                    };
+                    let mut lead = lead_of(self, row);
                     // A group that stays together, or a row that goes with the next one.
                     if let Some(group) = group
                         && group.style.break_inside_avoid
@@ -1013,10 +1212,11 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
                             || table.rows[row + 1].style.break_before == BreakAround::Avoid
                     };
                     let mut next = row;
-                    while next + 1 < foot_start && is_kept(next) {
+                    // As with blocks, the first of these rows decides for all.
+                    let is_first = row == head_end || !is_kept(row - 1);
+                    while is_first && next + 1 < foot_start && is_kept(next) {
                         next += 1;
-                        let down = f64::from(grid.rows[next][0] - top);
-                        let all = down + self.row_lead(id, table, next, room);
+                        let all = lead_of(self, next);
                         if all > room {
                             break;
                         }
@@ -1027,25 +1227,25 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
             } else if self.solid == 0 && row == foot_start {
                 at = self.fitted(at, f64::from(foot))?;
             }
-            // Cells that end in this row are as high as it is afterwards.
-            let mut grown = 0.0_f64;
-            let is_divided = {
-                let page = self.page_at(at)?;
-                at + f64::from(height) > self.bottom(page) + TOLERANCE
-            };
-            self.solid += usize::from(!is_divided);
-            for cell in table.row_cells(row) {
-                let own = nodes[cell.index].layout;
-                let new = self.place(cell.index, x + own.location.x, at)?;
-                if cell.down == 1 {
-                    grown = grown.max(f64::from(new - own.size.height));
+            let grown = if table.rows[row].source.is_none() {
+                self.cells(id, table.row_cells(row), x, at)?
+            } else {
+                let is_divided = self.is_divided(at, height)?;
+                match grid.shows[row] {
+                    Shows::Beyond => self.look(id, table, row, x, at, is_divided)?,
+                    _ if self.solid == 0 && is_divided => self.look(id, table, row, x, at, true)?,
+                    Shows::Inside => {
+                        self.mark_used(at, at + f64::from(height))?;
+                        0.0
+                    }
+                    Shows::Nothing => 0.0,
                 }
-            }
-            self.solid -= usize::from(!is_divided);
+            };
             let height = f64::from(height) + grown;
             // The head and foot on the pages that this row brings.
             let last_end = rows.last().map(|[top, height]| top + height);
-            let first = self.page_at(last_end.map_or(at, |end| end - TOLERANCE))?;
+            // Rows can end exactly where their page does, which is still on it.
+            let first = self.page_at(last_end.map_or(at, |end| end - 2.0 * TOLERANCE))?;
             let last = self.page_at((at + height - 2.0 * TOLERANCE).max(at))?;
             if is_body && self.solid == 0 {
                 for page in first..last {
@@ -1077,6 +1277,15 @@ impl<'p, 'a, 'd, 'l> Paginator<'p, 'a, 'd, 'l> {
             shift = at + height - y - f64::from(top + grid.rows[row][1]);
         }
         self.reserved = outer;
+        if table.is_long {
+            let around = Around {
+                reserved: [outer[0] + head, outer[1] + foot],
+                solid: self.solid,
+                name: self.name.clone(),
+                inherited: self.inherited.clone(),
+            };
+            self.paged.around.insert(id, around);
+        }
         for cell in &table.cells {
             let end = rows[cell.row + cell.down - 1];
             let place = &mut self.paged.places[cell.index];
@@ -1110,8 +1319,14 @@ pub(crate) fn first_name(boxes: &Boxes, id: BoxId) -> Option<Rc<str>> {
     None
 }
 
+/// What something grew or moved by, without the noise of the sums before, which thousands of
+/// rows would add up.
+fn real(grown: f64) -> f64 {
+    if grown < 0.01 { 0.0 } else { grown }
+}
+
 /// Whether a box shows even without content.
-fn shows(style: &Style) -> bool {
+pub(crate) fn shows(style: &Style) -> bool {
     style
         .background_color
         .is_none_or(|color| color.is_visible())

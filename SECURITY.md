@@ -120,4 +120,7 @@ seconds each.
 On 2026-12-26 `html_text` ran twice for ten minutes in five processes, the second time with 25,079
 inputs, and `template_text` for seven minutes with 391,372 inputs. On 2026-12-27, after tables
 were changed to need less memory, `html_text` ran for ten minutes in six processes with 28,378
-inputs, and again with 29,167 after pages were written one by one. No run found a crash, time-out or memory error.
+inputs, with 29,167 after pages were written one by one, and with 26,859 after long tables were laid
+out in parts. No run found a crash, time-out or memory error. Another 3,000 damaged tables, each
+laid out whole and in parts, found a crash with shared borders and rows without cells, which is
+corrected.

@@ -229,7 +229,8 @@ backend can use the same pages.
 
 `write_pdf` does not wait for all pages. The layouts of texts and HTML give each finished page to a
 `PageSink`, which writes it and forgets it. `pages.rs` lays out tables of more than 200 rows in parts
-for the same reason, and `render.rs` draws at least 32 pages of HTML at a time. All pages stay
+for the same reason, and `render.rs` draws at least 32 pages of HTML at a time, in more passes the
+longer the document is. All pages stay
 together only if a later one can change them or a link leads to a place that is not known yet. The
 file is the same in both ways.
 
@@ -293,6 +294,14 @@ output with everything else ([ADR 8](docs/adr/0008-lay-out-html-with-own-code.md
    `pages/columns.rs` does the same for columns.
 5. `paint.rs` finds the places of the elements and then draws the parts of each page, and `sheets.rs` and `render.rs` its margins and what is
    on every page.
+
+The boxes of a table with 5,000 rows or more would take far more memory than its PDF. Rows of its
+body therefore keep only their styles, borders and the counters before them, which equal rows
+share. `rows.rs` makes their boxes again, 32 rows at a time, for the widths of the columns, for the
+heights of the rows, where a page ends within a row, and for the pages that are being drawn. This
+costs time and gives the same pages. A table stays whole if its rows depend on each other or on
+other parts of the page: with `rowspan`, tables or columns in cells, content with a fixed or
+absolute position, page breaks in cells, and SVG images or codes.
 
 Page numbers in the text can change the text. The document is then laid out again until they stay
 the same, at most five times. Work runs on a thread with a stack of 128 MB, because elements can

@@ -6,13 +6,14 @@ use crate::css::style::ListStyle;
 
 /// Numbers that elements count. An element that starts a counter is seen by what is inside
 /// of it and by what follows it in the same parent.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Counters {
     values: HashMap<String, Vec<Counter>>,
     /// Names of the counters that each open element has inside.
     open: Vec<Vec<String>>,
 }
 
+#[derive(Clone, PartialEq)]
 struct Counter {
     depth: usize,
     value: i32,

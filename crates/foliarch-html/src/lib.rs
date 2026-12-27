@@ -25,6 +25,7 @@ mod line;
 mod pages;
 mod paint;
 mod render;
+mod rows;
 mod sheets;
 mod table;
 mod text;

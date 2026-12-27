@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use foliarch_core::Result;
+use foliarch_core::{Error, Result};
 use taffy::prelude::{FromLength, TaffyAuto};
 use taffy::{
     AvailableSpace, AxisStaticEdge, AxisStaticPosition, Baselines, BlockContext, Cache, CacheTree,
@@ -16,14 +16,15 @@ use taffy::{
 };
 
 use crate::assets::Assets;
-use crate::boxes::{BoxId, Boxes, Kind};
+use crate::boxes::{BoxId, Boxes, Inline, Kind};
 use crate::css::sheet::FontFace;
 use crate::css::style::{Display, Position, Size, Style, TextAlign};
 use crate::css::value::Length;
 use crate::fonts::Fonts;
 use crate::line::{Available, BoxSize, Inner, Line, LineLayout, Prepared, prepare};
 use crate::pages::Shape;
-use crate::table::{Column, Grid, Shared, TableCell};
+use crate::rows::Loads;
+use crate::table::{Column, Grid, RowSizes, Shared, TableCell};
 use crate::watch::Watch;
 
 /// What the layout knows about a box.
@@ -43,11 +44,40 @@ pub(crate) struct Node {
     has_floats: bool,
     pub lines: Rc<[Line]>,
     pub shared: Option<Rc<Shared>>,
-    pub grid: Option<Box<Grid>>,
+    pub grid: Option<Rc<Grid>>,
+    /// Heights of the rows of a long table for the last widths of its columns.
+    pub sizes: Option<Rc<RowSizes>>,
     /// Widths that the columns of a table can have, once they are known.
     pub columns: Option<Rc<[Column]>>,
     /// Distance by which the content of a cell is lower.
     pub shift: f32,
+}
+
+impl Default for Node {
+    fn default() -> Self {
+        Self::new(Rc::default(), None)
+    }
+}
+
+impl Node {
+    fn new(style: Rc<taffy::Style<String>>, prepared: Option<Rc<Prepared>>) -> Self {
+        Self {
+            style,
+            cache: None,
+            layout: Layout::new(),
+            hoisted: Vec::new(),
+            details: DetailedLayoutInfo::None,
+            prepared,
+            baseline: None,
+            has_floats: false,
+            lines: Rc::new([]),
+            shared: None,
+            grid: None,
+            sizes: None,
+            columns: None,
+            shift: 0.0,
+        }
+    }
 }
 
 pub(crate) struct Tree<'a, 'l> {
@@ -56,7 +86,13 @@ pub(crate) struct Tree<'a, 'l> {
     pub fonts: &'a RefCell<Fonts<'l>>,
     /// Lengths that are neither pixels nor a fraction.
     lengths: Vec<Length>,
-    watch: &'a Watch,
+    pub watch: &'a Watch,
+    /// Makes the rows of long tables.
+    pub loader: Option<&'a dyn Loads>,
+    /// Width of the page.
+    pub page: f32,
+    /// Why rows could not be made.
+    pub failed: Option<Error>,
 }
 
 /// Turns styles into those of Taffy.
@@ -253,17 +289,48 @@ impl<'a, 'l> Tree<'a, 'l> {
         assets: &mut Assets,
         watch: &'a Watch,
     ) -> Result<Self> {
+        let mut prepare = |inline: &Inline| {
+            let fonts = &mut fonts.borrow_mut();
+            prepare(inline, fonts, faces, assets)
+        };
+        let mut own = Self::grown(boxes, Vec::new(), fonts, &mut prepare, watch)?;
+        own.find_floats([boxes.root]);
+        Ok(own)
+    }
+
+    /// A tree whose long tables get the rows that they need. The first boxes can have their
+    /// layout already.
+    pub fn with_rows(
+        boxes: &'a Boxes,
+        nodes: Vec<Node>,
+        fonts: &'a RefCell<Fonts<'l>>,
+        loader: &'a dyn Loads,
+        watch: &'a Watch,
+    ) -> Result<Self> {
+        let mut prepare = |inline: &Inline| loader.prepare(inline, &mut fonts.borrow_mut());
+        let mut own = Self::grown(boxes, nodes, fonts, &mut prepare, watch)?;
+        own.loader = Some(loader);
+        Ok(own)
+    }
+
+    fn grown(
+        boxes: &'a Boxes,
+        mut nodes: Vec<Node>,
+        fonts: &'a RefCell<Fonts<'l>>,
+        prepare: &mut dyn FnMut(&Inline) -> Result<Prepared>,
+        watch: &'a Watch,
+    ) -> Result<Self> {
         let mut converter = Converter {
             lengths: Vec::new(),
         };
-        let mut nodes: Vec<Node> = Vec::with_capacity(boxes.all.len());
+        let base = nodes.len();
+        nodes.reserve_exact(boxes.all.len() - base);
         let mut styles = HashMap::new();
-        for own in &boxes.all {
+        for own in &boxes.all[base..] {
             let prepared = match &own.kind {
                 Kind::Inline(inline) => {
                     watch.check()?;
-                    let fonts = &mut fonts.borrow_mut();
-                    Some(Rc::new(prepare(inline, fonts, faces, assets)?))
+                    Some(Rc::new(prepare(inline)?))
                 }
                 _ => None,
             };
@@ -278,28 +345,68 @@ impl<'a, 'l> Tree<'a, 'l> {
             let style = styles
                 .entry((Rc::as_ptr(&own.style), class))
                 .or_insert_with(|| Rc::new(converter.style(&own.style, &own.kind)));
-            nodes.push(Node {
-                style: style.clone(),
-                cache: None,
-                layout: Layout::new(),
-                hoisted: Vec::new(),
-                details: DetailedLayoutInfo::None,
-                prepared,
-                baseline: None,
-                has_floats: false,
-                lines: Rc::new([]),
-                shared: None,
-                grid: None,
-                columns: None,
-                shift: 0.0,
-            });
+            nodes.push(Node::new(style.clone(), prepared));
         }
-        let mut cell_styles = HashMap::new();
-        // The columns and rows say how large a cell is, and lines that it shares take space.
-        let mut set = |nodes: &mut [Node], cell: &TableCell, border: Option<[f32; 4]>| {
-            let own = &mut nodes[cell.index].style;
+        let mut own = Self {
+            boxes,
+            nodes,
+            fonts,
+            lengths: converter.lengths,
+            watch,
+            loader: None,
+            page: 0.0,
+            failed: None,
+        };
+        for (index, this) in boxes.all.iter().enumerate().skip(base) {
+            if let Kind::Table(table) = &this.kind {
+                let mut shared = None;
+                if this.style.text.border_collapse {
+                    let styles = |cell: BoxId| boxes.all[cell].style.clone();
+                    shared = Some(Rc::new(Shared::new(table, &this.style, styles)));
+                }
+                own.fit_cells(&table.cells, shared.as_deref());
+                own.nodes[index].shared = shared;
+            }
+        }
+        Ok(own)
+    }
+
+    /// Finds out in which of some boxes text goes around others.
+    pub fn find_floats(&mut self, from: impl IntoIterator<Item = BoxId>) {
+        let boxes = self.boxes;
+        let mut open: Vec<_> = from.into_iter().map(|id| (id, false)).collect();
+        let nodes = &mut self.nodes;
+        while let Some((id, is_done)) = open.pop() {
+            let own = &boxes.all[id];
+            if is_done {
+                let is_float =
+                    |id: &BoxId| boxes.all[*id].style.float.is_floated() || nodes[*id].has_floats;
+                let in_line = match &own.kind {
+                    Kind::Inline(inline) => inline
+                        .pieces
+                        .iter()
+                        .any(|(_, piece)| matches!(piece, crate::boxes::Piece::Float(_))),
+                    Kind::Table(table) => table.has_floats,
+                    _ => false,
+                };
+                nodes[id].has_floats = in_line || own.children.iter().any(is_float);
+                continue;
+            }
+            open.push((id, true));
+            open.extend(own.children.iter().map(|id| (*id, false)));
+        }
+    }
+
+    /// The columns and rows say how large a cell is, and lines that it shares take space.
+    pub fn fit_cells(&mut self, cells: &[TableCell], shared: Option<&Shared>) {
+        let mut styles = HashMap::new();
+        // Addresses of styles count, so none of them goes away before the end.
+        let mut before = Vec::new();
+        for cell in cells {
+            let border = shared.map(|own| own.around(cell));
+            let own = &mut self.nodes[cell.index].style;
             let key = (Rc::as_ptr(own), border.map(|own| own.map(f32::to_bits)));
-            let style = cell_styles.entry(key).or_insert_with(|| {
+            let style = styles.entry(key).or_insert_with(|| {
                 let mut style = taffy::Style::clone(own);
                 if let Some(border) = border {
                     let [top, right, bottom, left] = border.map(LengthPercentage::from_length);
@@ -314,55 +421,11 @@ impl<'a, 'l> Tree<'a, 'l> {
                 style.size = taffy::Size::auto();
                 style.min_size = taffy::Size::auto();
                 style.max_size = taffy::Size::auto();
+                before.push(own.clone());
                 Rc::new(style)
             });
             *own = style.clone();
-        };
-        for (index, own) in boxes.all.iter().enumerate() {
-            if let Kind::Table(table) = &own.kind {
-                let mut shared = None;
-                if own.style.text.border_collapse {
-                    let styles = |cell: BoxId| boxes.all[cell].style.clone();
-                    shared = Some(Rc::new(Shared::new(table, &own.style, styles)));
-                }
-                for cell in &table.cells {
-                    set(
-                        &mut nodes,
-                        cell,
-                        shared.as_ref().map(|own| own.around(cell)),
-                    );
-                }
-                nodes[index].shared = shared;
-            }
         }
-        // Boxes come after those around them, except for what is inside of cells and lines,
-        // so this goes on until nothing changes.
-        let mut open = vec![(boxes.root, false)];
-        while let Some((id, is_done)) = open.pop() {
-            let own = &boxes.all[id];
-            if is_done {
-                let is_float =
-                    |id: &BoxId| boxes.all[*id].style.float.is_floated() || nodes[*id].has_floats;
-                let in_line = match &own.kind {
-                    Kind::Inline(inline) => inline
-                        .pieces
-                        .iter()
-                        .any(|(_, piece)| matches!(piece, crate::boxes::Piece::Float(_))),
-                    _ => false,
-                };
-                nodes[id].has_floats = in_line || own.children.iter().any(is_float);
-                continue;
-            }
-            open.push((id, true));
-            open.extend(own.children.iter().map(|id| (*id, false)));
-        }
-        Ok(Self {
-            boxes,
-            nodes,
-            fonts,
-            lengths: converter.lengths,
-            watch,
-        })
     }
 
     /// Lays out the whole tree in an area whose height matters only to boxes that are placed
@@ -382,11 +445,17 @@ impl<'a, 'l> Tree<'a, 'l> {
             style.box_sizing = taffy::BoxSizing::BorderBox;
             style.size.width = Dimension::length((width - sides[0] - sides[1]).max(0.0));
         }
+        self.page = width;
         taffy::compute_root_layout(self, Id::from(root), space);
-        let mut inside = vec![root];
+        self.place_markers(vec![root]);
+        self.finish(0);
+    }
+
+    /// Lays out the signs of lists in some boxes.
+    pub fn place_markers(&mut self, mut inside: Vec<BoxId>) {
         while let Some(id) = inside.pop() {
             if let Some(crate::boxes::Marker::Box(marker)) = self.boxes.all[id].marker.as_deref() {
-                let output = self.lay(*marker, None, None, width);
+                let output = self.lay(*marker, None, None, self.page);
                 self.nodes[*marker].layout.size = output.size;
             }
             inside.extend(&self.boxes.all[id].children);
@@ -398,9 +467,13 @@ impl<'a, 'l> Tree<'a, 'l> {
                 }));
             }
         }
-        // Only the places of everything count from here on.
-        for node in &mut self.nodes {
+    }
+
+    /// Drops what only the layout needs, from a box on. Only the places count from here on.
+    pub fn finish(&mut self, base: usize) {
+        for node in &mut self.nodes[base..] {
             node.cache = None;
+            node.sizes = None;
             if let Some(prepared) = node.prepared.as_mut().and_then(Rc::get_mut) {
                 prepared.atoms = Vec::new();
             }
@@ -445,40 +518,9 @@ impl<'a, 'l> Tree<'a, 'l> {
         }
     }
 
-    /// How far to the right anything goes in the boxes that count.
-    pub fn right_edge(&self, counts: impl Fn(BoxId) -> bool) -> f32 {
-        let mut edge = 0.0_f32;
-        let mut inside = vec![(self.boxes.root, 0.0, f32::MAX)];
-        while let Some((id, x, mut most)) = inside.pop() {
-            let own = &self.boxes.all[id];
-            let node = &self.nodes[id];
-            let x = x + node.layout.location.x;
-            let is_on_page = counts(id);
-            if is_on_page {
-                edge = edge.max((x + node.layout.size.width).min(most));
-            }
-            if own.style.clips[0] {
-                most = most.min(x + node.layout.size.width);
-            }
-            if let Kind::Inline(inline) = &own.kind {
-                let lines = node.lines.iter().filter(|_| is_on_page);
-                for own in lines.flat_map(|line| &line.placed) {
-                    edge = edge.max((x + own.x + own.width).min(most));
-                }
-                inside.extend(inline.pieces.iter().filter_map(|(_, piece)| match piece {
-                    crate::boxes::Piece::Box(id, _) | crate::boxes::Piece::Float(id) => {
-                        Some((*id, x, most))
-                    }
-                    _ => None,
-                }));
-            }
-            let inner = own
-                .children
-                .iter()
-                .filter(|id| !self.boxes.all[**id].style.is_out_of_flow());
-            inside.extend(inner.chain(&node.hoisted).map(|id| (*id, x, most)));
-        }
-        edge
+    /// The results of the layout, which the pages need.
+    pub fn into_nodes(self) -> Result<Vec<Node>> {
+        self.failed.map_or(Ok(self.nodes), Err)
     }
 
     /// Width of the tree if no line is divided.
@@ -1077,4 +1119,57 @@ impl LayoutGridContainer for Tree<'_, '_> {
     fn set_detailed_grid_info(&mut self, id: Id, info: taffy::DetailedGridInfo<String>) {
         self.nodes[usize::from(id)].details = DetailedLayoutInfo::Grid(Box::new(info));
     }
+}
+
+/// How far to the right anything goes in the boxes that count.
+pub(crate) fn right_edge(
+    boxes: &Boxes,
+    nodes: &[Node],
+    from: &mut dyn Iterator<Item = BoxId>,
+    counts: &dyn Fn(BoxId) -> bool,
+) -> f32 {
+    let mut edge = 0.0_f32;
+    let mut inside: Vec<_> = from.map(|id| (id, 0.0, f32::MAX)).collect();
+    while let Some((id, x, mut most)) = inside.pop() {
+        let own = &boxes.all[id];
+        let node = &nodes[id];
+        let x = x + node.layout.location.x;
+        let is_on_page = counts(id);
+        if is_on_page {
+            edge = edge.max((x + node.layout.size.width).min(most));
+        }
+        if own.style.clips[0] {
+            most = most.min(x + node.layout.size.width);
+        }
+        if let Kind::Inline(inline) = &own.kind {
+            let lines = node.lines.iter().filter(|_| is_on_page);
+            for own in lines.flat_map(|line| &line.placed) {
+                edge = edge.max((x + own.x + own.width).min(most));
+            }
+            inside.extend(inline.pieces.iter().filter_map(|(_, piece)| match piece {
+                crate::boxes::Piece::Box(id, _) | crate::boxes::Piece::Float(id) => {
+                    Some((*id, x, most))
+                }
+                _ => None,
+            }));
+        }
+        let mut children = &own.children[..];
+        if let (Kind::Table(table), Some(grid)) = (&own.kind, &node.grid) {
+            // Rows of long tables say how far they go from the edge of the table, so all do.
+            let mut cells = table.cells.iter().map(|cell| cell.index);
+            let rows = right_edge(boxes, nodes, &mut cells, counts);
+            let rows = if is_on_page {
+                rows.max(grid.edge)
+            } else {
+                rows
+            };
+            edge = edge.max((x + rows).min(most));
+            children = &table.captions;
+        }
+        let inner = children
+            .iter()
+            .filter(|id| !boxes.all[**id].style.is_out_of_flow());
+        inside.extend(inner.chain(&node.hoisted).map(|id| (*id, x, most)));
+    }
+    edge
 }

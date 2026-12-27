@@ -19,9 +19,10 @@ use crate::css::sheet::{MarginBox, SheetReader, Sheets, matches_media};
 use crate::css::style::{Size, Stored, Style, VerticalAlign};
 use crate::dom::{Content, Document, NodeId, ROOT};
 use crate::fonts::Fonts;
-use crate::layout::Tree;
+use crate::layout::{Tree, right_edge};
 use crate::pages::{PageInfo, Paged, Paginator, first_name, names};
 use crate::paint::{Fixed, Painter, Pass, Shared, TWIPS, plain_text};
+use crate::rows::{Laid, Loader, Placing};
 use crate::sheets::{PageBox, PageForm, PageForms};
 use crate::watch::Watch;
 
@@ -37,6 +38,12 @@ const MAX_SCALE: f32 = 2.0;
 /// looked at for them.
 const PAGES_AT_ONCE: usize = 32;
 const MAX_PASSES: usize = 8;
+
+/// Boxes that all passes together look at, unless [`MAX_PASSES`] needs more.
+const LOOKS: usize = 2_000_000;
+
+/// Rows of long tables that are loaded together to find the places of elements.
+const NOTED_AT_ONCE: usize = 500;
 
 /// Height in pixels of what style sheets take for the window if a page has no end.
 const USUAL_HEIGHT: f32 = 1056.0;
@@ -342,13 +349,22 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
             &mut diagnostics,
             known,
         );
-        let mut boxes = builder.element(root, &self.initial);
+        let mut boxes = builder.in_parts().element(root, &self.initial);
         self.watch.check()?;
         let mut depends = boxes.has_total || !boxes.wanted.is_empty();
         let canvas = canvas(self.document, &mut boxes);
         let root_style = boxes.all[boxes.root].style.clone();
         let mut forms = PageForms::new(self.sheets, self.usual, self.scale, root_style);
 
+        let loader = Loader {
+            document: self.document,
+            cascade: RefCell::new(&mut self.cascade),
+            assets: RefCell::new(&mut self.assets),
+            fonts: self.fonts,
+            faces: &self.sheets.fonts,
+            known,
+            watch: self.watch,
+        };
         // One layout for each kind of page, because their widths can differ.
         let mut trees = Vec::new();
         let mut widths = Vec::new();
@@ -368,19 +384,14 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
             if self.is_continuous {
                 height = height.min(self.viewport[1] * self.scale);
             }
-            let mut tree = Tree::new(
-                &boxes,
-                self.fonts,
-                &self.sheets.fonts,
-                &mut self.assets,
-                self.watch,
-            )?;
+            let mut tree = Tree::with_rows(&boxes, Vec::new(), self.fonts, &loader, self.watch)?;
+            tree.find_floats([boxes.root]);
             tree.run([width, height]);
             self.watch.check()?;
             if let Some(name) = name {
                 of_name.insert(name, trees.len());
             }
-            trees.push(tree);
+            trees.push(tree.into_nodes()?);
             widths.push(width);
         }
         let paginator = Paginator::new(
@@ -392,11 +403,12 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
             self.limits,
             self.watch,
         );
-        let mut paged = paginator.run()?;
+        let mut paged = paginator.with_rows(&loader).run()?;
         let mut excess = 1.0_f32;
         for (index, (tree, width)) in trees.iter().zip(widths).enumerate() {
-            let edge =
-                tree.right_edge(|id| paged.places[id].is_set && paged.places[id].tree == index);
+            let edge = right_edge(&boxes, tree, &mut [boxes.root].into_iter(), &|id| {
+                paged.places[id].is_set && paged.places[id].tree == index
+            });
             if edge > width + 1.0 {
                 excess = excess.max(edge / width);
             }
@@ -414,51 +426,79 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
 
         let count = paged.pages.len();
         let is_draft = is_first && depends;
-        let step = count.div_ceil(MAX_PASSES).max(PAGES_AT_ONCE);
+        let mut laid = Laid::new(boxes, trees, paged);
+        let passes = (LOOKS / laid.count().max(1)).max(MAX_PASSES);
+        let step = count.div_ceil(passes).max(PAGES_AT_ONCE);
         // Boxes on every page can have elements whose places count.
-        let only_places = is_draft && boxes.fixed.is_empty();
+        let only_places = is_draft && laid.boxes.fixed.is_empty();
         let in_parts = count > step || only_places;
-        if in_parts {
-            let shared = Shared {
-                document: self.document,
-                fonts: self.fonts,
-                assets: &mut self.assets,
-                diagnostics: &mut diagnostics,
-                positions: &mut positions,
-                budget: &mut budget,
+        /// Rows of long tables need what makes boxes, which is also needed to draw them.
+        macro_rules! with_loader {
+            (|$with:ident| $work:expr) => {{
+                let loader = Loader {
+                    document: self.document,
+                    cascade: RefCell::new(&mut self.cascade),
+                    assets: RefCell::new(&mut self.assets),
+                    fonts: self.fonts,
+                    faces: &self.sheets.fonts,
+                    known,
+                    watch: self.watch,
+                };
+                let $with = &mut Placing {
+                    loader: &loader,
+                    forms: &mut forms,
+                    limits: self.limits,
+                    watch: self.watch,
+                };
+                $work
+            }};
+        }
+        macro_rules! shared {
+            () => {
+                Shared {
+                    document: self.document,
+                    fonts: self.fonts,
+                    assets: &mut self.assets,
+                    diagnostics: &mut diagnostics,
+                    positions: &mut positions,
+                    budget: &mut budget,
+                }
             };
-            let painter = Painter::new(shared, &boxes, &trees, &paged, &paged.pages, None);
-            painter.pass(Pass::Places).run();
+        }
+        if in_parts {
+            laid.painter(shared!(), None).pass(Pass::Places).run();
+            for id in laid.tables() {
+                for rows in laid.noted(id).chunks(NOTED_AT_ONCE) {
+                    let rows = rows.iter().copied();
+                    let cells = with_loader!(|with| laid.load(id, rows, with))?;
+                    let painter = laid.painter(shared!(), None);
+                    painter.pass(Pass::Places).look_at(&cells);
+                    laid.unload();
+                }
+            }
         }
         let mut strings = Vec::new();
         let starts = (0..count).step_by(step).filter(|_| !only_places);
         for start in starts {
             self.watch.check()?;
             let range = start..count.min(start + step);
-            let mut shared = Shared {
-                document: self.document,
-                fonts: self.fonts,
-                assets: &mut self.assets,
-                diagnostics: &mut diagnostics,
-                positions: &mut positions,
-                budget: &mut budget,
-            };
-            let painter = Painter::new(shared.again(), &boxes, &trees, &paged, &paged.pages, None);
+            with_loader!(|with| laid.load_pages(range.clone(), with))?;
+            let mut shared = shared!();
+            let painter = laid.painter(shared.again(), None);
             let mut content = match in_parts {
                 true => painter.pass(Pass::Pages(range.clone())).run(),
                 false => painter.run(),
             };
             let mut pages = Vec::with_capacity(range.len());
             for index in range.clone() {
-                let info = &paged.pages[index];
+                let info = &laid.paged.pages[index];
                 let [width, height] = info.form.page.size;
                 let mut items = Vec::new();
                 let mut backdrop =
                     |style: &Style, at: [f32; 2], size: [f32; 2], has_border: bool| {
                         let fixed = Some(Fixed { page: index, at });
                         let shared = shared.again();
-                        let painter =
-                            Painter::new(shared, &boxes, &trees, &paged, &paged.pages, fixed);
+                        let painter = laid.painter(shared, fixed);
                         painter.backdrop(style, size, has_border)
                     };
                 let own = &info.form.style;
@@ -486,8 +526,10 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
                 });
             }
 
+            // The pages have copies of what they show.
+            laid.unload();
             if start == 0 {
-                let all = boxes.strings.iter().filter_map(|(id, name, text)| {
+                let all = laid.boxes.strings.iter().filter_map(|(id, name, text)| {
                     let (page, _) = positions.get(id)?;
                     Some((*page, name.clone(), text.clone()))
                 });
@@ -503,8 +545,8 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
                 has_total: false,
                 strings: &strings,
             };
-            small.fixed(&boxes, &paged.pages, range.clone(), &mut pages)?;
-            small.margins(&paged.pages, range, &mut pages)?;
+            small.fixed(&laid.boxes, &laid.paged.pages, range.clone(), &mut pages)?;
+            small.margins(&laid.paged.pages, range, &mut pages)?;
             depends |= small.has_total && known.pages != count;
             if !is_draft {
                 let places = places(&positions, self.scale);
@@ -515,7 +557,7 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
         }
 
         diagnostics.extend(forms.into_diagnostics());
-        let wanted = boxes.wanted.iter();
+        let wanted = laid.boxes.wanted.iter();
         let places = wanted.filter_map(|id| Some((*id, positions.get(id)?.0 + 1)));
         let places = places.collect();
         Ok(Attempt {
@@ -665,7 +707,7 @@ impl Small<'_, '_, '_, '_, '_> {
         let mut tree = Tree::new(boxes, run.fonts, faces, &mut run.assets, run.watch)?;
         tree.run(area);
         fit(&mut tree);
-        let trees = [tree];
+        let trees = [tree.into_nodes()?];
         let of_name = HashMap::new();
         let paginator = Paginator::new(
             boxes, &trees, &of_name, None, self.forms, run.limits, run.watch,

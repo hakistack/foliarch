@@ -229,6 +229,8 @@ Keep one `Engine` (or `DocumentConverter`), which lists the fonts once, and each
 template. Both serve any number of threads at the same time. [BENCHMARKS.md](../BENCHMARKS.md) has
 times.
 
-Tables of many thousand rows are fast. A simple one with 50,000 rows takes 5 seconds and 610 MB
-of memory, and memory grows with the rows. What costs time are thousands of rules whose last part
+Tables of many thousand rows are fast. A simple one with 50,000 rows takes 7 seconds and 220 MB
+of memory, and memory grows with the rows. It grows three times as fast if cells of the body
+have `rowspan`, tables, columns, SVG images, codes, page breaks of their own, or content with
+`position: absolute` or `fixed`. What costs time are thousands of rules whose last part
 fits every element, such as `.a .b *`.

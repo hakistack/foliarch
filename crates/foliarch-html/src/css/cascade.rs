@@ -34,7 +34,11 @@ pub(crate) struct Cascade<'a> {
     root_size: f32,
     /// Styles by that of the parent and the rules that match, which rows of tables share.
     known: HashMap<(*const Style, Vec<u32>), Vec<Known>>,
+    /// Number of styles at which [`Self::trim`] looks for unused ones.
+    trim_at: usize,
 }
+
+const LEAST_KNOWN: usize = 4096;
 
 struct Known {
     /// Keeps the address in use.
@@ -57,7 +61,20 @@ impl<'a> Cascade<'a> {
             watch,
             root_size: 16.0,
             known: HashMap::new(),
+            trim_at: LEAST_KNOWN,
         }
+    }
+
+    /// Drops the styles that nobody uses any more, once there are many.
+    pub fn trim(&mut self) {
+        if self.known.len() < self.trim_at {
+            return;
+        }
+        self.known.retain(|_, all| {
+            all.retain(|own| Rc::strong_count(&own.parent) > 1 || Rc::strong_count(&own.style) > 1);
+            !all.is_empty()
+        });
+        self.trim_at = (2 * self.known.len()).max(LEAST_KNOWN);
     }
 
     /// The styles of an element and of the boxes that rules add to it.

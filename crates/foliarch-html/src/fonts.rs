@@ -21,18 +21,11 @@ pub(crate) struct Fonts<'l> {
     /// Those that style sheets bring; none if one cannot be read.
     faces: HashMap<usize, Option<FontId>>,
     metrics: HashMap<FontId, FontMetrics>,
-    words: HashMap<WordKey, Rc<Word>>,
+    words: HashMap<(FontId, usize), HashMap<Box<str>, Rc<Word>>>,
     /// Combinations of features, language and direction.
     settings: Vec<Settings>,
     /// The font with pictures in colour, once it was looked for.
     emoji: Option<Option<FontId>>,
-}
-
-#[derive(PartialEq, Eq, Hash)]
-struct WordKey {
-    font: FontId,
-    settings: usize,
-    text: Box<str>,
 }
 
 #[derive(PartialEq)]
@@ -281,12 +274,8 @@ impl<'l> Fonts<'l> {
             self.settings.push(settings);
             self.settings.len() - 1
         });
-        let key = WordKey {
-            font: id,
-            settings,
-            text: word.into(),
-        };
-        if let Some(known) = self.words.get(&key) {
+        let words = self.words.entry((id, settings)).or_default();
+        if let Some(known) = words.get(word) {
             return known.clone();
         }
         let own = &self.settings[settings];
@@ -300,7 +289,7 @@ impl<'l> Fonts<'l> {
         let shaped = Rc::new(Word { glyphs, width });
         // Long words are rarely the same.
         if word.len() <= 64 {
-            self.words.insert(key, shaped.clone());
+            words.insert(word.into(), shaped.clone());
         }
         shaped
     }

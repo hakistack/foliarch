@@ -130,7 +130,7 @@ impl Flow {
     }
 }
 
-impl Paginator<'_, '_, '_, '_> {
+impl Paginator<'_, '_, '_> {
     /// Puts back what is outside of the current columns, or the columns again.
     fn swap(&mut self, flow: &mut Flow) {
         std::mem::swap(&mut self.paged.pages, &mut flow.pages);
@@ -215,7 +215,7 @@ impl Paginator<'_, '_, '_, '_> {
 
     /// Gives content its places in columns, and returns the height of these.
     pub(super) fn columns(&mut self, id: BoxId, style: &Style, x: f32, y: f64) -> Result<f32> {
-        let nodes = &self.trees[self.tree].nodes;
+        let nodes = &self.trees[self.tree];
         let content = self.boxes.all[id].children[0];
         let width = nodes[id].layout.size.width;
         let shape = Shape::new(style, width);

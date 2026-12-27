@@ -320,6 +320,22 @@ fn rows_and_blocks_stay_with_the_one_before() {
     assert_eq!(found.page(0).len(), 14);
     assert_eq!(found.page(1), ["row15", "sum"]);
     assert_eq!(found.page(2), ["last", "below"]);
+
+    // More of them than a page has room for fill all pages.
+    let rows: String = (1..=40).map(|row| format!("<tr><td>row{row}")).collect();
+    let blocks: String = (1..=40)
+        .map(|own| format!("<div>block{own}</div>"))
+        .collect();
+    for content in [format!("<table>{rows}</table>"), blocks] {
+        let found = show(&format!(
+            "<style>td {{ padding: 0 }} table {{ border-spacing: 0 }} tr, div {{ break-after: avoid }}</style>
+             {content}"
+        ));
+        let lengths: Vec<usize> = (0..found.pages)
+            .map(|page| found.page(page).len())
+            .collect();
+        assert_eq!(lengths, [15, 15, 10]);
+    }
 }
 
 #[test]
@@ -503,6 +519,70 @@ fn lists_and_counters_number_their_items() {
     let text = found.page(0).join(" ");
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(text, "9. nine 10. ten a. letter I. one II. two");
+}
+
+#[test]
+fn rows_of_a_huge_table_are_all_where_they_belong() {
+    let row = |row: usize| {
+        let class = if row == 1000 { " class=new" } else { "" };
+        let lines: String = match row {
+            2450 => (1..20).map(|line| format!("<br>line{line}")).collect(),
+            _ => String::new(),
+        };
+        format!("<tr id=r{row}{class}><td>row{row}{lines}<td><a href='#r{row}'>go</a>")
+    };
+    // Enough of them that the table is laid out in parts.
+    let rows: String = (1..=5200).map(row).collect();
+    let found = show(&format!(
+        "<style>td, th {{ padding: 0; font-weight: 400; vertical-align: top }} table {{ border-spacing: 0 }}
+            .new {{ break-before: page }} tbody tr {{ counter-increment: row }}
+            td:first-child::before {{ content: counter(row) ': ' }}
+            .to::after {{ content: target-counter(attr(href url), page) }}</style>
+         <p><a class=to href='#r2400'>to</a></p>
+         <table><thead><tr><th>head<th></thead><tbody>{rows}</table>"
+    ));
+    // Each page has 14 rows below the head, and the first one has a line above it. Row 1000
+    // starts page 73, so row 2400 starts page 173. Row 2450 fills the last 6 lines of page 176
+    // and all of page 177, and the 2750 rows after it need 197 pages.
+    assert_eq!(found.pages, 374);
+    assert_eq!(found.page(0)[..3], ["to", "173", "head"]);
+    let heads = found.words.iter().filter(|own| own.text == "head");
+    assert!(heads.map(|own| own.page).eq(0..374));
+    for (text, page) in [
+        ("row13", 0),
+        ("row14", 1),
+        ("row999", 71),
+        ("row1000", 72),
+        ("row2399", 171),
+        ("row2400", 172),
+        ("line5", 175),
+        ("line6", 176),
+        ("line19", 176),
+        ("row2451", 177),
+    ] {
+        assert_eq!(found.word(text).page, page, "{text}");
+    }
+    let all = |is_own: fn(&str) -> bool| {
+        let own = found.words.iter().map(|own| &*own.text);
+        own.filter(|text| is_own(text)).collect::<Vec<_>>()
+    };
+    let expected = |form: fn(usize) -> String| (1..=5200).map(form).collect::<Vec<_>>();
+    assert_eq!(
+        all(|text| text.starts_with("row")),
+        expected(|row| format!("row{row}"))
+    );
+    assert_eq!(
+        all(|text| text.ends_with(':')),
+        expected(|row| format!("{row}:"))
+    );
+    // Links lead to the page of their own row.
+    let links = found.links.iter().filter(|(page, _)| *page > 0);
+    for (page, target) in links {
+        let LinkTarget::Bookmark(name) = target else {
+            panic!("{target:?}")
+        };
+        assert_eq!(found.bookmarks[name], *page);
+    }
 }
 
 #[test]
@@ -710,6 +790,7 @@ fn hostile_documents_end() {
     let _ = quick(&format!("<p>{}", "<b><i></b>".repeat(20_000)));
     assert!(quick("<div style='height: 9999999px'></div>").is_ok());
     assert!(quick("<table><tr><td colspan=99999999 rowspan=99999999>x</table>").is_ok());
+    assert!(quick("<table style='border-collapse: collapse'><tr><tr></table>").is_ok());
     assert!(
         quick("<div style='display: grid; grid-template-columns: repeat(100000000, 1px)'>x</div>")
             .is_ok()

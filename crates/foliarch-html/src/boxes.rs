@@ -10,12 +10,13 @@ use crate::assets::{Assets, Loaded};
 use crate::counters::{Counters, format_number};
 use crate::css::cascade::{Added, Cascade};
 use crate::css::style::{
-    ContentPart, Display, ListStyle, Position, Size, Stored, Style, TextTransform, WhiteSpace,
+    BreakAround, ContentPart, Display, ListStyle, Position, Size, Stored, Style, TextTransform,
+    WhiteSpace,
 };
 use crate::css::value::{Color, Length};
 use crate::dom::{Content, Document, NodeId};
 use crate::paint::plain_text;
-use crate::table::{Table, TableCell, TableRow};
+use crate::table::{Before, CellBorders, CellStyle, LONG, Source, Table, TableCell, TableRow};
 
 /// Position of a box in [`Boxes`].
 pub(crate) type BoxId = usize;
@@ -133,6 +134,14 @@ pub(crate) struct Builder<'a, 'c> {
     /// Styles of the boxes around lines, by the address of the style of the block that they are
     /// in, which is kept so that the address stays its own. Thousands of cells share one.
     around_lines: HashMap<*const Style, [Rc<Style>; 2]>,
+    /// Whether long tables keep no boxes for the rows of their body.
+    in_parts: bool,
+    /// Boxes with columns that are open.
+    in_columns: usize,
+    /// Styles of the elements in the next row, if they are known already.
+    known_styles: Option<Rc<[CellStyle]>>,
+    /// Those of the row that is read, if it is one of a long table.
+    row_styles: Option<Vec<CellStyle>>,
 }
 
 /// Content of a block while it is collected.
@@ -214,7 +223,7 @@ impl Flow {
 }
 
 impl Boxes {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             all: Vec::new(),
             root: 0,
@@ -263,7 +272,51 @@ impl<'a, 'c> Builder<'a, 'c> {
             boxes: Boxes::new(),
             quotes: 0,
             around_lines: HashMap::new(),
+            in_parts: false,
+            in_columns: 0,
+            known_styles: None,
+            row_styles: None,
         }
+    }
+
+    /// Lets long tables make the boxes of their rows only when they are needed.
+    pub fn in_parts(mut self) -> Self {
+        self.in_parts = true;
+        self
+    }
+
+    /// Makes the boxes of rows of a long table again, after others. Returns their cells, too.
+    pub fn rows(mut self, rows: Vec<(usize, TableRow)>, boxes: Boxes) -> (Boxes, Vec<TableCell>) {
+        self.boxes = boxes;
+        // These are known since the rows were made for the first time.
+        let known = [self.boxes.wanted.len(), self.boxes.strings.len()];
+        let mut all = Vec::new();
+        for (index, row) in rows {
+            let (Some(source), Some(id)) = (row.source, row.element) else {
+                continue;
+            };
+            self.counters = source.before.counters.clone();
+            self.quotes = source.before.quotes;
+            self.known_styles = source.styles;
+            let mut own = Table::default();
+            let children = &self.document.nodes[id].children;
+            self.row(
+                Some(id),
+                row.style,
+                children,
+                None,
+                &mut own,
+                &mut Vec::new(),
+            );
+            all.extend(
+                own.cells
+                    .into_iter()
+                    .map(|cell| TableCell { row: index, ..cell }),
+            );
+        }
+        self.boxes.wanted.truncate(known[0]);
+        self.boxes.strings.truncate(known[1]);
+        (self.boxes, all)
     }
 
     /// Makes the boxes of an element and all that is inside of it.
@@ -373,10 +426,13 @@ impl<'a, 'c> Builder<'a, 'c> {
         if style.display == Display::ListItem {
             self.marker(index, &style, added[2].as_ref(), &mut flow);
         }
-        self.inside(id, added, &mut flow);
-        let mut children = self.finish(flow);
         let columns = &style.columns;
-        if !is_apart && (columns.width.is_some() || columns.count.is_some()) {
+        let has_columns = !is_apart && (columns.width.is_some() || columns.count.is_some());
+        self.in_columns += usize::from(has_columns);
+        self.inside(id, added, &mut flow);
+        self.in_columns -= usize::from(has_columns);
+        let mut children = self.finish(flow);
+        if has_columns {
             children = self.columns(&style, &children);
         }
         self.boxes.all[index].children = children;
@@ -722,11 +778,16 @@ impl<'a, 'c> Builder<'a, 'c> {
             }
             open.push(index);
         }
-        let mut line = std::mem::replace(&mut flow.line, next);
-        line.is_first = flow.children.is_empty();
+        let line = std::mem::replace(&mut flow.line, next);
         flow.open = open;
         flow.after_blank = true;
         let text = std::mem::take(&mut flow.text);
+        self.end_line(line, text, flow);
+    }
+
+    /// Makes the box of finished lines, if they show anything.
+    fn end_line(&mut self, mut line: Inline, text: String, flow: &mut Flow) {
+        line.is_first = flow.children.is_empty();
         if line.is_empty(&text) {
             return;
         }
@@ -745,7 +806,15 @@ impl<'a, 'c> Builder<'a, 'c> {
     }
 
     fn finish(&mut self, mut flow: Flow) -> Vec<BoxId> {
-        self.flush(&mut flow);
+        let line = Inline {
+            text: Arc::default(),
+            spans: Vec::new(),
+            pieces: Vec::new(),
+            is_first: false,
+        };
+        let line = std::mem::replace(&mut flow.line, line);
+        let text = std::mem::take(&mut flow.text);
+        self.end_line(line, text, &mut flow);
         let mut children = flow.children;
         if flow.is_apart
             && children
@@ -1134,11 +1203,10 @@ impl<'a, 'c> Builder<'a, 'c> {
         added: &Added,
     ) -> BoxId {
         let index = self.boxes.add(id, style.clone(), Kind::Block);
-        let mut table = Table::default();
-        let mut taken = Vec::new();
-        self.counters.open();
-        self.table_parts(parts, &style, None, &mut table, &mut taken);
-        self.counters.close();
+        let mut table = match self.long_table(&style, parts) {
+            Some(table) => table,
+            None => self.parts_of_table(&style, parts, false),
+        };
         table.finish();
         if let Some(style) = added[0].as_ref().or(added[1].as_ref())
             && style.content.is_some()
@@ -1155,6 +1223,181 @@ impl<'a, 'c> Builder<'a, 'c> {
         index
     }
 
+    fn parts_of_table(&mut self, style: &Rc<Style>, parts: &[NodeId], is_long: bool) -> Table {
+        let mut table = Table {
+            is_long,
+            ..Table::default()
+        };
+        self.counters.open();
+        self.table_parts(parts, style, None, &mut table, &mut Vec::new());
+        self.counters.close();
+        table
+    }
+
+    /// Makes a table that keeps no boxes for the rows of its body, if it is long and these
+    /// have nothing that goes beyond their row.
+    fn long_table(&mut self, style: &Rc<Style>, parts: &[NodeId]) -> Option<Table> {
+        if !self.in_parts || self.in_columns > 0 || !self.is_long(parts) {
+            return None;
+        }
+        let before = self.before();
+        let known = [
+            self.boxes.all.len(),
+            self.boxes.wanted.len(),
+            self.boxes.strings.len(),
+            self.boxes.fixed.len(),
+        ];
+        let reports = std::mem::take(self.diagnostics);
+        self.in_parts = false;
+        let table = self.parts_of_table(style, parts, true);
+        self.in_parts = true;
+        let found = std::mem::replace(self.diagnostics, reports);
+        if table.is_long {
+            self.diagnostics.extend(found);
+            return Some(table);
+        }
+        // Everything is made again.
+        self.counters = before.counters;
+        self.quotes = before.quotes;
+        self.boxes.all.truncate(known[0]);
+        self.boxes.wanted.truncate(known[1]);
+        self.boxes.strings.truncate(known[2]);
+        self.boxes.fixed.truncate(known[3]);
+        None
+    }
+
+    /// Whether a table has many rows and no images that are drawn from its elements.
+    fn is_long(&self, parts: &[NodeId]) -> bool {
+        let children = |id: &NodeId| self.document.nodes[*id].children.len();
+        // Most often every other child is a blank.
+        if parts.len() + parts.iter().map(children).sum::<usize>() < LONG {
+            return false;
+        }
+        let is_row = |id: &NodeId| {
+            self.document
+                .html_name(*id)
+                .is_some_and(|name| &**name == "tr")
+        };
+        let inside = parts
+            .iter()
+            .flat_map(|id| &self.document.nodes[*id].children);
+        if parts.iter().chain(inside).filter(|id| is_row(id)).count() < LONG {
+            return false;
+        }
+        let mut all = parts.iter().flat_map(|id| self.document.descendants(*id));
+        !all.any(|id| {
+            let name = self.document.html_name(id).map(|name| &**name);
+            matches!(name, Some("folio-qr" | "folio-barcode")) || self.is_svg(id)
+        })
+    }
+
+    fn before(&self) -> Before {
+        Before {
+            counters: self.counters.clone(),
+            quotes: self.quotes,
+        }
+    }
+
+    /// Reads a row of a long table and drops its boxes. If they have to stay, the table is not
+    /// long any more.
+    fn source_row(
+        &mut self,
+        id: NodeId,
+        style: Rc<Style>,
+        group: Option<usize>,
+        table: &mut Table,
+    ) {
+        let before = Rc::new(self.before());
+        let start = self.boxes.all.len();
+        let known = [
+            self.boxes.wanted.len(),
+            self.boxes.strings.len(),
+            self.boxes.fixed.len(),
+        ];
+        let children = &self.document.nodes[id].children;
+        self.row_styles = Some(Vec::new());
+        let mut own = Table::default();
+        self.row(
+            Some(id),
+            style.clone(),
+            children,
+            None,
+            &mut own,
+            &mut Vec::new(),
+        );
+        let styles = self.row_styles.take().unwrap_or_default();
+        let stays = |own: &Boxed| {
+            let style = &own.style;
+            let breaks = [style.break_before, style.break_after];
+            let breaks = breaks
+                .iter()
+                .any(|own| !matches!(own, BreakAround::Auto | BreakAround::Avoid));
+            let kind = matches!(own.kind, Kind::Table(_) | Kind::Columns(_) | Kind::Code(_));
+            breaks || kind || style.is_out_of_flow() || style.page.is_some()
+        };
+        let boxes = &self.boxes.all[start..];
+        if self.boxes.fixed.len() > known[2]
+            || own.cells.iter().any(|cell| cell.down > 1)
+            || boxes.iter().any(stays)
+        {
+            table.is_long = false;
+            return;
+        }
+        table.has_floats |= boxes.iter().any(|own| own.style.float.is_floated());
+        let is_noted = self.boxes.wanted.len() > known[0]
+            || self.boxes.strings.len() > known[1]
+            || boxes.iter().any(|own| self.is_noted(own));
+        let borders = own
+            .cells
+            .iter()
+            .map(|cell| CellBorders::new(cell, &self.boxes.all[cell.index].style));
+        let values = &mut table.values;
+        let (borders, _) = values.borders.share(borders.collect(), |a, b| a == b);
+        let (before, _) = values.before.share(before, |a, b| a == b);
+        // Those of a row like no other one would only keep its styles in memory.
+        let (styles, is_known) = values.styles.share(styles.into(), are_same);
+        self.boxes.all.truncate(start);
+        if self.around_lines.len() > MOST_AROUND {
+            self.around_lines.clear();
+        }
+        self.cascade.trim();
+        table.rows.push(TableRow {
+            source: Some(Source {
+                before,
+                borders,
+                styles: is_known.then_some(styles),
+                is_noted,
+            }),
+            ..TableRow::new(style, group, Some(id))
+        });
+    }
+
+    /// Whether the place of a box or of an element in its lines can count, or drawing it can
+    /// have something to report.
+    fn is_noted(&self, own: &Boxed) -> bool {
+        let is_noted = |style: &Style, id: Option<NodeId>| {
+            let element = id.is_some_and(|id| {
+                let get = |name: &str| self.document.attribute(id, name);
+                let name = self.document.html_name(id).map(|name| &**name);
+                let is_link = matches!(name, Some("a" | "area"));
+                let leads = get("href").is_none_or(|own| {
+                    let own = own.trim().to_ascii_lowercase();
+                    let known = ["#", "http:", "https:", "mailto:", "tel:"];
+                    own.is_empty() || known.iter().any(|start| own.starts_with(start))
+                });
+                let is_heading = matches!(name, Some("h1" | "h2" | "h3" | "h4" | "h5" | "h6"));
+                is_heading || get("id").is_some() || get("name").is_some() || is_link && !leads
+            });
+            element || style.backgrounds.iter().any(|own| own.image.is_some())
+        };
+        let spans = match &own.kind {
+            Kind::Inline(inline) => &inline.spans[..],
+            _ => &[],
+        };
+        is_noted(&own.style, own.element)
+            || spans.iter().any(|own| is_noted(&own.style, own.element))
+    }
+
     /// Adds parts of a table. `group` is the style and kind of the group they are in.
     fn table_parts(
         &mut self,
@@ -1166,7 +1409,12 @@ impl<'a, 'c> Builder<'a, 'c> {
     ) {
         // Cells and other content without a row are in one of their own.
         let mut loose: Vec<NodeId> = Vec::new();
+        let was_long = table.is_long;
         for id in parts.iter().copied() {
+            if was_long && !table.is_long {
+                // It is made again in one piece.
+                return;
+            }
             let is_blank = match &self.document.nodes[id].content {
                 Content::Text(text) => text.trim().is_empty(),
                 Content::Element(_) => false,
@@ -1200,6 +1448,10 @@ impl<'a, 'c> Builder<'a, 'c> {
             match display {
                 Display::TableRow => {
                     self.count(id, &style);
+                    if table.is_long && !table.is_repeated(group) {
+                        self.source_row(id, style, group, table);
+                        continue;
+                    }
                     self.row(Some(id), style, children, group, table, taken);
                 }
                 Display::TableHead | Display::TableBody | Display::TableFoot => {
@@ -1250,6 +1502,7 @@ impl<'a, 'c> Builder<'a, 'c> {
             return;
         }
         let cells = std::mem::take(loose);
+        table.is_long &= table.is_repeated(group);
         let style = anonymous(parent, Display::TableRow);
         self.row(None, style, &cells, group, table, taken);
     }
@@ -1264,6 +1517,8 @@ impl<'a, 'c> Builder<'a, 'c> {
         taken: &mut Vec<usize>,
     ) {
         self.counters.open();
+        let known = self.known_styles.take();
+        let mut known = known.iter().flat_map(|own| own.iter());
         let row = table.rows.len();
         table.rows.push(TableRow::new(style.clone(), group, id));
         taken
@@ -1296,7 +1551,13 @@ impl<'a, 'c> Builder<'a, 'c> {
                 continue;
             }
             if self.document.element(id).is_some() {
-                let (own, added) = self.cascade.styles(id, &style, self.diagnostics);
+                let (own, added) = match known.next() {
+                    Some(known) => known.clone(),
+                    None => self.cascade.styles(id, &style, self.diagnostics),
+                };
+                if let Some(all) = &mut self.row_styles {
+                    all.push((own.clone(), added.clone()));
+                }
                 if own.display == Display::TableCell {
                     self.other_cell(&mut others, &style, taken, &mut add);
                     self.count(id, &own);
@@ -1338,6 +1599,19 @@ impl<'a, 'c> Builder<'a, 'c> {
         self.boxes.all[index].children = children;
         add(self, index, [1, 1], taken);
     }
+}
+
+/// Styles around lines that are kept while the rows of a long table are read.
+const MOST_AROUND: usize = 4096;
+
+/// Whether the elements of two rows have the same styles, not only equal ones.
+fn are_same(a: &[CellStyle], b: &[CellStyle]) -> bool {
+    let address = |own: &Rc<Style>| Rc::as_ptr(own);
+    let all = |own: &CellStyle| {
+        let added = own.1.each_ref().map(|own| own.as_ref().map(address));
+        (address(&own.0), added)
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| all(a) == all(b))
 }
 
 /// No element, but a node that every document has.

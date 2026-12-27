@@ -412,7 +412,8 @@ Known differences without a diagnostic:
   diagnostics start with `docx.` for every format.
 - The importer keeps a whole document in memory. So does the layout of workbooks and
   presentations, and of texts with objects beside the text, notes or links to their own places.
-  HTML keeps its elements and boxes, but not its pages.
+  HTML keeps its elements, and its boxes except those of rows in most long tables, but not its
+  pages.
 - The time limit covers page layout only, and only HTML can be cancelled.
 - System fonts are listed on every start.
 - Tests use the fonts of the system, so they compare positions with each other

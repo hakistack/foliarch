@@ -22,10 +22,10 @@ use crate::css::style::{
 use crate::css::value::{Color, Gradient, GradientShape, Image, Length, Reach};
 use crate::dom::{Document, NodeId};
 use crate::fonts::Fonts;
-use crate::layout::Tree;
+use crate::layout::Node;
 use crate::line::{PlacedContent, glyphs};
 use crate::pages::{Column, PageInfo, Paged, Place, region};
-use crate::table::Table;
+use crate::table::{Table, TableCell};
 
 /// Twips in a pixel.
 pub(crate) const TWIPS: f32 = 15.0;
@@ -123,7 +123,7 @@ pub(crate) enum Pass {
 pub(crate) struct Painter<'s, 'a, 'd, 'l, 'p> {
     pub shared: Shared<'s, 'd, 'l>,
     boxes: &'a Boxes,
-    trees: &'p [Tree<'a, 'l>],
+    trees: &'p [Vec<Node>],
     paged: &'p Paged,
     pages: &'p [PageInfo],
     fixed: Option<Fixed>,
@@ -165,7 +165,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
     pub fn new(
         shared: Shared<'s, 'd, 'l>,
         boxes: &'a Boxes,
-        trees: &'p [Tree<'a, 'l>],
+        trees: &'p [Vec<Node>],
         paged: &'p Paged,
         pages: &'p [PageInfo],
         fixed: Option<Fixed>,
@@ -228,6 +228,11 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
             .into_iter()
             .map(|((page, _), items)| (page, items))
             .collect()
+    }
+
+    /// Goes through some cells alone, for [`Pass::Places`].
+    pub fn look_at(mut self, cells: &[TableCell]) {
+        cells.iter().for_each(|cell| self.paint(cell.index));
     }
 
     /// Draws a background and a border at a place of the page.
@@ -535,10 +540,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
             self.sort(*child, layers);
         }
         if let Kind::Table(_) = own.kind {
-            if self.trees[self.paged.places[id].tree].nodes[id]
-                .shared
-                .is_some()
-            {
+            if self.trees[self.paged.places[id].tree][id].shared.is_some() {
                 layers.blocks.push(Step::Borders(id));
             }
             if self.paged.repeats.iter().any(|own| own.table == id) {
@@ -584,7 +586,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         if !has_more && self.is_elsewhere(frame.y, frame.y + f64::from(frame.height)) {
             return;
         }
-        let node = &self.trees[self.paged.places[id].tree].nodes[id];
+        let node = &self.trees[self.paged.places[id].tree][id];
         let table = match &own.kind {
             Kind::Table(table) => {
                 // The caption is outside of the border.
@@ -1601,7 +1603,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
 
     /// Backgrounds of the columns and rows of a table.
     fn table_backgrounds(&mut self, id: BoxId, table: &Table) {
-        let node = &self.trees[self.paged.places[id].tree].nodes[id];
+        let node = &self.trees[self.paged.places[id].tree][id];
         let (Some(grid), Some(rows)) = (&node.grid, self.paged.rows.get(&id)) else {
             return;
         };
@@ -1650,7 +1652,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         let rows = &self.paged.rows[&id];
         let [top, height] = rows[row];
         let cells = table.row_cells(row);
-        if cells.len() > 1 && self.is_elsewhere(top, top + height) {
+        if cells.is_empty() || cells.len() > 1 && self.is_elsewhere(top, top + height) {
             return;
         }
         let frames: Vec<Frame> = cells
@@ -1692,16 +1694,16 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
     }
 
     fn row_borders(&mut self, id: BoxId, [start, end]: [usize; 2]) {
-        let node = &self.trees[self.paged.places[id].tree].nodes[id];
+        let node = &self.trees[self.paged.places[id].tree][id];
         let (Some(shared), Some(grid)) = (&node.shared, &node.grid) else {
             return;
         };
         let rows = &self.paged.rows[&id];
-        if start >= end || rows.is_empty() {
+        let columns = grid.columns.len();
+        if start >= end || rows.is_empty() || columns == 0 {
             return;
         }
         let x = self.paged.places[id].x;
-        let columns = grid.columns.len();
         let is_rtl = self.style(id).text.rtl;
         let draw = |this: &mut Self, own: Border, frame: Frame, is_across: bool| {
             let width = own.used();
@@ -1811,6 +1813,9 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
                     (Some(before), true) => grid.columns[before][0],
                 };
                 let bottom = rows[row - 1][0] + rows[row - 1][1];
+                if self.is_elsewhere(rows[from][0], bottom) {
+                    continue;
+                }
                 let frame = Frame {
                     x: x + at - width / 2.0,
                     y: rows[from][0],
@@ -1873,7 +1878,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         let (rule, color) = (style.columns.rule, style.ink(style.columns.rule.color));
         let width = rule.used();
         if width > 0.0 && color.is_visible() {
-            let across = self.trees[paged.places[id].tree].nodes[*content]
+            let across = self.trees[paged.places[id].tree][*content]
                 .layout
                 .size
                 .width;
@@ -1909,7 +1914,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         if !style.text.visible {
             return;
         }
-        let node = &self.trees[self.paged.places[id].tree].nodes[id];
+        let node = &self.trees[self.paged.places[id].tree][id];
         let [left, right] = [
             node.layout.border.left + node.layout.padding.left,
             node.layout.border.right + node.layout.padding.right,
@@ -1960,7 +1965,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
                 }
             }
             Some(Marker::Box(marker)) => {
-                let node = &self.trees[self.paged.places[id].tree].nodes[*marker];
+                let node = &self.trees[self.paged.places[id].tree][*marker];
                 let Some(first) = node.lines.first() else {
                     return;
                 };
@@ -1987,7 +1992,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
     fn first_line(&self, id: BoxId) -> Option<f64> {
         let own = &self.boxes.all[id];
         if let Kind::Inline(_) = own.kind {
-            let node = &self.trees[self.paged.places[id].tree].nodes[id];
+            let node = &self.trees[self.paged.places[id].tree][id];
             let line = node.lines.first()?;
             let tops = self.paged.tops(id, node);
             let top = tops.first()?;
@@ -2009,7 +2014,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         let Some(frame) = self.frame(id) else {
             return;
         };
-        let node = &self.trees[paged.places[id].tree].nodes[id];
+        let node = &self.trees[paged.places[id].tree][id];
         // Plain text is where its lines are, which can go on below the box.
         let below = node.lines.last().map_or(0.0, |line| line.top + line.height);
         let end = frame.y + f64::from(frame.height + below);
@@ -2029,7 +2034,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         let Kind::Inline(inline) = &boxes.all[id].kind else {
             return;
         };
-        let node = &self.trees[self.paged.places[id].tree].nodes[id];
+        let node = &self.trees[self.paged.places[id].tree][id];
         let lines = node.lines.clone();
         for (line, top) in lines.iter().zip(tops) {
             let baseline = top + f64::from(line.baseline);
@@ -2084,7 +2089,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
 
     /// How far the baseline of a span is above that of its line.
     fn span_shift(&self, id: BoxId, span: usize) -> f32 {
-        let node = &self.trees[self.paged.places[id].tree].nodes[id];
+        let node = &self.trees[self.paged.places[id].tree][id];
         node.prepared().map_or(0.0, |own| own.spans[span].shift)
     }
 
@@ -2119,7 +2124,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
     ) {
         let own = &inline.spans[span];
         let style = &own.style;
-        let node = &self.trees[self.paged.places[id].tree].nodes[id];
+        let node = &self.trees[self.paged.places[id].tree][id];
         let Some(metrics) = node.prepared().map(|own| own.spans[span]) else {
             return;
         };
