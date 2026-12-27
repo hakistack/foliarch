@@ -15,6 +15,7 @@ use foliarch_core::{DiagnosticKind, Diagnostics};
 use crate::chart::chart_text;
 use crate::display::{Item, Tagged};
 use crate::flow::{paragraph_props, plain_text};
+use crate::insert::Inserts;
 use crate::structure::{ContentId, Element, Numbering, Part, Role, Scope, Span, Structure};
 use crate::symbols::SymbolFont;
 
@@ -23,8 +24,13 @@ use crate::symbols::SymbolFont;
 ///
 /// A document without a language gets that of its default formatting or of most of its text.
 /// `is_foreign` tells whether another program wrote it, so that nobody can be asked for the
-/// descriptions that are missing; its charts are then described by their values.
-pub fn read_structure(doc: &mut WordDocument, is_foreign: bool) -> (Structure, Diagnostics) {
+/// descriptions that are missing; its charts are then described by their values. `inserts` has
+/// what the document shows of others.
+pub fn read_structure(
+    doc: &mut WordDocument,
+    is_foreign: bool,
+    inserts: Option<&Inserts>,
+) -> (Structure, Diagnostics) {
     let mut sections = std::mem::take(&mut doc.sections);
     let mut objects = std::mem::take(&mut doc.page_objects);
     let notes = std::mem::take(&mut doc.notes);
@@ -37,7 +43,8 @@ pub fn read_structure(doc: &mut WordDocument, is_foreign: bool) -> (Structure, D
     let mut reader = Reader {
         notes: notes.into_iter().map(|note| (note, false)).collect(),
         is_foreign,
-        ..Reader::new(doc)
+        inserts: inserts.map(Inserts::parts).unwrap_or_default(),
+        ..Reader::new(doc).after(inserts.map_or(Counts::default(), |own| own.counts))
     };
     let mut parts = Vec::new();
     for section in &mut sections {
@@ -88,7 +95,8 @@ fn text_of<'d>(content: &'d DrawingContent, out: &mut Vec<&'d Block>) {
         DrawingContent::Picture(_)
         | DrawingContent::Canvas(_)
         | DrawingContent::Chart(_)
-        | DrawingContent::PdfPage(..) => {}
+        | DrawingContent::PdfPage(..)
+        | DrawingContent::Insert(_) => {}
     }
 }
 
@@ -109,16 +117,23 @@ fn most_used<'b>(blocks: impl Iterator<Item = &'b Block>) -> Option<String> {
     most.and_then(|(own, _)| own).map(str::to_owned)
 }
 
+/// How much has been named so far.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Counts {
+    /// The last name.
+    last: u32,
+    images: usize,
+}
+
 pub(crate) struct Reader<'d> {
     doc: &'d WordDocument,
     /// Notes, and whether they have their place already.
     notes: Vec<(Note, bool)>,
-    /// The last name.
-    last: u32,
-    /// Number of images so far.
-    images: usize,
+    counts: Counts,
     /// Whether another program wrote the document.
     is_foreign: bool,
+    /// What inserts mean that have no place yet.
+    inserts: HashMap<usize, Vec<Part>>,
     pub diagnostics: Diagnostics,
 }
 
@@ -182,16 +197,25 @@ impl<'d> Reader<'d> {
         Self {
             doc,
             notes: Vec::new(),
-            last: 0,
-            images: 0,
+            counts: Counts::default(),
             is_foreign: true,
+            inserts: HashMap::new(),
             diagnostics: Diagnostics::default(),
         }
     }
 
+    /// Goes on after another reader, so that no name is used twice.
+    pub fn after(self, counts: Counts) -> Self {
+        Self { counts, ..self }
+    }
+
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+
     pub fn name(&mut self) -> u32 {
-        self.last += 1;
-        self.last
+        self.counts.last += 1;
+        self.counts.last
     }
 
     /// Names an object that is in no text.
@@ -509,6 +533,17 @@ impl<'d> Reader<'d> {
             DrawingContent::Picture(_)
             | DrawingContent::Canvas(_)
             | DrawingContent::PdfPage(..) => {}
+            DrawingContent::Insert(index) => {
+                // It is read once, where it shows first.
+                if let Some(parts) = self.inserts.remove(index) {
+                    drawing.tag = self.name();
+                    inside = parts;
+                }
+                return Drawn {
+                    figure: None,
+                    inside,
+                };
+            }
         }
         if !inside.is_empty() {
             return Drawn {
@@ -516,11 +551,14 @@ impl<'d> Reader<'d> {
                 inside,
             };
         }
-        self.images += 1;
+        self.counts.images += 1;
         drawing.tag = self.name();
         let role = Role::Figure {
             description,
-            name: format!("the {kind} that is number {} of all images", self.images),
+            name: format!(
+                "the {kind} that is number {} of all images",
+                self.counts.images
+            ),
         };
         Drawn {
             figure: Some(element(role, vec![content(drawing.tag)])),

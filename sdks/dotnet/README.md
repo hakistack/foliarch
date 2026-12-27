@@ -131,6 +131,7 @@ which an inch has 72.
 | `List`, `Image`, `Line`, `Contents` | Lists, pictures (PNG, JPEG, GIF, WebP and SVG), lines and a table of contents |
 | `Chart` | Columns, bars, lines, areas, pies and doughnuts |
 | `Code` | QR codes, Code 128, EAN-13, EAN-8 and UPC-A |
+| `Sheet`, `Slide` | Cells of a workbook and slides of a presentation |
 | `Layer` | Content behind or in front of every page or of a `Figure`, such as a watermark |
 | `Part` | Pages with their own size, header, footer and numbers |
 
@@ -157,6 +158,25 @@ new Figure(new Panel("Total due: $1,240.00").Padding(14).Border(1, "#888888"))
 `Page.Continuous` makes one page that is as high as its content. `Document.ShowBoxes` draws a
 line around every box, to find out why something is where it is. `Document.RightToLeft` is for
 Arabic and Hebrew.
+
+### Excel sheets and slides in a document
+
+```csharp
+byte[] review = File.ReadAllBytes("review.pptx");
+
+document.Add(
+    new Text("Budget").Heading(1),
+    Sheet.FromFile("budget.xlsx", "2026").Range("A1:F40"),
+    new Row()
+        .Fill(new Slide(review, 1))
+        .Fill(new Slide(review, 3)));
+```
+
+A sheet keeps its formats, charts and pictures, and goes on over the pages like a table. The first
+row of an Excel table, or the rows that the sheet repeats in print, are on each of them;
+`HeaderRows` sets another number. `Range` takes cells, or the name of a table or area. A sheet that
+is wider than its place gets smaller, and below half of its size `Diagnostics` tells so. A slide
+keeps its proportions. XLS, XLSB, ODS, CSV, PPT, ODP and ODG files work, too.
 
 ### See it while you write it
 

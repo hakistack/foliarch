@@ -12,7 +12,7 @@ internal sealed class DocumentWriter
 {
     private readonly ArrayBufferWriter<byte> buffer = new(4096);
     private readonly Utf8JsonWriter json;
-    private readonly Dictionary<byte[], int> images = [];
+    private readonly Dictionary<byte[], int> numbers = [];
     private readonly List<byte[]> files = [];
 
     internal DocumentWriter() => json = new Utf8JsonWriter(buffer, new JsonWriterOptions
@@ -21,8 +21,8 @@ internal sealed class DocumentWriter
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     });
 
-    /// <summary>What it wrote, and the images one after the other.</summary>
-    internal (ReadOnlyMemory<byte> Document, byte[] Images) Finish()
+    /// <summary>What it wrote, and the files one after the other.</summary>
+    internal (ReadOnlyMemory<byte> Document, byte[] Files) Finish()
     {
         json.Flush();
         var all = new byte[files.Sum(file => file.Length)];
@@ -35,21 +35,21 @@ internal sealed class DocumentWriter
         return (buffer.WrittenMemory, all);
     }
 
-    /// <summary>The number of an image, which is the same for the same array.</summary>
-    internal int Image(byte[] file)
+    /// <summary>The number of a file, which is the same for the same array.</summary>
+    internal int File(byte[] file)
     {
-        if (!images.TryGetValue(file, out var number))
+        if (!numbers.TryGetValue(file, out var number))
         {
             number = files.Count;
-            images.Add(file, number);
+            numbers.Add(file, number);
             files.Add(file);
         }
         return number;
     }
 
-    internal void ImageLengths()
+    internal void FileLengths()
     {
-        json.WriteStartArray("images");
+        json.WriteStartArray("files");
         files.ForEach(file => json.WriteNumberValue(file.Length));
         json.WriteEndArray();
     }
@@ -69,6 +69,15 @@ internal sealed class DocumentWriter
     internal void End(string kind)
     {
         json.WriteEndObject();
+        json.WriteEndObject();
+    }
+
+    /// <summary>A workbook or presentation.</summary>
+    internal void Source(byte[] file, string? format)
+    {
+        json.WriteStartObject("source");
+        Member("file", (int?)File(file));
+        Member("format", format);
         json.WriteEndObject();
     }
 

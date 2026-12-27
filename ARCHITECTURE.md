@@ -257,6 +257,14 @@ can be turned and scaled, but no page ends inside. Bookmarks and headings in it 
 Boxes that go on in the next line are such drawings in a paragraph. Shadows are up to 24 boxes
 on top of each other, because PDF has no blur.
 
+Sheets and slides of files are laid out before the document, each with the settings of its own
+kind, and then placed as drawings (`Inserts` in `insert.rs`, `DrawingContent::Insert`). A slide is
+one drawing. A sheet becomes a table with one drawing for each row, or for the rows that a merged
+cell or a chart joins, so that pages can end between them and the rows of its header repeat. What
+crosses from one piece to the next is cut there and drawn in both. Their fonts are found with those
+of the document and are in the file once. The structure for screen readers gets a sheet as one
+table, however many pieces it has.
+
 Each part is a section. A page as high as its content is laid out once on the highest page that
 a PDF can have, measured, and laid out again.
 

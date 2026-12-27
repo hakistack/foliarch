@@ -11,11 +11,9 @@ use foliarch_core::{Diagnostics, Error, Limits, Result, Twips};
 use crate::display::{Area, Destination, Heading, Item, Layout, Page};
 use crate::flow::{Column, Flow};
 use crate::fonts::{FontLibrary, FontSet};
-use crate::halo::PIXEL_BUDGET;
-use crate::numbering::Counters;
 use crate::reading::{NamedLink, Reader, element, heading};
 use crate::shape::FieldValues;
-use crate::structure::{Role, Structure};
+use crate::structure::{Part, Role, Structure};
 
 /// Lays out the visible slides of a presentation, one on each page.
 ///
@@ -29,34 +27,11 @@ pub fn layout_presentation<'l>(
     is_read: bool,
 ) -> Result<(Layout<'l>, Diagnostics)> {
     let started = Instant::now();
-    let mut doc = WordDocument::default();
-    doc.settings.no_leading = true;
-    doc.settings.word_lines = false;
-    doc.settings.fixed_lines = true;
-    // Spaces between words do not shrink.
-    doc.settings.compatibility_mode = 14;
-    doc.settings.default_tab = Twips(1440);
-    // The space below a paragraph and that above the next one add up.
-    doc.settings.add_paragraph_spacing = true;
-    doc.styles.default_run = RunProps {
-        size: Some(Twips(360)),
-        size_complex: Some(Twips(360)),
-        ..Default::default()
-    };
-    doc.metadata.language = presentation.metadata.language.clone();
+    let doc = settings(presentation);
     let mut reader = is_read.then(|| Reader::new(&doc));
     let mut structure = Structure::default();
-    let mut flow = Flow {
-        doc: &doc,
-        fonts: FontSet::new(library, presentation.fonts.clone()),
-        diagnostics: Diagnostics::default(),
-        counters: Counters::default(),
-        shows_page_count: false,
-        notes_before: HashMap::new(),
-        endnotes: Vec::new(),
-        halo_pixels: PIXEL_BUDGET,
-        text_spills: true,
-    };
+    let fonts = FontSet::new(library, presentation.fonts.clone());
+    let mut flow = Flow::for_objects(&doc, fonts);
     let visible = presentation.slides.iter().enumerate();
     let visible: Vec<_> = visible.filter(|(_, slide)| !slide.hidden).collect();
     if visible.len() > limits.max_pages {
@@ -77,47 +52,7 @@ pub fn layout_presentation<'l>(
                 max: max.as_millis() as u64,
             });
         }
-        let fields = FieldValues {
-            // Hidden slides count, too.
-            page: presentation.first_number.saturating_add(*index as u32),
-            page_format: NumberFormat::Decimal,
-            page_count: presentation.slides.len() as u32,
-        };
-        let layout = slide.layout.and_then(|i| presentation.layouts.get(i));
-        let [width, height] = slide.size.unwrap_or(presentation.size);
-        let mut items = Vec::new();
-        let background = slide.background.as_ref();
-        if let Some(content) = background.or_else(|| layout?.background.as_ref()) {
-            items.extend(flow.background(content, [width, height], fields)?);
-        }
-        let shared = layout.filter(|_| slide.shows_layout);
-        let shared = shared.map_or(&[][..], |layout| &layout.objects);
-        for object in shared {
-            items.extend(flow.slide_object(object, None, fields)?);
-        }
-        let mut parts = Vec::new();
-        let mut title = slide.title.as_ref();
-        for object in &slide.objects {
-            let reader = reader
-                .as_mut()
-                .filter(|_| object.purpose != Purpose::Margin);
-            let Some(reader) = reader else {
-                items.extend(flow.slide_object(object, None, fields)?);
-                continue;
-            };
-            let mut object = object.clone();
-            let mut own = reader.object(&mut object.drawing);
-            let title = title.take_if(|_| object.purpose == Purpose::Title && !own.is_empty());
-            if let Some(title) = title {
-                own = heading(title, own);
-            }
-            let link = object.link.as_ref();
-            let link = link.map(|link| reader.link(&mut own, &object.drawing, link));
-            items.extend(flow.slide_object(&object, link, fields)?);
-            // The title tells what the others are about.
-            let place = if title.is_some() { 0 } else { parts.len() };
-            parts.splice(place..place, own);
-        }
+        let (items, parts) = draw(&mut flow, presentation, *index, reader.as_mut(), true)?;
         if reader.is_some() {
             structure.parts.push(element(Role::Section, parts));
         }
@@ -133,6 +68,7 @@ pub fn layout_presentation<'l>(
                 target,
             });
         }
+        let [width, height] = slide.size.unwrap_or(presentation.size);
         pages.push(Page {
             number: pages.len() as u32 + 1,
             width,
@@ -162,6 +98,80 @@ pub fn layout_presentation<'l>(
         structure,
     };
     Ok((layout, flow.diagnostics))
+}
+
+/// A document whose text is laid out like that on slides.
+pub(crate) fn settings(presentation: &Presentation) -> WordDocument {
+    let mut doc = WordDocument::default();
+    doc.settings.no_leading = true;
+    doc.settings.word_lines = false;
+    doc.settings.fixed_lines = true;
+    // Spaces between words do not shrink.
+    doc.settings.compatibility_mode = 14;
+    doc.settings.default_tab = Twips(1440);
+    // The space below a paragraph and that above the next one add up.
+    doc.settings.add_paragraph_spacing = true;
+    doc.styles.default_run = RunProps {
+        size: Some(Twips(360)),
+        size_complex: Some(Twips(360)),
+        ..Default::default()
+    };
+    doc.metadata.language = presentation.metadata.language.clone();
+    doc
+}
+
+/// Draws a slide, and tells what is on it if there is a reader. With `has_heading` its title
+/// is one.
+pub(crate) fn draw(
+    flow: &mut Flow,
+    presentation: &Presentation,
+    index: usize,
+    mut reader: Option<&mut Reader>,
+    has_heading: bool,
+) -> Result<(Vec<Item>, Vec<Part>)> {
+    let slide = &presentation.slides[index];
+    let fields = FieldValues {
+        // Hidden slides count, too.
+        page: presentation.first_number.saturating_add(index as u32),
+        page_format: NumberFormat::Decimal,
+        page_count: presentation.slides.len() as u32,
+    };
+    let layout = slide.layout.and_then(|i| presentation.layouts.get(i));
+    let [width, height] = slide.size.unwrap_or(presentation.size);
+    let mut items = Vec::new();
+    let background = slide.background.as_ref();
+    if let Some(content) = background.or_else(|| layout?.background.as_ref()) {
+        items.extend(flow.background(content, [width, height], fields)?);
+    }
+    let shared = layout.filter(|_| slide.shows_layout);
+    let shared = shared.map_or(&[][..], |layout| &layout.objects);
+    for object in shared {
+        items.extend(flow.slide_object(object, None, fields)?);
+    }
+    let mut parts = Vec::new();
+    let mut title = slide.title.as_ref();
+    for object in &slide.objects {
+        let reader = reader
+            .as_mut()
+            .filter(|_| object.purpose != Purpose::Margin);
+        let Some(reader) = reader else {
+            items.extend(flow.slide_object(object, None, fields)?);
+            continue;
+        };
+        let mut object = object.clone();
+        let mut own = reader.object(&mut object.drawing);
+        let title = title.take_if(|_| object.purpose == Purpose::Title && !own.is_empty());
+        if let Some(title) = title.filter(|_| has_heading) {
+            own = heading(title, own);
+        }
+        let link = object.link.as_ref();
+        let link = link.map(|link| reader.link(&mut own, &object.drawing, link));
+        items.extend(flow.slide_object(&object, link, fields)?);
+        // The title tells what the others are about.
+        let place = if title.is_some() { 0 } else { parts.len() };
+        parts.splice(place..place, own);
+    }
+    Ok((items, parts))
 }
 
 impl Flow<'_, '_> {

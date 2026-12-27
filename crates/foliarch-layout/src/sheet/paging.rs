@@ -144,7 +144,11 @@ impl Paging<'_, '_> {
 
     /// Limits an area to what shows something, if it consists of whole rows or
     /// columns.
-    fn printed_area(&self, composer: &mut Composer, area: CellRange) -> Result<Option<CellRange>> {
+    pub fn printed_area(
+        &self,
+        composer: &mut Composer,
+        area: CellRange,
+    ) -> Result<Option<CellRange>> {
         let grid = self.grid;
         let all_columns = area.left == 0 && area.right == MAX_COLUMNS - 1;
         let mut all_rows = area.top == 0 && area.bottom == MAX_ROWS - 1;

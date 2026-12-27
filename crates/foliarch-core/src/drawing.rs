@@ -59,6 +59,9 @@ pub enum DrawingContent {
     /// Page of a PDF file, counted from zero, stretched to the size of the
     /// object.
     PdfPage(Arc<[u8]>, usize),
+    /// Content of another document that was laid out before, by its position among all of
+    /// it, stretched to the size of the object.
+    Insert(usize),
     /// Content that gives the object its size. The width of the object is the most
     /// that it can take before it is turned and scaled.
     Stage(Arc<Stage>),
@@ -191,6 +194,7 @@ impl Drawing {
             | DrawingContent::Table(_)
             | DrawingContent::Diagram(_)
             | DrawingContent::PdfPage(..)
+            | DrawingContent::Insert(_)
             | DrawingContent::Stage(_) => {}
         }
     }

@@ -13,6 +13,7 @@ mod emphasis;
 mod flow;
 mod fonts;
 mod halo;
+mod insert;
 mod line_ends;
 mod lines;
 mod math;
@@ -39,6 +40,7 @@ pub use display::{
 };
 pub use fonts::{DocumentFont, Face, FontId, FontLibrary, FontSet};
 pub use halo::{PIXEL_BUDGET, add_halos};
+pub use insert::{Inserts, SheetPart, SheetRow, SheetView};
 pub use pages::{layout_word, layout_word_to};
 pub use plain::{FontMetrics, ShapeStyle};
 pub use reading::{read_structure, slides_language};

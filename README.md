@@ -134,7 +134,7 @@ foliarch render docs/templates/contract.docx --data docs/templates/contract.json
 
 ## PDF from code
 
-![Charts with a watermark, an invoice and a catalogue](docs/images/code.png)
+![Charts with a watermark, an invoice, and a report with cells of a workbook and a slide](docs/images/code.png)
 
 Invoices, reports and letters also work without HTML, from Rust or C#:
 
@@ -161,8 +161,22 @@ can hold each other, and any piece can be turned, scaled or made to fit. Tables 
 and footer on every page. A document can mix page sizes, and a receipt gets one page as high as its
 content. Text from right to left works too.
 
+Cells of a workbook and slides of a presentation can be part of the text, with their formats and
+charts. A long sheet goes on over the pages and repeats the header of its table:
+
+```rust
+let (budget, _) = engine.read_workbook(&xlsx, &options)?;
+let (review, _) = engine.read_presentation(&pptx, &options)?;
+let report = Document::new()
+    .with(Text::new("Report to the board").heading(1))
+    .with(Sheet::new(budget).name("Budget 2026").range("A4:E17"))
+    .with(Slide::new(review, 1).width(330.0).center());
+let pdf = engine.write_document(&report)?;
+```
+
 Content without room at the sides is an error, and content that a page cuts off is reported. The
-pages above come from `cargo run -p foliarch-pdf --example gallery` and `--example invoice`. In C#,
+pages above come from `cargo run -p foliarch-pdf --example gallery` and `--example invoice`, and
+from `cargo run -p foliarch --example board`. In C#,
 tables also come from lists of objects, and
 [a preview follows the changes in your code](sdks/dotnet/README.md#pdf-documents-from-code).
 

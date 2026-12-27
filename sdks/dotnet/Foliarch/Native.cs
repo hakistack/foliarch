@@ -27,8 +27,8 @@ internal static class Native
         EngineHandle engine,
         ref byte document,
         nuint documentLength,
-        byte[] images,
-        nuint imagesLength,
+        byte[] files,
+        nuint filesLength,
         out NativeBuffer output,
         out NativeBuffer report);
 

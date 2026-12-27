@@ -636,22 +636,37 @@ impl DocumentFont {
 /// able to draw.
 type Request = (String, bool, bool, Option<(char, Option<String>)>);
 
+/// What a document says about its fonts, and those that were found for it.
+#[derive(Default)]
+pub(crate) struct OwnFonts {
+    declared: HashMap<String, FontInfo>,
+    /// Fonts inside the document, by family, position there and whether they
+    /// are made bold and italic.
+    embedded: HashMap<(String, usize, bool, bool), FontId>,
+    requests: HashMap<Request, FontId>,
+    /// Fonts for formulas by the requested family.
+    math: HashMap<String, MathFont>,
+}
+
+impl OwnFonts {
+    pub fn new(declared: HashMap<String, FontInfo>) -> Self {
+        Self {
+            declared,
+            ..Self::default()
+        }
+    }
+}
+
 /// The fonts one document uses.
 pub struct FontSet<'l> {
     library: &'l FontLibrary,
     fonts: Vec<DocumentFont>,
     ids: HashMap<(ID, bool, bool), FontId>,
-    /// Fonts inside the document, by family, position there and whether they
-    /// are made bold and italic.
-    embedded: HashMap<(String, usize, bool, bool), FontId>,
     /// Weights of variable fonts.
     pub(crate) weights: HashMap<(FontId, u16), FontId>,
-    requests: HashMap<Request, FontId>,
     fallbacks: HashMap<(char, bool, bool), Option<FontId>>,
-    /// Fonts for formulas by the requested family.
-    math: HashMap<String, MathFont>,
-    /// What the document says about its fonts.
-    declared: HashMap<String, FontInfo>,
+    /// What only holds for the document that is laid out.
+    own: OwnFonts,
     /// What shaping prepares for a font, script, language and features, which
     /// takes longer than shaping a word.
     plans: RefCell<HashMap<FontId, Vec<ShapePlan>>>,
@@ -664,14 +679,29 @@ impl<'l> FontSet<'l> {
             library,
             fonts: Vec::new(),
             ids: HashMap::new(),
-            embedded: HashMap::new(),
             weights: HashMap::new(),
-            requests: HashMap::new(),
             fallbacks: HashMap::new(),
-            math: HashMap::new(),
-            declared,
+            own: OwnFonts::new(declared),
             plans: RefCell::default(),
         }
+    }
+
+    /// The same fonts under the same handles, for a document that says this about its own.
+    pub(crate) fn shared_with(&self, declared: HashMap<String, FontInfo>) -> Self {
+        Self {
+            library: self.library,
+            fonts: self.fonts.clone(),
+            ids: self.ids.clone(),
+            weights: self.weights.clone(),
+            fallbacks: self.fallbacks.clone(),
+            own: OwnFonts::new(declared),
+            plans: RefCell::default(),
+        }
+    }
+
+    /// Goes on with another document, and returns what held for the last one.
+    pub(crate) fn exchange(&mut self, own: OwnFonts) -> OwnFonts {
+        std::mem::replace(&mut self.own, own)
     }
 
     /// The font behind a handle.
@@ -742,7 +772,7 @@ impl<'l> FontSet<'l> {
         italic: bool,
         diagnostics: &mut Diagnostics,
     ) -> Option<FontId> {
-        let files = &self.declared.get(family)?.embedded;
+        let files = &self.own.declared.get(family)?.embedded;
         let mut order: Vec<_> = (0..files.len()).collect();
         order.sort_by_key(|i| (files[*i].italic != italic, files[*i].bold != bold));
         for index in order {
@@ -750,7 +780,7 @@ impl<'l> FontSet<'l> {
             let synthetic_bold = bold && !file.bold;
             let synthetic_italic = italic && !file.italic;
             let key = (family.to_owned(), index, synthetic_bold, synthetic_italic);
-            if let Some(font) = self.embedded.get(&key) {
+            if let Some(font) = self.own.embedded.get(&key) {
                 return Some(*font);
             }
             let face = Face::new(Arc::new(file.data.clone()), 0);
@@ -770,7 +800,7 @@ impl<'l> FontSet<'l> {
                 synthetic_bold,
                 synthetic_italic,
             });
-            self.embedded.insert(key, font);
+            self.own.embedded.insert(key, font);
             return Some(font);
         }
         None
@@ -803,17 +833,17 @@ impl<'l> FontSet<'l> {
     ) -> Result<FontId> {
         let needed = sample.map(|(c, language)| (c, language.map(str::to_owned)));
         let key = (family.to_owned(), bold, italic, needed);
-        if let Some(font) = self.requests.get(&key) {
+        if let Some(font) = self.own.requests.get(&key) {
             return Ok(*font);
         }
         if !self.library.families.contains_key(&normalize(family))
             && let Some(font) = self.embedded(family, bold, italic, diagnostics)
         {
-            self.requests.insert(key, font);
+            self.own.requests.insert(key, font);
             return Ok(font);
         }
         let library = self.library;
-        let info = self.declared.get(family).cloned().unwrap_or_default();
+        let info = self.own.declared.get(family).cloned().unwrap_or_default();
         // Some producers write a list of families.
         let names = family.split(';').chain(info.alternative.as_deref());
         let names: Vec<_> = names.map(normalize).collect();
@@ -880,7 +910,7 @@ impl<'l> FontSet<'l> {
                 format!("{family} is not installed; {used} was used"),
             );
         }
-        self.requests.insert(key, font);
+        self.own.requests.insert(key, font);
         Ok(font)
     }
 
@@ -888,11 +918,11 @@ impl<'l> FontSet<'l> {
     /// table for them. Without any, letters and signs come from the font that
     /// ordinary text would use.
     pub(crate) fn math(&mut self, family: &str, diagnostics: &mut Diagnostics) -> Result<MathFont> {
-        if let Some(font) = self.math.get(family) {
+        if let Some(font) = self.own.math.get(family) {
             return Ok(font.clone());
         }
         let font = self.find_math(family, diagnostics)?;
-        self.math.insert(family.to_owned(), font.clone());
+        self.own.math.insert(family.to_owned(), font.clone());
         Ok(font)
     }
 

@@ -92,9 +92,9 @@ The defaults suit a desktop. A service should lower them.
 
 `cargo test` converts damaged and truncated documents. `fuzz/` has fourteen targets for
 `cargo fuzz`: `convert` takes whole files, `document_xml` the main part of a document,
-`sheet_xml` a worksheet with its styles, a table and a pivot table, `sheet_records` the
+`sheet_xml` a worksheet with its styles, a table and a pivot table, also inside of a report, `sheet_records` the
 same parts of a binary workbook, `slide_xml` a slide
-with its layout, master and SmartArt, `open_xml` an OpenDocument spreadsheet with its
+with its layout, master and SmartArt, also inside of a report, `open_xml` an OpenDocument spreadsheet with its
 styles and a chart, `word_binary` the streams of a DOC file, `workbook_binary` that of
 an XLS file, `slide_binary` that of a PPT file, `table_text` CSV files, `metafile`
 images that Foliarch converts, `html_text` HTML with its CSS, `template_text` HTML templates, and `template_word` the main part of
@@ -130,4 +130,5 @@ out in parts. No run found a crash, time-out or memory error. Another 3,000 dama
 laid out whole and in parts, found a crash with shared borders and rows without cells, which is
 corrected. On the same day `template_word` ran for ten minutes in five processes, 727,000 times in
 all, and found nothing. It also checks that a document that could be read before can be read after
-it was filled.
+it was filled. When sheets and slides could be put into reports, `sheet_xml` and `slide_xml` ran for
+ten minutes each in four processes, with 120,860 and 106,580 inputs, and found nothing.

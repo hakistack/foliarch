@@ -539,6 +539,11 @@ impl Flow<'_, '_> {
                 let page = Item::PdfPage(object.area(), file.clone(), *index);
                 object.items.push(page);
             }
+            DrawingContent::Insert(index) => {
+                let insert = self.inserts.get(*index);
+                let group = insert.map(|own| own.draw(object.area(), drawing.tag != 0));
+                object.items.extend(group);
+            }
             DrawingContent::Stage(stage) => self.stage(stage, &mut object, column)?,
             DrawingContent::Table(table) => self.drawing_table(table, &mut object, column)?,
             DrawingContent::Diagram(diagram) => {
@@ -578,7 +583,8 @@ impl Flow<'_, '_> {
                 budget,
             );
         }
-        if drawing.tag != 0 {
+        // What is in an insert has names of its own.
+        if drawing.tag != 0 && !matches!(drawing.content, DrawingContent::Insert(_)) {
             let own = Tagged {
                 id: ContentId(drawing.tag),
                 at: 0,

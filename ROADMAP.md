@@ -119,7 +119,7 @@ Known limits are in [the guide](docs/html-templates.md#what-works-and-what-does-
 
 In this order:
 
-1. Sheets and slides inside of a document from code or a template.
+1. Sheets and slides inside of HTML and Word templates. Documents from code have them.
 2. Electronic invoices (Factur-X), which are PDF/A-3 files with the data in XML.
 3. Existing PDF files: joining, dividing, stamping, encrypting, signing, forms.
 
@@ -127,7 +127,8 @@ Known limits: a table in a cell over several rows does not repeat its header whe
 ends between those rows. Content that cannot be divided and is higher than its page is cut
 off, which is reported as `document.overflow`. Only the first page of a part can have another
 header and footer. Filters in SVG images, such as a blur, are left out, which is reported as
-`document.svg`.
+`document.svg`. A sheet that is much wider than the page gets too small to read, which is reported
+as `sheet.scale`; its columns never continue on another page.
 
 ## Next: the rest of searching
 

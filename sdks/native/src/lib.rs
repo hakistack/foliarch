@@ -12,8 +12,8 @@
 //!                      const uint8_t *input, size_t input_len,
 //!                      Buffer *output, Buffer *report);
 //! void foliarch_write_document(const void *engine, const uint8_t *document,
-//!                             size_t document_len, const uint8_t *images,
-//!                             size_t images_len, Buffer *output, Buffer *report);
+//!                             size_t document_len, const uint8_t *files,
+//!                             size_t files_len, Buffer *output, Buffer *report);
 //! void foliarch_draw_page(const void *engine, const uint8_t *request, size_t request_len,
 //!                        const uint8_t *pdf, size_t pdf_len,
 //!                        Buffer *output, Buffer *report);
@@ -217,25 +217,25 @@ pub unsafe extern "C" fn foliarch_convert(
 ///
 /// # Safety
 ///
-/// As for [`foliarch_convert`], with the document as request and the images as input.
+/// As for [`foliarch_convert`], with the document as request and the files in it as input.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn foliarch_write_document(
     engine: *const Engine,
     document: *const u8,
     document_len: usize,
-    images: *const u8,
-    images_len: usize,
+    files: *const u8,
+    files_len: usize,
     output: *mut Buffer,
     report: *mut Buffer,
 ) {
-    let [document, images] = [(document, document_len), (images, images_len)];
+    let [document, files] = [(document, document_len), (files, files_len)];
     // SAFETY: the caller vouches for the same.
     unsafe {
         run(
             request::write_document,
             engine,
             document,
-            images,
+            files,
             output,
             report,
         )

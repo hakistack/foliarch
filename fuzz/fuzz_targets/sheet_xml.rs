@@ -2,12 +2,14 @@
 //! zero byte. What comes after it is the part with the styles, after a
 //! second zero byte a table, after a third one a pivot table, and after a
 //! fourth one a chart, which the sheet shows with `<drawing r:id="rId3"/>`.
+//! The sheet is also put into a report.
 #![no_main]
 
 use std::io::{Cursor, Write};
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use foliarch::document::{Document, Sheet, Standards};
 use foliarch::{ConvertOptions, Engine, Format, Limits, Moment};
 use libfuzzer_sys::fuzz_target;
 use zip::write::SimpleFileOptions;
@@ -56,4 +58,8 @@ fuzz_target!(|data: &[u8]| {
     let mut options = ConvertOptions::new(Format::Pdf).folder("/");
     options.now = Moment::parse("2026-12-23T11:04");
     let _ = ENGINE.convert(&package, &options);
+    if let Ok((book, _)) = ENGINE.read_workbook(&package, &options) {
+        let report = Document::new().language("en").title("S").with(Sheet::new(book));
+        let _ = ENGINE.write_document(&report.standards(Standards::new().accessible()));
+    }
 });

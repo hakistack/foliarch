@@ -121,13 +121,13 @@ public sealed class DocumentConverter : IDisposable
     public PdfResult CreatePdf(Documents.Document document)
     {
         ArgumentNullException.ThrowIfNull(document);
-        var (content, images) = document.Write();
+        var (content, files) = document.Write();
         Native.WriteDocument(
             engine,
             ref MemoryMarshal.GetReference(content.Span),
             (nuint)content.Length,
-            images,
-            (nuint)images.Length,
+            files,
+            (nuint)files.Length,
             out var output,
             out var found);
         return Pdf(Read(output, found));

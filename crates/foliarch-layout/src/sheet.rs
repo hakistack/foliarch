@@ -7,6 +7,7 @@
 mod cell;
 mod grid;
 mod icon;
+mod insert;
 mod look;
 mod paging;
 mod reading;
@@ -34,15 +35,15 @@ use crate::display::{Area, Destination, Group, Heading, Item, Layout, Outline, P
 use crate::drawing::flatten;
 use crate::flow::{Column, Flow, visible};
 use crate::fonts::{FontLibrary, FontSet};
-use crate::halo::PIXEL_BUDGET;
-use crate::numbering::Counters;
 use crate::reading::Reader;
 use crate::shape::FieldValues;
 use crate::structure::Structure;
 use foliarch_calc::value_format::show_number;
 
-use cell::{Composer, SQUARE, clipped, meet, plain_text};
+pub(crate) use cell::clipped;
+use cell::{Composer, SQUARE, meet, plain_text};
 use grid::{Axis, Grid};
+pub use insert::{SheetPart, SheetRow, SheetView};
 use look::Bar;
 use paging::{Box, Frame, HEADINGS, MarginBox, Paging, Part};
 use reading::{SheetReader, Shown, named};
@@ -51,6 +52,8 @@ use reading::{SheetReader, Shown, named};
 const GRID_LINE: f32 = 5.0;
 /// Space between bars or pictures and the edges of their cell.
 const MARK_MARGIN: f32 = 10.0;
+/// How far in twips what goes on in the next piece of a sheet reaches into it.
+const SEAM: f32 = 1.0;
 const BLACK: Rgb = Rgb(0, 0, 0);
 const WHITE: Rgb = Rgb(255, 255, 255);
 
@@ -81,29 +84,11 @@ pub fn layout_workbook<'l>(
             _ => Ok(()),
         }
     };
-    // Text boxes and headers are laid out like text documents.
-    let mut doc = WordDocument::default();
-    doc.settings.no_leading = true;
-    doc.settings.word_lines = false;
-    doc.styles.default_run = book.default_font.clone();
-    doc.metadata.language = book.metadata.language.clone();
+    let doc = settings(book);
     let mut reader = is_read.then(|| Reader::new(&doc));
     let mut structure = Structure::default();
-    let mut composer = Composer {
-        flow: Flow {
-            doc: &doc,
-            fonts: FontSet::new(library, book.fonts.clone()),
-            diagnostics: Diagnostics::default(),
-            counters: Counters::default(),
-            shows_page_count: false,
-            notes_before: HashMap::new(),
-            endnotes: Vec::new(),
-            halo_pixels: PIXEL_BUDGET,
-            text_spills: true,
-        },
-        widths: Default::default(),
-        tag: 0,
-    };
+    let fonts = FontSet::new(library, book.fonts.clone());
+    let mut composer = Composer::new(Flow::for_objects(&doc, fonts));
     let mut sheets = Vec::new();
     let mut page_count = 0;
     let is_printed = |sheet: &&Sheet| !sheet.hidden && !sheet.print.is_off;
@@ -119,15 +104,10 @@ pub fn layout_workbook<'l>(
             sheets.push((grid, boxes, vec![part]));
             continue;
         }
-        let boxes = sheet.objects.iter().map(|object| place(&grid, object));
-        let boxes: Vec<_> = boxes.collect();
-        let bounds = sheet.objects.iter().zip(&boxes).map(|(object, own)| {
-            let [x, y] = reach(&object.drawing, own);
-            [own[0] - x, own[1] - y, own[2] + x, own[3] + y]
-        });
+        let (boxes, bounds) = boxes(&grid);
         let paging = Paging {
             grid: &grid,
-            boxes: &bounds.collect::<Vec<_>>(),
+            boxes: &bounds,
             ends: Default::default(),
             check: &check,
         };
@@ -165,14 +145,7 @@ pub fn layout_workbook<'l>(
             });
         }
         let mut reader = reader.as_mut().map(SheetReader::new);
-        let mut objects = Vec::new();
-        for (object, own) in grid.sheet.objects.iter().zip(boxes) {
-            let mut drawing = Cow::Borrowed(&*object.drawing);
-            if let Some(reader) = &mut reader {
-                reader.object(drawing.to_mut());
-            }
-            objects.push(draw_object(&mut composer.flow, &drawing, own)?);
-        }
+        let objects = draw_objects(&mut composer, grid, boxes, reader.as_mut())?;
         for part in parts {
             check(pages.len())?;
             if let Some(reader) = &mut reader {
@@ -256,6 +229,16 @@ pub fn layout_workbook<'l>(
     Ok((layout, composer.flow.diagnostics))
 }
 
+/// A document whose text is laid out like that in text boxes and headers of a workbook.
+fn settings(book: &Workbook) -> WordDocument {
+    let mut doc = WordDocument::default();
+    doc.settings.no_leading = true;
+    doc.settings.word_lines = false;
+    doc.styles.default_run = book.default_font.clone();
+    doc.metadata.language = book.metadata.language.clone();
+    doc
+}
+
 /// The cells of all visible sheets, with tabs between columns.
 pub fn workbook_text(book: &Workbook) -> String {
     let mut out = String::new();
@@ -287,6 +270,18 @@ fn sheet_text(book: &Workbook, sheet: &Sheet, out: &mut String) {
     if last.is_some() {
         out.push('\n');
     }
+}
+
+/// Where the objects of a sheet are, and the same with what turned ones need around.
+fn boxes(grid: &Grid) -> (Vec<Box>, Vec<Box>) {
+    let objects = &grid.sheet.objects;
+    let boxes: Vec<_> = objects.iter().map(|own| place(grid, own)).collect();
+    let bounds = objects.iter().zip(&boxes).map(|(object, own)| {
+        let [x, y] = reach(&object.drawing, own);
+        [own[0] - x, own[1] - y, own[2] + x, own[3] + y]
+    });
+    let bounds = bounds.collect();
+    (boxes, bounds)
 }
 
 /// Where an object is on its sheet, from the first cell.
@@ -352,6 +347,24 @@ fn reach(drawing: &Drawing, own: &Box) -> [i64; 2] {
     [across, down].map(|more| (more / 2.0).max(0.0) as i64)
 }
 
+/// Draws the objects of a sheet, each in its own box.
+fn draw_objects(
+    composer: &mut Composer,
+    grid: &Grid,
+    boxes: &[Box],
+    mut reader: Option<&mut SheetReader>,
+) -> Result<Vec<Vec<Item>>> {
+    let objects = grid.sheet.objects.iter().zip(boxes);
+    let drawn = objects.map(|(object, own)| {
+        let mut drawing = Cow::Borrowed(&*object.drawing);
+        if let Some(reader) = &mut reader {
+            reader.object(drawing.to_mut());
+        }
+        draw_object(&mut composer.flow, &drawing, own)
+    });
+    drawn.collect()
+}
+
 /// Draws an object into its box on the sheet. Positions count from the top
 /// left corner of the box.
 fn draw_object(flow: &mut Flow, drawing: &Drawing, own: &Box) -> Result<Vec<Item>> {
@@ -405,6 +418,8 @@ struct Block {
     columns: Vec<Slot>,
     rows: Vec<Slot>,
     area: Area,
+    /// Rows right above and below whose borders count, although others draw them.
+    near: [Option<u32>; 2],
 }
 
 /// Draws one page in twips of the document, before it is scaled.
@@ -560,6 +575,7 @@ impl Painter<'_, '_, '_, '_, '_> {
                     columns: columns.clone(),
                     rows: rows.clone(),
                     area,
+                    near: [None; 2],
                 })?;
             }
             all_rows.extend(rows);
@@ -626,20 +642,32 @@ impl Painter<'_, '_, '_, '_, '_> {
 
     fn fills(&mut self, block: &Block) {
         let grid = self.grid;
-        for row in &block.rows {
+        let fill = |row: u32, column: u32| {
+            let merge = grid.merge(row, column);
+            let (row, column) = merge.map_or((row, column), |m| (m.top, m.left));
+            grid.format(row, column).fill
+        };
+        for (index, row) in block.rows.iter().enumerate() {
+            // The next colour covers this, so that nothing shines through between them.
+            let below = block.near[1].filter(|_| index + 1 == block.rows.len());
+            let more = |column: u32| {
+                below
+                    .and_then(|row| fill(row, column))
+                    .map_or(0.0, |_| SEAM)
+            };
             let mut open: Option<(Area, Rgb)> = None;
             for column in &block.columns {
-                let merge = grid.merge(row.index, column.index);
-                let origin = merge.map_or([row.index, column.index], |m| [m.top, m.left]);
-                let fill = grid.format(origin[0], origin[1]).fill;
+                let fill = fill(row.index, column.index);
                 let own = Area {
                     x: column.start,
                     y: row.start,
                     width: column.size,
-                    height: row.size,
+                    height: row.size + more(column.index),
                 };
                 match (&mut open, fill) {
-                    (Some((area, color)), Some(fill)) if *color == fill => {
+                    (Some((area, color)), Some(fill))
+                        if *color == fill && area.height == own.height =>
+                    {
                         let end = (area.x + area.width).max(own.x + own.width);
                         area.x = area.x.min(own.x);
                         area.width = end - area.x;
@@ -775,11 +803,11 @@ impl Painter<'_, '_, '_, '_, '_> {
         };
         // A border shows only on the page of its cell, so there are no cells
         // before the first one and after the last one.
-        let near = |slots: &[Slot]| -> Vec<Option<u32>> {
+        let near = |slots: &[Slot], [before, after]: [Option<u32>; 2]| -> Vec<Option<u32>> {
             let own = slots.iter().map(|slot| Some(slot.index));
-            [None].into_iter().chain(own).chain([None]).collect()
+            [before].into_iter().chain(own).chain([after]).collect()
         };
-        let (across, down) = (near(&columns), near(rows));
+        let (across, down) = (near(&columns, [None; 2]), near(rows, block.near));
         let mut xs: Vec<f32> = columns.iter().map(|slot| slot.start).collect();
         xs.push(right.start + right.size);
         let mut ys: Vec<f32> = rows.iter().map(|slot| slot.start).collect();
@@ -805,12 +833,18 @@ impl Painter<'_, '_, '_, '_, '_> {
             .collect();
         let wide = |border: Option<Border>| border.map_or(0, |border| border.width.0);
         let mut out = Vec::new();
-        for (x, line) in xs.iter().zip(&vertical) {
+        for (index, (x, line)) in xs.iter().zip(&vertical).enumerate() {
+            let below = down.last().copied().flatten();
+            let beside = |column: usize| Some([below?, across[column]?]);
+            let next = below.and_then(|_| self.edge(beside(index), beside(index + 1), false));
             for (from, to, border) in stretches(line) {
                 let width = border.width.0;
                 let start = ys[from].round() as i32;
                 let left = (x - width as f32 / 2.0).round() as i32;
-                let height = ys[to].round() as i32 - start;
+                let mut height = ys[to].round() as i32 - start;
+                if to == rows.len() && next == Some(border) {
+                    height += SEAM as i32;
+                }
                 out.extend(border_items(left, start, width, height, border));
             }
         }
@@ -957,7 +991,13 @@ impl Painter<'_, '_, '_, '_, '_> {
 
     fn links(&mut self, block: &Block) {
         let grid = self.grid;
+        let (Some(first), Some(last)) = (block.rows.first(), block.rows.last()) else {
+            return;
+        };
         for (index, (range, target)) in grid.sheet.links.iter().enumerate() {
+            if range.bottom < first.index || range.top > last.index {
+                continue;
+            }
             let area = meet(self.area(block, range), block.area);
             if area.width > 0.0 && area.height > 0.0 {
                 let mut link = Item::Link(area, target.clone());

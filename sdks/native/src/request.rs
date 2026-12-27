@@ -161,20 +161,21 @@ pub(crate) fn convert(
 pub(crate) fn write_document(
     engine: &Engine,
     document: &[u8],
-    images: &[u8],
+    files: &[u8],
 ) -> Result<(Vec<u8>, Value), Value> {
     let started = Instant::now();
     let document: Document = serde_json::from_slice(document).map_err(|e| wrong(&e.to_string()))?;
-    let document = document.build(images).map_err(|message| wrong(&message))?;
+    let (document, mut found) = document.build(engine, files)?;
     let pdf = engine
         .write_document(&document)
         .map_err(|error| failed(&error))?;
+    found.extend(pdf.diagnostics);
     let report = json!({
         "ok": true,
         "to": "pdf",
         "pages": pdf.pages,
         "milliseconds": started.elapsed().as_secs_f64() * 1000.0,
-        "diagnostics": list(&pdf.diagnostics),
+        "diagnostics": list(&found),
     });
     Ok((pdf.bytes, report))
 }

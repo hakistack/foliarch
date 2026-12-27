@@ -7,6 +7,7 @@ use foliarch_core::word::{Alignment, CellAlign, Rgb};
 use super::chart::Chart;
 use super::code::Code;
 use super::figure::{Figure, Wrap};
+use super::insert::{Sheet, Slide};
 use super::table::{Cell, Table};
 use super::text::Text;
 
@@ -35,6 +36,10 @@ pub enum Element {
     Contents(Contents),
     /// Content that is drawn as one piece.
     Figure(Box<Figure>),
+    /// Cells of a workbook.
+    Sheet(Box<Sheet>),
+    /// A slide of a presentation.
+    Slide(Slide),
     /// Boxes side by side in as many lines as they need.
     Wrap(Wrap),
     /// More space between what is above and below, in points. It disappears
@@ -79,7 +84,7 @@ macro_rules! elements {
     };
 }
 
-elements!(Text Panel Row Table List Image Chart Code Line Contents Figure Wrap);
+elements!(Text Panel Row Table List Image Chart Code Line Contents Figure Wrap Sheet Slide);
 
 macro_rules! texts {
     ($($name:ty)*) => {$(

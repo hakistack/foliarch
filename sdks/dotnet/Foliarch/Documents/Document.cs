@@ -229,7 +229,10 @@ public sealed class Document(string? title = null) : Pages<Document>
     /// <c>PdfStandards.PdfA2a | PdfStandards.PdfUA1</c>.
     /// </summary>
     /// <param name="standards">The standards.</param>
-    /// <param name="now">When the file is made; by default the present.</param>
+    /// <param name="now">
+    /// When the file is made; by default the present. Formulas in a <see cref="Sheet"/> take it as
+    /// well.
+    /// </param>
     public Document Standards(PdfStandards standards, DateTime? now = null)
     {
         (this.standards, made) = (standards, now);
@@ -313,7 +316,7 @@ public sealed class Document(string? title = null) : Pages<Document>
         File.WriteAllBytes(path, ToPdf());
     }
 
-    internal (ReadOnlyMemory<byte> Document, byte[] Images) Write()
+    internal (ReadOnlyMemory<byte> Document, byte[] Files) Write()
     {
         var to = new DocumentWriter();
         to.Start();
@@ -323,8 +326,8 @@ public sealed class Document(string? title = null) : Pages<Document>
         if (standards != PdfStandards.None)
         {
             to.Member("standards", DocumentConverter.Names(standards));
-            to.Member("now", DocumentConverter.Moment(made));
         }
+        to.Member("now", DocumentConverter.Moment(made));
         if (style is not null)
         {
             to.Member("style", style.Format);
@@ -339,7 +342,7 @@ public sealed class Document(string? title = null) : Pages<Document>
         WritePages(to);
         to.Members("parts", parts, static (to, part) => part.Write(to));
         // They are known after all elements.
-        to.ImageLengths();
+        to.FileLengths();
         to.End();
         return to.Finish();
     }

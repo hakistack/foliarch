@@ -97,7 +97,7 @@ fn a_word_document_is_read_like_it_is_written() {
 
     let engine = Engine::builder().build();
     let (mut doc, _) = engine.read_word(&docx.build()).unwrap();
-    let (structure, _) = read_structure(&mut doc, true);
+    let (structure, _) = read_structure(&mut doc, true, None);
     let (mut layout, _) = layout_word(&doc, &FONTS, engine.limits()).unwrap();
     layout.structure = Some(structure.into());
     assert_eq!(

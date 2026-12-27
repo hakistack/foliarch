@@ -505,7 +505,7 @@ public sealed class Image(byte[] file) : Element
     internal override void Write(DocumentWriter to)
     {
         to.Start("image");
-        to.Member("image", (int?)to.Image(file));
+        to.Member("image", (int?)to.File(file));
         to.Member("description", description);
         to.Member("width", width);
         to.Member("height", height);

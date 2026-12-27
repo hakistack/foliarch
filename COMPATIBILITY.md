@@ -91,7 +91,7 @@ Recognised but not readable: txt.
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, Word documents with PDF files that Word wrote, and HTML with Chrome | 89 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, Word documents with PDF files that Word wrote, and HTML with Chrome | 90 |
 | supported | Implemented and compared with LibreOffice on the reference corpus, or HTML with Chrome; no test of its own | 6 |
 | partial | Works with the listed limitations | 27 |
 | experimental | Implemented, but not compared with a reference | 1 |
@@ -224,6 +224,7 @@ Recognised but not readable: txt.
 | PDF | Subset fonts, text extraction, links, outline, metadata | experimental |  |
 | PDF | PDF/A-2b and PDF/A-2u | validated | Not for finished PDF files. No PDF/A-1, 3 or 4 |
 | PDF | PDF/A-2a and PDF/UA-1 with headings, lists, tables, links, notes, descriptions and languages | validated | Not from scans. Charts in files without a description are described by their values |
+| PDF | Sheets of workbooks and slides inside of documents from code | validated | Not in HTML and Word templates. A sheet that is wider than its place gets smaller; its columns never continue on another page, and its own page breaks, headers and footers do not count |
 | PDF | Encryption, forms | missing |  |
 | Search | Words with typing and reading errors, phrases, excluded words | validated | Every word of a query counts the same. Chinese and Japanese text is not divided into words |
 | Search | Places of the words on scanned pages | validated | Other documents have no pages in the index |

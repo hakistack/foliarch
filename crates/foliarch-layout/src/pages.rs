@@ -29,6 +29,7 @@ use crate::flow::{
 };
 use crate::fonts::{FontLibrary, FontSet};
 use crate::halo::PIXEL_BUDGET;
+use crate::insert::Inserts;
 use crate::lines::{Obstacle, Turn};
 use crate::numbering::Counters;
 use crate::shape::{Cells, FieldValues};
@@ -49,19 +50,24 @@ pub fn layout_word<'l>(
     library: &'l FontLibrary,
     limits: &Limits,
 ) -> Result<(Layout<'l>, Diagnostics)> {
-    layout_word_to(doc, library, limits, None)
+    layout_word_to(doc, library, limits, None, None)
 }
 
 /// Paginates a word-processing document as [`layout_word`] does, and gives each page to the
 /// sink as soon as nothing can change it. The layout has the other pages: all of them if the
-/// document has objects outside of its text, notes or links to its own places.
+/// document has objects outside of its text, notes or links to its own places. `inserts` has
+/// what the document shows of others.
 pub fn layout_word_to<'l>(
     doc: &WordDocument,
     library: &'l FontLibrary,
     limits: &Limits,
+    inserts: Option<&Inserts<'l>>,
     mut sink: Option<&mut dyn PageSink>,
 ) -> Result<(Layout<'l>, Diagnostics)> {
-    let mut fonts = FontSet::new(library, doc.fonts.clone());
+    let mut fonts = match inserts {
+        Some(own) => own.fonts.shared_with(doc.fonts.clone()),
+        None => FontSet::new(library, doc.fonts.clone()),
+    };
     let mut diagnostics = None;
     let mut page_count = 0;
     let mut notes_before = HashMap::new();
@@ -88,6 +94,7 @@ pub fn layout_word_to<'l>(
                 endnotes: Vec::new(),
                 halo_pixels: PIXEL_BUDGET,
                 text_spills: false,
+                inserts: inserts.map_or(&[], |own| &own.all),
             },
             limits,
             page_count,

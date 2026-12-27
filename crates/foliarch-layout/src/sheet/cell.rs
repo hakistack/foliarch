@@ -96,6 +96,16 @@ pub(super) struct Composer<'d, 'l> {
     pub tag: u32,
 }
 
+impl<'d, 'l> Composer<'d, 'l> {
+    pub fn new(flow: Flow<'d, 'l>) -> Self {
+        Self {
+            flow,
+            widths: HashMap::new(),
+            tag: 0,
+        }
+    }
+}
+
 impl Composer<'_, '_> {
     /// Width of the widest digit in twips.
     pub fn digit_width(&mut self, font: &RunProps) -> Result<f64> {
@@ -821,7 +831,7 @@ fn shorten(run: &mut crate::display::GlyphRun, clip: Area) {
 }
 
 /// Items of which only the part inside an area shows.
-pub(super) fn clipped(items: Vec<Item>, area: Area) -> Item {
+pub(crate) fn clipped(items: Vec<Item>, area: Area) -> Item {
     let path: Arc<[PathCommand]> = SQUARE.into();
     Item::Group(Group {
         transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],

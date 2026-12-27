@@ -3,7 +3,8 @@
 //!
 //! A [`Document`] has content one below the other: [`Text`], [`Table`], [`Row`]
 //! with parts side by side, [`Panel`], [`List`], [`Image`], [`Chart`], [`Code`],
-//! [`Line`] and [`Contents`]. They can be inside of each other. The engine that also lays
+//! [`Line`] and [`Contents`]. A [`Sheet`] of a workbook and a [`Slide`] of a presentation
+//! are content as well. They can be inside of each other. The engine that also lays
 //! out the documents of Foliarch divides them into pages.
 //!
 //! ```no_run
@@ -38,6 +39,7 @@ mod chart;
 mod code;
 mod element;
 mod figure;
+mod insert;
 mod table;
 mod text;
 
@@ -50,15 +52,20 @@ pub use chart::{Chart, Side};
 pub use code::{Code, Correction};
 pub use element::{Contents, Element, Image, Layer, Line, List, Panel, Row, Shadow};
 pub use figure::{Figure, Wrap};
+pub use foliarch_core::sheet::Workbook;
+pub use foliarch_core::slide::Presentation;
 pub use foliarch_core::word::Rgb;
 pub use foliarch_core::{Diagnostic, Diagnostics, Error, Limits, Result};
-use foliarch_layout::{Destination, FontSet, Item, PageSink, layout_word_to, read_structure};
+use foliarch_layout::{
+    Destination, FontSet, Inserts, Item, PageSink, layout_word_to, read_structure,
+};
 pub use foliarch_layout::{FontLibrary, Layout};
+pub use insert::{Sheet, Slide};
 pub use table::{Cell, Column, Table};
 pub use text::{Span, Style, Text};
 
 pub use crate::standard::{Archive, Standards};
-use build::{Drawings, Heading, Known, MAX_PAGE, build, length};
+use build::{Drawings, Heading, Known, MAX_PAGE, Placed, build, length};
 
 /// The page number of a heading can change the table of contents, which can
 /// move the heading. After this many attempts the last one counts.
@@ -422,18 +429,24 @@ impl Document {
     ) -> Result<(Layout<'l>, Diagnostics)> {
         let mut known = Known::default();
         let mut drawings = Drawings::new(fonts, limits, !self.standards.is_empty());
+        let is_read = self.standards.needs_structure();
+        let mut inserts = Placed {
+            all: Inserts::new(fonts, limits, self.language.clone(), is_read),
+            slides: HashMap::new(),
+            sheets: HashMap::new(),
+        };
         let mut structure = None;
-        let mut build = |known: &Known| {
-            let mut built = build(self, known, &mut drawings)?;
-            if self.standards.needs_structure() {
-                structure = Some(read_structure(&mut built.doc, false));
+        let mut build = |known: &Known, inserts: &mut Placed<'l>| {
+            let mut built = build(self, known, &mut drawings, inserts)?;
+            if is_read {
+                structure = Some(read_structure(&mut built.doc, false, Some(&inserts.all)));
             }
             Ok::<_, Error>(built)
         };
-        let mut built = build(&known)?;
+        let mut built = build(&known, &mut inserts)?;
         if built.shows_pages {
             known = built.known;
-            built = build(&known)?;
+            built = build(&known, &mut inserts)?;
         }
         // Page numbers in the content and pages without an end need all pages at once.
         let is_known = |part: &Part| part.page.is_none_or(|page| !page.is_continuous);
@@ -446,7 +459,8 @@ impl Document {
         let (layout, mut diagnostics) = loop {
             let given = checked.sink.is_some();
             let sink = given.then_some(&mut checked as &mut dyn PageSink);
-            let (layout, mut diagnostics) = layout_word_to(&built.doc, fonts, limits, sink)?;
+            let (layout, mut diagnostics) =
+                layout_word_to(&built.doc, fonts, limits, Some(&inserts.all), sink)?;
             let is_measured = built.measure(&layout.bookmarks);
             if !built.shows_pages && !is_measured {
                 break (layout, diagnostics);
@@ -468,10 +482,11 @@ impl Document {
                 break (layout, diagnostics);
             }
             known = built.known;
-            built = build(&known)?;
+            built = build(&known, &mut inserts)?;
             attempts += 1;
         };
         diagnostics.extend(drawings.diagnostics);
+        diagnostics.extend(inserts.all.diagnostics);
         let mut layout = layout;
         if let Some((structure, found)) = structure {
             layout.structure = Some(structure.into());

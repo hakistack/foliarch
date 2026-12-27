@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
+use std::ptr;
 use std::sync::Arc;
 
 use foliarch_core::drawing::{
@@ -22,12 +23,13 @@ use foliarch_core::word::{
     TextDirection, VerticalMerge, Width, WordDocument,
 };
 use foliarch_core::{Diagnostics, Error, Limits, Result, Twips};
-use foliarch_layout::{Destination, FontLibrary};
+use foliarch_layout::{Destination, FontLibrary, Inserts, SheetPart, SheetView};
 
 use super::chart::Chart;
 use super::code::Code;
 use super::element::{Contents, Element, Image, Layer, Line, List, Panel, Row, Track};
 use super::figure::{Figure, Wrap};
+use super::insert::{Sheet, Slide};
 use super::table::{Cell, Table};
 use super::text::Text;
 use super::{Document, Page, Part};
@@ -235,6 +237,15 @@ impl<'f> Drawings<'f> {
     }
 }
 
+/// The slides and sheets of a document, which several attempts share, by the address of their
+/// elements.
+pub(crate) struct Placed<'f> {
+    pub all: Inserts<'f>,
+    /// Number of the insert, and its width and height.
+    pub slides: HashMap<*const Slide, (usize, [Twips; 2])>,
+    pub sheets: HashMap<*const Sheet, Vec<SheetPart>>,
+}
+
 /// Formatting used lately, which content that looks the same shares.
 struct Recent<S>(Vec<S>);
 
@@ -263,6 +274,7 @@ struct Builder<'r, 'd, 'f> {
     document: &'r Document,
     known: &'r Known,
     drawings: &'d mut Drawings<'f>,
+    inserts: &'d mut Placed<'f>,
     headings: Vec<Heading>,
     shows_pages: bool,
     lists: HashMap<u32, Numbers>,
@@ -275,15 +287,17 @@ struct Builder<'r, 'd, 'f> {
     texts: Recent<Arc<Block>>,
 }
 
-pub(crate) fn build<'r>(
+pub(crate) fn build<'r, 'f>(
     document: &'r Document,
     known: &'r Known,
-    drawings: &mut Drawings,
+    drawings: &mut Drawings<'f>,
+    inserts: &mut Placed<'f>,
 ) -> Result<Built> {
     let mut builder = Builder {
         document,
         known,
         drawings,
+        inserts,
         headings: Vec::new(),
         shows_pages: false,
         lists: HashMap::new(),
@@ -467,6 +481,8 @@ impl<'r> Builder<'r, '_, '_> {
                 Element::Contents(contents) => self.contents(*contents, place),
                 Element::Figure(figure) => vec![Block::Paragraph(self.figure(figure, place)?)],
                 Element::Wrap(wrap) => self.wrap(wrap, place)?,
+                Element::Sheet(sheet) => self.workbook(sheet, place)?,
+                Element::Slide(slide) => vec![Block::Paragraph(self.slide(slide, place)?)],
                 Element::Space(points) => {
                     more += length(*points).0;
                     continue;
@@ -1035,23 +1051,87 @@ impl<'r> Builder<'r, '_, '_> {
         } else {
             return wrong("an image is not a PNG, JPEG, GIF, WebP or SVG file");
         };
-        let [width, height] = pixels.map(|side| side * 15.0);
-        let room = [place.width - place.indent, place.height].map(|side| side as f32);
-        let asked = [image.width, image.height].map(|side| side.map(|side| length(side).0 as f32));
-        let natural = match asked {
+        let natural = pixels.map(|side| side * 15.0);
+        let asked = [image.width, image.height];
+        let most = match asked {
             [None, None] => 1.0,
             _ => f32::INFINITY,
         };
-        let limits = asked
-            .into_iter()
-            .chain(room.map(Some))
-            .zip([width, height, width, height]);
-        let scale = limits.filter_map(|(most, side)| Some(most? / side));
-        let scale = scale.fold(natural, f32::min);
-        let sides = [width, height].map(|side| Twips((side * scale) as i32).max(Twips(1)));
+        let sides = fitted(natural, asked, most, place);
         let mut drawing = Drawing::new(content, sides[0], sides[1]);
         drawing.description.clone_from(&image.description);
         Ok(alone(drawing, image.alignment, place))
+    }
+
+    fn slide(&mut self, slide: &'r Slide, place: &Place) -> Result<Paragraph> {
+        let known = self.inserts.slides.get(&ptr::from_ref(slide)).copied();
+        let (index, size) = match known {
+            Some(known) => known,
+            None => {
+                let count = slide.presentation.slides.len();
+                if !(1..=count).contains(&slide.number) {
+                    return wrong(format!(
+                        "there is no slide {}, as the presentation has {count}",
+                        slide.number
+                    ));
+                }
+                let all = &mut self.inserts.all;
+                let own = all.slide(&slide.presentation, slide.number - 1)?;
+                self.inserts.slides.insert(slide, own);
+                own
+            }
+        };
+        let natural = size.map(|side| side.0.max(1) as f32);
+        let sides = fitted(natural, [slide.width, slide.height], f32::INFINITY, place);
+        let drawing = Drawing::new(DrawingContent::Insert(index), sides[0], sides[1]);
+        Ok(alone(drawing, slide.alignment, place))
+    }
+
+    /// Tables that have a piece of the sheet in each row.
+    fn workbook(&mut self, sheet: &'r Sheet, place: &Place) -> Result<Vec<Block>> {
+        let room = place.width - place.indent;
+        let key = ptr::from_ref(sheet);
+        if !self.inserts.sheets.contains_key(&key) {
+            let (index, range) = sheet.find()?;
+            let view = SheetView {
+                range,
+                header_rows: sheet.header_rows,
+                width: sheet.width.map(|width| length(width).max(Twips(MIN_SIDE))),
+                room: [Twips(room), Twips(place.height)],
+            };
+            let parts = self.inserts.all.sheet(&sheet.book, index, &view)?;
+            self.inserts.sheets.insert(key, parts);
+        }
+        let parts = &self.inserts.sheets[&key];
+        let blocks = parts.iter().map(|part| {
+            let before = match place.props(sheet.alignment).alignment {
+                Some(Alignment::Center) => (room - part.width.0) / 2,
+                Some(Alignment::End) => room - part.width.0,
+                _ => 0,
+            };
+            let inside = Place {
+                indent: 0,
+                alignment: None,
+                ..place.clone()
+            };
+            let rows = part.rows.iter().map(|row| {
+                let content = DrawingContent::Insert(row.insert);
+                let drawing = Drawing::new(content, part.width, row.height);
+                TableRow {
+                    height: Some(RowHeight::Exact(row.height)),
+                    cant_split: true,
+                    header: row.is_header,
+                    cells: vec![TableCell {
+                        blocks: vec![Block::Paragraph(alone(drawing, None, &inside))],
+                        ..blank()
+                    }],
+                    ..TableRow::default()
+                }
+            });
+            let indent = place.indent + before.max(0);
+            grid(vec![part.width.0], rows.collect(), indent, place.rtl)
+        });
+        Ok(blocks.collect())
     }
 
     /// Formatting that text without its own has at a place.
@@ -1352,6 +1432,20 @@ fn alone(drawing: Drawing, alignment: Option<Alignment>, place: &Place) -> Parag
         runs: vec![object(drawing)],
         ..Paragraph::default()
     }
+}
+
+/// The largest width and height with the proportions of `natural` that a place has room for and
+/// that are not more than those asked for in points, or than `most` times the natural ones.
+fn fitted(natural: [f32; 2], asked: [Option<f32>; 2], most: f32, place: &Place) -> [Twips; 2] {
+    let room = [place.width - place.indent, place.height].map(|side| Some(side as f32));
+    let asked = asked.map(|side| side.map(|side| length(side).0 as f32));
+    let limits = asked
+        .into_iter()
+        .zip(natural)
+        .chain(room.into_iter().zip(natural));
+    let scale = limits.filter_map(|(most, side)| Some(most? / side));
+    let scale = scale.fold(most, f32::min);
+    natural.map(|side| Twips((side * scale) as i32).max(Twips(1)))
 }
 
 fn object(drawing: Drawing) -> Run {

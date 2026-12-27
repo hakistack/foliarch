@@ -523,7 +523,7 @@ impl Engine {
         if !standards.needs_structure() {
             return self.write_pages(doc, standards, None);
         }
-        let (structure, found) = read_structure(doc, true);
+        let (structure, found) = read_structure(doc, true, None);
         let mut pdf = self.write_pages(doc, standards, Some(structure.into()))?;
         pdf.diagnostics.extend(found);
         Ok(pdf)
@@ -537,7 +537,7 @@ impl Engine {
     ) -> Result<Pdf> {
         let (fonts, limits) = (self.fonts()?, self.limits());
         foliarch_pdf::write_pdf(standards, limits, |sink| {
-            let (mut layout, found) = layout_word_to(doc, fonts, limits, sink)?;
+            let (mut layout, found) = layout_word_to(doc, fonts, limits, None, sink)?;
             layout.structure = structure.clone();
             Ok((layout, doc.metadata.clone(), found))
         })

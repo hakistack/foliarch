@@ -4,13 +4,14 @@
 //! styles, and after a fifth one the drawing of a diagram, which the slide shows
 //! with `<dgm:relIds r:dm="rId2" r:lo="rId4" r:qs="rId5" r:cs="rId6"/>`. Its data,
 //! layout, style and colours follow; without data, those that refer to the
-//! drawing are used.
+//! drawing are used. The slide is also put into a report.
 #![no_main]
 
 use std::io::{Cursor, Write};
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use foliarch::document::{Document, Slide, Standards};
 use foliarch::{ConvertOptions, Engine, Format, Limits, Moment};
 use libfuzzer_sys::fuzz_target;
 use zip::write::SimpleFileOptions;
@@ -94,5 +95,10 @@ fuzz_target!(|data: &[u8]| {
         let mut options = ConvertOptions::new(format);
         options.now = Moment::parse("2026-12-23T11:04");
         let _ = ENGINE.convert(&package, &options);
+    }
+    let options = ConvertOptions::new(Format::Pdf);
+    if let Ok((deck, _)) = ENGINE.read_presentation(&package, &options) {
+        let report = Document::new().language("en").title("S").with(Slide::new(deck, 1));
+        let _ = ENGINE.write_document(&report.standards(Standards::new().accessible()));
     }
 });

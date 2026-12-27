@@ -20,6 +20,8 @@ use crate::changes;
 use crate::display::{Area, Item, is_tagged, untag};
 use crate::drawing::{Float, Object, Site, Top};
 use crate::fonts::FontSet;
+use crate::halo::PIXEL_BUDGET;
+use crate::insert::Insert;
 use crate::lines::{Line, LineFormat, Turn, break_lines};
 use crate::numbering::{Counters, Label};
 use crate::ruby::RubyFormat;
@@ -523,6 +525,26 @@ pub(crate) struct Flow<'d, 'l> {
     /// Whether text that is higher than its shape also goes on above it, as in
     /// workbooks. Otherwise it only does so below.
     pub text_spills: bool,
+    /// Content of other documents that this one shows.
+    pub inserts: &'d [Insert],
+}
+
+impl<'d, 'l> Flow<'d, 'l> {
+    /// For objects and cells instead of a text with pages.
+    pub fn for_objects(doc: &'d WordDocument, fonts: FontSet<'l>) -> Self {
+        Self {
+            doc,
+            fonts,
+            diagnostics: Diagnostics::default(),
+            counters: Counters::default(),
+            shows_page_count: false,
+            notes_before: HashMap::new(),
+            endnotes: Vec::new(),
+            halo_pixels: PIXEL_BUDGET,
+            text_spills: true,
+            inserts: &[],
+        }
+    }
 }
 
 impl Flow<'_, '_> {

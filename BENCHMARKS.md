@@ -818,6 +818,13 @@ footers, boxes in lines and parts. Of 10,000 with one level of them inside of ot
 laid out, and of 3,000 with two levels 1,517. None of these lost a word or had one outside of its
 page. The others were refused, because a chart, box or code had no room.
 
+Sheets and slides inside of documents were checked with 420 files of seven formats chosen at random,
+of which 390 can be read. All of these were laid out, and 611 of 5.2 million letters were missing.
+In the files that were looked at, they belonged to the headers and footers of the sheets, which are
+left out on purpose, to dates of slides, or to words that the sheet's own pages cut in two. With
+PDF/A-2a and PDF/UA-1, 32 files were refused, nearly all for images without a description, and
+veraPDF found no mistake in the 356 results that it checked.
+
 A reader of barcodes (zxing-cpp) read all of 400 random QR codes and barcodes.
 
 ## An invoice from an HTML template takes 8 milliseconds
@@ -896,6 +903,10 @@ boxes of a table with 5,000 rows or more do not: they are made again for the wid
 for the heights of the rows and for drawing, which takes time. Keeping them took 4.5 seconds and
 611 MB for 50,000 rows. Tables whose rows depend on each other, such as those with `rowspan`,
 still keep them.
+
+A sheet of a workbook inside of a document from code costs a little more than on its own: one with
+50,000 rows and five columns took 2.9 s and 276 MB, against 2.3 s and 184 MB for the conversion of
+the file.
 
 An engine that also reads the rows one by one needs 62 MB for the same 50,000 rows.
 

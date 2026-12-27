@@ -162,6 +162,44 @@ public sealed class DocumentTests : IDisposable
     }
 
     [Fact]
+    public void SheetsAndSlidesOfFilesAreContent()
+    {
+        var rows = string.Concat(Enumerable.Range(1, 100).Select(row => $"{row},value {row}\n"));
+        var table = Encoding.UTF8.GetBytes("Number,Value\n" + rows);
+        PdfResult Create(params Element[] content) => converter.CreatePdf(new Document().Add(content));
+        var whole = Create(new Sheet(table, format: "csv").HeaderRows(1).Center());
+        Assert.InRange(whole.Pages, 2, 3);
+        Assert.Equal(1, Create(new Sheet(table, format: "csv").Range("A1:B9").Width(100).Right()).Pages);
+
+        var slides = Deck("Hello");
+        Assert.Equal(1, Create(new Row().Fill(new Slide(slides, 1)).Fill(new Slide(slides, 1).Height(50).Center())).Pages);
+
+        FoliarchErrorKind Kind(Element element) =>
+            Assert.Throws<FoliarchException>(() => Create(element)).Kind;
+        Assert.Equal(FoliarchErrorKind.UnknownFormat, Kind(new Sheet(table)));
+        Assert.Equal(FoliarchErrorKind.UnsupportedConversion, Kind(new Sheet(slides)));
+        Assert.Equal(FoliarchErrorKind.InvalidDocument, Kind(new Slide(slides, 2)));
+        Assert.Equal(FoliarchErrorKind.InvalidDocument, Kind(new Sheet(table, "Other", "csv")));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Slide(slides, 0));
+    }
+
+    /// <summary>A presentation in the flat form of OpenDocument with one slide.</summary>
+    private static byte[] Deck(string text) => Encoding.UTF8.GetBytes($"""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+          xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+          xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+          xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+          office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.presentation">
+          <office:body><office:presentation><draw:page draw:name="one">
+            <draw:frame svg:x="2cm" svg:y="2cm" svg:width="9cm" svg:height="3cm">
+              <draw:text-box><text:p>{text}</text:p></draw:text-box>
+            </draw:frame>
+          </draw:page></office:presentation></office:body>
+        </office:document>
+        """);
+
+    [Fact]
     public void WhatCannotBeLaidOutIsAnError()
     {
         FoliarchErrorKind Kind(Element element) =>

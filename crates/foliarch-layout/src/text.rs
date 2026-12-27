@@ -91,7 +91,8 @@ impl<'d> Writer<'d> {
             DrawingContent::Picture(_)
             | DrawingContent::Canvas(_)
             | DrawingContent::Chart(_)
-            | DrawingContent::PdfPage(..) => {}
+            | DrawingContent::PdfPage(..)
+            | DrawingContent::Insert(_) => {}
             DrawingContent::Stage(stage) => self.boxes.push(&stage.blocks),
             DrawingContent::Shape(shape) => {
                 // Linked boxes repeat the text of the first one.

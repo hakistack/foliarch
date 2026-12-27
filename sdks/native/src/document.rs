@@ -4,12 +4,16 @@
 //! out keep the usual value there, and unknown ones are errors. Colours are numbers like
 //! `0xRRGGBB`, and lengths are in points.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use foliarch::document as out;
+use foliarch::{ConvertOptions, Diagnostics, Engine, Format, Moment};
 use serde::Deserialize;
+use serde_json::Value;
 
-use crate::request::standards;
+use crate::request::{failed, standards, wrong};
 
 /// Changes something if there is a value for it.
 fn set<T, V>(value: T, by: Option<V>, change: impl FnOnce(T, V) -> T) -> T {
@@ -53,7 +57,7 @@ pub(crate) struct Document {
     language: Option<String>,
     /// Names of the standards that the file follows.
     standards: Option<String>,
-    /// When the file is made, for the standards.
+    /// When the file is made, for the standards and for the formulas of workbooks.
     now: Option<String>,
     page: Option<Page>,
     style: Option<Style>,
@@ -70,8 +74,8 @@ pub(crate) struct Document {
     parts: Vec<Part>,
     right_to_left: bool,
     show_boxes: bool,
-    /// Lengths of the images, which follow each other in the other argument.
-    images: Vec<usize>,
+    /// Lengths of the files, which follow each other in the other argument.
+    files: Vec<usize>,
 }
 
 #[derive(Default, Deserialize)]
@@ -158,6 +162,8 @@ enum Element {
     Contents(Contents),
     Figure(Figure),
     Wrap(Wrap),
+    Sheet(Sheet),
+    Slide(Slide),
     Space(f32),
     PageBreak,
     PageBreakUnless(f32),
@@ -331,10 +337,42 @@ struct List {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Image {
-    /// Position in [`Document::images`].
+    /// Position in [`Document::files`].
     image: usize,
     /// What it shows. Decoration has an empty one.
     description: Option<String>,
+    width: Option<f32>,
+    height: Option<f32>,
+    align: Option<Align>,
+}
+
+/// A workbook or presentation.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    /// Position in [`Document::files`].
+    file: usize,
+    /// File extension, for content that does not show what it is.
+    format: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sheet {
+    source: Source,
+    name: Option<String>,
+    range: Option<String>,
+    header_rows: Option<u32>,
+    width: Option<f32>,
+    align: Option<Align>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Slide {
+    source: Source,
+    /// From 1.
+    number: usize,
     width: Option<f32>,
     height: Option<f32>,
     align: Option<Align>,
@@ -444,35 +482,96 @@ struct Contents {
     levels: Option<u8>,
 }
 
-/// Images that every place with the same number shares.
-type Images = [Arc<[u8]>];
+/// Files that every place with the same number shares.
+pub(crate) struct Files<'e> {
+    engine: &'e Engine,
+    now: Option<Moment>,
+    all: Vec<Arc<[u8]>>,
+    books: RefCell<HashMap<usize, Arc<out::Workbook>>>,
+    presentations: RefCell<HashMap<usize, Arc<out::Presentation>>>,
+    found: RefCell<Diagnostics>,
+}
+
+impl<'e> Files<'e> {
+    /// Divides what follows each other.
+    fn new(engine: &'e Engine, lengths: &[usize], mut bytes: &[u8]) -> Result<Self, Value> {
+        let mut all = Vec::with_capacity(lengths.len());
+        for length in lengths {
+            let split = bytes.split_at_checked(*length);
+            let short = || wrong("the files are shorter than their lengths say");
+            let (file, after) = split.ok_or_else(short)?;
+            all.push(file.into());
+            bytes = after;
+        }
+        if !bytes.is_empty() {
+            return Err(wrong("the files are longer than their lengths say"));
+        }
+        Ok(Self {
+            engine,
+            now: None,
+            all,
+            books: RefCell::default(),
+            presentations: RefCell::default(),
+            found: RefCell::default(),
+        })
+    }
+
+    fn get(&self, number: usize) -> Result<&Arc<[u8]>, Value> {
+        let file = self.all.get(number);
+        file.ok_or_else(|| wrong("a file is missing"))
+    }
+
+    /// Reads a file once. `known` has those that were read before.
+    fn read<T>(
+        &self,
+        own: &Source,
+        known: &RefCell<HashMap<usize, Arc<T>>>,
+        read: impl FnOnce(&Engine, &[u8], &ConvertOptions) -> foliarch::Result<(T, Diagnostics)>,
+    ) -> Result<Arc<T>, Value> {
+        if let Some(known) = known.borrow().get(&own.file) {
+            return Ok(known.clone());
+        }
+        let mut options = ConvertOptions::new(Format::Pdf);
+        options.now = self.now;
+        if let Some(format) = &own.format {
+            let format = Format::from_extension(format);
+            options.from = Some(format.ok_or_else(|| wrong("format has a wrong value"))?);
+        }
+        let file = self.get(own.file)?;
+        let (read, found) = read(self.engine, file, &options).map_err(|error| failed(&error))?;
+        self.found.borrow_mut().extend(found);
+        let read = Arc::new(read);
+        known.borrow_mut().insert(own.file, read.clone());
+        Ok(read)
+    }
+}
 
 /// Gives a document or a part what both can have.
 macro_rules! with_pages {
-    ($target:ident, $own:expr, $images:expr) => {{
+    ($target:ident, $own:expr, $files:expr) => {{
         if let Some(page) = $own.page {
             $target = $target.page(page.build());
         }
         if let Some(header) = $own.header {
-            $target = $target.header(header.build($images)?);
+            $target = $target.header(header.build($files)?);
         }
         if let Some(footer) = $own.footer {
-            $target = $target.footer(footer.build($images)?);
+            $target = $target.footer(footer.build($files)?);
         }
         if let Some(header) = $own.first_header {
-            $target = $target.first_header(header.build($images)?);
+            $target = $target.first_header(header.build($files)?);
         }
         if let Some(footer) = $own.first_footer {
-            $target = $target.first_footer(footer.build($images)?);
+            $target = $target.first_footer(footer.build($files)?);
         }
         if let Some(layer) = $own.behind {
-            $target = $target.behind(layer.build($images)?);
+            $target = $target.behind(layer.build($files)?);
         }
         if let Some(layer) = $own.in_front {
-            $target = $target.in_front(layer.build($images)?);
+            $target = $target.in_front(layer.build($files)?);
         }
         for element in $own.content {
-            $target = $target.with(element.build($images)?);
+            $target = $target.with(element.build($files)?);
         }
     }};
 }
@@ -489,25 +588,25 @@ impl Page {
 }
 
 impl Document {
-    /// The document for the engine. `bytes` has the images.
-    pub fn build(self, bytes: &[u8]) -> Result<out::Document, String> {
-        let mut rest = bytes;
-        let mut images = Vec::with_capacity(self.images.len());
-        for length in &self.images {
-            let split = rest.split_at_checked(*length);
-            let (image, after) = split.ok_or("the images are shorter than their lengths say")?;
-            images.push(image.into());
-            rest = after;
-        }
-        if !rest.is_empty() {
-            return Err("the images are longer than their lengths say".into());
-        }
-
+    /// The document for the engine, and what is lost of the workbooks and presentations in it.
+    /// `bytes` has the files.
+    pub fn build(
+        self,
+        engine: &Engine,
+        bytes: &[u8],
+    ) -> Result<(out::Document, Diagnostics), Value> {
+        let mut files = Files::new(engine, &self.files, bytes)?;
+        files.now = match &self.now {
+            Some(now) => Some(Moment::parse(now).ok_or_else(|| wrong("now has a wrong value"))?),
+            None => None,
+        };
         let mut document = out::Document::new();
         document = set(document, self.title, out::Document::title);
         document = set(document, self.author, out::Document::author);
         document = set(document, self.language, out::Document::language);
-        document = document.standards(standards(self.standards.as_deref(), self.now.as_deref())?);
+        document = document.standards(
+            standards(self.standards.as_deref(), self.now.as_deref()).map_err(|own| wrong(&own))?,
+        );
         if self.style.is_some() {
             document = document.style(styled!(out::Style::new(), self.style));
         }
@@ -517,37 +616,37 @@ impl Document {
         document = set(document, self.gap, out::Document::gap);
         document = when(document, self.right_to_left, out::Document::right_to_left);
         document = when(document, self.show_boxes, out::Document::show_boxes);
-        with_pages!(document, self, &images);
+        with_pages!(document, self, &files);
         for part in self.parts {
-            document = document.part(part.build(&images)?);
+            document = document.part(part.build(&files)?);
         }
-        Ok(document)
+        Ok((document, files.found.into_inner()))
     }
 }
 
 impl Part {
-    fn build(self, images: &Images) -> Result<out::Part, String> {
+    fn build(self, files: &Files) -> Result<out::Part, Value> {
         let mut part = out::Part::new();
-        with_pages!(part, self, images);
+        with_pages!(part, self, files);
         Ok(set(part, self.first_number, out::Part::number_from))
     }
 }
 
 impl Layer {
-    fn build(self, images: &Images) -> Result<out::Layer, String> {
-        Ok(out::Layer::new(self.content.build(images)?).turn(self.turn))
+    fn build(self, files: &Files) -> Result<out::Layer, Value> {
+        Ok(out::Layer::new(self.content.build(files)?).turn(self.turn))
     }
 }
 
 impl Element {
-    fn build(self, images: &Images) -> Result<out::Element, String> {
+    fn build(self, files: &Files) -> Result<out::Element, Value> {
         Ok(match self {
             Self::Text(own) => own.build().into(),
-            Self::Panel(own) => own.build(images)?.into(),
-            Self::Row(own) => own.build(images)?.into(),
-            Self::Table(own) => own.build(images)?.into(),
-            Self::List(own) => own.build(images)?.into(),
-            Self::Image(own) => own.build(images)?.into(),
+            Self::Panel(own) => own.build(files)?.into(),
+            Self::Row(own) => own.build(files)?.into(),
+            Self::Table(own) => own.build(files)?.into(),
+            Self::List(own) => own.build(files)?.into(),
+            Self::Image(own) => own.build(files)?.into(),
             Self::Chart(own) => own.build().into(),
             Self::Code(own) => own.build().into(),
             Self::Line(own) => out::Line::new(own.width, own.color.into()).into(),
@@ -555,8 +654,10 @@ impl Element {
                 let contents = out::Contents::new();
                 set(contents, own.levels, out::Contents::levels).into()
             }
-            Self::Figure(own) => own.build(images)?.into(),
-            Self::Wrap(own) => own.build(images)?.into(),
+            Self::Figure(own) => own.build(files)?.into(),
+            Self::Wrap(own) => own.build(files)?.into(),
+            Self::Sheet(own) => own.build(files)?.into(),
+            Self::Slide(own) => own.build(files)?.into(),
             Self::Space(points) => out::Element::Space(points),
             Self::PageBreak => out::Element::PageBreak,
             Self::PageBreakUnless(points) => out::Element::PageBreakUnless(points),
@@ -598,10 +699,10 @@ impl Span {
 }
 
 impl Panel {
-    fn build(self, images: &Images) -> Result<out::Panel, String> {
+    fn build(self, files: &Files) -> Result<out::Panel, Value> {
         let mut panel = out::Panel::new();
         for element in self.content {
-            panel = panel.with(element.build(images)?);
+            panel = panel.with(element.build(files)?);
         }
         let panel = set(panel, self.padding, |panel, [vertical, horizontal]| {
             panel.padding(vertical, horizontal)
@@ -636,10 +737,10 @@ impl Panel {
 }
 
 impl Row {
-    fn build(self, images: &Images) -> Result<out::Row, String> {
+    fn build(self, files: &Files) -> Result<out::Row, Value> {
         let mut row = out::Row::new();
         for (track, panel) in self.parts {
-            let panel = panel.build(images)?;
+            let panel = panel.build(files)?;
             row = match track {
                 Track::Fixed(points) => row.fixed(points, panel),
                 Track::Share(share) => row.share(share, panel),
@@ -654,7 +755,7 @@ impl Row {
 }
 
 impl Table {
-    fn build(self, images: &Images) -> Result<out::Table, String> {
+    fn build(self, files: &Files) -> Result<out::Table, Value> {
         let columns = self.columns.into_iter().map(|column| {
             let own = match column.width {
                 Track::Fixed(points) => out::Column::fixed(points),
@@ -668,13 +769,13 @@ impl Table {
         });
         let mut table = out::Table::new(columns);
         for row in self.header {
-            table = table.header(cells(row, images)?);
+            table = table.header(cells(row, files)?);
         }
         for row in self.rows {
-            table = table.row(cells(row, images)?);
+            table = table.row(cells(row, files)?);
         }
         for row in self.footer {
-            table = table.footer(cells(row, images)?);
+            table = table.footer(cells(row, files)?);
         }
         if self.header_style.is_some() {
             // The usual one is bold.
@@ -699,9 +800,9 @@ impl Table {
     }
 }
 
-fn cells(row: Vec<Cell>, images: &Images) -> Result<Vec<out::Cell>, String> {
+fn cells(row: Vec<Cell>, files: &Files) -> Result<Vec<out::Cell>, Value> {
     let cells = row.into_iter().map(|cell| {
-        let own = out::Cell::new(cell.content.build(images)?);
+        let own = out::Cell::new(cell.content.build(files)?);
         let own = set(own, cell.columns, out::Cell::columns);
         Ok(set(own, cell.rows, out::Cell::rows))
     });
@@ -709,26 +810,26 @@ fn cells(row: Vec<Cell>, images: &Images) -> Result<Vec<out::Cell>, String> {
 }
 
 impl List {
-    fn build(self, images: &Images) -> Result<out::List, String> {
+    fn build(self, files: &Files) -> Result<out::List, Value> {
         let mut list = match self.first {
             Some(first) => out::List::numbers_from(first),
             None => out::List::bullets(),
         };
         for item in self.items {
-            list = list.item(item.build(images)?);
+            list = list.item(item.build(files)?);
         }
         Ok(set(list, self.gap, out::List::gap))
     }
 }
 
 impl Figure {
-    fn build(self, images: &Images) -> Result<out::Figure, String> {
-        let mut figure = out::Figure::new(self.content.build(images)?);
+    fn build(self, files: &Files) -> Result<out::Figure, Value> {
+        let mut figure = out::Figure::new(self.content.build(files)?);
         for layer in self.behind {
-            figure = figure.behind(layer.build(images)?);
+            figure = figure.behind(layer.build(files)?);
         }
         for layer in self.in_front {
-            figure = figure.in_front(layer.build(images)?);
+            figure = figure.in_front(layer.build(files)?);
         }
         let figure = set(figure, self.width, out::Figure::width);
         let figure = set(figure, self.height, out::Figure::height);
@@ -744,10 +845,10 @@ impl Figure {
 }
 
 impl Wrap {
-    fn build(self, images: &Images) -> Result<out::Wrap, String> {
+    fn build(self, files: &Files) -> Result<out::Wrap, Value> {
         let mut wrap = out::Wrap::new();
         for item in self.items {
-            wrap = wrap.item(item.build(images)?);
+            wrap = wrap.item(item.build(files)?);
         }
         let wrap = set(wrap, self.gap, |wrap, [across, down]| {
             wrap.gap(across, down)
@@ -761,13 +862,41 @@ impl Wrap {
 }
 
 impl Image {
-    fn build(self, images: &Images) -> Result<out::Image, String> {
-        let data = images.get(self.image).ok_or("an image is missing")?;
+    fn build(self, files: &Files) -> Result<out::Image, Value> {
+        let data = files.get(self.image)?;
         let image = out::Image::new(data.clone());
         let image = set(image, self.description, out::Image::description);
         let image = set(image, self.width, out::Image::width);
         let image = set(image, self.height, out::Image::height);
         Ok(aligned!(image, self.align))
+    }
+}
+
+impl Sheet {
+    fn build(self, files: &Files) -> Result<out::Sheet, Value> {
+        let book = files.read(&self.source, &files.books, Engine::read_workbook)?;
+        let sheet = set(out::Sheet::new(book), self.name, out::Sheet::name);
+        let sheet = set(sheet, self.range, out::Sheet::range);
+        let sheet = set(sheet, self.header_rows, out::Sheet::header_rows);
+        let sheet = set(sheet, self.width, out::Sheet::width);
+        Ok(aligned!(sheet, self.align))
+    }
+}
+
+impl Slide {
+    fn build(self, files: &Files) -> Result<out::Slide, Value> {
+        let all = files.read(
+            &self.source,
+            &files.presentations,
+            Engine::read_presentation,
+        )?;
+        let slide = set(
+            out::Slide::new(all, self.number),
+            self.width,
+            out::Slide::width,
+        );
+        let slide = set(slide, self.height, out::Slide::height);
+        Ok(aligned!(slide, self.align))
     }
 }
 
