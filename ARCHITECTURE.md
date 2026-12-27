@@ -32,7 +32,7 @@ bytes ──► foliarch-ooxml ──► WordDocument ──► foliarch-layout 
 | `foliarch-layout` | Fonts, shaping, lines, tables, pages, plain text, what the content means (`structure`) | know about file formats |
 | `foliarch-pdf` | PDF output; documents described in code (`document`) | move anything on the page |
 | `foliarch-html` | HTML and CSS: elements, styles, boxes, lines, pages | run scripts, open what the caller does not allow |
-| `foliarch-template` | Templates of several files, their data, and Scribra, which fills them | know about pages |
+| `foliarch-template` | HTML templates of several files, Word templates, their data, and Scribra, which fills them | know about pages |
 | `foliarch` | Detection, conversion table, `Engine`, files | contain conversion logic |
 | `foliarch-cli` | Arguments, batches, JSON | contain conversion logic |
 | `foliarch-native` in `sdks/native` | C functions for other languages: memory, threads, JSON | contain conversion logic |
@@ -311,6 +311,13 @@ be deep inside of each other.
 each part comes from, so that a mistake is reported in the file and line that have it. Scribra
 then compiles the result once. Values in styles, which Scribra refuses there, are filled in
 afterwards and may only have harmless signs.
+
+Word templates (`word/`) stay Word documents. `compose.rs` finds the tags of each part, although Word
+divides text into runs as it likes, decides what each block repeats, and moves its tags around those
+elements, so that Scribra gets XML with tags in the right places. `finish.rs` reads what comes out
+and gives repeated content its own identifiers, and cells the paragraph that they need. All other
+parts of the file are copied as they are. The usual reader for DOCX makes the pages, so a
+template looks like any other document.
 
 ## Differences are data
 

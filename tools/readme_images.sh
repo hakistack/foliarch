@@ -13,6 +13,8 @@ done
 for name in invoice report statement certificate; do
   "$foliarch" render "docs/templates/$name.html" --data "docs/templates/$name.json" -o "$work/t-$name.pdf"
 done
+"$foliarch" convert docs/templates/contract.docx -o "$work/w-template.pdf"
+"$foliarch" render docs/templates/contract.docx --data docs/templates/contract.json -o "$work/w-contract.pdf"
 cargo run --quiet -p foliarch-pdf --example gallery -- "$work"
 cargo run --quiet -p foliarch-pdf --example invoice -- "$work/bill.pdf"
 
@@ -34,4 +36,5 @@ picture() {
 mkdir -p docs/images
 picture office proposal:1:620 review:1:380 budget:1:620
 picture templates t-invoice:1:520 t-report:1:520 t-statement:1:520 t-certificate:1:340
+picture word w-template:1:640 w-contract:1:640
 picture code figures:1:620 bill:1:620 catalogue:2:440

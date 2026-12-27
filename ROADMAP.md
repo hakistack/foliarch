@@ -95,6 +95,12 @@ HTML with CSS on pages, without a browser: blocks, flex, grid, floats, tables, c
 `@page` with headers and page numbers, QR codes and barcodes. Templates with layouts and
 parts that Scribra fills, for Rust, .NET and the command line.
 
+## Done: Word documents as templates, first version
+
+Values, repeated rows, paragraphs and words, conditions, pictures, QR codes, barcodes and links in
+Word documents, which become PDF files or Word documents, for Rust, .NET and the command line.
+[The guide](docs/word-templates.md#what-does-not-work) has the known limits.
+
 ## Done: PDF/A and accessible PDF files, first version
 
 PDF/A-2b and 2u from every format. PDF/A-2a and PDF/UA-1 from every format but scans, with
@@ -113,8 +119,7 @@ Known limits are in [the guide](docs/html-templates.md#what-works-and-what-does-
 
 In this order:
 
-1. Word documents as templates, with fields, repeated rows and parts that depend on data. Sheets
-   and slides inside of a document.
+1. Sheets and slides inside of a document from code or a template.
 2. Electronic invoices (Factur-X), which are PDF/A-3 files with the data in XML.
 3. Existing PDF files: joining, dividing, stamping, encrypting, signing, forms.
 

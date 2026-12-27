@@ -851,6 +851,24 @@ As a command that starts anew for each document, Foliarch takes 0.08 to 0.09 s f
 templates and headless Chrome 0.45 to 0.52 s (median of 7 runs, from the same HTML). Most of
 Foliarch's time goes to listing the fonts of the system.
 
+## A contract from a Word template takes 7 milliseconds
+
+Measured on 2026-12-27 on 8 processors with `docs/templates/contract.docx`, which has a page, a table,
+a list and a QR code. Compiling the template takes 0.5 ms, once. Filling it takes 1 ms and gives the
+Word document; its PDF file takes another 6 ms. With one compiled template and one engine, 1,000
+contracts take 6.9 s in one thread and 1.9 s in four, which is 520 per second.
+
+As a command that starts anew, a contract with 120 lines on 7 pages takes 0.1 s, and one with
+10,000 lines on 501 pages 1.4 s and 168 MB of memory.
+
+To see what filling a template does to the rest of a document, up to 40% of the texts of 300 public
+Word documents were replaced with tags for the same words, 10,735 in all, some divided by Word's
+runs, and blocks were put around paragraphs and rows. All 300 filled documents have the text and
+the number of pages of the original, and Microsoft's validator for Open XML finds nothing in them
+that it does not find in the original. When the blocks of 400 other documents repeated their content
+three times, it found repeated numbers of old text boxes (VML) in two of them and of a tracked
+change in one.
+
 ## A table with 50,000 rows needs 243 MB from code and 224 MB from HTML
 
 Measured on 2026-12-27 on 8 processors with 16 GB of memory. The table has five columns, borders,

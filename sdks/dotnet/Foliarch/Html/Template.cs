@@ -16,14 +16,15 @@ public sealed record TemplateOptions
     public Assets? Assets { get; init; }
 
     /// <summary>
-    /// Size and margins of the pages; by default US Letter with margins of one centimetre. A rule
-    /// <c>@page</c> in a style sheet wins over them.
+    /// Size and margins of the pages of HTML; by default US Letter with margins of one
+    /// centimetre. A rule <c>@page</c> in a style sheet wins over them. Word documents have their own.
     /// </summary>
     public Page? Page { get; init; }
 
     /// <summary>
     /// Standards that the PDF files follow; none by default. Their title is the <c>title</c> of the
-    /// template and their language the <c>lang</c> of <c>html</c>.
+    /// template and their language the <c>lang</c> of <c>html</c>. A Word document has both in its
+    /// properties and styles.
     /// </summary>
     public PdfStandards Standards { get; init; }
 
@@ -50,7 +51,7 @@ public sealed record TemplateOptions
     public JsonNamingPolicy? Naming { get; init; } = JsonNamingPolicy.SnakeCaseLower;
 }
 
-/// <summary>Compiles HTML templates. See <see cref="DocumentConverter.Templates"/>.</summary>
+/// <summary>Compiles HTML and Word templates. See <see cref="DocumentConverter.Templates"/>.</summary>
 public sealed class TemplateLoader
 {
     private readonly DocumentConverter converter;
@@ -61,7 +62,7 @@ public sealed class TemplateLoader
     /// Reads and compiles a template. Keep it to fill it many times: it does not notice when the
     /// file changes.
     /// </summary>
-    /// <param name="path">Path of the file, in UTF-8.</param>
+    /// <param name="path">Path of the file: HTML in UTF-8, or a Word document (.docx or .dotx).</param>
     /// <param name="options">What the template can do.</param>
     /// <exception cref="FoliarchException">
     /// The template has mistakes; <see cref="FoliarchException.Problems"/> has their places.
@@ -74,7 +75,20 @@ public sealed class TemplateLoader
         {
             options = options with { Assets = new Assets(Path.GetDirectoryName(Path.GetFullPath(path))) };
         }
-        return converter.Compile(path, File.ReadAllText(path), options);
+        var content = File.ReadAllBytes(path);
+        return converter.Compile(path, content, options);
+    }
+
+    /// <summary>Compiles a Word document (.docx or .dotx), or HTML in UTF-8.</summary>
+    /// <param name="template">Content of the file.</param>
+    /// <param name="options">What the template can do.</param>
+    /// <exception cref="FoliarchException">
+    /// The template has mistakes; <see cref="FoliarchException.Problems"/> has their places.
+    /// </exception>
+    public Template FromBytes(byte[] template, TemplateOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        return converter.Compile("template", template, options ?? new TemplateOptions());
     }
 
     /// <summary>Compiles a template that is given as text.</summary>
@@ -86,7 +100,7 @@ public sealed class TemplateLoader
     public Template FromString(string template, TemplateOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(template);
-        return converter.Compile("template", template, options ?? new TemplateOptions());
+        return converter.Compile("template", Encoding.UTF8.GetBytes(template), options ?? new TemplateOptions());
     }
 }
 
@@ -148,6 +162,8 @@ public sealed class Template : IDisposable
     internal PdfResult RenderPdf(byte[] model, CancellationToken cancellation) =>
         converter.Fill(handle, "pdf", model, options, cancellation);
 
+    internal byte[] RenderDocx(byte[] model) => converter.Fill(handle, "docx", model, options, default).Output;
+
     internal string RenderHtml(byte[] model) =>
         Encoding.UTF8.GetString(converter.Fill(handle, "html", model, options, default).Output);
 }
@@ -165,7 +181,10 @@ public sealed class FilledTemplate
     }
 
     /// <summary>Makes the PDF file.</summary>
-    /// <param name="cancellation">Ends the work on the pages when it is cancelled.</param>
+    /// <param name="cancellation">
+    /// Ends the work on the pages when it is cancelled. The pages of a Word document are not
+    /// interrupted once they are begun.
+    /// </param>
     /// <exception cref="FoliarchException">
     /// The model does not fit the template, or the document cannot be laid out.
     /// </exception>
@@ -181,7 +200,17 @@ public sealed class FilledTemplate
     public Task<PdfResult> RenderPdfAsync(CancellationToken cancellation = default) =>
         Task.Run(() => RenderPdf(cancellation), cancellation);
 
-    /// <summary>Returns the HTML that would become the PDF file.</summary>
-    /// <exception cref="FoliarchException">The model does not fit the template.</exception>
+    /// <summary>
+    /// Returns the filled Word document (.docx), to be edited or sent. Only for Word templates.
+    /// </summary>
+    /// <exception cref="FoliarchException">
+    /// The model does not fit the template, or the template is HTML.
+    /// </exception>
+    public byte[] RenderDocx() => template.RenderDocx(model);
+
+    /// <summary>Returns the HTML that would become the PDF file. Only for HTML templates.</summary>
+    /// <exception cref="FoliarchException">
+    /// The model does not fit the template, or the template is a Word document.
+    /// </exception>
     public string RenderHtml() => template.RenderHtml(model);
 }

@@ -1,9 +1,11 @@
-//! HTML templates with data, layouts and partials.
+//! HTML and Word templates with data.
 //!
 //! [Scribra](https://crates.io/crates/scribra) fills the templates: `{{ customer.name }}`
 //! writes a value, and attributes such as `sb-for` and `sb-if` repeat elements or leave them
 //! out. This crate adds what documents need besides: files that include others, layouts with
 //! slots, and values in styles.
+//!
+//! A [`WordTemplate`] is a document that someone wrote in Word, with the same `{{ … }}`.
 //!
 //! ```
 //! use foliarch_template::{Model, Sources, Templates};
@@ -25,6 +27,7 @@
 mod compose;
 mod model;
 mod scan;
+mod word;
 
 use std::cell::Cell;
 use std::fmt;
@@ -36,11 +39,12 @@ use foliarch_core::{Error, Result, TemplateProblem};
 use scribra::syntax::diagnostics::Severity;
 use scribra::{Capabilities, HtmlOptions, Limits, Options};
 
-use compose::{Composed, File, MARKS, STYLE, STYLE_FUNCTION, compose};
+use compose::{Composed, MARKS, STYLE, STYLE_FUNCTION, compose};
 pub use foliarch_html::{Html, Sources};
 pub use model::Model;
 /// The engine that fills the templates, for functions that a program adds.
 pub use scribra;
+pub use word::WordTemplate;
 
 /// Bytes of one file of a template.
 const MAX_FILE: u64 = 4 << 20;
@@ -73,6 +77,7 @@ pub struct Templates {
     timeout: Option<Duration>,
     setup: Option<Arc<Setup>>,
     engine: OnceLock<scribra::Engine>,
+    word_engine: OnceLock<scribra::Engine>,
 }
 
 impl fmt::Debug for Templates {
@@ -96,6 +101,7 @@ impl Templates {
     fn changed(mut self, change: impl FnOnce(&mut Self)) -> Self {
         change(&mut self);
         self.engine = OnceLock::new();
+        self.word_engine = OnceLock::new();
         self
     }
 
@@ -154,15 +160,9 @@ impl Templates {
 
     /// Reads and compiles a file by its name in the sources.
     pub fn load(&self, name: &str) -> Result<Template> {
-        let text = self.read(name).map_err(|message| {
-            Error::Template(vec![TemplateProblem {
-                file: name.to_owned(),
-                line: 1,
-                column: 1,
-                code: "template.source".into(),
-                message: format!("the template cannot be read: {message}"),
-            }])
-        })?;
+        let text = self
+            .read(name)
+            .map_err(|message| unreadable(name, &message))?;
         self.compile_named(name, &text)
     }
 
@@ -186,13 +186,22 @@ impl Templates {
         let engine = self.engine();
         let main = engine
             .compile_html_named(name, &composed.text, &options)
-            .map_err(|error| problems(&error, |at| composed.origin(at)))?;
+            .map_err(|error| {
+                problems(&error, |at: usize, code: &str, text: &str| {
+                    composed.problem(at, code, text)
+                })
+            })?;
         let mut values = Vec::with_capacity(composed.values.len());
         for (file, range) in &composed.values {
             let file = &composed.files[*file];
             let value = engine
                 .compile_named(&file.name, &file.text[range.clone()])
-                .map_err(|error| problems(&error, |at| (file, range.start + at)))?;
+                .map_err(|error| {
+                    let place = |at: usize, code: &str, text: &str| {
+                        file.problem(range.start + at, code, text)
+                    };
+                    problems(&error, place)
+                })?;
             values.push(value);
         }
         Ok(Template(Arc::new(Compiled {
@@ -211,41 +220,50 @@ impl Templates {
 
     fn engine(&self) -> &scribra::Engine {
         self.engine.get_or_init(|| {
-            let options = Options {
-                strict_variables: !self.allows_missing,
-                relaxed_member_access: self.allows_missing,
-                relaxed_target_access: self.allows_missing,
-                ..Options::default()
-            };
-            let limits = Limits {
-                loop_limit: 1_000_000,
-                limit_to_string: MAX_OUTPUT,
-                output_limit: Some(MAX_OUTPUT),
-                max_instructions: Some(100_000_000),
-                timeout: Some(self.timeout.unwrap_or(Duration::from_secs(10))),
-                max_collection_size: Some(1_000_000),
-                ..Limits::strict()
-            };
             let capabilities = Capabilities {
                 include: false,
                 clock: self.now.is_some(),
                 raw_html: self.allows_raw_html,
             };
-            let mut builder = scribra::Engine::builder()
-                .options(options)
-                .limits(limits)
-                .capabilities(capabilities)
+            self.builder(capabilities)
                 .pure_function(STYLE_FUNCTION, |text: Option<String>| {
                     style_value(text.unwrap_or_default())
-                });
-            if let Some(now) = self.now {
-                builder = builder.clock(move || model::present(NOW.get().unwrap_or(now)));
-            }
-            if let Some(setup) = &self.setup {
-                builder = setup(builder);
-            }
-            builder.build()
+                })
+                .build()
         })
+    }
+
+    fn options(&self) -> Options {
+        Options {
+            strict_variables: !self.allows_missing,
+            relaxed_member_access: self.allows_missing,
+            relaxed_target_access: self.allows_missing,
+            ..Options::default()
+        }
+    }
+
+    /// An engine with the limits and functions that all kinds of templates have.
+    fn builder(&self, capabilities: Capabilities) -> scribra::EngineBuilder {
+        let limits = Limits {
+            loop_limit: 1_000_000,
+            limit_to_string: MAX_OUTPUT,
+            output_limit: Some(MAX_OUTPUT),
+            max_instructions: Some(100_000_000),
+            timeout: Some(self.timeout.unwrap_or(Duration::from_secs(10))),
+            max_collection_size: Some(1_000_000),
+            ..Limits::strict()
+        };
+        let mut builder = scribra::Engine::builder()
+            .options(self.options())
+            .limits(limits)
+            .capabilities(capabilities);
+        if let Some(now) = self.now {
+            builder = builder.clock(move || model::present(NOW.get().unwrap_or(now)));
+        }
+        if let Some(setup) = &self.setup {
+            builder = setup(builder);
+        }
+        builder
     }
 }
 
@@ -265,10 +283,7 @@ struct Compiled {
 impl Template {
     /// Fills the template and returns HTML.
     pub fn render(&self, data: &Model) -> Result<String> {
-        let before = NOW.replace(data.now);
-        let html = self.fill(data);
-        NOW.set(before);
-        html
+        with_clock(data, || self.fill(data))
     }
 
     fn fill(&self, data: &Model) -> Result<String> {
@@ -278,9 +293,10 @@ impl Template {
             values,
             ..
         } = &*self.0;
-        let html = main
-            .render_value(&data.value)
-            .map_err(|error| hinted(problems(&error, |at| composed.origin(at)), data))?;
+        let html = main.render_value(&data.value).map_err(|error| {
+            let place = |at: usize, code: &str, text: &str| composed.problem(at, code, text);
+            hinted(problems(&error, place), data)
+        })?;
         let html = html.replace(STYLE, "style");
         if values.is_empty() {
             return Ok(html);
@@ -288,7 +304,8 @@ impl Template {
         let mut texts = Vec::with_capacity(values.len());
         for (value, (file, range)) in values.iter().zip(&composed.values) {
             let file = &composed.files[*file];
-            let place = |at: usize| (file, range.start + at);
+            let place =
+                |at: usize, code: &str, text: &str| file.problem(range.start + at, code, text);
             let text = value
                 .render_value(&data.value)
                 .map_err(|error| hinted(problems(&error, place), data))?;
@@ -367,8 +384,29 @@ fn hinted(mut error: Error, data: &Model) -> Error {
     error
 }
 
-/// Turns an error of Scribra into problems with places in the files.
-fn problems<'a>(error: &scribra::Error, origin: impl Fn(usize) -> (&'a File, usize)) -> Error {
+/// Tells the templates what the present is for their data.
+fn with_clock<T>(data: &Model, fill: impl FnOnce() -> T) -> T {
+    let before = NOW.replace(data.now);
+    let out = fill();
+    NOW.set(before);
+    out
+}
+
+fn unreadable(name: &str, message: &str) -> Error {
+    Error::Template(vec![TemplateProblem {
+        file: name.to_owned(),
+        line: 1,
+        column: 1,
+        code: "template.source".into(),
+        message: format!("the template cannot be read: {message}"),
+    }])
+}
+
+/// Turns an error of Scribra into problems. The function knows the places in the files.
+fn problems(
+    error: &scribra::Error,
+    problem: impl Fn(usize, &str, &str) -> TemplateProblem,
+) -> Error {
     let one = [error.to_diagnostic()];
     let all = error.diagnostics().map_or(&one[..], |all| &all.0);
     let is_error = |own: &&scribra::Diagnostic| own.severity == Severity::Error;
@@ -383,12 +421,10 @@ fn problems<'a>(error: &scribra::Error, origin: impl Fn(usize) -> (&'a File, usi
             .location
             .as_ref()
             .map_or(0, |location| location.span.start as usize);
-        let (file, at) = origin(start);
-        found.push(file.problem(at, &code, message));
+        found.push(problem(start, &code, &message));
     }
     if found.is_empty() {
-        let (file, at) = origin(0);
-        found.push(file.problem(at, "SBR", error.message()));
+        found.push(problem(0, "SBR", error.message()));
     }
     Error::Template(found)
 }

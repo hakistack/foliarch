@@ -1,0 +1,24 @@
+{
+  "number": "2026-031",
+  "signed": { "$date": "2026-12-27" },
+  "url": "https://example.com/contracts/2026-031",
+  "company": { "name": "Northwind Studio", "signer": "Amelia Hartmann-Ruiz" },
+  "customer": {
+    "name": "Harbour Ferries",
+    "address": "3 Quay Road, Valencia",
+    "signer": "Tomás Oliveira"
+  },
+  "lines": [
+    { "name": "Interviews and prototype", "note": "With passengers and staff of two routes", "hours": 64, "price": 85.00 },
+    { "name": "Design of all screens", "note": null, "hours": 110, "price": 85.00 },
+    { "name": "Booking and payment", "note": "Cards, transfers and invoices for companies", "hours": 320, "price": 92.50 }
+  ],
+  "subtotal": 44390.00,
+  "vat": 21,
+  "deposit": 10000.00,
+  "conditions": [
+    "The work takes twelve weeks from the day of the deposit.",
+    "Changes to the services are agreed in writing.",
+    "The price includes hosting for the first year."
+  ]
+}

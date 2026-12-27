@@ -230,7 +230,7 @@ fn problem(own: &TemplateProblem) -> Value {
     })
 }
 
-fn success(report: &Report) -> Value {
+pub(crate) fn success(report: &Report) -> Value {
     json!({
         "ok": true,
         "from": report.from.extension(),

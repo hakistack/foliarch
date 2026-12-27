@@ -25,9 +25,9 @@ struct Cli {
 enum Command {
     /// Convert documents to another format.
     Convert(convert::Convert),
-    /// Fill an HTML template with data and make a PDF file of it.
+    /// Fill an HTML or Word template with data and make a PDF file of it.
     Render(render::Render),
-    /// Work with HTML templates.
+    /// Work with templates.
     #[command(subcommand)]
     Template(render::TemplateCommand),
     /// Show format, metadata, page count and unsupported content.

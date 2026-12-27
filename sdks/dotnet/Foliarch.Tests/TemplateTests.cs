@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -161,10 +162,84 @@ public sealed class TemplateTests : IDisposable
         Assert.Equal("shown", Words(converter.CreatePdf(HtmlDocument.FromFile(input))));
     }
 
+    [Fact]
+    public void WordDocumentsAreTemplates()
+    {
+        var path = Path.Combine(folder, "offer.docx");
+        File.WriteAllBytes(path, Docx("<w:p><w:r><w:t>For {{ customer.na</w:t></w:r><w:r><w:t>me }}</w:t></w:r></w:p>"
+            + "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr>"
+            + Cell("{{ for line in lines }}{{ line.name }}")
+            + Cell("{{ line.unit_price | math.format '0.00' }}{{ end }}")
+            + "</w:tr></w:tbl><w:p/>"));
+        var model = new
+        {
+            Customer = new { Name = "A & B" },
+            Lines = new[] { new { Name = "one", UnitPrice = 1.5m }, new { Name = "two", UnitPrice = 20m } },
+        };
+        const string Expected = "For A & B one 1.50 two 20.00";
+
+        var filled = converter.Templates.FromFile(path).WithModel(model);
+        var pdf = filled.RenderPdf();
+        Assert.Equal((1, Expected), (pdf.Pages, Words(pdf)));
+        var docx = filled.RenderDocx();
+        Assert.Equal(Expected, Words(converter.ExtractText(docx)));
+
+        // The result is a Word document that can be a template again.
+        var again = converter.Templates.FromBytes(docx).WithModel(new { });
+        Assert.Equal(Expected, Words(again.RenderPdf()));
+    }
+
+    [Fact]
+    public void WordTemplatesSayWhatTheyCannotDo()
+    {
+        var bad = Docx("<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>{{ if paid }}</w:t></w:r></w:p>");
+        var error = Assert.Throws<FoliarchException>(() => converter.Templates.FromBytes(bad));
+        Assert.Equal(FoliarchErrorKind.Template, error.Kind);
+        Assert.Equal(2, error.Problems[0].Line);
+
+        var good = Docx("<w:p><w:r><w:t>{{ name }}</w:t></w:r></w:p>");
+        var filled = converter.Templates.FromBytes(good).WithModel(new { Name = "x" });
+        Assert.Contains("HTML", Assert.Throws<FoliarchException>(filled.RenderHtml).Message);
+        var sized = converter.Templates.FromBytes(good, new TemplateOptions { Page = Page.A4 }).WithModel(new { Name = "x" });
+        Assert.Equal(FoliarchErrorKind.InvalidArgument, Assert.Throws<FoliarchException>(() => sized.RenderPdf()).Kind);
+        var html = converter.Templates.FromString("<p>x</p>").WithModel(new { });
+        Assert.Contains("Word", Assert.Throws<FoliarchException>(html.RenderDocx).Message);
+    }
+
+    private static string Cell(string text) => $"<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>";
+
+    private static byte[] Docx(string body)
+    {
+        const string Relations = "http://schemas.openxmlformats.org/package/2006/relationships";
+        const string Kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+        const string Types = "http://schemas.openxmlformats.org/package/2006/content-types";
+        const string Main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+        const string Word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        using var file = new MemoryStream();
+        using (var archive = new ZipArchive(file, ZipArchiveMode.Create))
+        {
+            void Add(string name, string content)
+            {
+                using var writer = new StreamWriter(archive.CreateEntry(name).Open());
+                writer.Write(content);
+            }
+
+            Add("[Content_Types].xml", $"<Types xmlns=\"{Types}\"><Default Extension=\"rels\" "
+                + "ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+                + $"<Override PartName=\"/word/document.xml\" ContentType=\"{Main}\"/></Types>");
+            Add("_rels/.rels", $"<Relationships xmlns=\"{Relations}\"><Relationship Id=\"m\" Type=\"{Kind}\" "
+                + "Target=\"word/document.xml\"/></Relationships>");
+            Add("word/document.xml", $"<w:document xmlns:w=\"{Word}\"><w:body>{body}</w:body></w:document>");
+        }
+        return file.ToArray();
+    }
+
     private void Write(string name, string text) => File.WriteAllText(Path.Combine(folder, name), text);
 
-    private string Words(PdfResult pdf) =>
-        string.Join(' ', converter.ExtractText(pdf.Output).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    private string Words(PdfResult pdf) => Words(converter.ExtractText(pdf.Output));
+
+    private static string Words(string text) =>
+        string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 }
 
 public enum State

@@ -5,6 +5,8 @@ certificates as you would for a screen, and let [Scribra](https://crates.io/crat
 fill in the data. The goal is that a template looks in the PDF as it does on the screen, and not
 that any page of the web does. Scripts never run.
 
+For documents that someone writes in Word, there are [Word templates](word-templates.md).
+
 [Complete templates](templates) are beside this guide:
 
 | Template | Shows |

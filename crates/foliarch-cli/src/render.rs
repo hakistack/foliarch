@@ -5,8 +5,10 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use foliarch::html::{self, Page};
-use foliarch::template::{Model, Sources, Template, Templates};
-use foliarch::{Diagnostics, Engine, Error, Format, Moment, Result, Standards, write_atomically};
+use foliarch::template::{Model, Sources, Template, Templates, WordTemplate};
+use foliarch::{
+    ConvertOptions, Diagnostics, Engine, Error, Format, Moment, Result, Standards, write_atomically,
+};
 use serde_json::{Value, json};
 
 use crate::convert::{parse_format, parse_moment};
@@ -17,13 +19,14 @@ const MILLIMETRE: f32 = 72.0 / 25.4;
 
 #[derive(Args)]
 pub(crate) struct Render {
-    /// The template, in HTML.
+    /// The template, in HTML or a Word document (.docx or .dotx).
     template: PathBuf,
     /// JSON file with the data of the template, or - for the standard input. If there are
     /// several, each one makes a document in --outdir with the name of its file.
     #[arg(long, value_name = "FILE")]
     data: Vec<PathBuf>,
-    /// Output format, pdf or html [default: that of --output, or pdf].
+    /// Output format: pdf, html, or docx for a Word document [default: that of --output, or
+    /// pdf].
     #[arg(long, value_parser = parse_format)]
     to: Option<Format>,
     /// Output file. Without it, HTML goes to the standard output and a PDF file next to the
@@ -34,7 +37,7 @@ pub(crate) struct Render {
     #[arg(long, value_name = "DIR")]
     outdir: Option<PathBuf>,
     /// Size of the pages, such as A4, "letter landscape" or "80mm 200mm", unless a style
-    /// sheet says it [default: letter].
+    /// sheet says it [default: letter]. Word documents have their own.
     #[arg(long, value_name = "SIZE", value_parser = parse_page)]
     page_size: Option<Page>,
     /// Margins of the pages in millimetres, unless a style sheet says them [default: 10].
@@ -105,8 +108,20 @@ fn parse_page(text: &str) -> Result<Page, String> {
     html::page(text).ok_or_else(|| message.into())
 }
 
+/// A compiled template.
+enum Source {
+    Html(Template),
+    Word(WordTemplate),
+}
+
+/// Whether a template is a Word document.
+fn is_word(template: &Path) -> bool {
+    use Format::{Docm, Docx, Dotm, Dotx};
+    matches!(Format::from_path(template), Some(Docx | Dotx | Docm | Dotm))
+}
+
 impl TemplateArgs {
-    fn load(&self, template: &Path, timeout: Option<u32>) -> Result<Template> {
+    fn load(&self, template: &Path, timeout: Option<u32>) -> Result<Source> {
         let folder = self
             .assets
             .as_deref()
@@ -123,9 +138,13 @@ impl TemplateArgs {
         }
         // The template itself can be anywhere, as whoever types the command names it.
         let text = std::fs::read(template)?;
+        let name = template.to_string_lossy();
+        if is_word(template) {
+            return templates.compile_word(&name, &text).map(Source::Word);
+        }
         let text = String::from_utf8(text)
-            .map_err(|_| Error::invalid(template.to_string_lossy(), "it is not text in UTF-8"))?;
-        templates.compile_named(&template.to_string_lossy(), &text)
+            .map_err(|_| Error::invalid(&*name, "it is not text in UTF-8"))?;
+        templates.compile_named(&name, &text).map(Source::Html)
     }
 }
 
@@ -220,8 +239,17 @@ impl Render {
     fn plan(&self) -> Result<(Format, Vec<Job<'_>>), String> {
         let named = || Format::from_path(self.output.as_ref()?);
         let to = self.to.or_else(named).unwrap_or(Format::Pdf);
-        if !matches!(to, Format::Pdf | Format::Html) {
-            return Err(format!("a template cannot become {to}, only pdf or html"));
+        let (is_word, other) = match is_word(&self.template) {
+            true => (true, Format::Docx),
+            false => (false, Format::Html),
+        };
+        if to != Format::Pdf && to != other {
+            return Err(format!(
+                "this template cannot become {to}, only pdf or {other}"
+            ));
+        }
+        if is_word && (self.page_size.is_some() || self.margin.is_some()) {
+            return Err("the size and margins of a Word document are those of the template".into());
         }
         let extension = to.extension();
         let output = |data: Option<&Path>| match (&self.output, &self.outdir) {
@@ -267,7 +295,7 @@ impl Render {
     fn document(
         &self,
         engine: &Engine,
-        template: &Template,
+        template: &Source,
         data: Option<&Path>,
         to: Format,
     ) -> Result<Done> {
@@ -276,13 +304,24 @@ impl Render {
             None => Model::from_json("{}")?,
         };
         let started = Instant::now();
-        let (bytes, pages, diagnostics) = match to {
-            Format::Html => (
+        let now = self.templates.now.or_else(local_time);
+        let (bytes, pages, diagnostics) = match (template, to) {
+            (Source::Html(template), Format::Html) => (
                 template.render(&model)?.into_bytes(),
                 None,
                 Diagnostics::default(),
             ),
-            _ => {
+            (Source::Word(template), Format::Docx) => {
+                (template.render(&model)?, None, Diagnostics::default())
+            }
+            (Source::Word(template), _) => {
+                let mut options = ConvertOptions::new(Format::Pdf);
+                options.now = now;
+                options.standards = self.pdf_standard.unwrap_or_default();
+                let (pdf, report) = engine.convert(&template.render(&model)?, &options)?;
+                (pdf, report.pages, report.diagnostics)
+            }
+            (Source::Html(template), _) => {
                 let mut html = template.html(&model)?;
                 let mut page = self.page_size;
                 if let Some(margin) = self.margin {
@@ -294,7 +333,7 @@ impl Render {
                     html = html.page(page);
                 }
                 if let Some(mut standards) = self.pdf_standard {
-                    if let Some(now) = self.templates.now.or_else(local_time) {
+                    if let Some(now) = now {
                         standards = standards.date(now);
                     }
                     html = html.standards(standards);
@@ -397,14 +436,19 @@ impl TemplateCommand {
         let mut code = ExitCode::SUCCESS;
         for path in templates {
             let result = args.load(path, None).and_then(|template| {
-                if let Some(data) = &data {
-                    template.render(data)?;
+                match (&template, &data) {
+                    (Source::Html(template), Some(data)) => drop(template.render(data)?),
+                    (Source::Word(template), Some(data)) => drop(template.render(data)?),
+                    _ => {}
                 }
                 Ok(template)
             });
             match &result {
                 Ok(template) if *json => {
-                    let files: Vec<_> = template.files().collect();
+                    let files: Vec<_> = match template {
+                        Source::Html(template) => template.files().collect(),
+                        Source::Word(template) => vec![template.name()],
+                    };
                     println!("{}", json!({ "input": path, "ok": true, "files": files }));
                 }
                 Ok(_) => println!("{}: no mistakes", path.display()),

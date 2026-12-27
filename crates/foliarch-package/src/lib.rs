@@ -1,11 +1,12 @@
 //! Bounded reader of the ZIP containers and XML parts of documents.
 
-use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{Cursor, Read, Write};
 
 use foliarch_core::{Error, Limits, Result};
 use roxmltree::{Document, ParsingOptions};
-use zip::ZipArchive;
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
 
 /// An open container. Parts are decompressed when read, and all reads share
 /// one budget, so many small entries cannot bypass the expansion limit.
@@ -87,6 +88,45 @@ impl<'a> Package<'a> {
     pub fn read_xml(&mut self, part: &str) -> Result<Option<String>> {
         self.read(part)?.map(|b| decode_xml(part, b)).transpose()
     }
+}
+
+/// Writes a container again with other content for some of its parts, by their names. Parts that it
+/// does not have come at its end, and all others stay as they are.
+pub fn rewrite(
+    bytes: &[u8],
+    parts: &BTreeMap<String, Vec<u8>>,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
+    let failed = |error: zip::result::ZipError| Error::invalid("container", error);
+    let names = Package::open(bytes, limits)?.entries;
+    let changed: HashMap<usize, &str> = parts
+        .keys()
+        .filter_map(|name| Some((*names.get(&name.to_ascii_lowercase())?, &**name)))
+        .collect();
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(failed)?;
+    let mut writer = ZipWriter::new(Cursor::new(Vec::with_capacity(bytes.len())));
+    let write = |writer: &mut ZipWriter<_>, name: &str, data: &[u8]| {
+        writer
+            .start_file(name, SimpleFileOptions::default())
+            .map_err(failed)?;
+        writer.write_all(data).map_err(Error::from)
+    };
+    let own: HashSet<usize> = names.values().copied().collect();
+    for index in 0..archive.len() {
+        if let Some(name) = changed.get(&index) {
+            write(&mut writer, name, &parts[*name])?;
+        } else if own.contains(&index) {
+            // Of parts with the same name, only the first one counts.
+            let entry = archive.by_index_raw(index).map_err(failed)?;
+            writer.raw_copy_file(entry).map_err(failed)?;
+        }
+    }
+    for (name, data) in parts {
+        if !names.contains_key(&name.to_ascii_lowercase()) {
+            write(&mut writer, name, data)?;
+        }
+    }
+    Ok(writer.finish().map_err(failed)?.into_inner())
 }
 
 /// Resolves `.` and `..`. Names only index the archive, so a target that

@@ -59,8 +59,9 @@ use std::ptr;
 
 use foliarch::Engine;
 use foliarch::html::Stop;
-use foliarch::template::Template;
 use serde_json::Value;
+
+use crate::template::Template;
 
 /// Bytes that this library allocated and [`foliarch_buffer_free`] frees.
 #[repr(C)]

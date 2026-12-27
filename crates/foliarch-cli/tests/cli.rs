@@ -302,3 +302,33 @@ fn a_template_becomes_one_document_for_each_file_with_data() {
     };
     assert_eq!((check("ana.json"), check("bad.json")), (Some(0), Some(1)));
 }
+
+#[test]
+fn a_word_template_becomes_a_pdf_or_a_word_document() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "letter.docx", "Dear {{ name }}, welcome");
+    std::fs::write(root.join("ana.json"), r#"{"name": "Ana & Co"}"#).unwrap();
+
+    let render = |output: &str, others: &[&str]| {
+        let args = ["render", "letter.docx", "--data", "ana.json", "-o", output];
+        foliarch(root, &[&args[..], others].concat()).status.code()
+    };
+    assert_eq!(render("out.docx", &[]), Some(0));
+    assert_eq!(render("out.pdf", &[]), Some(0));
+    for name in ["out.docx", "out.pdf"] {
+        let text = foliarch(root, &["extract-text", name]).stdout;
+        let text = String::from_utf8(text).unwrap();
+        assert_eq!(text.trim(), "Dear Ana & Co, welcome", "{name}");
+    }
+    // Its pages have the size that the template says.
+    assert_eq!(render("other.pdf", &["--page-size", "A5"]), Some(2));
+    assert_eq!(render("other.html", &[]), Some(2));
+
+    write(root, "bad.docx", "{{ if name }}");
+    let check = |name: &str| foliarch(root, &["template", "check", name]).status.code();
+    assert_eq!(
+        (check("letter.docx"), check("bad.docx")),
+        (Some(0), Some(1))
+    );
+}

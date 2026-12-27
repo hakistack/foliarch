@@ -170,12 +170,11 @@ impl Code {
 
     /// Draws it in points, no larger than the room.
     pub(crate) fn draw(&self, room: [f32; 2], run: &RunProps) -> Result<Canvas> {
-        let bars = match self.kind {
-            Kind::Qr(correction) => return self.squares(correction, room),
-            Kind::Code128 => code_128(&self.content)?,
-            Kind::Ean13 => ean_13(&checked(&self.content, 13)?),
-            Kind::UpcA => upc_a(&checked(&self.content, 12)?),
-            Kind::Ean8 => ean_8(&checked(&self.content, 8)?),
+        if let Kind::Qr(correction) = self.kind {
+            return self.draw_qr_code(correction, room);
+        }
+        let Some(bars) = self.bars()? else {
+            return wrong("this is no barcode");
         };
         let count = bars.edges[0] + bars.edges[1] + bars.widths.iter().sum::<usize>();
         let count = count as f32;
@@ -237,7 +236,45 @@ impl Code {
         })
     }
 
-    fn squares(&self, correction: Correction, room: [f32; 2]) -> Result<Canvas> {
+    /// Rows of squares, of which the dark ones are true, with the empty edge that readers need.
+    /// Barcodes have a single row, without their text.
+    pub fn squares(&self) -> Result<Vec<Vec<bool>>> {
+        let bars = match self.bars()? {
+            Some(bars) => bars,
+            None => {
+                let Kind::Qr(correction) = self.kind else {
+                    return Ok(Vec::new());
+                };
+                let code = self.qr_code(correction)?;
+                let side = code.width() + 2 * QR_EDGE;
+                let mut rows = vec![vec![false; side]; side];
+                for (index, color) in code.to_colors().into_iter().enumerate() {
+                    let (x, y) = (index % code.width(), index / code.width());
+                    rows[y + QR_EDGE][x + QR_EDGE] = color == qrcode::Color::Dark;
+                }
+                return Ok(rows);
+            }
+        };
+        let mut row = vec![false; bars.edges[0]];
+        for (index, width) in bars.widths.iter().enumerate() {
+            row.extend(std::iter::repeat_n(index % 2 == 0, *width));
+        }
+        row.extend(std::iter::repeat_n(false, bars.edges[1]));
+        Ok(vec![row])
+    }
+
+    /// The bars, unless it is a QR code.
+    fn bars(&self) -> Result<Option<Bars>> {
+        Ok(Some(match self.kind {
+            Kind::Qr(_) => return Ok(None),
+            Kind::Code128 => code_128(&self.content)?,
+            Kind::Ean13 => ean_13(&checked(&self.content, 13)?),
+            Kind::UpcA => upc_a(&checked(&self.content, 12)?),
+            Kind::Ean8 => ean_8(&checked(&self.content, 8)?),
+        }))
+    }
+
+    fn qr_code(&self, correction: Correction) -> Result<QrCode> {
         let level = match correction {
             Correction::Low => EcLevel::L,
             Correction::Medium => EcLevel::M,
@@ -254,8 +291,11 @@ impl Code {
             .into_iter()
             .take_while(|better| *better != level)
             .find_map(|level| QrCode::with_version(&self.content, code.version(), level).ok());
-        let code = better.unwrap_or(code);
+        Ok(better.unwrap_or(code))
+    }
 
+    fn draw_qr_code(&self, correction: Correction, room: [f32; 2]) -> Result<Canvas> {
+        let code = self.qr_code(correction)?;
         let count = code.width() + 2 * QR_EDGE;
         let asked = match (self.width, self.height) {
             (Some(width), Some(height)) => width.min(height),

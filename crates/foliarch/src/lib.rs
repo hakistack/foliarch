@@ -21,7 +21,7 @@
 //!
 //! With the feature `html`, the module [`html`] lays out HTML with CSS, and
 //! [`Engine::write_html`] makes PDF files of it. With the feature `templates`, the module
-//! [`template`] fills HTML templates with data:
+//! [`template`] fills HTML templates and Word documents with data:
 //!
 //! ```no_run
 //! # #[cfg(feature = "templates")]

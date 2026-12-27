@@ -15,7 +15,7 @@ public sealed class DocumentConverter : IDisposable
     private readonly EngineHandle engine;
 
     /// <summary>
-    /// HTML templates, which become PDF files with the fonts and limits of this converter.
+    /// HTML and Word templates, which become PDF files with the fonts and limits of this converter.
     /// <code>
     /// var invoice = converter.Templates.FromFile("templates/invoice.html");
     /// invoice.WithModel(order).RenderPdf().Save("invoice.pdf");
@@ -141,7 +141,7 @@ public sealed class DocumentConverter : IDisposable
     public PdfResult CreatePdf(HtmlDocument document, CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(document);
-        var (assets, input) = Assets.Write(document.Assets, document.Html);
+        var (assets, input) = Assets.Write(document.Assets, Encoding.UTF8.GetBytes(document.Html));
         var request = JsonSerializer.SerializeToUtf8Bytes(
             new HtmlMessage(assets, document.Page?.Message, Names(document.Standards), Moment(document.Now)),
             Messages.Default.HtmlMessage);
@@ -163,9 +163,9 @@ public sealed class DocumentConverter : IDisposable
     public Task<PdfResult> CreatePdfAsync(HtmlDocument document, CancellationToken cancellation = default) =>
         Task.Run(() => CreatePdf(document, cancellation), cancellation);
 
-    internal Template Compile(string name, string template, TemplateOptions options)
+    internal Template Compile(string name, byte[] template, TemplateOptions options)
     {
-        var (assets, input) = Assets.Write(options.Assets, template.TrimStart('\uFEFF'));
+        var (assets, input) = Assets.Write(options.Assets, template);
         var request = JsonSerializer.SerializeToUtf8Bytes(
             new TemplateMessage(name, assets, options.AllowMissing, options.AllowRawHtml, Moment(options.Now)),
             Messages.Default.TemplateMessage);

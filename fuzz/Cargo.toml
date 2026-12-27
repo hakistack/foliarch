@@ -110,4 +110,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "template_word"
+path = "fuzz_targets/template_word.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

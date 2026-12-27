@@ -1,6 +1,6 @@
 [package]
 name = "foliarch-template"
-description = "HTML templates with data, layouts and partials, filled by Scribra"
+description = "HTML and Word templates with data, filled by Scribra"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,17 @@ license.workspace = true
 [dependencies]
 foliarch-core.workspace = true
 foliarch-html.workspace = true
+foliarch-package.workspace = true
+foliarch-pdf.workspace = true
+png.workspace = true
+roxmltree.workspace = true
 rust_decimal.workspace = true
 scribra.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+zip.workspace = true
 
 [lints]
 workspace = true

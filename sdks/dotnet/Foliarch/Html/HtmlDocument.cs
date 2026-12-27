@@ -75,20 +75,20 @@ public sealed class Assets
     /// <param name="text">Content of the file.</param>
     public Assets Add(string name, string text) => Add(name, Encoding.UTF8.GetBytes(text));
 
-    /// <summary>What a request says about them, and their content with the text after it.</summary>
-    internal static (AssetsMessage? Message, byte[] Input) Write(Assets? assets, string text)
+    /// <summary>What a request says about them, and their content with the input after it.</summary>
+    internal static (AssetsMessage? Message, byte[] Input) Write(Assets? assets, byte[] input)
     {
         if (assets is null)
         {
-            return (null, Encoding.UTF8.GetBytes(text));
+            return (null, input);
         }
-        using var input = new MemoryStream();
+        using var all = new MemoryStream();
         foreach (var (_, content) in assets.files)
         {
-            input.Write(content);
+            all.Write(content);
         }
-        input.Write(Encoding.UTF8.GetBytes(text));
+        all.Write(input);
         var files = assets.files.ConvertAll(file => new FileMessage(file.Name, file.Content.Length));
-        return (new AssetsMessage(assets.folder, files), input.ToArray());
+        return (new AssetsMessage(assets.folder, files), all.ToArray());
     }
 }

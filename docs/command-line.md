@@ -6,13 +6,15 @@ cargo install --path crates/foliarch-cli    # needs Rust 1.94 or later
 foliarch convert report.docx --to pdf
 foliarch convert documents/ -r --to pdf --outdir out/ --json
 foliarch render invoice.html --data invoice.json -o invoice.pdf
+foliarch render contract.docx --data contract.json -o contract.pdf
 foliarch inspect report.docx
 foliarch extract-text report.docx
 foliarch formats
 ```
 
 `foliarch help` and `foliarch convert --help` list all commands and options.
-[HTML templates](html-templates.md) and [PDF standards](pdf-standards.md) have their own guides.
+[HTML templates](html-templates.md), [Word templates](word-templates.md) and
+[PDF standards](pdf-standards.md) have their own guides.
 
 ## Converting
 

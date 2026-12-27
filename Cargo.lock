@@ -831,10 +831,15 @@ version = "0.3.0"
 dependencies = [
  "foliarch-core",
  "foliarch-html",
+ "foliarch-package",
+ "foliarch-pdf",
+ "png",
+ "roxmltree",
  "rust_decimal",
  "scribra",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

@@ -81,8 +81,14 @@ struct Piece {
 }
 
 impl Composed {
+    /// Tells what is wrong at a place in the text.
+    pub fn problem(&self, at: usize, code: &str, message: &str) -> TemplateProblem {
+        let (file, at) = self.origin(at);
+        file.problem(at, code, message)
+    }
+
     /// The file that a place in the text comes from, and the place in it.
-    pub fn origin(&self, at: usize) -> (&File, usize) {
+    fn origin(&self, at: usize) -> (&File, usize) {
         let next = self.pieces.partition_point(|piece| piece.start <= at);
         let piece = &self.pieces[next.saturating_sub(1).min(self.pieces.len() - 1)];
         let inside = at.saturating_sub(piece.start).min(piece.length);

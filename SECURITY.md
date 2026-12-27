@@ -27,8 +27,11 @@ private to the maintainers, not in a public issue.
   they land; `sb-html` and `sb-raw`, which do not escape, are off unless the program allows them.
   Values in styles can only have letters, digits and signs that cannot end a declaration or load
   anything. Links with other schemes than `http`, `https`, `mailto`, `tel` and `data` are blocked.
+- A Word template takes values as text only: they cannot add elements, fields or tags. Links that
+  come from data can only have the schemes `http`, `https`, `mailto` and `tel`. Pictures come from what the
+  program allows, up to 256 MB for a document. Files with macros are refused, and the result has none.
 - A template stops after 10 seconds, 100 million steps, a million rounds of a loop or 64 MB of
-  HTML, and its files can include each other 32 deep. A template that includes itself is an error.
+  HTML or XML, and its files can include each other 32 deep. A template that includes itself is an error.
 - Foliarch's own crates forbid `unsafe` code ([CONTRIBUTING.md](CONTRIBUTING.md) has the
   rule). Only `sdks/native` has some, to take and return memory when another language
   calls it; it does not look into documents. Dependencies contain some, mostly for the vector instructions of processors.
@@ -77,7 +80,8 @@ The defaults suit a desktop. A service should lower them.
 - The checksum of a search index finds damage, not intent. A crafted index can hold
   strange documents, but no more than its size.
 - Only HTML can be cancelled from another thread, with a `Stop`. Filling a template cannot, but it
-  has its own time limit.
+  has its own time limit. The pages of a Word template are not interrupted either; they have
+  `max_duration`.
 - Style sheets with thousands of rules that each have to be tried for each element take long:
   2,000 such rules and 2,000 elements took 39 seconds. Set `max_duration` for HTML from
   strangers.
@@ -86,14 +90,15 @@ The defaults suit a desktop. A service should lower them.
 
 ## Tests
 
-`cargo test` converts damaged and truncated documents. `fuzz/` has thirteen targets for
+`cargo test` converts damaged and truncated documents. `fuzz/` has fourteen targets for
 `cargo fuzz`: `convert` takes whole files, `document_xml` the main part of a document,
 `sheet_xml` a worksheet with its styles, a table and a pivot table, `sheet_records` the
 same parts of a binary workbook, `slide_xml` a slide
 with its layout, master and SmartArt, `open_xml` an OpenDocument spreadsheet with its
 styles and a chart, `word_binary` the streams of a DOC file, `workbook_binary` that of
 an XLS file, `slide_binary` that of a PPT file, `table_text` CSV files, `metafile`
-images that Foliarch converts, `html_text` HTML with its CSS, and `template_text` templates.
+images that Foliarch converts, `html_text` HTML with its CSS, `template_text` HTML templates, and `template_word` the main part of
+a Word template.
 On 2026-12-23 the first two ran for ten minutes, `metafile` for five, `sheet_xml` and `slide_xml` for seven, and on 2026-12-24 `open_xml` for seven.
 On 2026-12-25 `word_binary`, `workbook_binary` and `slide_binary` ran for 15 minutes
 each, in five processes. None of these runs found a crash, time-out or memory error. On the
@@ -123,4 +128,6 @@ were changed to need less memory, `html_text` ran for ten minutes in six process
 inputs, with 29,167 after pages were written one by one, and with 26,859 after long tables were laid
 out in parts. No run found a crash, time-out or memory error. Another 3,000 damaged tables, each
 laid out whole and in parts, found a crash with shared borders and rows without cells, which is
-corrected.
+corrected. On the same day `template_word` ran for ten minutes in five processes, 727,000 times in
+all, and found nothing. It also checks that a document that could be read before can be read after
+it was filled.

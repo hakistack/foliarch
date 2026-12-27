@@ -133,5 +133,6 @@ an ODS file, its styles and a chart. The target `word_binary` takes the streams 
 file: the lengths of `WordDocument` and the table stream in four bytes each, then both
 and `Data`. The target `workbook_binary` takes the stream `Workbook` of an XLS file, and
 `slide_binary` the stream `PowerPoint Document` of a PPT file. The target `table_text`
-takes CSV files, `html_text` HTML, and `template_text` a template. The target `metafile` needs EMF, WMF, BMP and TIFF files in
+takes CSV files, `html_text` HTML, `template_text` a template, and
+`template_word` what is inside of `<w:body>` in a Word template. The target `metafile` needs EMF, WMF, BMP and TIFF files in
 `fuzz/corpus/metafile`; LibreOffice has many in `emfio/qa` and `vcl/qa`.

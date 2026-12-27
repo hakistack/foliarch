@@ -91,7 +91,7 @@ Recognised but not readable: txt.
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, Word documents with PDF files that Word wrote, and HTML with Chrome | 85 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, Word documents with PDF files that Word wrote, and HTML with Chrome | 89 |
 | supported | Implemented and compared with LibreOffice on the reference corpus, or HTML with Chrome; no test of its own | 6 |
 | partial | Works with the listed limitations | 27 |
 | experimental | Implemented, but not compared with a reference | 1 |
@@ -213,6 +213,10 @@ Recognised but not readable: txt.
 | HTML and templates | Templates with loops, conditions and expressions of Scribra | validated | Expressions in styles can only have harmless signs |
 | HTML and templates | Layouts with slots, and parts in files of their own | validated |  |
 | HTML and templates | Limits and sandbox of templates | validated |  |
+| Word templates | Values in text, tables, headers, footers, notes and properties | validated | Not in fields of Word, charts or SmartArt |
+| Word templates | Repeated or optional rows, paragraphs and words | validated | Without footnotes and endnotes in what is repeated |
+| Word templates | Pictures, QR codes, barcodes and links from data | validated | PNG, JPEG and GIF |
+| Word templates | Mistakes with their paragraph and place | validated |  |
 | Scans | Text of PDF files | validated | In the order of reading, with tabs between the cells of a row and a form feed between pages. Hebrew and Arabic lines are turned around, but not their letters with special forms. Vertical text is not joined |
 | Scans | Text in scanned pages and pictures | partial | With the models that tools/ocr_models.py downloads; without them it is reported as unread. Latin letters, Chinese and Japanese; Cyrillic, Greek, Korean and Arabic are not read. Handwriting is read only in part, ¡ is mostly missing, and marks in boxes can come out as letters |
 | Scans | Searchable PDF files | validated | Pages keep their appearance. Links, comments, forms, bookmarks and the protection of a PDF file that gets text are left out and reported |

@@ -1,7 +1,7 @@
 # Foliarch for .NET
 
 Converts DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF and CSV to PDF and plain
-text, and makes PDF documents from [HTML templates](#html-templates) and
+text, and makes PDF documents from [HTML and Word templates](#html-templates) and
 [from code](#pdf-documents-from-code). It runs inside your process,
 needs neither Microsoft Office nor LibreOffice nor a browser, and starts no other program.
 
@@ -62,14 +62,31 @@ templates, headers and footers, and what CSS works.
 
 | | |
 |---|---|
-| `Templates.FromFile`, `Templates.FromString` | Compile a template. Keep it: any number of threads can fill it |
+| `Templates.FromFile`, `FromString`, `FromBytes` | Compile a template. Keep it: any number of threads can fill it |
 | `WithModel`, `WithJson` | A record, class, dictionary or anonymous object, or a text in JSON |
 | `RenderPdf`, `RenderPdfAsync`, `RenderHtml` | The PDF file, or the HTML that would become it |
+| `RenderDocx` | The Word document, from a Word template |
 | `Assets` | Another folder, or files from memory |
 | `converter.CreatePdf(new HtmlDocument(html))` | HTML from elsewhere, without a template |
 
 Mistakes in a template or names that the model does not have throw a `FoliarchException`, whose
 `Problems` have the file, the line and the column.
+
+### Word documents as templates
+
+A `.docx` or `.dotx` file with `{{ customer.name }}` in its text is a template, too. It becomes a PDF
+file or a Word document:
+
+```csharp
+using var template = converter.Templates.FromFile("templates/contract.docx");
+
+var filled = template.WithModel(contract);
+filled.RenderPdf().Save("contract.pdf");
+File.WriteAllBytes("contract.docx", filled.RenderDocx());
+```
+
+[The guide to Word templates](https://github.com/hakistack/foliarch/blob/main/docs/word-templates.md)
+shows how to repeat rows and to place pictures and QR codes.
 
 ## PDF documents from code
 

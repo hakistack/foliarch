@@ -12,6 +12,7 @@
 
 [Quick start](#quick-start) ·
 [HTML templates](#pdf-from-html-templates) ·
+[Word templates](#pdf-and-word-files-from-word-templates) ·
 [Documents from code](#pdf-from-code) ·
 [Scans and search](#read-and-search) ·
 [Compatibility](COMPATIBILITY.md) ·
@@ -30,7 +31,7 @@ Microsoft Office, no Java, no browser and no Node.js.
 | Task | What Foliarch does |
 |---|---|
 | **Convert** | Word, Excel, PowerPoint, OpenDocument, RTF, CSV and HTML to PDF or plain text |
-| **Make** | PDF files from HTML templates with data, or from code, with tables, charts and QR codes |
+| **Make** | PDF files from HTML or Word templates with data, or from code, with tables, charts and QR codes |
 | **Archive** | PDF/A for the long term and PDF/UA for screen readers |
 | **Read** | Text from scanned pages and pictures, with networks that run on your processor |
 | **Search** | Thousands of documents in one index, in spite of typing errors, or by asking a question |
@@ -116,6 +117,20 @@ The four documents above are [complete templates](docs/templates) to start from.
 [The guide](docs/html-templates.md) explains templates, pages, the CSS that works, and the use from
 Rust and .NET. [Scribra](https://crates.io/crates/scribra) fills in the data. Foliarch is not a
 browser: scripts never run, and nothing is loaded from a network.
+
+## PDF and Word files from Word templates
+
+![A contract with its tags, and the same contract filled](docs/images/word.png)
+
+Whoever writes the contract does so in Word: `{{ customer.name }}` writes a value, and
+`{{ for line in lines }}` … `{{ end }}` repeats rows, paragraphs or words. Sample pictures become
+logos and QR codes. The result is a PDF file or a Word document again.
+
+```sh
+foliarch render docs/templates/contract.docx --data docs/templates/contract.json -o contract.pdf
+```
+
+[The guide](docs/word-templates.md) has all tags and what they cannot do.
 
 ## PDF from code
 
@@ -225,6 +240,7 @@ external files. It has no `unsafe` code of its own but for the interface to othe
 |---|---|
 | [Command line](docs/command-line.md) | Conversions, scans, search and questions |
 | [HTML templates](docs/html-templates.md) | PDF files from HTML and data |
+| [Word templates](docs/word-templates.md) | PDF and Word files from Word documents and data |
 | [PDF standards](docs/pdf-standards.md) | PDF/A and PDF/UA |
 | [.NET](sdks/dotnet/README.md) | The library for C# |
 | [Architecture](ARCHITECTURE.md) | The crates and the path of a document |
