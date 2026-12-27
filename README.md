@@ -1,126 +1,56 @@
+<div align="center">
+
+<img src="docs/templates/assets/logo.svg" width="72" height="72" alt="">
+
 # Foliarch
 
-**The native document engine.**
+**The native document engine: convert, make, read and search documents from Rust, .NET or the command line.**
 
-Foliarch is a high-performance, embeddable document processing engine written in Rust. It
-provides native document conversion, PDF generation, OCR, text extraction, document indexing,
-and semantic search without requiring LibreOffice, Microsoft Office, Java, a browser, or
-Node.js at runtime.
+![Rust 1.94 or later](https://img.shields.io/badge/Rust-1.94%2B-0f766e)
+![.NET 8 or later](https://img.shields.io/badge/.NET-8%2B-0f766e)
+![Licence: MPL 2.0](https://img.shields.io/badge/licence-MPL--2.0-0f766e)
 
-Convert. Render. Extract. Search.
+[Quick start](#quick-start) ·
+[HTML templates](#pdf-from-html-templates) ·
+[Documents from code](#pdf-from-code) ·
+[Scans and search](#read-and-search) ·
+[Compatibility](COMPATIBILITY.md) ·
+[Benchmarks](BENCHMARKS.md)
 
-It is an early version. It reads DOCX, DOCM, DOTX and DOTM; DOC and DOT of Word 97 to
-2003; XLSX, XLSM, XLTX, XLTM and XLSB; XLS and XLT of Excel 97 to 2003; PPTX, PPTM, POTX,
-POTM, PPSX and PPSM; PPT, PPS and POT of PowerPoint 97 to 2003; ODT, OTT, ODS, OTS,
-ODP, OTP, ODG and OTG, also as a single XML file (FODT, FODS, FODP, FODG); RTF; CSV and TSV;
-HTML; PDF, PNG, JPEG, TIFF, BMP and GIF. [COMPATIBILITY.md](COMPATIBILITY.md)
-lists what works and what does not; [ROADMAP.md](ROADMAP.md) says what comes next.
+</div>
 
-## Command line
+![A Word document, a PowerPoint slide and an Excel sheet as PDF pages](docs/images/office.png)
 
-```sh
-cargo build --release    # needs Rust 1.94 or later
+<p align="center"><sub>A Word document, a slide and a workbook, converted to PDF by Foliarch. The files are in
+<a href="docs/samples">docs/samples</a>.</sub></p>
 
-target/release/foliarch convert report.docx --to pdf
-target/release/foliarch convert documents/ -r --to pdf --outdir out/ --json
-target/release/foliarch inspect report.docx
-target/release/foliarch extract-text report.docx
-target/release/foliarch formats
-```
+Foliarch is written in Rust and does its work inside your process. It needs no LibreOffice, no
+Microsoft Office, no Java, no browser and no Node.js.
 
-`convert` runs one conversion per processor, keeps going after a bad file and
-exits with 1 if any file failed. It exits with 2, before any work, if the
-command itself is wrong. Existing files stay unless you pass `--overwrite`, and
-an output file appears only once it is complete.
+| Task | What Foliarch does |
+|---|---|
+| **Convert** | Word, Excel, PowerPoint, OpenDocument, RTF, CSV and HTML to PDF or plain text |
+| **Make** | PDF files from HTML templates with data, or from code, with tables, charts and QR codes |
+| **Archive** | PDF/A for the long term and PDF/UA for screen readers |
+| **Read** | Text from scanned pages and pictures, with networks that run on your processor |
+| **Search** | Thousands of documents in one index, in spite of typing errors, or by asking a question |
 
-Tracked changes appear as in LibreOffice: in the colour of their author, with a
-bar beside the line. `--accept-changes` prints the final text instead. Text
-output always has the changes applied.
+It is an early version. [COMPATIBILITY.md](COMPATIBILITY.md) lists feature by feature what works
+and what does not, and [ROADMAP.md](ROADMAP.md) says what comes next.
 
-Workbooks are printed with the page setup of each sheet. Cells show the results
-that the file stores, even if they are out of date. Files that a program wrote
-without Excel often store none; Foliarch calculates those formulas with about 460
-of Excel's functions. A cell with any other function stays empty and is reported.
-
-Each slide of a presentation becomes a page that shows everything on it, whatever
-its animations do. Hidden slides are left out. Each page of a drawing keeps its own size, and
-layers that are not for the printer are left out.
-
-Headers, conditional formats and slides can ask for the date and time. They get the local
-time, or the one in `--now 2026-12-23T11:04`, which gives the same output every
-day. The folder of the file is left out and reported unless you pass
-`--show-folder`, so that a document from a stranger cannot reveal your paths.
-
-CSV and TSV files are recognised by their extension. Foliarch finds the separator and
-the encoding and shows every value as it is written.
-
-### Scanned pages and pictures
+## Quick start
 
 ```sh
-GITHUB_TOKEN=$(gh auth token) python3 tools/ocr_models.py models/    # once; 39 MB
+cargo install --path crates/foliarch-cli    # needs Rust 1.94 or later
 
-target/release/foliarch convert scan.pdf --ocr-models models/ -o searchable.pdf
-target/release/foliarch extract-text photo.jpg --ocr-models models/
+foliarch convert docs/samples/proposal.docx -o proposal.pdf
+foliarch convert documents/ -r --to pdf --outdir out/
+foliarch extract-text docs/samples/budget.xlsx
 ```
 
-The text comes from neural networks that Foliarch runs itself, on the processor. They
-are separate files, and Foliarch never downloads anything on its own. A searchable
-PDF keeps its pages as they are and gets invisible text over them. Text that a PDF
-already has is taken from the file, without the models.
+[The guide to the command line](docs/command-line.md) has the rest.
 
-The token is for the reader of handwriting, which lies in a release of this private
-repository. Without access to it the script says so and downloads the other models,
-27 MB, which are enough for print.
-
-The networks read Latin letters with their accents, Chinese and Japanese, but not
-Cyrillic, Greek, Korean or Arabic. They read print well and handwriting badly: even in
-tidy lines, about one letter in seven is wrong, and slanted notes and signatures seldom come
-out. Check names and numbers that were written by hand.
-
-### Searching many documents
-
-```sh
-target/release/foliarch index archive.idx documents/ -r --ocr-models models/
-target/release/foliarch search archive.idx 'contrato arendamiento'
-target/release/foliarch search archive.idx '"lease of land" -draft' --json
-target/release/foliarch search archive.idx renta --folder documents/2025 --kind pdf,docx --since 2025-06-01
-```
-
-`index` reads documents, scans and pictures into one file, and replaces those that are
-in it already. `search` finds words in spite of typing errors, missing accents and
-letters that look alike in a scan, such as `rn` for `m`. The last word may be unfinished.
-Documents with more of the words come first. For scanned pages, `--json` also says where
-on the page each word is, in points. The rules are in the documentation of
-`foliarch-search`.
-
-`--folder`, `--kind`, `--since` and `--until` limit the search. A folder includes those
-in it and has to be written as it was for `index`: `documents/2025` does not find what
-was read as `/home/ana/documents`. The days are those on which the files were last
-changed, not dates in their text.
-
-A document that was deleted stays in the index; make the index anew to leave it out.
-
-### Asking questions
-
-```sh
-python3 tools/meaning_model.py meaning.model
-target/release/foliarch index archive.idx documents/ -r --ocr-models models/ --meaning-model meaning.model
-target/release/foliarch search archive.idx --ask '¿quién paga las reparaciones?' --meaning-model meaning.model
-```
-
-With a model, the index also keeps what each passage is about. `--ask` then finds the
-passages that fit a question best, also when they use other words or another language.
-It shows one passage of each document and does not write answers of its own. There is
-always a best passage, even if none answers the question.
-
-The script needs Python with NumPy and downloads 490 MB, from which it writes a file of
-128 MB. The model is multilingual-e5-small, under the MIT License, and Foliarch runs it on
-the processor.
-
-An index needs the model from the start: one that was made without it has to be made
-anew.
-
-## Library
+**From Rust**
 
 ```rust
 use foliarch::{ConvertOptions, Engine, Format};
@@ -133,30 +63,39 @@ for problem in &report.diagnostics {
 }
 ```
 
-`EngineBuilder::reading_models` names the directory of the models for pictures, and
-`Engine::read_scan` returns every word with its place and how sure the reader is.
+One `Engine` can serve many threads and shares the loaded fonts between them.
 
-One `Engine` can serve many threads and shares loaded fonts between them. It never
-reads the clock: pass `ConvertOptions::now` for workbooks and slides that show the date.
-
-### .NET
-
-`sdks/dotnet` makes the NuGet package `Foliarch` for .NET 8 and later, on Windows x64 and Linux
-x64. It is not on nuget.org yet; `sdks/dotnet/build.sh` puts it in `sdks/dotnet/artifacts`, a
-folder that `dotnet add package Foliarch --source` takes.
+**From C#**
 
 ```csharp
 using var converter = new Foliarch.DocumentConverter();
 converter.ConvertFile("report.docx", "report.pdf");
 ```
 
-[Its README](sdks/dotnet/README.md) has the rest.
+The package is for .NET 8 and later on Windows x64 and Linux x64. It is not on nuget.org yet:
+`sdks/dotnet/build.sh` puts it in `sdks/dotnet/artifacts`, a folder that
+`dotnet add package Foliarch --source` takes. [Its README](sdks/dotnet/README.md) shows all it does.
 
-## PDF files from HTML templates
+## What it reads
 
-Foliarch lays out HTML with CSS itself, without a browser, and
-[Scribra](https://crates.io/crates/scribra) fills in the data. Templates look in the PDF as they
-do on the screen: with flex, grid, web fonts, shadows and gradients, and besides with repeated
+| | Formats |
+|---|---|
+| Text documents | DOCX, DOCM, DOTX, DOTM · DOC, DOT (Word 97 to 2003) · ODT, OTT, FODT · RTF |
+| Workbooks | XLSX, XLSM, XLTX, XLTM, XLSB · XLS, XLT (Excel 97 to 2003) · ODS, OTS, FODS · CSV, TSV |
+| Presentations | PPTX, PPTM, POTX, POTM, PPSX, PPSM · PPT, PPS, POT (PowerPoint 97 to 2003) · ODP, OTP, FODP |
+| Drawings | ODG, OTG, FODG |
+| Web | HTML with CSS |
+| Scans | PDF, PNG, JPEG, TIFF, BMP, GIF |
+
+All of them become PDF or plain text. Formulas without a stored result are calculated, with about
+460 of Excel's functions.
+
+## PDF from HTML templates
+
+![An invoice, a report, an account statement and a certificate](docs/images/templates.png)
+
+Write a document in HTML and CSS, and fill it with data. It looks in the PDF as it does on the
+screen, with flex, grid, web fonts, shadows and gradients. Paper gets what screens lack: repeated
 table headers, page numbers, QR codes and barcodes.
 
 ```html
@@ -170,18 +109,19 @@ table headers, page numbers, QR codes and barcodes.
 ```
 
 ```sh
-foliarch render invoice.html --data invoice.json -o invoice.pdf
+foliarch render docs/templates/invoice.html --data docs/templates/invoice.json -o invoice.pdf
 ```
 
-[The guide](docs/html-templates.md) explains templates, pages, what CSS works, and the use from
-Rust and .NET. [Four complete templates](docs/templates) are an invoice, a report, an account
-statement and a certificate. It is not a browser: scripts never run, and nothing is loaded from a
-network.
+The four documents above are [complete templates](docs/templates) to start from.
+[The guide](docs/html-templates.md) explains templates, pages, the CSS that works, and the use from
+Rust and .NET. [Scribra](https://crates.io/crates/scribra) fills in the data. Foliarch is not a
+browser: scripts never run, and nothing is loaded from a network.
 
-## PDF documents from code
+## PDF from code
 
-The module `document` of the crate `foliarch-pdf` makes invoices, reports and letters
-without a template or HTML:
+![Charts with a watermark, an invoice and a catalogue](docs/images/code.png)
+
+Invoices, reports and letters also work without HTML, from Rust or C#:
 
 ```rust
 use foliarch_pdf::document::{Column, Document, FontLibrary, Limits, Span, Table, Text};
@@ -200,53 +140,104 @@ let pdf = invoice.pdf(&fonts, &Limits::default())?;
 std::fs::write("invoice.pdf", pdf.bytes)?;
 ```
 
-There are texts, images (also SVG), lists, tables, charts, QR codes and barcodes, boxes with
-round corners and shadows, parts side by side, links and a table of contents. Boxes, parts,
-lists and tables can hold each other. Tables repeat their header and footer on every page, and a
-watermark can lie behind or in front of all pages. Any piece can be turned, scaled, made to fit
-or covered with a stamp. Parts of a document can have pages of another size with their own header
-and numbers, and a receipt gets one page as high as its content. Text from right to left works
-too. Content without room at the sides is an error, and content that a page cuts off is
-reported. Three examples show whole documents: `cargo run -p foliarch-pdf --example invoice`,
-`--example gallery` and `--example pieces`.
+There are texts, lists, tables, images and SVG, charts, QR codes and barcodes, boxes with round
+corners and shadows, parts side by side, links, a table of contents, watermarks and stamps. They
+can hold each other, and any piece can be turned, scaled or made to fit. Tables repeat their header
+and footer on every page. A document can mix page sizes, and a receipt gets one page as high as its
+content. Text from right to left works too.
 
-The library for .NET has the same, with tables from lists of objects and a preview that
-follows changes in the code: [its README](sdks/dotnet/README.md) shows how.
+Content without room at the sides is an error, and content that a page cuts off is reported. The
+pages above come from `cargo run -p foliarch-pdf --example gallery` and `--example invoice`. In C#,
+tables also come from lists of objects, and
+[a preview follows the changes in your code](sdks/dotnet/README.md#pdf-documents-from-code).
 
 ## PDF for archives and for screen readers
 
 ```sh
 foliarch convert contract.docx --pdf-standard a-2a,ua-1 --title "Contract" --language en -o contract.pdf
-foliarch render invoice.html --data invoice.json --pdf-standard a-2b -o invoice.pdf
 ```
 
 | Name | Standard | What it adds | From |
 |---|---|---|---|
 | `a-2b` | PDF/A-2b | The pages look the same in many years | every format |
 | `a-2u` | PDF/A-2u | Their text can also be found and copied | every format |
-| `a-2a` | PDF/A-2a | The structure is in the file, too | text documents, HTML, code |
-| `ua-1` | PDF/UA-1 | A screen reader can read the document | text documents, HTML, code |
+| `a-2a` | PDF/A-2a | The structure is in the file, too | every format but scans |
+| `ua-1` | PDF/UA-1 | A screen reader can read the document | every format but scans |
 
-A level of PDF/A can be combined with `ua-1`. A document that cannot follow a standard fails and
-says why; it never becomes a file that only claims to. `ua-1` needs a title, a language, a
-description of every image, and headings that skip no level. `--title` and `--language` add the
-first two if the document has none. Workbooks, slides, drawings and scans have no structure yet,
-and a finished PDF file cannot be changed.
+A document that cannot follow a standard fails and says why. It never becomes a file that only
+claims to. [The guide to the standards](docs/pdf-standards.md) says what each needs.
 
-The structure has headings, paragraphs, lists, tables with their header cells, links, notes,
-equations, images and languages. In text documents, header cells are those of the rows that are
-repeated on every page. Headers and footers of pages count as decoration.
+## Read and search
 
-A program can check the form of a file, for example veraPDF, which finds no errors in the examples
-of this repository. Only a person can tell whether a description is good or an order makes sense.
+```sh
+foliarch convert scan.pdf --ocr-models models/ -o searchable.pdf
+foliarch index archive.idx documents/ -r --ocr-models models/
+foliarch search archive.idx 'contrato arendamiento'
+```
 
-In the library these are `ConvertOptions::standards`, `Html::standards` and
-`Document::standards`. The date in the file is the one you pass, as Foliarch never reads the clock.
+A scan becomes a PDF file that looks the same and can be searched. The index finds words in spite
+of typing errors, missing accents and letters that a scan mixes up. With a second model, `--ask`
+finds the passages that fit a question, also in another language.
 
-## Foliarch was called Oficrab
+The models are separate files, and Foliarch never downloads anything on its own. They read print
+well and handwriting badly.
+[Scans](docs/command-line.md#scanned-pages-and-pictures) and
+[search](docs/command-line.md#searching-many-documents) have their own instructions.
 
-The name changed after version 0.3.0. The crates `oficrab*` on crates.io stay as they are, and
-new versions come out as `foliarch*`. Only names changed:
+## Fast and small
+
+Each line is a new process, from start to end:
+
+| Document | Foliarch | The other |
+|---|---|---|
+| Word document with 23 pages | **0.12 s**, 38 MB | LibreOffice: 2.57 s, 236 MB |
+| Workbook with 87 pages | **0.27 s**, 38 MB | LibreOffice: 6.32 s, 211 MB |
+| Presentation with 30 slides | **0.67 s**, 69 MB | LibreOffice: 5.37 s, 509 MB |
+| HTML table with 10,000 rows | **1.2 s**, 89 MB | Chrome: 4.5 s, 1,917 MB |
+
+These are single documents, and the lead varies: some old workbooks take seven tenths of
+LibreOffice's time. [BENCHMARKS.md](BENCHMARKS.md) has all the measurements, also of how close the pages come to
+those of Word, LibreOffice and Chrome.
+
+## It tells you what it could not do
+
+Every conversion returns diagnostics: content that was dropped, content that was drawn differently,
+and fonts that were replaced. With `--strict`, or `ConvertOptions::strict`, a conversion with any of
+these fails and writes nothing.
+
+Fonts decide where lines break. If the fonts of a document are not installed, Foliarch uses the
+closest it knows, for example Carlito for Calibri. For the same output on every machine, pass your
+own:
+
+```sh
+foliarch convert report.docx --to pdf --font-dir fonts/ --no-system-fonts
+```
+
+## Safe with documents from strangers
+
+Foliarch treats input as hostile. It limits sizes, nesting, pages and time, and never opens links or
+external files. It has no `unsafe` code of its own but for the interface to other languages.
+[SECURITY.md](SECURITY.md) describes the limits and what they do not cover.
+
+## Documentation
+
+| Guide | What it covers |
+|---|---|
+| [Command line](docs/command-line.md) | Conversions, scans, search and questions |
+| [HTML templates](docs/html-templates.md) | PDF files from HTML and data |
+| [PDF standards](docs/pdf-standards.md) | PDF/A and PDF/UA |
+| [.NET](sdks/dotnet/README.md) | The library for C# |
+| [Architecture](ARCHITECTURE.md) | The crates and the path of a document |
+| [Benchmarks](BENCHMARKS.md) | Speed, memory and distance from the pages of others |
+| [LibreOffice mapping](LIBREOFFICE-MAPPING.md) | Which rules come from where |
+| [Dependencies](DEPENDENCY-EVALUATION.md) | The crates that were considered |
+| [Contributing](CONTRIBUTING.md) | Tests and the comparison with LibreOffice |
+
+<details>
+<summary><b>Foliarch was called Oficrab until version 0.3.0</b></summary>
+
+The crates `oficrab*` on crates.io stay as they are, and new versions come out as `foliarch*`. Only
+names changed:
 
 | | Before | Now |
 |---|---|---|
@@ -256,41 +247,12 @@ new versions come out as `foliarch*`. Only names changed:
 | .NET errors | `OficrabException`, `OficrabErrorKind` | `FoliarchException`, `FoliarchErrorKind` |
 | Functions of the C interface | `oficrab_convert` | `foliarch_convert` |
 
-Search indexes and models for questions that were made with Oficrab still work. An index gets
-the new name when `foliarch index` changes it, and Oficrab cannot read it from then on.
+Search indexes and models for questions that were made with Oficrab still work. An index gets the
+new name when `foliarch index` changes it, and Oficrab cannot read it from then on.
 
-## Foliarch says what it could not do
-
-Every conversion returns diagnostics: content that was dropped, content that
-was drawn differently, and fonts that were replaced. With `--strict`, or
-`ConvertOptions::strict`, a conversion with any of these fails and writes
-nothing.
-
-Fonts decide where lines break. If the fonts of a document are not installed,
-Foliarch uses the closest it knows, for example Carlito for Calibri. For the same
-output on every machine, pass your own fonts:
-
-```sh
-foliarch convert report.docx --to pdf --font-dir fonts/ --no-system-fonts
-```
-
-## Untrusted documents
-
-Foliarch treats input as hostile: it limits sizes, nesting, pages and time, never
-opens links or external files, and has no `unsafe` code of its own but for the interface
-to other languages.
-[SECURITY.md](SECURITY.md) describes the limits and what they do not cover.
-
-## More
-
-- [docs/html-templates.md](docs/html-templates.md): PDF files from HTML and data
-- [ARCHITECTURE.md](ARCHITECTURE.md): crates and the path of a document
-- [BENCHMARKS.md](BENCHMARKS.md): speed, and distance from LibreOffice's pages
-- [LIBREOFFICE-MAPPING.md](LIBREOFFICE-MAPPING.md): which rules come from where
-- [DEPENDENCY-EVALUATION.md](DEPENDENCY-EVALUATION.md): crates considered
-- [CONTRIBUTING.md](CONTRIBUTING.md): tests and the comparison with LibreOffice
+</details>
 
 ## Licence
 
-[Mozilla Public License 2.0](LICENSE), because the layout rules are ported from
-LibreOffice. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+[Mozilla Public License 2.0](LICENSE), because the layout rules are ported from LibreOffice. See
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

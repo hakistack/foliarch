@@ -165,7 +165,7 @@ usual good HTML:
 What `::before` and `::after` write is read, too. Headers and footers of the pages are not, and
 neither are elements with `aria-hidden="true"`, which suits a watermark: an element with
 `position: fixed` is read once otherwise. A document in which something is missing fails with a list
-of it. [The README](../README.md#pdf-for-archives-and-for-screen-readers)
+of it. [The guide to the standards](pdf-standards.md)
 describes the standards.
 
 ## What works, and what does not
