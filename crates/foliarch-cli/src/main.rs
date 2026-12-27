@@ -1,10 +1,11 @@
 //! The `foliarch` command.
 
 mod convert;
+mod render;
 mod search;
 
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -24,6 +25,11 @@ struct Cli {
 enum Command {
     /// Convert documents to another format.
     Convert(convert::Convert),
+    /// Fill an HTML template with data and make a PDF file of it.
+    Render(render::Render),
+    /// Work with HTML templates.
+    #[command(subcommand)]
+    Template(render::TemplateCommand),
     /// Show format, metadata, page count and unsupported content.
     Inspect {
         file: PathBuf,
@@ -106,6 +112,11 @@ impl EngineArgs {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Convert(convert) => return convert.run(),
+        Command::Render(render) => return render.run(),
+        Command::Template(command) => match command.run() {
+            Ok(code) => return code,
+            Err(error) => Err(error),
+        },
         Command::Inspect { file, engine, json } => inspect(&file, &engine.build(), json),
         Command::ExtractText { file, engine } => extract_text(&file, &engine.build()),
         Command::Index(add) => match add.run() {
@@ -141,6 +152,13 @@ fn local_time() -> Option<Moment> {
     )
 }
 
+/// The folder of a file, which has what an HTML document can use.
+fn folder_of(file: &Path) -> &Path {
+    // That of a name alone is the present one.
+    let parent = file.parent().filter(|parent| *parent != Path::new(""));
+    parent.unwrap_or(Path::new("."))
+}
+
 fn inspect(file: &PathBuf, engine: &Engine, as_json: bool) -> Result<()> {
     let mut options = ConvertOptions::new(Format::Pdf);
     options.from = Format::from_path(file);
@@ -148,6 +166,7 @@ fn inspect(file: &PathBuf, engine: &Engine, as_json: bool) -> Result<()> {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned());
     options.now = local_time();
+    options.assets = Some(folder_of(file).to_owned());
     let found = engine.inspect(&engine.read(file)?, &options)?;
     let metadata = &found.metadata;
     let fields = [
@@ -186,6 +205,7 @@ fn extract_text(file: &PathBuf, engine: &Engine) -> Result<()> {
     use std::io::Write;
     let mut options = ConvertOptions::new(Format::Txt);
     options.from = Format::from_path(file);
+    options.assets = Some(folder_of(file).to_owned());
     let (text, _) = engine.convert(&engine.read(file)?, &options)?;
     std::io::stdout().write_all(&text)?;
     Ok(())

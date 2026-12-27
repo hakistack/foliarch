@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Certificate for {{ student }}</title>
+  <style>
+    @page { size: A4 landscape; margin: 0; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Georgia, "Times New Roman", serif; color: #1e293b; }
+    .sheet {
+      position: relative;
+      height: 210mm;
+      padding: 26mm 34mm;
+      text-align: center;
+      background: radial-gradient(circle at 50% 35%, #ffffff 0%, #fdf6e3 100%);
+    }
+    .frame { position: absolute; inset: 9mm; border: 1.2mm double #b45309; border-radius: 3mm; }
+    .logo { width: 17mm; }
+    h1 { margin: 5mm 0 7mm; font-size: 34pt; font-weight: 400; letter-spacing: 0.06em; color: #92400e; }
+    .name { display: inline-block; margin: 4mm 0; padding: 0 12mm 2mm; border-bottom: 1px solid #b45309; font-size: 28pt; font-style: italic; }
+    p { margin: 0 auto 3mm; max-width: 190mm; font-size: 13pt; line-height: 1.5; }
+    .foot { position: absolute; left: 34mm; right: 34mm; bottom: 22mm; display: flex; justify-content: space-between; align-items: flex-end; font-size: 10pt; }
+    .foot .line { width: 62mm; border-top: 1px solid #1e293b; padding-top: 2mm; }
+    .foot folio-qr { width: 24mm; height: 24mm; }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="frame"></div>
+    <img class="logo" src="assets/logo.svg" alt="">
+    <h1>Certificate of Completion</h1>
+    <p>This is to certify that</p>
+    <div class="name">{{ student }}</div>
+    <p>completed the course <strong>{{ course }}</strong> of {{ hours }} hours with the grade {{ grade }}.</p>
+    <div class="foot">
+      <div class="line">{{ issued | date.to_string '%d %B %Y' }}</div>
+      <folio-qr value="{{ url }}" correction="M"></folio-qr>
+      <div class="line">{{ teacher }}</div>
+    </div>
+  </div>
+</body>
+</html>

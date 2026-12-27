@@ -820,6 +820,74 @@ page. The others were refused, because a chart, box or code had no room.
 
 A reader of barcodes (zxing-cpp) read all of 400 random QR codes and barcodes.
 
+## An invoice from an HTML template takes 8 milliseconds
+
+Measured on 2026-12-27 with the code after 0.3.0, on 8 processors. The documents are the
+templates in `docs/templates`, with more lines where the table says so. Each number is a median of
+31 runs in one process, or of 5 for the long ones, with the fonts already listed.
+
+| Document | Pages | Filling the template | Reading HTML and CSS | Pages and drawing | Writing the PDF | Together |
+|---|---|---|---|---|---|---|
+| Invoice with 3 lines | 1 | 0.03 ms | 2.7 ms | 3.4 ms | 1.6 ms | 7.7 ms |
+| Invoice with 300 lines | 18 | 1.3 ms | 7.9 ms | 12 ms | 7.6 ms | 29 ms |
+| Report | 2 | 0.04 ms | 1.6 ms | 3.4 ms | 2.4 ms | 7.3 ms |
+| Certificate | 1 | 0.01 ms | 1.6 ms | 1.9 ms | 1.8 ms | 5.4 ms |
+| Statement with 3,000 rows | 132 | 17 ms | 66 ms | 115 ms | 91 ms | 289 ms |
+| Statement with 30,000 rows | 1,313 | 0.20 s | 0.9 s | 1.3 s | 0.6 s | 3.0 s |
+
+Compiling a template with its layout takes 0.3 ms, once. The statement with 30,000 rows needs
+662 MB of memory, that with 3,000 rows 91 MB, and the small documents 51 MB with the fonts.
+
+1,000 invoices with 12 lines each, from one compiled template and one engine:
+
+| Threads | Time | Invoices per second | Memory |
+|---|---|---|---|
+| 1 | 9.0 s | 111 | 54 MB |
+| 2 | 4.7 s | 213 | 54 MB |
+| 4 | 2.4 s | 420 | 54 MB |
+
+As a command that starts anew for each document, Foliarch takes 0.08 to 0.09 s for the four
+templates and headless Chrome 0.45 to 0.52 s (median of 7 runs, from the same HTML). Most of
+Foliarch's time goes to listing the fonts of the system.
+
+## A table with 50,000 rows needs 700 MB, and Chrome runs out of memory
+
+Measured on 2026-12-27 on 8 processors with 16 GB of memory. The table has five columns, borders,
+rows of two colours, a repeated header and page numbers, on Letter pages. Each number is one run
+of a program that reads the rows from a JSON file and lists the fonts. The memory of Foliarch is
+the largest the process had, that of Chrome 161 the largest of all its processes together, with
+shared memory counted once and without tags in the PDF. Its HTML lacks only the line of totals.
+
+| Rows | | HTML | From code | Chrome, same HTML |
+|---|---|---|---|---|
+| 1,000 | Time | 0.14 s | 0.19 s | 0.70 s |
+| | Memory | 52 MB | 52 MB | 524 MB |
+| 10,000 | Time | 0.83 s | 1.5 s | 4.5 s |
+| | Memory | 171 MB | 139 MB | 1,917 MB |
+| 50,000 | Time | 4.0 s | 7.0 s | Not finished |
+| | Memory | 704 MB | 639 MB | More than 13,600 MB |
+
+Memory still grows with the rows, by about 14 KB for each, because all pages are laid out before
+the first is written. An engine that writes each page as soon as it is full needs 62 MB for the
+same 50,000 rows.
+
+## HTML looks like in Chrome with a few exceptions
+
+Words of 40 documents were compared with the PDF files that Chrome prints. A word is in its
+place if it is less than 1.5 points away.
+
+| | Documents | Same number of pages | Words in place, mean of the documents |
+|---|---|---|---|
+| Documents made to test one part of CSS each, and a report of 9 pages | 11 | 11 | 94.5% |
+| Invoices from public projects, and samples of WeasyPrint | 29 | 24 | 49.7% |
+
+The second group is hard on purpose, and one difference at the top of a page moves all words
+below it. The known causes are old rules for documents without `<!DOCTYPE html>`, which Foliarch
+follows only in part, controls of forms, samples whose `@page` rules Chrome does not know or
+follows differently, and pages that are too wide: Foliarch makes them up to half as large, where
+Chrome stops earlier and cuts the rest off. Eleven of the 29 have at least 95% of their words in place. These files led
+to many corrections, so they are no longer independent.
+
 ## Text of PDF files is that of pdftotext
 
 150 PDF files that LibreOffice made from the DOCX corpus, chosen at random. Foliarch

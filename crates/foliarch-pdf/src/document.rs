@@ -38,7 +38,6 @@ mod chart;
 mod code;
 mod element;
 mod figure;
-mod svg;
 mod table;
 mod text;
 
@@ -72,6 +71,23 @@ pub struct Pdf {
     pub pages: usize,
     /// What looks different from what was asked for.
     pub diagnostics: Diagnostics,
+}
+
+impl Pdf {
+    /// Writes pages that have their layout as a PDF file.
+    pub fn write(
+        layout: &Layout,
+        metadata: &Metadata,
+        limits: &Limits,
+        mut diagnostics: Diagnostics,
+    ) -> Result<Self> {
+        let bytes = crate::export_pdf(layout, metadata, limits, &mut diagnostics)?;
+        Ok(Self {
+            bytes,
+            pages: layout.pages.len(),
+            diagnostics,
+        })
+    }
 }
 
 /// Size and margins of the pages, in points.
@@ -131,6 +147,21 @@ impl Page {
     pub fn margins(mut self, vertical: f32, horizontal: f32) -> Self {
         self.margins = [vertical, horizontal];
         self
+    }
+
+    /// Width and height in points.
+    pub fn size(&self) -> [f32; 2] {
+        [self.width, self.height]
+    }
+
+    /// Margins above and below, and at the sides, in points.
+    pub fn margin_sizes(&self) -> [f32; 2] {
+        self.margins
+    }
+
+    /// Whether the page is as high as its content.
+    pub fn is_continuous(&self) -> bool {
+        self.is_continuous
     }
 
     fn geometry(&self) -> PageGeometry {
@@ -446,12 +477,7 @@ impl Document {
 
     /// Writes the document as a PDF file. See [`Document::layout`].
     pub fn pdf(&self, fonts: &FontLibrary, limits: &Limits) -> Result<Pdf> {
-        let (layout, mut diagnostics) = self.layout(fonts, limits)?;
-        let bytes = crate::export_pdf(&layout, &self.metadata(), limits, &mut diagnostics)?;
-        Ok(Pdf {
-            bytes,
-            pages: layout.pages.len(),
-            diagnostics,
-        })
+        let (layout, diagnostics) = self.layout(fonts, limits)?;
+        Pdf::write(&layout, &self.metadata(), limits, diagnostics)
     }
 }

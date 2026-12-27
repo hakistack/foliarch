@@ -19,6 +19,7 @@ It is an early version. It reads:
   to 2003
 - OpenDocument: ODT, OTT, ODS, OTS, ODP, OTP, ODG and OTG, also as a single XML file
 - RTF, CSV and TSV
+- HTML with CSS, laid out without a browser
 - PDF, PNG, JPEG, TIFF, BMP and GIF
 
 ## Command line
@@ -47,6 +48,23 @@ for problem in &report.diagnostics {
     eprintln!("{}: {}", problem.code, problem.message);
 }
 ```
+
+## PDF files from HTML templates
+
+With the feature `templates`, Foliarch fills HTML with data and lays it out itself:
+
+```rust
+use foliarch::template::{Model, Sources, Templates};
+
+let template = Templates::new()
+    .sources(Sources::new().folder("templates"))
+    .load("invoice.html")?;
+let pdf = engine.write_html(&template.html(&Model::new(&invoice)?)?)?;
+std::fs::write("invoice.pdf", pdf.bytes)?;
+```
+
+The command does the same: `foliarch render invoice.html --data invoice.json -o invoice.pdf`.
+[The guide](https://github.com/hakistack/foliarch/blob/main/docs/html-templates.md) has the rest.
 
 ## What to expect
 

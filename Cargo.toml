@@ -11,6 +11,7 @@ license = "MPL-2.0"
 [workspace.dependencies]
 cfb = "0.17.0"
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+cssparser = "0.38.0"
 encoding_rs = "0.8.44"
 flate2 = "1.1.11"
 gif = "0.14.2"
@@ -22,6 +23,7 @@ foliarch-doc = { path = "crates/foliarch-doc", version = "=0.3.0" }
 foliarch-csv = { path = "crates/foliarch-csv", version = "=0.3.0" }
 foliarch-calc = { path = "crates/foliarch-calc", version = "=0.3.0" }
 foliarch-embed = { path = "crates/foliarch-embed", version = "=0.3.0" }
+foliarch-html = { path = "crates/foliarch-html", version = "=0.3.0" }
 foliarch-image = { path = "crates/foliarch-image", version = "=0.3.0" }
 foliarch-layout = { path = "crates/foliarch-layout", version = "=0.3.0" }
 foliarch-ooxml = { path = "crates/foliarch-ooxml", version = "=0.3.0" }
@@ -33,23 +35,30 @@ foliarch-package = { path = "crates/foliarch-package", version = "=0.3.0" }
 foliarch-ppt = { path = "crates/foliarch-ppt", version = "=0.3.0" }
 foliarch-pdf = { path = "crates/foliarch-pdf", version = "=0.3.0" }
 foliarch-scan = { path = "crates/foliarch-scan", version = "=0.3.0" }
+foliarch-template = { path = "crates/foliarch-template", version = "=0.3.0" }
 foliarch-search = { path = "crates/foliarch-search", version = "=0.3.0" }
 foliarch-xls = { path = "crates/foliarch-xls", version = "=0.3.0" }
 fontdb = { version = "0.24.0", default-features = false, features = ["fs", "fontconfig"] }
 harfrust = "0.16.2"
 read-fonts = "0.47.0"
+html5ever = "0.40.1"
 hypher = "0.1.8"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 imagesize = "0.14.0"
 libm = "0.2.16"
 krilla = { version = "0.8.2", default-features = false, features = ["pdf", "raster-images"] }
 png = "0.18.1"
+precomputed-hash = "0.1.1"
 pulp = { version = "0.22.3", features = ["x86-v4"] }
 qrcode = { version = "0.15.0", default-features = false }
 rayon = "1.12.0"
 roxmltree = "0.21.3"
+rust_decimal = { version = "1.43.0", default-features = false, features = ["std"] }
+scribra = { version = "0.1.0", features = ["html"] }
+selectors = "0.44.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+taffy = { version = "0.17.0", default-features = false, features = ["std", "block_layout", "float_layout", "flexbox", "grid", "calc", "content_size", "detailed_layout_info"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tiff = { version = "0.11.3", default-features = false, features = ["deflate", "fax", "jpeg", "lzw"] }
@@ -58,6 +67,7 @@ subsetter = "0.2.6"
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"
+wuff = "0.2.10"
 usvg = { version = "0.51.0", default-features = false, features = ["text"] }
 zune-jpeg = "0.5.17"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

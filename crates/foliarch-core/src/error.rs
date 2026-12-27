@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::Diagnostics;
 
 /// Result of a Foliarch operation.
@@ -54,9 +56,54 @@ pub enum Error {
         /// What went wrong.
         message: String,
     },
+    /// A template is wrong, or does not fit its data. There is at least one problem.
+    #[error("{}", Problems(.0))]
+    Template(Vec<TemplateProblem>),
+    /// The caller ended the work.
+    #[error("cancelled")]
+    Cancelled,
     /// Strict mode refused a conversion that would lose fidelity.
     #[error("strict mode: the conversion would lose fidelity ({} issue(s))", .0.len())]
     Strict(Diagnostics),
+}
+
+/// What is wrong in a template, and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateProblem {
+    /// Name of the template, which can be one that another includes. Empty if the problem
+    /// has no place, such as one of the data.
+    pub file: String,
+    /// Line, counted from 1.
+    pub line: usize,
+    /// Character in the line, counted from 1.
+    pub column: usize,
+    /// Stable identifier, such as `SBR1103` or `template.include`.
+    pub code: String,
+    /// Explanation for people.
+    pub message: String,
+}
+
+impl fmt::Display for TemplateProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.file.is_empty() {
+            write!(f, "{}:{}:{}: ", self.file, self.line, self.column)?;
+        }
+        write!(f, "{} [{}]", self.message, self.code)
+    }
+}
+
+struct Problems<'a>(&'a [TemplateProblem]);
+
+impl fmt::Display for Problems<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, problem) in self.0.iter().enumerate() {
+            if index > 0 {
+                writeln!(f)?;
+            }
+            problem.fmt(f)?;
+        }
+        Ok(())
+    }
 }
 
 impl Error {

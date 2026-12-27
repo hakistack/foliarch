@@ -10,7 +10,7 @@ use crate::math_font::MathFont;
 use foliarch_core::word::{FontClass, FontInfo};
 use foliarch_core::{DiagnosticKind, Diagnostics, Error, Result};
 use fontdb::{Database, ID, Source};
-use harfrust::{Buffer, Feature, Font, ShapeOptions, ShapePlan, ShapePlanKey, ShaperFont};
+use harfrust::{Buffer, Feature, Font, ShapeOptions, ShapePlan, ShapePlanKey, ShaperFont, Tag};
 use read_fonts::TableProvider;
 use read_fonts::tables::os2::SelectionFlags;
 use read_fonts::types::NameId;
@@ -139,7 +139,7 @@ fn class_fonts(class: Option<FontClass>) -> &'static [&'static str] {
 
 /// Families with serifs and without for a character of Chinese, Japanese or
 /// Korean text. The language decides the shapes of the ideographs.
-fn east_asian_fonts(c: char, language: Option<&str>) -> [&'static [&'static str]; 2] {
+pub(crate) fn east_asian_fonts(c: char, language: Option<&str>) -> [&'static [&'static str]; 2] {
     let language = match u32::from(c) {
         0x3040..=0x30FF | 0x31F0..=0x31FF => "ja",
         0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF => "ko",
@@ -190,8 +190,22 @@ const FALLBACKS: &[&str] = &[
     "opensymbol",
 ];
 
+/// Families with the letter widths of another one, as normalized, best first.
+pub(crate) fn same_widths(name: &str) -> &'static [&'static str] {
+    match name {
+        "arial" | "helvetica" | "helveticaneue" => &["liberationsans", "arimo", "nimbussans"],
+        "timesnewroman" | "times" => &["liberationserif", "tinos", "nimbusroman"],
+        "couriernew" | "courier" => &["liberationmono", "cousine"],
+        "calibri" => &["carlito"],
+        "cambria" => &["caladea"],
+        "georgia" => &["gelasio"],
+        "arialnarrow" => &["liberationsansnarrow"],
+        _ => &[],
+    }
+}
+
 /// Lowercase family name without spaces, the form LibreOffice compares.
-fn normalize(family: &str) -> String {
+pub(crate) fn normalize(family: &str) -> String {
     family
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '_'))
@@ -265,6 +279,34 @@ impl FontLibrary {
         })
     }
 
+    /// Faces of a family, whose name is normalized.
+    pub(crate) fn family_ids(&self, name: &str) -> Option<&[ID]> {
+        self.families.get(name).map(Vec::as_slice)
+    }
+
+    pub(crate) fn face_info(&self, id: ID) -> Option<&fontdb::FaceInfo> {
+        self.db.face(id)
+    }
+
+    /// The face with a full name or PostScript name, which is normalized.
+    pub(crate) fn face_named(&self, name: &str) -> Option<ID> {
+        let by_script = |info: &&fontdb::FaceInfo| normalize(&info.post_script_name) == name;
+        if let Some(info) = self.db.faces().find(by_script) {
+            return Some(info.id);
+        }
+        // The full name starts with that of the family, so few files have to be read.
+        let is_near = |info: &&fontdb::FaceInfo| {
+            let mut families = info.families.iter();
+            families.any(|(family, _)| name.starts_with(&normalize(family)))
+        };
+        let mut near = self.db.faces().filter(is_near);
+        near.find(|info| {
+            self.load(info.id)
+                .is_some_and(|face| face.has_full_name(name))
+        })
+        .map(|info| info.id)
+    }
+
     /// The face of a family closest to the requested style.
     fn find(&self, family: &str, bold: bool, italic: bool) -> Option<ID> {
         let weight = if bold { 700 } else { 400 };
@@ -319,6 +361,8 @@ pub struct Face {
     pub(crate) font: Font,
     data: Blob,
     index: u32,
+    /// Weight of a variable font that has another one than it is made for.
+    weight: Option<f32>,
     /// Design units per em.
     pub units_per_em: f32,
     /// Height above the baseline as a fraction of the em.
@@ -343,14 +387,33 @@ pub(crate) struct TextLine {
 }
 
 impl Face {
-    fn new(data: Blob, index: u32) -> Option<Self> {
-        let font = Font::new(data.clone(), index)?;
+    /// Ascent, descent and external leading as fractions of the em.
+    pub(crate) fn line(&self) -> (f32, f32, f32) {
+        (self.ascent, self.descent, self.leading)
+    }
+
+    pub(crate) fn new(data: Blob, index: u32) -> Option<Self> {
+        Self::from_font(Font::new(data.clone(), index)?, data, index, None)
+    }
+
+    /// The same font in the weight closest to this one, if it is a variable font.
+    pub(crate) fn with_weight(&self, weight: f32) -> Option<Self> {
+        let axis = self.font.axes().get_by_tag(Tag::new(b"wght"))?;
+        // Damaged fonts can have a range without anything in it.
+        let weight = weight.min(axis.max_value()).max(axis.min_value());
+        let font = self.font.instance_builder();
+        let font = font.variations([(axis.tag(), weight)]).build();
+        Self::from_font(font, self.data.clone(), self.index, Some(weight))
+    }
+
+    fn from_font(font: Font, data: Blob, index: u32, weight: Option<f32>) -> Option<Self> {
         let units_per_em = f32::from(font.units_per_em().max(1));
         let (ascent, descent, leading) = line_metrics(&font);
         let [underline, strikeout] = text_lines(&font, [ascent, descent], units_per_em);
         Some(Self {
             data,
             index,
+            weight,
             units_per_em,
             ascent: ascent / units_per_em,
             descent: descent / units_per_em,
@@ -368,7 +431,7 @@ impl Face {
 
     /// Whether every glyph can be copied into another file. Export formats
     /// need that, and would fail long after a substitute could be chosen.
-    fn is_sound(&self) -> bool {
+    pub(crate) fn is_sound(&self) -> bool {
         // The range that the OpenType specification allows.
         let has_size = |font: &Font| {
             let head = font.tables().head();
@@ -419,6 +482,11 @@ impl Face {
     /// Position of the face in a font collection.
     pub fn index(&self) -> u32 {
         self.index
+    }
+
+    /// The weight that a variable font has to get, unless it is its usual one.
+    pub fn weight(&self) -> Option<f32> {
+        self.weight
     }
 
     pub(crate) fn has_glyph(&self, c: char) -> bool {
@@ -568,6 +636,8 @@ pub struct FontSet<'l> {
     /// Fonts inside the document, by family, position there and whether they
     /// are made bold and italic.
     embedded: HashMap<(String, usize, bool, bool), FontId>,
+    /// Weights of variable fonts.
+    pub(crate) weights: HashMap<(FontId, u16), FontId>,
     requests: HashMap<Request, FontId>,
     fallbacks: HashMap<(char, bool, bool), Option<FontId>>,
     /// Fonts for formulas by the requested family.
@@ -587,6 +657,7 @@ impl<'l> FontSet<'l> {
             fonts: Vec::new(),
             ids: HashMap::new(),
             embedded: HashMap::new(),
+            weights: HashMap::new(),
             requests: HashMap::new(),
             fallbacks: HashMap::new(),
             math: HashMap::new(),
@@ -628,7 +699,16 @@ impl<'l> FontSet<'l> {
         ids.zip(&self.fonts)
     }
 
-    fn add(&mut self, id: ID, bold: bool, italic: bool) -> Option<FontId> {
+    pub(crate) fn library(&self) -> &'l FontLibrary {
+        self.library
+    }
+
+    pub(crate) fn push(&mut self, font: DocumentFont) -> FontId {
+        self.fonts.push(font);
+        FontId(self.fonts.len() - 1)
+    }
+
+    pub(crate) fn add(&mut self, id: ID, bold: bool, italic: bool) -> Option<FontId> {
         let info = self.library.db.face(id)?;
         let synthetic_bold = bold && info.weight.0 < 600;
         let synthetic_italic = italic && info.style == fontdb::Style::Normal;

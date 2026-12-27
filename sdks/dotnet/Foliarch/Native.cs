@@ -42,6 +42,50 @@ internal static class Native
         out NativeBuffer output,
         out NativeBuffer report);
 
+    [DllImport(Library, EntryPoint = "foliarch_write_html")]
+    internal static extern void WriteHtml(
+        EngineHandle engine,
+        StopHandle stop,
+        byte[] request,
+        nuint requestLength,
+        byte[] html,
+        nuint htmlLength,
+        out NativeBuffer output,
+        out NativeBuffer report);
+
+    [DllImport(Library, EntryPoint = "foliarch_template_new")]
+    internal static extern TemplateHandle NewTemplate(
+        EngineHandle engine,
+        byte[] request,
+        nuint requestLength,
+        byte[] source,
+        nuint sourceLength,
+        out NativeBuffer report);
+
+    [DllImport(Library, EntryPoint = "foliarch_template_render")]
+    internal static extern void RenderTemplate(
+        EngineHandle engine,
+        TemplateHandle template,
+        StopHandle stop,
+        byte[] request,
+        nuint requestLength,
+        byte[] data,
+        nuint dataLength,
+        out NativeBuffer output,
+        out NativeBuffer report);
+
+    [DllImport(Library, EntryPoint = "foliarch_template_free")]
+    internal static extern void FreeTemplate(nint template);
+
+    [DllImport(Library, EntryPoint = "foliarch_stop_new")]
+    internal static extern StopHandle NewStop();
+
+    [DllImport(Library, EntryPoint = "foliarch_stop_request")]
+    internal static extern void RequestStop(StopHandle stop);
+
+    [DllImport(Library, EntryPoint = "foliarch_stop_free")]
+    internal static extern void FreeStop(nint stop);
+
     [DllImport(Library, EntryPoint = "foliarch_engine_free")]
     internal static extern void FreeEngine(nint engine);
 
@@ -58,6 +102,26 @@ internal sealed class EngineHandle() : SafeHandleZeroOrMinusOneIsInvalid(true)
     protected override bool ReleaseHandle()
     {
         Native.FreeEngine(handle);
+        return true;
+    }
+}
+
+/// <summary>A compiled template.</summary>
+internal sealed class TemplateHandle() : SafeHandleZeroOrMinusOneIsInvalid(true)
+{
+    protected override bool ReleaseHandle()
+    {
+        Native.FreeTemplate(handle);
+        return true;
+    }
+}
+
+/// <summary>What another thread can end work with.</summary>
+internal sealed class StopHandle() : SafeHandleZeroOrMinusOneIsInvalid(true)
+{
+    protected override bool ReleaseHandle()
+    {
+        Native.FreeStop(handle);
         return true;
     }
 }
@@ -97,9 +161,28 @@ internal sealed record RequestMessage(
     bool AcceptChanges,
     string? FileName,
     string? Folder,
+    string? Assets,
     string Now,
     string? InputPath,
     string? OutputPath);
+
+internal sealed record AssetsMessage(string? Folder, IReadOnlyList<FileMessage> Files);
+
+internal sealed record FileMessage(string Name, int Length);
+
+/// <summary>Size of a page. Without a height it is as high as its content.</summary>
+internal sealed record PageSizeMessage(float Width, float? Height, float[] Margins);
+
+internal sealed record HtmlMessage(AssetsMessage? Assets, PageSizeMessage? Page);
+
+internal sealed record TemplateMessage(
+    string Name,
+    AssetsMessage? Assets,
+    bool AllowMissing,
+    bool AllowRawHtml,
+    string Now);
+
+internal sealed record FillingMessage(string To, string Now, PageSizeMessage? Page);
 
 internal sealed record PageMessage(int Page, float DotsPerInch);
 
@@ -118,13 +201,18 @@ internal sealed record ReportMessage(
     double Milliseconds,
     string? Error,
     string? Message,
-    DiagnosticMessage[] Diagnostics);
+    DiagnosticMessage[] Diagnostics,
+    TemplateProblem[]? Problems);
 
 internal sealed record DiagnosticMessage(string Kind, string Code, string Message, long Count);
 
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower)]
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(SettingsMessage))]
 [JsonSerializable(typeof(RequestMessage))]
+[JsonSerializable(typeof(HtmlMessage))]
+[JsonSerializable(typeof(TemplateMessage))]
+[JsonSerializable(typeof(FillingMessage))]
 [JsonSerializable(typeof(PageMessage))]
 [JsonSerializable(typeof(PreviewMessage))]
 [JsonSerializable(typeof(ReportMessage))]

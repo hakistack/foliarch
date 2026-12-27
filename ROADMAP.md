@@ -89,17 +89,29 @@ Also pages of different sizes in one document, pages as high as their content, t
 every page, pieces that are turned, scaled or covered by others, boxes that go on in the next
 line, shadows, SVG images and text from right to left.
 
+## Done: PDF files from HTML templates, first version
+
+HTML with CSS on pages, without a browser: blocks, flex, grid, floats, tables, columns, web fonts,
+`@page` with headers and page numbers, QR codes and barcodes. Templates with layouts and
+parts that Scribra fills, for Rust, .NET and the command line.
+
+## Next: the rest of HTML
+
+1. `clip-path`, `filter`, `mix-blend-mode`, `::first-letter`, `writing-mode` and `subgrid`.
+2. Looking faster for the rules of an element, by the classes of the elements around it.
+3. Tagged PDF files, for which HTML already says what is a heading, a list or a table.
+
+Known limits are in [the guide](docs/html-templates.md#what-works-and-what-does-not).
+
 ## Next: the rest of documents from code
 
 In this order:
 
-1. HTML templates: HTML with its CSS becomes a PDF that looks as on the screen, for invoices and
-   reports and not for any web page. Scribra fills the data in.
-2. Word documents as templates, with fields, repeated rows and parts that depend on data. Sheets
+1. Word documents as templates, with fields, repeated rows and parts that depend on data. Sheets
    and slides inside of a document.
-3. PDF/A, PDF/UA and electronic invoices (Factur-X). The layout has to keep what is a
+2. PDF/A, PDF/UA and electronic invoices (Factur-X). The layout has to keep what is a
    heading, a table or a paragraph.
-4. Existing PDF files: joining, dividing, stamping, encrypting, signing, forms.
+3. Existing PDF files: joining, dividing, stamping, encrypting, signing, forms.
 
 Known limits: a table in a cell over several rows does not repeat its header where a page
 ends between those rows. Content that cannot be divided and is higher than its page is cut
@@ -399,7 +411,7 @@ Known differences without a diagnostic:
   `foliarch-ooxml::docx`, which should move to a module of their own. Their
   diagnostics start with `docx.` for every format.
 - The importer and the layout keep a whole document in memory.
-- The time limit covers page layout only, and there is no cancellation.
+- The time limit covers page layout only, and only HTML can be cancelled.
 - System fonts are listed on every start.
 - Tests use the fonts of the system, so they compare positions with each other
   and not with fixed values.

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{ title }}</title>
+  <meta name="author" content="{{ office.name }}">
+  <link rel="stylesheet" href="styles/document.css">
+  <style>
+    @page {
+      size: letter;
+      margin: 30mm 22mm 24mm;
+      @bottom-left { content: "{{ reference }}"; font: 8pt sans-serif; color: #64748b; }
+    }
+    /* What is fixed is on every page, in the margins here. */
+    .every-page {
+      position: fixed;
+      top: -18mm;
+      left: 0;
+      right: 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 3mm;
+      border-bottom: 1px solid var(--line);
+      font-size: 8pt;
+    }
+    .every-page img { width: 8mm; height: 8mm; vertical-align: middle; margin-right: 2mm; }
+    .title { margin: 4mm 0 10mm; }
+    .title h1 { margin: 1mm 0 3mm; }
+    .contents { list-style: none; margin: 0 0 6mm; padding: 4mm 6mm; background: #f8fafc; border-radius: 2mm; }
+    .contents a { display: flex; justify-content: space-between; color: inherit; text-decoration: none; }
+    .contents a::after { content: target-counter(attr(href), page); color: var(--muted); }
+    .figures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5mm; margin: 5mm 0; }
+    .figures div { border: 1px solid var(--line); border-top: 3px solid var(--accent); padding: 4mm; border-radius: 2mm; }
+    .figures b { display: block; font-size: 17pt; }
+    p { text-align: justify; hyphens: auto; }
+    .signatures { display: flex; justify-content: space-between; break-inside: avoid; }
+  </style>
+</head>
+<body>
+  <div class="every-page">
+    <span><img src="assets/logo.svg" alt="">{{ office.name }}</span>
+    <span class="muted">{{ office.department }}</span>
+  </div>
+
+  <div class="title">
+    <span class="label">{{ reference }} · {{ issued | date.to_string '%d %B %Y' }}</span>
+    <h1>{{ title }}</h1>
+    <p class="muted">{{ summary }}</p>
+  </div>
+
+  <ul class="contents">
+    <li sb-for="part in parts"><a href="#part-{{ for.index }}">{{ part.title }}</a></li>
+  </ul>
+
+  <div class="figures">
+    <div sb-for="figure in figures"><b>{{ figure.value }}</b><span class="muted">{{ figure.name }}</span></div>
+  </div>
+
+  <section sb-for="part in parts">
+    <h2 id="part-{{ for.index }}">{{ for.index + 1 }}. {{ part.title }}</h2>
+    <p sb-for="text in part.paragraphs">{{ text }}</p>
+  </section>
+
+  <div class="signatures">
+    <folio-include src="partials/signature.html" sb-for="signer in signers"/>
+  </div>
+</body>
+</html>

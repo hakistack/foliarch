@@ -157,6 +157,17 @@ impl Code {
         self
     }
 
+    /// Whether it is a QR code, whose sides are equal.
+    pub fn is_square(&self) -> bool {
+        matches!(self.kind, Kind::Qr(_))
+    }
+
+    /// The code as a drawing in points, no larger than the room. It fails if the content
+    /// cannot be encoded or would be too small to read.
+    pub fn canvas(&self, room: [f32; 2]) -> Result<Canvas> {
+        self.draw(room, &RunProps::default())
+    }
+
     /// Draws it in points, no larger than the room.
     pub(crate) fn draw(&self, room: [f32; 2], run: &RunProps) -> Result<Canvas> {
         let bars = match self.kind {

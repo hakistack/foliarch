@@ -1,0 +1,62 @@
+@page {
+  size: A4;
+  margin: 18mm 16mm 20mm;
+  @bottom-right {
+    content: "Page " counter(page) " of " counter(pages);
+    font: 8pt sans-serif;
+    color: #64748b;
+  }
+}
+
+:root {
+  --ink: #0f172a;
+  --muted: #64748b;
+  --line: #e2e8f0;
+  --accent: #0f766e;
+  --soft: #f0fdfa;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font: 10pt/1.45 Inter, "Helvetica Neue", Arial, sans-serif;
+  color: var(--ink);
+}
+
+h1 { font-size: 22pt; margin: 0; letter-spacing: -0.02em; }
+h2 { font-size: 13pt; margin: 8mm 0 3mm; color: var(--accent); }
+p { margin: 0 0 3mm; }
+.muted { color: var(--muted); }
+.label {
+  font-size: 7.5pt;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.masthead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 6mm;
+  border-bottom: 2px solid var(--accent);
+  margin-bottom: 8mm;
+}
+.brand { display: flex; align-items: center; gap: 4mm; }
+.brand img { width: 13mm; height: 13mm; }
+.brand strong { font-size: 13pt; }
+
+table { width: 100%; border-collapse: collapse; }
+thead { display: table-header-group; }
+tr { break-inside: avoid; }
+th {
+  padding: 2.5mm 3mm;
+  text-align: left;
+  font-size: 8pt;
+  color: #fff;
+  background: var(--accent);
+}
+td { padding: 2.5mm 3mm; border-bottom: 1px solid var(--line); vertical-align: top; }
+.number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }

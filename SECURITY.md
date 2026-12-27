@@ -20,6 +20,15 @@ private to the maintainers, not in a public issue.
 - SVG images for documents from code never open files or addresses. One that asks for more than
   about two million shapes, for example with masks inside of masks, or that has more than 200
   elements inside of each other is an error before anything is drawn.
+- HTML never runs scripts and never loads anything from a network. It gets images, fonts and
+  style sheets from `data:` addresses and from what the program allows: a folder, files in
+  memory, or a function. A path or a symbolic link that leads out of the folder is refused.
+- Templates cannot read files or the clock on their own. Values are escaped for the place where
+  they land; `sb-html` and `sb-raw`, which do not escape, are off unless the program allows them.
+  Values in styles can only have letters, digits and signs that cannot end a declaration or load
+  anything. Links with other schemes than `http`, `https`, `mailto`, `tel` and `data` are blocked.
+- A template stops after 10 seconds, 100 million steps, a million rounds of a loop or 64 MB of
+  HTML, and its files can include each other 32 deep. A template that includes itself is an error.
 - Foliarch's own crates forbid `unsafe` code ([CONTRIBUTING.md](CONTRIBUTING.md) has the
   rule). Only `sdks/native` has some, to take and return memory when another language
   calls it; it does not look into documents. Dependencies contain some, mostly for the vector instructions of processors.
@@ -37,10 +46,10 @@ private to the maintainers, not in a public issue.
 | `max_input_bytes` | 256 MiB | the input file |
 | `max_expanded_bytes` | 1 GiB | all parts read from the archive together, or the cells of a CSV file or of an OpenDocument spreadsheet at 100 bytes each plus their text, however short the file says that they repeat |
 | `max_pages` | 20,000 | pages |
-| `max_duration` | none | page layout, checked before every paragraph, table and page |
+| `max_duration` | none | page layout, checked before every paragraph, table and page; for HTML also styles, boxes and lines |
 | `max_container_entries` | 20,000 | files in the archive |
 | `max_xml_nodes` | 20,000,000 | one XML part |
-| `max_xml_depth` | 256 | nesting of elements |
+| `max_xml_depth` | 256 | nesting of elements, also in HTML |
 | `max_image_pixels` | 100,000,000 | one image |
 
 The defaults suit a desktop. A service should lower them.
@@ -67,21 +76,25 @@ The defaults suit a desktop. A service should lower them.
   is found. Take it from `tools/meaning_model.py`, which checks what it downloads.
 - The checksum of a search index finds damage, not intent. A crafted index can hold
   strange documents, but no more than its size.
-- There is no cancellation from another thread.
+- Only HTML can be cancelled from another thread, with a `Stop`. Filling a template cannot, but it
+  has its own time limit.
+- Style sheets with thousands of rules that each have to be tried for each element take long:
+  2,000 such rules and 2,000 elements took 39 seconds. Set `max_duration` for HTML from
+  strangers.
 - Fonts are trusted. Do not add directories that strangers can write to. Fonts
   embedded in documents are checked before they are used.
 
 ## Tests
 
-`cargo test` converts damaged and truncated documents. `fuzz/` has eleven targets for
+`cargo test` converts damaged and truncated documents. `fuzz/` has thirteen targets for
 `cargo fuzz`: `convert` takes whole files, `document_xml` the main part of a document,
 `sheet_xml` a worksheet with its styles, a table and a pivot table, `sheet_records` the
 same parts of a binary workbook, `slide_xml` a slide
 with its layout, master and SmartArt, `open_xml` an OpenDocument spreadsheet with its
 styles and a chart, `word_binary` the streams of a DOC file, `workbook_binary` that of
-an XLS file, `slide_binary` that of a PPT file, `table_text` CSV files, and `metafile`
-images that Foliarch converts. On 2026-12-23 the first two ran for ten minutes, `metafile`
-for five, `sheet_xml` and `slide_xml` for seven, and on 2026-12-24 `open_xml` for seven.
+an XLS file, `slide_binary` that of a PPT file, `table_text` CSV files, `metafile`
+images that Foliarch converts, `html_text` HTML with its CSS, and `template_text` templates.
+On 2026-12-23 the first two ran for ten minutes, `metafile` for five, `sheet_xml` and `slide_xml` for seven, and on 2026-12-24 `open_xml` for seven.
 On 2026-12-25 `word_binary`, `workbook_binary` and `slide_binary` ran for 15 minutes
 each, in five processes. None of these runs found a crash, time-out or memory error. On the
 same day `convert` ran with RTF and OpenDocument files and found two mistakes, a word divided
@@ -103,3 +116,8 @@ descriptions. None ended the process or gave an internal error. Two took 28 seco
 a limit of 4, because a word of 3,000 letters below a chart was measured again for each of its
 lines. That is corrected, in charts of all formats. Another 18,000 then took at most 0.9
 seconds each.
+
+On 2026-12-26 `html_text` ran twice for ten minutes in five processes, the second time with 25,079
+inputs, and `template_text` for seven minutes with 391,372 inputs. On 2026-12-27, after tables
+were changed to need less memory, `html_text` ran for ten minutes in six processes with 28,378
+inputs. No run found a crash, time-out or memory error.

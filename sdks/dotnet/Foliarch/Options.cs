@@ -85,6 +85,12 @@ public sealed record ConversionOptions
     public string? Folder { get; init; }
 
     /// <summary>
+    /// Folder with the images, fonts and style sheets that an HTML document can use. Without it
+    /// the document has only what it brings itself, and what is missing is reported.
+    /// </summary>
+    public string? Assets { get; init; }
+
+    /// <summary>
     /// Date and time for headers, conditions and slides that show the present; by default
     /// that of the conversion. Set it for the same output every time.
     /// </summary>

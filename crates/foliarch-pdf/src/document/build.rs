@@ -27,10 +27,10 @@ use super::chart::Chart;
 use super::code::Code;
 use super::element::{Contents, Element, Image, Layer, Line, List, Panel, Row, Track};
 use super::figure::{Figure, Wrap};
-use super::svg;
 use super::table::{Cell, Table};
 use super::text::Text;
 use super::{Document, Page, Part};
+use crate::svg;
 
 /// Longest length in twips.
 const MAX_LENGTH: f32 = MAX_PAGE * 20.0;

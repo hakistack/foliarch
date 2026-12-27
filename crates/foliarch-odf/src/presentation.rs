@@ -8,12 +8,12 @@ use foliarch_core::geometry::rectangle;
 use foliarch_core::sheet::Surroundings;
 use foliarch_core::slide::{Presentation, Slide, SlideLayout, SlideObject};
 use foliarch_core::word::{LinkTarget, Rgb};
-use foliarch_core::{Diagnostics, Error, Limits, Result, Twips};
+use foliarch_core::{Diagnostics, Error, Limits, Result, Twips, decode_base64};
 use foliarch_package::parse_xml;
 use roxmltree::Node;
 
 use crate::document::{SETTINGS, generator, has_tenths, is_before_start, items};
-use crate::graphic::{Files, GRAPHIC, Look, decode};
+use crate::graphic::{Files, GRAPHIC, Look};
 use crate::number::SlideDate;
 use crate::object::{FILL, Objects, twips};
 use crate::page::ALL;
@@ -100,7 +100,7 @@ pub fn import_odp(
     let settings = items(settings);
     if let Some(mask) = settings
         .get("PrintableLayers")
-        .and_then(|mask| decode(mask))
+        .and_then(|mask| decode_base64(mask))
     {
         let own = child(shared, "office:master-styles");
         let own = own.and_then(|n| child(n, "draw:layer-set"));

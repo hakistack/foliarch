@@ -1,0 +1,68 @@
+{
+  "title": "Access to Public Services 2026",
+  "reference": "DPS-2026-117",
+  "issued": {
+    "$date": "2026-12-15"
+  },
+  "office": {
+    "name": "Regional Government",
+    "department": "Department of Public Services"
+  },
+  "summary": "What changed for the people who use the offices of the region, what it cost, and what the department recommends for the coming year.",
+  "figures": [
+    {
+      "value": "248,310",
+      "name": "requests answered"
+    },
+    {
+      "value": "11 days",
+      "name": "to answer a request"
+    },
+    {
+      "value": "94%",
+      "name": "of forms arrive complete"
+    }
+  ],
+  "parts": [
+    {
+      "title": "Results of the year",
+      "paragraphs": [
+        "The programme reached all twelve districts during the year. Visits to the mobile offices grew in every quarter, and the time that a request takes fell from nineteen days to eleven. Most of the difference comes from forms that people can now fill in at home and that arrive complete.",
+        "Not every district gained in the same way. Those with fewer connections to the network depended on the mobile offices, whose routes were extended twice. The department recommends keeping these routes until the new lines are in service, and measuring the demand again after that."
+      ]
+    },
+    {
+      "title": "Differences between the districts",
+      "paragraphs": [
+        "Not every district gained in the same way. Those with fewer connections to the network depended on the mobile offices, whose routes were extended twice. The department recommends keeping these routes until the new lines are in service, and measuring the demand again after that.",
+        "The programme reached all twelve districts during the year. Visits to the mobile offices grew in every quarter, and the time that a request takes fell from nineteen days to eleven. Most of the difference comes from forms that people can now fill in at home and that arrive complete.",
+        "The costs stayed below the plan because two offices share a building since March. The savings pay for the training of the staff in the coming year, so that no additional funds are necessary."
+      ]
+    },
+    {
+      "title": "Costs and staff",
+      "paragraphs": [
+        "The costs stayed below the plan because two offices share a building since March. The savings pay for the training of the staff in the coming year, so that no additional funds are necessary.",
+        "The programme reached all twelve districts during the year. Visits to the mobile offices grew in every quarter, and the time that a request takes fell from nineteen days to eleven. Most of the difference comes from forms that people can now fill in at home and that arrive complete."
+      ]
+    },
+    {
+      "title": "Recommendations",
+      "paragraphs": [
+        "Not every district gained in the same way. Those with fewer connections to the network depended on the mobile offices, whose routes were extended twice. The department recommends keeping these routes until the new lines are in service, and measuring the demand again after that.",
+        "The costs stayed below the plan because two offices share a building since March. The savings pay for the training of the staff in the coming year, so that no additional funds are necessary.",
+        "The programme reached all twelve districts during the year. Visits to the mobile offices grew in every quarter, and the time that a request takes fell from nineteen days to eleven. Most of the difference comes from forms that people can now fill in at home and that arrive complete."
+      ]
+    }
+  ],
+  "signers": [
+    {
+      "name": "Elena Marchetti",
+      "role": "Director of the department"
+    },
+    {
+      "name": "Jonas Whitfield",
+      "role": "Head of audit"
+    }
+  ]
+}

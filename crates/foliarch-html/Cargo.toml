@@ -1,0 +1,29 @@
+[package]
+name = "foliarch-html"
+description = "Lays out HTML with CSS on pages and writes them as PDF, without a browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+cssparser.workspace = true
+encoding_rs.workspace = true
+foliarch-core.workspace = true
+foliarch-image.workspace = true
+foliarch-layout.workspace = true
+foliarch-pdf.workspace = true
+html5ever.workspace = true
+hypher.workspace = true
+precomputed-hash.workspace = true
+selectors.workspace = true
+taffy.workspace = true
+unicode-bidi.workspace = true
+unicode-linebreak.workspace = true
+wuff.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

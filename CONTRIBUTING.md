@@ -51,6 +51,18 @@ have a free twin with the same widths. In the others the fonts differ, not the l
 Many of the documents were collected on the web and belong to others, so do not copy
 them into this repository.
 
+## Comparing with a browser
+
+HTML follows Chrome, which prints a page with
+
+```sh
+chrome --headless --no-pdf-header-footer --print-to-pdf=chrome.pdf page.html
+```
+
+A page has to have `@page` with a size and the same fonts for both. Compare the places of the
+words (`pdftotext -bbox`) and look at both pages side by side. Where Chrome is weak in print,
+such as in repeated headers and margins with content, follow the specification instead.
+
 ## Rules
 
 - Content that Foliarch understands but does not draw must be reported as a
@@ -121,5 +133,5 @@ an ODS file, its styles and a chart. The target `word_binary` takes the streams 
 file: the lengths of `WordDocument` and the table stream in four bytes each, then both
 and `Data`. The target `workbook_binary` takes the stream `Workbook` of an XLS file, and
 `slide_binary` the stream `PowerPoint Document` of a PPT file. The target `table_text`
-takes CSV files. The target `metafile` needs EMF, WMF, BMP and TIFF files in
+takes CSV files, `html_text` HTML, and `template_text` a template. The target `metafile` needs EMF, WMF, BMP and TIFF files in
 `fuzz/corpus/metafile`; LibreOffice has many in `emfio/qa` and `vcl/qa`.

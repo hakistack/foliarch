@@ -19,12 +19,12 @@ const MAX_SCALE: f32 = 10.0;
 /// Pixels per twip of small images: 150 per inch.
 const RESOLUTION: f32 = 150.0 / 1440.0;
 /// Pixels of all such images in a document. Later ones have sharp edges.
-pub(crate) const PIXEL_BUDGET: u64 = 50_000_000;
+pub const PIXEL_BUDGET: u64 = 50_000_000;
 
 /// Puts halos behind the items of an object, whose area is the one that the
 /// items cover if it is not given. Text only has a halo when `with_text` is
 /// set.
-pub(crate) fn add_halos(
+pub fn add_halos(
     items: &mut Vec<Item>,
     area: Option<Area>,
     halos: &[Halo],

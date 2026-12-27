@@ -1,0 +1,11 @@
+{
+  "student": "Amelia Hartmann-Ruiz",
+  "course": "Statistics for Public Policy",
+  "hours": 120,
+  "grade": "A",
+  "issued": {
+    "$date": "2026-12-18"
+  },
+  "teacher": "Dr. Tomás Oliveira",
+  "url": "https://verify.example.com/c/8F2K-77QD"
+}

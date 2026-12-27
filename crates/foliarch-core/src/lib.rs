@@ -1,6 +1,7 @@
 //! Types shared by every Foliarch crate: physical units, resource limits,
 //! diagnostics, errors and the semantic document models.
 
+mod base64;
 pub mod calendar;
 pub mod changes;
 pub mod chart;
@@ -22,7 +23,8 @@ pub mod slide;
 mod units;
 pub mod word;
 
+pub use base64::decode_base64;
 pub use diagnostics::{Diagnostic, DiagnosticKind, Diagnostics};
-pub use error::{Error, Result};
+pub use error::{Error, Result, TemplateProblem};
 pub use limits::Limits;
 pub use units::Twips;

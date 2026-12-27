@@ -1,0 +1,382 @@
+//! Finds the style of each element from the rules that match it.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use cssparser::{Parser, Token};
+use foliarch_core::Diagnostics;
+
+use super::property::{self, Problem};
+use super::selector::{Matcher, PseudoElement};
+use super::sheet::{Declaration, Rule, Sheets, inline_declarations, report_problem};
+use super::style::{Decoration, Display, Family, LineStyle, Style, TextAlign};
+use super::value::{Color, Parsed, Units};
+use crate::dom::{Document, NodeId};
+use crate::legacy;
+use crate::watch::Watch;
+
+/// Usual size of letters that all have one width, compared with that of others.
+const MONO_SIZE: f32 = 13.0 / 16.0;
+/// Variables inside of others.
+const MAX_DEPTH: usize = 32;
+/// Most bytes that variables can make of a value.
+const MAX_VALUE: usize = 1 << 16;
+
+/// Styles for boxes that a rule adds: before, after and the sign of a list.
+pub(crate) type Added = [Option<Rc<Style>>; 3];
+
+pub(crate) struct Cascade<'a> {
+    document: &'a Document,
+    sheets: &'a Sheets,
+    matcher: Matcher<'a>,
+    viewport: [f32; 2],
+    watch: &'a Watch,
+    root_size: f32,
+    /// Styles by that of the parent and the rules that match, which rows of tables share.
+    known: HashMap<(*const Style, Vec<u32>), Vec<Known>>,
+}
+
+struct Known {
+    /// Keeps the address in use.
+    parent: Rc<Style>,
+    style: Rc<Style>,
+}
+
+impl<'a> Cascade<'a> {
+    pub fn new(
+        document: &'a Document,
+        sheets: &'a Sheets,
+        viewport: [f32; 2],
+        watch: &'a Watch,
+    ) -> Self {
+        Self {
+            document,
+            sheets,
+            matcher: Matcher::new(document),
+            viewport,
+            watch,
+            root_size: 16.0,
+            known: HashMap::new(),
+        }
+    }
+
+    /// The styles of an element and of the boxes that rules add to it.
+    pub fn styles(
+        &mut self,
+        id: NodeId,
+        parent: &Rc<Style>,
+        diagnostics: &mut Diagnostics,
+    ) -> (Rc<Style>, Added) {
+        let Some(element) = self.document.element(id).filter(|_| !self.watch.is_over()) else {
+            return (parent.clone(), Added::default());
+        };
+        let (name, own_id) = (&element.name.local, element.attribute("id"));
+        let sheets = self.sheets;
+        let mut own = Vec::new();
+        let mut added: [Vec<&Rule>; 3] = Default::default();
+        for rule in sheets.candidates(name, own_id, &element.classes, self.document.quirks) {
+            if self.matcher.matches(&rule.selector, id) {
+                match rule.selector.pseudo_element() {
+                    None => own.push(rule),
+                    Some(PseudoElement::Before) => added[0].push(rule),
+                    Some(PseudoElement::After) => added[1].push(rule),
+                    Some(PseudoElement::Marker) => added[2].push(rule),
+                }
+            }
+        }
+        let mut attributes = legacy::declarations(self.document, id);
+        let inline = element.attribute("style").map(inline_declarations);
+        let inline = inline.unwrap_or_default();
+        if let Some(language) = element.attribute("lang") {
+            attributes.push(Declaration {
+                name: "--foliarch-language".into(),
+                value: language.to_owned(),
+                important: false,
+            });
+        }
+        let style = self.style(&own, &attributes, &inline, parent, diagnostics);
+        if self.document.root_element() == Some(id) {
+            self.root_size = style.text.size;
+        }
+        let added = added.map(|rules| {
+            let has_rules = !rules.is_empty();
+            has_rules.then(|| self.style(&rules, &[], &[], &style, diagnostics))
+        });
+        (style, added)
+    }
+
+    /// The style that rules, old attributes and the attribute `style` make.
+    fn style(
+        &mut self,
+        rules: &[&Rule],
+        attributes: &[Declaration],
+        inline: &[Declaration],
+        parent: &Rc<Style>,
+        diagnostics: &mut Diagnostics,
+    ) -> Rc<Style> {
+        let can_share = attributes.is_empty() && inline.is_empty();
+        let key = (
+            Rc::as_ptr(parent),
+            rules.iter().map(|rule| rule.strength.order).collect(),
+        );
+        if can_share && let Some(known) = self.known.get(&key) {
+            let same = known.iter().find(|own| Rc::ptr_eq(&own.parent, parent));
+            if let Some(own) = same {
+                return own.style.clone();
+            }
+        }
+        let mut rules = rules.to_vec();
+        rules.sort_by_key(|rule| rule.strength);
+        let of_author = rules.partition_point(|rule| !rule.strength.is_author);
+        let (usual, author) = rules.split_at(of_author);
+        let normal = |own: &&Declaration| !own.important;
+        let important = |own: &&Declaration| own.important;
+        let all = |rules: &[&'_ Rule]| -> Vec<Declaration> {
+            let all = rules.iter().flat_map(|rule| rule.declarations.iter());
+            all.cloned().collect()
+        };
+        let (usual, own) = (all(usual), all(author));
+        // Important rules of an earlier layer win over those of a later one.
+        let mut reversed = author.to_vec();
+        reversed.sort_by_key(|rule| (std::cmp::Reverse(rule.strength.layer), rule.strength));
+        let reversed = all(&reversed);
+        let order: Vec<&Declaration> = usual
+            .iter()
+            .chain(attributes)
+            .chain(own.iter().filter(normal))
+            .chain(inline.iter().filter(normal))
+            .chain(reversed.iter().filter(important))
+            .chain(inline.iter().filter(important))
+            .collect();
+        let style = Rc::new(self.apply(&order, parent, diagnostics));
+        if can_share {
+            self.known.entry(key).or_default().push(Known {
+                parent: parent.clone(),
+                style: style.clone(),
+            });
+        }
+        style
+    }
+
+    fn apply(
+        &self,
+        order: &[&Declaration],
+        parent: &Style,
+        diagnostics: &mut Diagnostics,
+    ) -> Style {
+        let mut style = Style::inside(parent);
+        let variables: Vec<_> = order.iter().filter(|own| own.is_variable()).collect();
+        if !variables.is_empty() {
+            let mut raw = (*style.text.variables).clone();
+            for own in variables {
+                match &*own.name {
+                    "--foliarch-language" => {
+                        style.text.language = Some(Rc::from(own.value.as_str()));
+                    }
+                    _ if own.value.eq_ignore_ascii_case("inherit") => {}
+                    _ if own.value.eq_ignore_ascii_case("initial") => {
+                        raw.remove(&own.name);
+                    }
+                    _ => {
+                        raw.insert(own.name.clone(), own.value.clone());
+                    }
+                }
+            }
+            let names: Vec<_> = raw.keys().cloned().collect();
+            let mut done = HashMap::new();
+            for name in names {
+                let mut value = String::new();
+                if substitute(&raw[&name], &raw, 0, &mut value) {
+                    done.insert(name, value);
+                }
+            }
+            style.text.variables = Rc::new(done);
+        }
+        let mut units = Units {
+            em: style.text.size,
+            rem: self.root_size,
+            viewport: self.viewport,
+        };
+        for is_font in [true, false] {
+            for own in order {
+                if own.is_variable() || property::is_font(&own.name) != is_font {
+                    continue;
+                }
+                let mut value = String::new();
+                let value = match own.has_variables() {
+                    false => &own.value,
+                    // As if nobody had set it.
+                    true if !substitute(&own.value, &style.text.variables, 0, &mut value) => {
+                        value.clear();
+                        value.push_str("unset");
+                        report_problem(diagnostics, Problem::Invalid, own, None);
+                        &value
+                    }
+                    true => &value,
+                };
+                let result = property::apply(&own.name, value, &mut style, parent, &units);
+                if let Err(problem) = result
+                    && !own.name.starts_with('-')
+                {
+                    report_problem(diagnostics, problem, own, None);
+                }
+            }
+            if is_font && !style.text.is_absolute_size {
+                // Browsers show letters of one width smaller, unless a style sheet has its
+                // own size.
+                let is_mono = |own: &Style| matches!(own.text.families[..], [Family::Mono]);
+                match (is_mono(&style), is_mono(parent)) {
+                    (true, false) => style.text.size *= MONO_SIZE,
+                    (false, true) => style.text.size /= MONO_SIZE,
+                    _ => {}
+                }
+            }
+            units.em = style.text.size;
+        }
+        Self::finish(&mut style);
+        style
+    }
+
+    /// Values that follow from several properties.
+    fn finish(style: &mut Style) {
+        if style.is_out_of_flow() || style.float.is_floated() {
+            style.display = match style.display {
+                Display::None | Display::Contents => style.display,
+                other => other.as_block(),
+            };
+        }
+        if matches!(style.display, Display::Table | Display::InlineTable) && style.text.moves_boxes
+        {
+            (style.text.align, style.text.moves_boxes) = (TextAlign::Start, false);
+        }
+        if style.is_out_of_flow() {
+            style.float = taffy::Float::None;
+        }
+        // Lines through text go on in what is inside, but not in separate boxes.
+        let is_apart = style.display != Display::Inline
+            && (style.display.is_inline() || style.is_out_of_flow() || style.float.is_floated());
+        if is_apart {
+            style.text.decorations = Rc::new([]);
+        }
+        if !style.decoration_places.is_empty() {
+            let color = style.decoration_color.unwrap_or(style.text.color);
+            let own = style.decoration_places.iter().map(|place| Decoration {
+                place: *place,
+                style: style.decoration_style,
+                color,
+                width: style.decoration_width,
+                offset: style.decoration_offset,
+            });
+            style.text.decorations = style.text.decorations.iter().copied().chain(own).collect();
+        }
+    }
+}
+
+/// The style of a box that belongs to a page and not to an element.
+pub(crate) fn page_style(
+    declarations: &[Declaration],
+    parent: &Style,
+    viewport: [f32; 2],
+    diagnostics: &mut Diagnostics,
+) -> Style {
+    let document = Document {
+        nodes: Vec::new(),
+        quirks: false,
+    };
+    let sheets = Sheets::default();
+    let watch = Watch::default();
+    let mut cascade = Cascade::new(&document, &sheets, viewport, &watch);
+    cascade.root_size = parent.text.size;
+    let order: Vec<_> = declarations.iter().collect();
+    cascade.apply(&order, parent, diagnostics)
+}
+
+/// Replaces `var()` by the values of variables. Fails if one is missing or refers to
+/// itself.
+pub(crate) fn substitute(
+    value: &str,
+    variables: &HashMap<String, String>,
+    depth: usize,
+    out: &mut String,
+) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    if !value.to_ascii_lowercase().contains("var(") {
+        out.push_str(value);
+        return out.len() <= MAX_VALUE;
+    }
+    tokens(&mut Parser::new(value), variables, depth, out)
+}
+
+fn tokens(
+    input: &mut Parser,
+    variables: &HashMap<String, String>,
+    depth: usize,
+    out: &mut String,
+) -> bool {
+    loop {
+        let start = input.position();
+        let token = match input.next_including_whitespace_and_comments() {
+            Ok(token) => token.clone(),
+            Err(_) => return true,
+        };
+        let end = match &token {
+            Token::Function(name) if name.eq_ignore_ascii_case("var") => {
+                let inner = input.parse_nested_block(|input| {
+                    let name = input.expect_ident()?.to_string();
+                    let fallback = input.try_parse(Parser::expect_comma).is_ok();
+                    let start = input.position();
+                    while input.next().is_ok() {}
+                    let rest = input.slice_from(start).to_owned();
+                    Parsed::Ok((name, fallback.then_some(rest)))
+                });
+                let Ok((name, fallback)) = inner else {
+                    return false;
+                };
+                let before = out.len();
+                let known = variables.get(&name);
+                let is_done = known
+                    .is_some_and(|value| substitute(value, variables, depth + 1, out))
+                    || fallback.is_some_and(|value| {
+                        out.truncate(before);
+                        substitute(&value, variables, depth + 1, out)
+                    });
+                if !is_done || out.len() > MAX_VALUE {
+                    return false;
+                }
+                continue;
+            }
+            Token::Function(_) | Token::ParenthesisBlock => ')',
+            Token::SquareBracketBlock => ']',
+            Token::CurlyBracketBlock => '}',
+            Token::Comment(_) => {
+                out.push(' ');
+                continue;
+            }
+            _ => {
+                out.push_str(input.slice_from(start));
+                continue;
+            }
+        };
+        out.push_str(input.slice_from(start));
+        let inner =
+            input.parse_nested_block(|input| Parsed::Ok(tokens(input, variables, depth, out)));
+        if !inner.unwrap_or(false) {
+            return false;
+        }
+        out.push(end);
+    }
+}
+
+impl Style {
+    /// A colour of the style, which is that of the text if it has none.
+    pub fn ink(&self, color: Option<Color>) -> Color {
+        color.unwrap_or(self.text.color)
+    }
+
+    /// Whether a line is drawn with this style.
+    pub fn draws(style: LineStyle) -> bool {
+        !matches!(style, LineStyle::None | LineStyle::Hidden)
+    }
+}

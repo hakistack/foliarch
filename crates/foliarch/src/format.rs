@@ -48,6 +48,7 @@ pub enum Format {
     Gif,
     Bmp,
     Tif,
+    Html,
 }
 
 /// Extension and MIME type of every format.
@@ -180,6 +181,7 @@ const FORMATS: &[(Format, &str, &str)] = &[
     (Format::Gif, "gif", "image/gif"),
     (Format::Bmp, "bmp", "image/bmp"),
     (Format::Tif, "tif", "image/tiff"),
+    (Format::Html, "html", "text/html"),
 ];
 
 /// What a conversion preserves.
@@ -230,6 +232,7 @@ impl Format {
                     || format.is_table()
                     || format.is_picture()
                     || *format == Self::Pdf
+                    || (*format == Self::Html && cfg!(feature = "html"))
             })
             .flat_map(move |from| targets.map(|(to, fidelity)| Conversion { from, to, fidelity }))
     }
@@ -305,6 +308,7 @@ impl Format {
             "fodg" => "odg",
             "jpeg" => "jpg",
             "tiff" => "tif",
+            "htm" | "xhtml" => "html",
             _ => extension,
         };
         let is_match = |entry: &&(_, &str, _)| entry.1.eq_ignore_ascii_case(extension);
@@ -318,11 +322,12 @@ impl Format {
 
     /// Recognises a document by its content or, if that says nothing, by the
     /// format that it is expected to have. This is the only way to recognise
-    /// [`Format::Csv`] and [`Format::Tsv`].
+    /// [`Format::Csv`], [`Format::Tsv`] and HTML that does not start with a
+    /// document type or the element `html`.
     pub fn detect_or(bytes: &[u8], expected: Option<Self>, limits: &Limits) -> Result<Self> {
         match (Self::detect(bytes, limits), expected) {
             (Err(Error::UnknownFormat(_)), Some(format))
-                if format.is_table() && foliarch_csv::is_text(bytes) =>
+                if (format.is_table() || format == Self::Html) && foliarch_csv::is_text(bytes) =>
             {
                 Ok(format)
             }
@@ -393,10 +398,33 @@ impl Format {
                 Some((format, ..)) => Ok(*format),
                 None => unknown(format!("a document of type {mime:?}")),
             }
+        } else if is_html(start) {
+            Ok(Self::Html)
         } else {
             unknown("the content matches no known format".into())
         }
     }
+}
+
+/// Whether text starts as only HTML does, after blanks and comments.
+fn is_html(start: &[u8]) -> bool {
+    let mut rest = start
+        .strip_prefix(b"\xEF\xBB\xBF")
+        .unwrap_or(start)
+        .trim_ascii_start();
+    while let Some(comment) = rest.strip_prefix(b"<!--") {
+        let Some(end) = comment.windows(3).position(|end| end == b"-->") else {
+            return false;
+        };
+        rest = comment[end + 3..].trim_ascii_start();
+    }
+    let has = |name: &[u8]| {
+        let own = rest.get(..name.len());
+        let next = rest.get(name.len()).copied();
+        own.is_some_and(|own| own.eq_ignore_ascii_case(name))
+            && next.is_some_and(|next| next == b'>' || next.is_ascii_whitespace())
+    };
+    has(b"<!doctype html") || has(b"<html")
 }
 
 impl fmt::Display for Format {
@@ -424,6 +452,7 @@ mod tests {
             ("b.fods", Format::Ods),
             ("c.fodp", Format::Odp),
             ("d.fodg", Format::Odg),
+            ("e.HTM", Format::Html),
         ] {
             assert_eq!(Format::from_path(name), Some(format));
         }

@@ -36,6 +36,12 @@ parts where Word's or Writer's behaviour matters.
 | tempfile | 3.27.0 | MIT/Apache | 2026-03 | Atomic output |
 | qrcode | 0.15.0 | MIT/Apache | 2026 | The squares of QR codes. No `unsafe` code, and without its default features no other crates. Foliarch draws them itself |
 | usvg | 0.51.0 | Apache/MIT | 2026 | Reads SVG images for documents from code: styles, `use`, units and text as outlines. Without its `system-fonts` and `svgz`. It brings a second version of `skrifa` and `imagesize`. Foliarch draws the result with krilla. `krilla-svg` 0.8.1 does that too, but needs an older `usvg`, `fontdb` and `resvg`; how it turns clip paths into masks was followed |
+| html5ever | 0.40.1 | MIT/Apache | 2026 | Reads HTML as browsers do, also when tags are missing. The tree is our own |
+| cssparser, selectors | 0.38.0, 0.44.0 | MPL-2.0 | 2026 | Tokens of CSS, and matching of selectors with `:has()`, `:is()` and `:nth-child()`, both from Servo. What properties mean is our own. `selectors` needs `precomputed-hash` 0.1.1 (MIT) for names |
+| taffy | 0.17.0 | MIT | 2026 | Sizes of blocks, floats, flex and grid. Lines, tables and pages are our own: [ADR 8](docs/adr/0008-lay-out-html-with-own-code.md) |
+| wuff | 0.2.10 | MIT | 2026 | Unpacks fonts in WOFF and WOFF2 files. No `unsafe` code. It limits the size of WOFF2 fonts; Foliarch does so for WOFF. It brings a second version of `brotli-decompressor`. 2,500 damaged fonts gave no panic |
+| scribra | 0.1.0 | BSD-2-Clause | 2026-12 | Fills templates with data: compiled once, with limits, places of mistakes and escaping by context. It belongs to the owner of this project |
+| rust_decimal | 1.43.0 | MIT | 2026 | Amounts in templates; Scribra calculates with it |
 | thiserror, clap, serde, serde_json | | MIT/Apache | 2026 | Errors, arguments, JSON; `serde` reads the documents that other languages send |
 
 ## Considered and not used
@@ -60,6 +66,10 @@ parts where Word's or Writer's behaviour matters.
 | rusto | | Apache | PP-OCRv6 on another runtime. The words are as good as Foliarch's, but only two thirds are in the order of reading |
 | tesseract (bindings) | 5 | Apache | Needs the native library. Foliarch finds as many words on clean pages and far more on poor photos (BENCHMARKS.md) |
 | barcoders | | MIT/Apache | Barcodes. Code 128 and the EAN family need a table and a check digit each, which `document/code.rs` has |
+| blitz | 0.3.0-beta | MIT/Apache | Lays out HTML for windows with Stylo, Taffy and Parley. It has no pages, and Stylo is a large part of Firefox |
+| fulgur | 0.45.0 | MIT/Apache | HTML to PDF on Blitz and krilla. Its pages follow Blitz, which Foliarch could not change |
+| lightningcss | 1.0.0-alpha.72 | MPL-2.0 | Reads all of CSS into its own types, of which a layout needs few; `cssparser` is what it uses itself |
+| minijinja, tera, handlebars | 3.1.0, 2.4.0, 6.4.4 | Apache, MIT | Templates as text, which know no HTML and escape every place in the same way |
 | pdfium-render | 0.9.8 | MIT/Apache | Needs the native PDFium library |
 
 ## Candidates for later phases

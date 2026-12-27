@@ -14,6 +14,15 @@ public sealed class DocumentConverter : IDisposable
 
     private readonly EngineHandle engine;
 
+    /// <summary>
+    /// HTML templates, which become PDF files with the fonts and limits of this converter.
+    /// <code>
+    /// var invoice = converter.Templates.FromFile("templates/invoice.html");
+    /// invoice.WithModel(order).RenderPdf().Save("invoice.pdf");
+    /// </code>
+    /// </summary>
+    public TemplateLoader Templates { get; }
+
     /// <summary>Creates a converter.</summary>
     /// <param name="settings">Fonts and limits; by default the fonts of the system.</param>
     /// <exception cref="PlatformNotSupportedException">
@@ -21,6 +30,7 @@ public sealed class DocumentConverter : IDisposable
     /// </exception>
     public DocumentConverter(ConverterSettings? settings = null)
     {
+        Templates = new TemplateLoader(this);
         settings ??= new ConverterSettings();
         var request = JsonSerializer.SerializeToUtf8Bytes(
             new SettingsMessage(
@@ -120,13 +130,104 @@ public sealed class DocumentConverter : IDisposable
             (nuint)images.Length,
             out var output,
             out var found);
-        var (bytes, report) = Read(output, found);
-        return new PdfResult(
-            bytes,
-            report.Pages ?? 0,
-            TimeSpan.FromMilliseconds(report.Milliseconds),
-            Diagnostics(report));
+        return Pdf(Read(output, found));
     }
+
+    /// <summary>Makes a PDF file of HTML with CSS, without a browser.</summary>
+    /// <param name="document">The document.</param>
+    /// <param name="cancellation">Ends the work when it is cancelled.</param>
+    /// <exception cref="FoliarchException">The document exceeds a limit.</exception>
+    /// <exception cref="OperationCanceledException">It was cancelled.</exception>
+    public PdfResult CreatePdf(HtmlDocument document, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var (assets, input) = Assets.Write(document.Assets, document.Html);
+        var request = JsonSerializer.SerializeToUtf8Bytes(
+            new HtmlMessage(assets, document.Page?.Message),
+            Messages.Default.HtmlMessage);
+        return Pdf(Stoppable(cancellation, stop =>
+        {
+            Native.WriteHtml(
+                engine, stop, request, (nuint)request.Length, input, (nuint)input.Length, out var output, out var found);
+            return (output, found);
+        }));
+    }
+
+    /// <summary>
+    /// Makes a PDF file of HTML with CSS on a thread of the pool, without a browser.
+    /// </summary>
+    /// <param name="document">The document.</param>
+    /// <param name="cancellation">Ends the work when it is cancelled.</param>
+    /// <exception cref="FoliarchException">The document exceeds a limit.</exception>
+    /// <exception cref="OperationCanceledException">It was cancelled.</exception>
+    public Task<PdfResult> CreatePdfAsync(HtmlDocument document, CancellationToken cancellation = default) =>
+        Task.Run(() => CreatePdf(document, cancellation), cancellation);
+
+    internal Template Compile(string name, string template, TemplateOptions options)
+    {
+        var (assets, input) = Assets.Write(options.Assets, template.TrimStart('\uFEFF'));
+        var request = JsonSerializer.SerializeToUtf8Bytes(
+            new TemplateMessage(name, assets, options.AllowMissing, options.AllowRawHtml, Moment(options.Now)),
+            Messages.Default.TemplateMessage);
+        var handle = Native.NewTemplate(
+            engine, request, (nuint)request.Length, input, (nuint)input.Length, out var found);
+        var report = ReadReport(found);
+        return report.Ok ? new Template(this, handle, options) : throw Failure(report);
+    }
+
+    internal PdfResult Fill(
+        TemplateHandle template,
+        string to,
+        byte[] model,
+        TemplateOptions options,
+        CancellationToken cancellation)
+    {
+        var request = JsonSerializer.SerializeToUtf8Bytes(
+            new FillingMessage(to, Moment(options.Now), options.Page?.Message),
+            Messages.Default.FillingMessage);
+        return Pdf(Stoppable(cancellation, stop =>
+        {
+            Native.RenderTemplate(
+                engine,
+                template,
+                stop,
+                request,
+                (nuint)request.Length,
+                model,
+                (nuint)model.Length,
+                out var output,
+                out var found);
+            return (output, found);
+        }));
+    }
+
+    /// <summary>Makes a call that ends when a token is cancelled.</summary>
+    private static (byte[] Output, ReportMessage Report) Stoppable(
+        CancellationToken cancellation,
+        Func<StopHandle, (NativeBuffer Output, NativeBuffer Report)> call)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        using var stop = Native.NewStop();
+        using var registration = cancellation.Register(static stop => Native.RequestStop((StopHandle)stop!), stop);
+        var (output, found) = call(stop);
+        try
+        {
+            return Read(output, found);
+        }
+        catch (FoliarchException) when (cancellation.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellation);
+        }
+    }
+
+    private static PdfResult Pdf((byte[] Output, ReportMessage Report) done) => new(
+        done.Output,
+        done.Report.Pages ?? 0,
+        TimeSpan.FromMilliseconds(done.Report.Milliseconds),
+        Diagnostics(done.Report));
+
+    private static string Moment(DateTime? now) => (now ?? DateTime.Now)
+        .ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>Draws a page of a PDF file as a PNG image.</summary>
     /// <param name="pdf">Content of the PDF file.</param>
@@ -164,7 +265,6 @@ public sealed class DocumentConverter : IDisposable
         string? input,
         string? output)
     {
-        var now = options.Now ?? DateTime.Now;
         var request = JsonSerializer.SerializeToUtf8Bytes(
             new RequestMessage(
                 to == OutputFormat.Text ? "txt" : "pdf",
@@ -174,7 +274,8 @@ public sealed class DocumentConverter : IDisposable
                 options.AcceptChanges,
                 options.FileName,
                 options.Folder,
-                now.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
+                options.Assets,
+                Moment(options.Now),
                 input,
                 output),
             Messages.Default.RequestMessage);
@@ -242,10 +343,11 @@ public sealed class DocumentConverter : IDisposable
             "no-font" => FoliarchErrorKind.NoFont,
             "recognition" => FoliarchErrorKind.Recognition,
             "export" => FoliarchErrorKind.Export,
+            "template" => FoliarchErrorKind.Template,
             "strict" => FoliarchErrorKind.Strict,
             _ => FoliarchErrorKind.Internal,
         };
-        return new FoliarchException(kind, report.Message ?? "unknown error", Diagnostics(report));
+        return new FoliarchException(kind, report.Message ?? "unknown error", Diagnostics(report), report.Problems ?? []);
     }
 
     private static Diagnostic[] Diagnostics(ReportMessage report) =>

@@ -1,0 +1,12 @@
+/* What browsers do besides with documents that do not start with `<!doctype html>`, after the
+   section "Rendering" of the HTML standard. */
+table {
+  font-weight: normal; font-style: normal; font-size: medium; line-height: normal;
+  white-space: normal; text-align: start; font-variant: normal
+}
+:is(body, td, th) > :is(blockquote, center, dir, dl, h1, h2, h3, h4, h5, h6, listing, menu, ol,
+  p, plaintext, pre, ul, xmp):first-child { margin-top: 0 }
+:is(td, th) > :is(blockquote, center, dir, dl, h1, h2, h3, h4, h5, h6, listing, menu, ol, p,
+  plaintext, pre, ul, xmp):last-child { margin-bottom: 0 }
+form { margin-bottom: 1em }
+table, td, th, input, select, textarea { box-sizing: border-box }

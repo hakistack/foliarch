@@ -1,0 +1,23 @@
+{
+  "title": "Invoice 2026-0142",
+  "company": {
+    "name": "Northwind Studio",
+    "address": "12 Harbour Street, Valencia",
+    "iban": "ES91 2100 0418 4502 0005 1332"
+  },
+  "customer": { "name": "Lumen Robotics S.L.", "address": "Avenida del Mar 88, 46011 Valencia" },
+  "invoice": {
+    "number": "2026-0142",
+    "issued": { "$date": "2026-12-26" },
+    "due": { "$date": "2027-01-25" },
+    "payment_url": "https://pay.example.com/2026-0142",
+    "lines": [
+      { "name": "Product design", "note": "Screens and prototype of the control panel", "quantity": 36, "price": 85.00 },
+      { "name": "Icon set", "note": null, "quantity": 1, "price": 640.50 },
+      { "name": "Usability tests", "note": "Five sessions with a written summary", "quantity": 5, "price": 210.00 }
+    ],
+    "subtotal": 4750.50,
+    "tax": 997.61,
+    "total": 5748.11
+  }
+}

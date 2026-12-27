@@ -14,7 +14,7 @@ doc = false
 crate-type = ["cdylib"]
 
 [dependencies]
-foliarch.workspace = true
+foliarch = { workspace = true, features = ["templates"] }
 serde.workspace = true
 serde_json.workspace = true
 

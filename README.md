@@ -13,7 +13,7 @@ It is an early version. It reads DOCX, DOCM, DOTX and DOTM; DOC and DOT of Word 
 2003; XLSX, XLSM, XLTX, XLTM and XLSB; XLS and XLT of Excel 97 to 2003; PPTX, PPTM, POTX,
 POTM, PPSX and PPSM; PPT, PPS and POT of PowerPoint 97 to 2003; ODT, OTT, ODS, OTS,
 ODP, OTP, ODG and OTG, also as a single XML file (FODT, FODS, FODP, FODG); RTF; CSV and TSV;
-PDF, PNG, JPEG, TIFF, BMP and GIF. [COMPATIBILITY.md](COMPATIBILITY.md)
+HTML; PDF, PNG, JPEG, TIFF, BMP and GIF. [COMPATIBILITY.md](COMPATIBILITY.md)
 lists what works and what does not; [ROADMAP.md](ROADMAP.md) says what comes next.
 
 ## Command line
@@ -152,6 +152,32 @@ converter.ConvertFile("report.docx", "report.pdf");
 
 [Its README](sdks/dotnet/README.md) has the rest.
 
+## PDF files from HTML templates
+
+Foliarch lays out HTML with CSS itself, without a browser, and
+[Scribra](https://crates.io/crates/scribra) fills in the data. Templates look in the PDF as they
+do on the screen: with flex, grid, web fonts, shadows and gradients, and besides with repeated
+table headers, page numbers, QR codes and barcodes.
+
+```html
+<h1>Invoice {{ invoice.number }}</h1>
+<table>
+  <tr sb-for="line in invoice.lines">
+    <td>{{ line.name }}</td>
+    <td>{{ line.quantity * line.price | math.format "N2" }}</td>
+  </tr>
+</table>
+```
+
+```sh
+foliarch render invoice.html --data invoice.json -o invoice.pdf
+```
+
+[The guide](docs/html-templates.md) explains templates, pages, what CSS works, and the use from
+Rust and .NET. [Four complete templates](docs/templates) are an invoice, a report, an account
+statement and a certificate. It is not a browser: scripts never run, and nothing is loaded from a
+network.
+
 ## PDF documents from code
 
 The module `document` of the crate `foliarch-pdf` makes invoices, reports and letters
@@ -227,6 +253,7 @@ to other languages.
 
 ## More
 
+- [docs/html-templates.md](docs/html-templates.md): PDF files from HTML and data
 - [ARCHITECTURE.md](ARCHITECTURE.md): crates and the path of a document
 - [BENCHMARKS.md](BENCHMARKS.md): speed, and distance from LibreOffice's pages
 - [LIBREOFFICE-MAPPING.md](LIBREOFFICE-MAPPING.md): which rules come from where

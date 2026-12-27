@@ -34,6 +34,15 @@ public sealed record Page(float Width, float Height)
     /// </summary>
     public Page Margins(float vertical, float horizontal) => this with { margins = (vertical, horizontal) };
 
+    internal PageSizeMessage Message => new(
+        Finite(Width),
+        isContinuous ? null : Finite(Height),
+        [Finite(margins.Vertical), Finite(margins.Horizontal)]);
+
+    private static float Finite(float length) => float.IsFinite(length)
+        ? length
+        : throw new ArgumentException($"{length} is no length");
+
     internal void Write(DocumentWriter to)
     {
         to.Start();
@@ -271,7 +280,7 @@ public sealed class Document(string? title = null) : Pages<Document>
     /// <summary>
     /// Makes the PDF file with the fonts of the system. For other fonts and limits, and for what
     /// looks different from what was asked for, see
-    /// <see cref="DocumentConverter.CreatePdf"/>.
+    /// <see cref="DocumentConverter.CreatePdf(Document)"/>.
     /// </summary>
     /// <exception cref="FoliarchException">
     /// The document cannot be laid out, for example because content has no room.

@@ -1,0 +1,867 @@
+//! From the text of a document to its pages.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+
+use foliarch_core::word::Metadata;
+use foliarch_core::{DiagnosticKind, Diagnostics, Limits, Result, Twips};
+use foliarch_layout::{Destination, FontLibrary, Group, Heading, Item, Layout, PIXEL_BUDGET, Page};
+
+use crate::assets::{Assets, Sources};
+use crate::boxes::{Boxes, Builder, Known};
+use crate::css::cascade::Cascade;
+use crate::css::sheet::{MarginBox, SheetReader, Sheets, matches_media};
+use crate::css::style::{Size, Stored, Style, VerticalAlign};
+use crate::dom::{Content, Document, NodeId, ROOT};
+use crate::fonts::Fonts;
+use crate::layout::Tree;
+use crate::pages::{PageInfo, Paged, Paginator, first_name, names};
+use crate::paint::{Fixed, Painter, Shared, TWIPS, plain_text};
+use crate::sheets::{PageBox, PageForm, PageForms};
+use crate::watch::Watch;
+
+/// Page numbers in the text can move what they stand for. After this many attempts the
+/// last one counts.
+const MAX_ATTEMPTS: usize = 5;
+
+/// How much smaller content becomes that is wider than the page. What is even wider is cut
+/// off.
+const MAX_SCALE: f32 = 2.0;
+
+/// Height in pixels of what style sheets take for the window if a page has no end.
+const USUAL_HEIGHT: f32 = 1056.0;
+
+/// What does not change between attempts.
+struct Run<'d, 'l> {
+    document: &'d Document,
+    sheets: &'d Sheets,
+    fonts: RefCell<Fonts<'l>>,
+    assets: Assets<'d>,
+    cascade: Cascade<'d>,
+    initial: Rc<Style>,
+    usual: PageBox,
+    is_continuous: bool,
+    /// Size of what style sheets take for the window.
+    viewport: [f32; 2],
+    /// Pixels of the content in one of the page.
+    scale: f32,
+    limits: &'d Limits,
+    watch: &'d Watch,
+}
+
+/// Pages with what is known about them.
+struct Attempt {
+    pages: Vec<Page>,
+    positions: HashMap<NodeId, (usize, f32)>,
+    known: Known,
+    /// Whether the text depends on what is known.
+    depends: bool,
+    diagnostics: Diagnostics,
+}
+
+/// Lays out a document. The size of its pages counts if no style sheet has another one.
+pub(crate) fn render<'l>(
+    html: &str,
+    sources: &Sources,
+    usual: PageBox,
+    is_continuous: bool,
+    fonts: &'l FontLibrary,
+    limits: &Limits,
+    watch: &Watch,
+) -> Result<(Layout<'l>, Metadata, Diagnostics)> {
+    let document = Document::parse(html, limits)?;
+    let mut assets = Assets::new(sources, fonts, limits);
+    let mut diagnostics = Diagnostics::default();
+    let initial = Rc::new(Style::initial());
+
+    let window = |area: [f32; 2]| match is_continuous {
+        true => [area[0], area[1].min(USUAL_HEIGHT)],
+        false => area,
+    };
+    let texts = sheet_texts(&document, html, window(usual.area()), &mut assets);
+    let mut viewport = window(usual.area());
+    let mut found = Diagnostics::default();
+    let mut sheets = read_sheets(&texts, document.quirks, viewport, &mut assets, &mut found);
+    // Conditions depend on the size of the page, which a style sheet can set.
+    let form = PageForms::new(&sheets, usual, 1.0, initial.clone()).usual(None);
+    if window(form.area()) != viewport {
+        viewport = window(form.area());
+        found = Diagnostics::default();
+        sheets = read_sheets(&texts, document.quirks, viewport, &mut assets, &mut found);
+    }
+    diagnostics.extend(found);
+    forget_unused_fonts(&mut sheets, &document, &texts);
+
+    let mut run = Run {
+        document: &document,
+        sheets: &sheets,
+        fonts: RefCell::new(Fonts::new(fonts)),
+        assets,
+        cascade: Cascade::new(&document, &sheets, viewport, watch),
+        initial,
+        usual,
+        is_continuous,
+        viewport,
+        scale: 1.0,
+        limits,
+        watch,
+    };
+    let mut known = Known::default();
+    let mut attempts = 1;
+    let last = loop {
+        let mut attempt = run.attempt(&known)?;
+        if !attempt.depends || attempt.known == known {
+            break attempt;
+        }
+        if attempts == MAX_ATTEMPTS {
+            attempt.diagnostics.report(
+                DiagnosticKind::Approximated,
+                "html.page-numbers",
+                "page numbers in the text move what they stand for",
+            );
+            break attempt;
+        }
+        known = attempt.known;
+        attempts += 1;
+    };
+    diagnostics.extend(run.assets.found);
+    diagnostics.extend(last.diagnostics);
+    if run.scale > 1.0 {
+        diagnostics.report(
+            DiagnosticKind::Approximated,
+            "html.scale",
+            format!(
+                "the content is wider than the page, so it was drawn at {:.0}% of its size",
+                100.0 / run.scale
+            ),
+        );
+    }
+
+    let place = |id: &NodeId| {
+        let (page, y) = last.positions.get(id)?;
+        Some(Destination {
+            page: *page,
+            y: y * TWIPS / run.scale,
+        })
+    };
+    let mut headings = Vec::new();
+    for id in document.descendants(ROOT) {
+        let name = document.html_name(id).map_or("", |name| &**name);
+        let level = match name {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => name.as_bytes()[1] - b'1',
+            _ => continue,
+        };
+        let text = plain_text(&document, id);
+        if let Some(target) = place(&id).filter(|_| !text.is_empty()) {
+            headings.push(Heading {
+                level,
+                text,
+                target,
+            });
+        }
+    }
+    let places = last.positions.keys();
+    let bookmarks = places
+        .filter_map(|id| Some((id.to_string(), place(id)?)))
+        .collect();
+    let metadata = metadata(&document);
+    let layout = Layout {
+        pages: last.pages,
+        fonts: run.fonts.into_inner().set,
+        headings,
+        bookmarks,
+    };
+    Ok((layout, metadata, diagnostics))
+}
+
+/// The style sheets of a document, with the lines at which they start.
+pub(crate) fn sheet_texts(
+    document: &Document,
+    html: &str,
+    viewport: [f32; 2],
+    assets: &mut Assets,
+) -> Vec<(String, u32)> {
+    let mut all = Vec::new();
+    let mut from = 0;
+    for id in document.descendants(ROOT) {
+        let get = |name: &str| document.attribute(id, name);
+        let is_for_paper = get("media").is_none_or(|media| matches_media(media, viewport));
+        match document.html_name(id).map(|name| &**name) {
+            Some("style") => {
+                let is_css = get("type").is_none_or(|kind| {
+                    kind.trim().is_empty() || kind.trim().eq_ignore_ascii_case("text/css")
+                });
+                let text = document.text(id);
+                // The parser keeps no lines, but the text is in the source as it is.
+                let line = html[from..].find(&text).map(|at| {
+                    let line = html[..from + at].matches('\n').count();
+                    from += at + text.len();
+                    u32::try_from(line).unwrap_or(u32::MAX - 1)
+                });
+                if is_css && is_for_paper {
+                    all.push((text, line.unwrap_or(0)));
+                }
+            }
+            Some("link") => {
+                let words = get("rel").unwrap_or("").to_ascii_lowercase();
+                let mut words = words.split_ascii_whitespace();
+                let is_sheet = words.clone().any(|word| word == "stylesheet")
+                    && !words.any(|word| word == "alternate");
+                if let (true, true, Some(address)) = (is_sheet, is_for_paper, get("href"))
+                    && let Some(text) = assets.sheet(address)
+                {
+                    all.push((text, 0));
+                }
+            }
+            _ => {}
+        }
+    }
+    all
+}
+
+pub(crate) fn read_sheets(
+    texts: &[(String, u32)],
+    is_old: bool,
+    viewport: [f32; 2],
+    assets: &mut Assets,
+    diagnostics: &mut Diagnostics,
+) -> Sheets {
+    let mut sheets = Sheets::default();
+    let mut reader = SheetReader {
+        sheets: &mut sheets,
+        import: assets,
+        diagnostics,
+        viewport,
+        is_author: false,
+    };
+    reader.read(include_str!("usual.css"), 0);
+    if is_old {
+        reader.read(include_str!("quirks.css"), 0);
+    }
+    reader.is_author = true;
+    for (text, line) in texts {
+        reader.read(text, *line);
+    }
+    sheets
+}
+
+/// Drops the parts of fonts whose characters are nowhere, so that nobody looks for their files.
+fn forget_unused_fonts(sheets: &mut Sheets, document: &Document, texts: &[(String, u32)]) {
+    if sheets.fonts.iter().all(|face| face.ranges.is_empty()) {
+        return;
+    }
+    // Rules can add characters, too, and numbers of pages and lists are digits.
+    let mut used: HashSet<char> = (' '..='~').collect();
+    used.extend(texts.iter().flat_map(|(text, _)| text.chars()));
+    for node in &document.nodes {
+        match &node.content {
+            Content::Text(text) => used.extend(text.chars()),
+            Content::Element(own) => {
+                let values = own.attributes.iter().map(|own| &own.value);
+                used.extend(values.flat_map(|value| value.chars()));
+            }
+            Content::Other => {}
+        }
+    }
+    let fonts = &mut sheets.fonts;
+    fonts.retain(|face| used.iter().any(|c| face.is_for(*c)));
+}
+
+fn metadata(document: &Document) -> Metadata {
+    let mut out = Metadata::default();
+    let root = document.root_element();
+    let language = root.and_then(|id| document.attribute(id, "lang"));
+    out.language = language
+        .map(str::trim)
+        .filter(|own| !own.is_empty())
+        .map(Into::into);
+    for id in document.descendants(ROOT) {
+        match document.html_name(id).map(|name| &**name) {
+            Some("title") if out.title.is_none() => {
+                out.title = Some(plain_text(document, id)).filter(|text| !text.is_empty());
+            }
+            Some("meta") => {
+                let content = document.attribute(id, "content").map(str::trim);
+                let Some(content) = content.filter(|own| !own.is_empty()) else {
+                    continue;
+                };
+                let name = document
+                    .attribute(id, "name")
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let field = match &*name {
+                    "author" => &mut out.author,
+                    "description" => &mut out.subject,
+                    "keywords" => &mut out.keywords,
+                    _ => continue,
+                };
+                field.get_or_insert_with(|| content.to_owned());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+impl<'d, 'l> Run<'d, 'l> {
+    fn attempt(&mut self, known: &Known) -> Result<Attempt> {
+        let mut diagnostics = Diagnostics::default();
+        let mut positions = HashMap::new();
+        let mut budget = PIXEL_BUDGET;
+        let Some(root) = self.document.root_element() else {
+            return Ok(Attempt {
+                pages: Vec::new(),
+                positions,
+                known: Known::default(),
+                depends: false,
+                diagnostics,
+            });
+        };
+        let builder = Builder::new(
+            self.document,
+            &mut self.cascade,
+            &mut self.assets,
+            &mut diagnostics,
+            known,
+        );
+        let mut boxes = builder.element(root, &self.initial);
+        self.watch.check()?;
+        let mut depends = boxes.has_total || !boxes.wanted.is_empty();
+        let canvas = canvas(self.document, &mut boxes);
+        let root_style = boxes.all[boxes.root].style.clone();
+        let mut forms = PageForms::new(self.sheets, self.usual, self.scale, root_style);
+
+        // One layout for each kind of page, because their widths can differ.
+        let mut trees = Vec::new();
+        let mut widths = Vec::new();
+        let mut of_name = HashMap::new();
+        let mut kinds: Vec<_> = names(&boxes)
+            .into_iter()
+            .map(|name| (forms.usual(name.as_ref()), Some(name)))
+            .collect();
+        // The first page can have margins of its own.
+        let name = first_name(&boxes, boxes.root);
+        let first = forms.form(name.as_ref(), 0, false);
+        let has_first = first.area()[0] != forms.usual(name.as_ref()).area()[0];
+        kinds.extend(has_first.then_some((first, None)));
+        let first = has_first.then_some(kinds.len() - 1);
+        for (form, name) in kinds {
+            let [width, mut height] = form.area();
+            if self.is_continuous {
+                height = height.min(self.viewport[1] * self.scale);
+            }
+            let mut tree = Tree::new(
+                &boxes,
+                &self.fonts,
+                &self.sheets.fonts,
+                &mut self.assets,
+                self.watch,
+            )?;
+            tree.run([width, height]);
+            self.watch.check()?;
+            if let Some(name) = name {
+                of_name.insert(name, trees.len());
+            }
+            trees.push(tree);
+            widths.push(width);
+        }
+        let paginator = Paginator::new(
+            &boxes,
+            &trees,
+            &of_name,
+            first,
+            &mut forms,
+            self.limits,
+            self.watch,
+        );
+        let mut paged = paginator.run()?;
+        let mut excess = 1.0_f32;
+        for (index, (tree, width)) in trees.iter().zip(widths).enumerate() {
+            let edge =
+                tree.right_edge(|id| paged.places[id].is_set && paged.places[id].tree == index);
+            if edge > width + 1.0 {
+                excess = excess.max(edge / width);
+            }
+        }
+        if self.scale == 1.0 && excess > 1.0 {
+            // Everything becomes smaller, as when browsers print.
+            self.scale = excess.min(MAX_SCALE);
+            let viewport = self.viewport.map(|side| side * self.scale);
+            self.cascade = Cascade::new(self.document, self.sheets, viewport, self.watch);
+            return self.attempt(known);
+        }
+        if self.is_continuous {
+            self.shorten(&mut paged);
+        }
+
+        let mut shared = Shared {
+            document: self.document,
+            fonts: &self.fonts,
+            assets: &mut self.assets,
+            diagnostics: &mut diagnostics,
+            positions: &mut positions,
+            budget: &mut budget,
+        };
+        let painter = Painter::new(shared.again(), &boxes, &trees, &paged, &paged.pages, None);
+        let mut content = painter.run();
+        let mut pages = Vec::with_capacity(paged.pages.len());
+        for (index, info) in paged.pages.iter().enumerate() {
+            let [width, height] = info.form.page.size;
+            let mut items = Vec::new();
+            let mut backdrop = |style: &Style, at: [f32; 2], size: [f32; 2], has_border: bool| {
+                let fixed = Some(Fixed { page: index, at });
+                let painter =
+                    Painter::new(shared.again(), &boxes, &trees, &paged, &paged.pages, fixed);
+                painter.backdrop(style, size, has_border)
+            };
+            let own = &info.form.style;
+            items.extend(backdrop(own, [0.0; 2], [width, height], false));
+            let [top, right, bottom, left] = info.form.page.margins;
+            let [up, end, down, start] =
+                [0, 1, 2, 3].map(|side| own.border[side].used() + own.padding[side].at(width));
+            let at = [left - start, top - up];
+            let size = [width - at[0] - right + end, height - at[1] - bottom + down];
+            items.extend(backdrop(own, at, size, true));
+            let mut inner = Vec::new();
+            if let Some(canvas) = &canvas
+                && !info.is_blank
+            {
+                inner.extend(backdrop(
+                    canvas,
+                    info.form.origin(),
+                    info.form.area(),
+                    false,
+                ));
+            }
+            inner.extend(content.remove(&index).unwrap_or_default());
+            items.extend(scaled(inner, info.form.scale));
+            pages.push(Page {
+                width: Twips((width * TWIPS).round() as i32),
+                height: Twips((height * TWIPS).round() as i32),
+                number: u32::try_from(index + 1).unwrap_or(u32::MAX),
+                items,
+            });
+        }
+
+        let count = pages.len();
+        let strings = boxes.strings.iter().filter_map(|(id, name, text)| {
+            let (page, _) = positions.get(id)?;
+            Some((*page, name.clone(), text.clone()))
+        });
+        let strings = strings.collect();
+        let mut small = Small {
+            run: self,
+            forms: &mut forms,
+            positions: &mut positions,
+            budget: &mut budget,
+            diagnostics: &mut diagnostics,
+            pages: count,
+            has_total: false,
+            strings,
+        };
+        small.fixed(&boxes, &paged.pages, &mut pages)?;
+        small.margins(&paged.pages, &mut pages)?;
+        depends |= small.has_total && known.pages != count && !boxes.fixed.is_empty();
+
+        diagnostics.extend(forms.into_diagnostics());
+        let wanted = boxes.wanted.iter();
+        let places = wanted.filter_map(|id| Some((*id, positions.get(id)?.0 + 1)));
+        let places = places.collect();
+        Ok(Attempt {
+            pages,
+            positions,
+            known: Known {
+                pages: count,
+                places,
+                ..Known::default()
+            },
+            depends,
+            diagnostics,
+        })
+    }
+
+    /// Makes a page without an end as high as its content.
+    fn shorten(&self, paged: &mut Paged) {
+        let end = paged.last_height();
+        let Some(last) = paged.pages.last_mut() else {
+            return;
+        };
+        if last.form.page.size[1] != self.usual.size[1] {
+            // A style sheet says how high it is.
+            return;
+        }
+        let [top, _, bottom, _] = last.form.page.margins;
+        let mut page = last.form.page;
+        page.size[1] = (top + end / self.scale + bottom).ceil().min(page.size[1]);
+        last.form = Rc::new(PageForm {
+            page,
+            scale: self.scale,
+            style: last.form.style.clone(),
+            boxes: last.form.boxes.clone(),
+        });
+        last.height = last.form.area()[1];
+    }
+}
+
+/// Items of the content in the size in which they are on the page.
+fn scaled(items: Vec<Item>, scale: f32) -> Vec<Item> {
+    if scale == 1.0 || items.is_empty() {
+        return items;
+    }
+    let share = 1.0 / scale;
+    vec![Item::Group(Group {
+        transform: [share, 0.0, 0.0, share, 0.0, 0.0],
+        clip: None,
+        opacity: 1.0,
+        items,
+    })]
+}
+
+/// Takes the background of the document, which covers the pages, from the box that has it:
+/// that of the root, or else of the body.
+fn canvas(document: &Document, boxes: &mut Boxes) -> Option<Rc<Style>> {
+    let has_background = |style: &Style| {
+        style
+            .background_color
+            .is_none_or(|color| color.is_visible())
+            || style.backgrounds.iter().any(|own| own.image.is_some())
+    };
+    let is_body = |id: &usize| {
+        let element = boxes.all[*id].element;
+        let name = element.and_then(|id| document.html_name(id));
+        name.is_some_and(|name| &**name == "body")
+    };
+    let mut candidates = vec![boxes.root];
+    candidates.extend(boxes.all[boxes.root].children.iter().copied().find(is_body));
+    let mut candidates = candidates.into_iter();
+    let id = candidates.find(|id| has_background(&boxes.all[*id].style))?;
+    let style = boxes.all[id].style.clone();
+    let mut plain = Style::clone(&style);
+    plain.background_color = Some(crate::css::value::Color::NONE);
+    plain.backgrounds = Vec::new();
+    boxes.all[id].style = Rc::new(plain);
+    Some(style)
+}
+
+/// Draws what is on a page beside its content: boxes with a fixed place and the texts in
+/// the margins.
+struct Small<'s, 'f, 'd, 'l> {
+    run: &'s mut Run<'d, 'l>,
+    forms: &'s mut PageForms<'f>,
+    positions: &'s mut HashMap<NodeId, (usize, f32)>,
+    budget: &'s mut u64,
+    diagnostics: &'s mut Diagnostics,
+    pages: usize,
+    has_total: bool,
+    /// Page, name and text of what elements store.
+    strings: Vec<(usize, String, String)>,
+}
+
+/// How the texts of a margin share its length.
+#[derive(Clone, Copy)]
+struct Slot {
+    start: f32,
+    length: f32,
+}
+
+impl Small<'_, '_, '_, '_> {
+    fn known(&self, page: usize) -> Known {
+        Known {
+            pages: self.pages,
+            places: HashMap::new(),
+            current: Some(page + 1),
+            strings: self.strings_of(page),
+        }
+    }
+
+    /// What `string()` stands for on a page.
+    fn strings_of(&self, page: usize) -> Vec<((String, Stored), String)> {
+        // The last text before the page, and the first and last ones on it.
+        let mut all: BTreeMap<&str, [Option<&str>; 3]> = BTreeMap::new();
+        for (own, name, text) in &self.strings {
+            let found = all.entry(name).or_default();
+            if *own < page {
+                found[0] = Some(text);
+            } else if *own == page {
+                found[1] = found[1].or(Some(text));
+                found[2] = Some(text);
+            }
+        }
+        let mut out = Vec::new();
+        for (name, [before, first, last]) in all {
+            for (which, text) in [
+                (Stored::First, first.or(before)),
+                (Stored::Last, last.or(before)),
+                (Stored::Start, before.or(first)),
+                (Stored::FirstExcept, before.filter(|_| first.is_none())),
+            ] {
+                out.extend(text.map(|text| ((name.to_owned(), which), text.to_owned())));
+            }
+        }
+        out
+    }
+
+    /// Lays out boxes on their own and draws them at a place of a page.
+    fn draw(
+        &mut self,
+        boxes: &Boxes,
+        area: [f32; 2],
+        at: &[(usize, [f32; 2])],
+        fit: impl FnOnce(&mut Tree),
+        pages: &[PageInfo],
+    ) -> Result<Vec<(usize, Vec<Item>)>> {
+        let run = &mut *self.run;
+        let faces = &run.sheets.fonts;
+        let mut tree = Tree::new(boxes, &run.fonts, faces, &mut run.assets, run.watch)?;
+        tree.run(area);
+        fit(&mut tree);
+        let trees = [tree];
+        let of_name = HashMap::new();
+        let paginator = Paginator::new(
+            boxes, &trees, &of_name, None, self.forms, run.limits, run.watch,
+        );
+        let paged = paginator.on_one_page()?;
+        let mut out = Vec::with_capacity(at.len());
+        for (page, at) in at {
+            let shared = Shared {
+                document: run.document,
+                fonts: &run.fonts,
+                assets: &mut run.assets,
+                diagnostics: self.diagnostics,
+                positions: self.positions,
+                budget: self.budget,
+            };
+            let fixed = Some(Fixed {
+                page: *page,
+                at: *at,
+            });
+            let items = Painter::new(shared, boxes, &trees, &paged, pages, fixed).run();
+            out.push((*page, items.into_values().flatten().collect()));
+        }
+        Ok(out)
+    }
+
+    /// Elements with `position: fixed`, which are on every page.
+    fn fixed(&mut self, boxes: &Boxes, infos: &[PageInfo], pages: &mut [Page]) -> Result<()> {
+        let mut open = boxes.fixed.clone();
+        let mut done = 0;
+        while let Some((id, parent)) = open.get(done).cloned() {
+            done += 1;
+            // Pages that look the same share their boxes.
+            let mut groups: Vec<(_, Vec<_>)> = Vec::new();
+            for (index, info) in infos.iter().enumerate() {
+                let area = info.form.area();
+                let place = (index, info.form.origin());
+                match groups.iter_mut().find(|(own, _)| *own == area) {
+                    Some((_, places)) => places.push(place),
+                    None => groups.push((area, vec![place])),
+                }
+            }
+            for (area, places) in groups {
+                let mut rest = &places[..];
+                while let Some((first, _)) = rest.first() {
+                    let known = self.known(*first);
+                    let run = &mut *self.run;
+                    let builder = Builder::new(
+                        run.document,
+                        &mut run.cascade,
+                        &mut run.assets,
+                        self.diagnostics,
+                        &known,
+                    );
+                    let own = builder.fixed(id, &parent, area);
+                    for inner in &own.fixed {
+                        if !open.iter().any(|(known, _)| known == &inner.0) {
+                            open.push(inner.clone());
+                        }
+                    }
+                    self.has_total |= own.has_total;
+                    let count = if own.has_page_number { 1 } else { rest.len() };
+                    let (now, later) = rest.split_at(count);
+                    rest = later;
+                    let z = own.all[own.all[own.root].children[0]].style.z_index;
+                    for (page, items) in self.draw(&own, area, now, |_| {}, infos)? {
+                        let items = scaled(items, self.run.scale);
+                        let all = &mut pages[page].items;
+                        match z.unwrap_or(0) < 0 {
+                            true => drop(all.splice(0..0, items)),
+                            false => all.extend(items),
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Texts that style sheets put into the margins with `@page`.
+    fn margins(&mut self, infos: &[PageInfo], pages: &mut [Page]) -> Result<()> {
+        for (index, info) in infos.iter().enumerate() {
+            let known = self.known(index);
+            let [width, height] = info.form.page.size;
+            let [top, right, bottom, left] = info.form.page.margins;
+            let area = info.form.page.area();
+            let mut own: Vec<(MarginBox, Boxes)> = Vec::new();
+            for (place, style) in &info.form.boxes {
+                let run = &mut *self.run;
+                let builder = Builder::new(
+                    run.document,
+                    &mut run.cascade,
+                    &mut run.assets,
+                    self.diagnostics,
+                    &known,
+                );
+                own.push((*place, builder.content(style.clone())));
+            }
+            let slots = self.slots(&own, area)?;
+            for ((place, boxes), slot) in own.iter().zip(slots) {
+                let Slot { start, length } = slot;
+                // Left, top, width and height.
+                let [x, y, wide, high] = match place {
+                    MarginBox::Top(_) => [left + start, 0.0, length, top],
+                    MarginBox::Bottom(_) => [left + start, height - bottom, length, bottom],
+                    MarginBox::Left(_) => [0.0, top + start, left, length],
+                    MarginBox::Right(_) => [width - right, top + start, right, length],
+                    MarginBox::Corner(0) => [0.0, 0.0, left, top],
+                    MarginBox::Corner(1) => [width - right, 0.0, right, top],
+                    MarginBox::Corner(2) => [width - right, height - bottom, right, bottom],
+                    MarginBox::Corner(_) => [0.0, height - bottom, left, bottom],
+                };
+                if wide <= 0.0 || high <= 0.0 {
+                    continue;
+                }
+                let style = boxes.all[boxes.root].style.clone();
+                let [across, down] = side_of(*place);
+                let fit = |tree: &mut Tree| {
+                    let [above, end, below, start] =
+                        [0, 1, 2, 3].map(|side| style.margin[side].map_or(0.0, |own| own.at(wide)));
+                    let content = boxes.all[boxes.root].children.iter();
+                    let content = content.map(|id| {
+                        let own = &tree.nodes[*id].layout;
+                        own.location.y + own.size.height
+                    });
+                    let content = content.fold(0.0, f32::max);
+                    let node = &mut tree.nodes[boxes.root];
+                    let layout = &mut node.layout;
+                    if matches!(style.height, Size::Auto) {
+                        layout.size.height = high - above - below;
+                    }
+                    // A box with a size of its own is beside the content of the page.
+                    let spare = high - above - below - layout.size.height;
+                    layout.location.y = above + spare * down;
+                    let spare = wide - start - end - layout.size.width;
+                    layout.location.x = start + spare * across;
+                    let inside = layout.padding.bottom + layout.border.bottom;
+                    let spare = layout.size.height - content - inside;
+                    node.shift = spare.max(0.0) * share_above(style.vertical_align);
+                };
+                let at = [(index, [x, y])];
+                for (page, items) in self.draw(boxes, [wide, high], &at, fit, infos)? {
+                    pages[page].items.extend(items);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Divides each margin among its texts. The one in the middle stays in the middle, and
+    /// longer texts get more room.
+    fn slots(&mut self, own: &[(MarginBox, Boxes)], area: [f32; 2]) -> Result<Vec<Slot>> {
+        let mut out = Vec::with_capacity(own.len());
+        for (place, boxes) in own {
+            let (length, at, is_wide) = match *place {
+                MarginBox::Top(at) | MarginBox::Bottom(at) => (area[0], at, true),
+                MarginBox::Left(at) | MarginBox::Right(at) => (area[1], at, false),
+                MarginBox::Corner(_) => {
+                    out.push(Slot {
+                        start: 0.0,
+                        length: 0.0,
+                    });
+                    continue;
+                }
+            };
+            if is_wide && let Size::Length(_) = boxes.all[boxes.root].style.width {
+                // It is as wide as it says, whatever is beside it.
+                out.push(Slot { start: 0.0, length });
+                continue;
+            }
+            let mut wants = [None; 3];
+            for (other, boxes) in own {
+                let index = match (*place, *other) {
+                    (MarginBox::Top(_), MarginBox::Top(at))
+                    | (MarginBox::Bottom(_), MarginBox::Bottom(at))
+                    | (MarginBox::Left(_), MarginBox::Left(at))
+                    | (MarginBox::Right(_), MarginBox::Right(at)) => usize::from(at).min(2),
+                    _ => continue,
+                };
+                wants[index] = Some(match is_wide {
+                    true => self.wanted_width(boxes, length)?,
+                    // Texts beside the content are short.
+                    false => 1.0,
+                });
+            }
+            out.push(share(wants, usize::from(at).min(2), length));
+        }
+        Ok(out)
+    }
+
+    /// Width of a text in one line, or the one that its style gives.
+    fn wanted_width(&mut self, boxes: &Boxes, basis: f32) -> Result<f32> {
+        if let Size::Length(own) = boxes.all[boxes.root].style.width {
+            return Ok(own.at(basis).max(1.0));
+        }
+        let run = &mut *self.run;
+        let faces = &run.sheets.fonts;
+        let mut tree = Tree::new(boxes, &run.fonts, faces, &mut run.assets, run.watch)?;
+        Ok(tree.widest().clamp(1.0, basis))
+    }
+}
+
+/// The part of a length that one of three texts gets.
+fn share(wants: [Option<f32>; 3], index: usize, length: f32) -> Slot {
+    let [first, middle, last] = wants;
+    let slot = |start: f32, length: f32| Slot { start, length };
+    let Some(middle) = middle else {
+        let [first, last] = [first, last].map(|own| own.unwrap_or(0.0));
+        let part = length * first / (first + last).max(1.0);
+        return match index {
+            0 => slot(0.0, part),
+            _ => slot(part, length - part),
+        };
+    };
+    let side = first.unwrap_or(0.0).max(last.unwrap_or(0.0));
+    let own = length * middle / (middle + 2.0 * side);
+    let side = (length - own) / 2.0;
+    match index {
+        0 => slot(0.0, side),
+        1 => slot(side, own),
+        _ => slot(side + own, side),
+    }
+}
+
+/// Shares of the room in a margin that are to the left of a box with a size of its own and
+/// above it.
+fn side_of(place: MarginBox) -> [f32; 2] {
+    let along = |at: u8| f32::from(at.min(2)) / 2.0;
+    match place {
+        MarginBox::Top(at) => [along(at), 1.0],
+        MarginBox::Bottom(at) => [along(at), 0.0],
+        MarginBox::Left(at) => [1.0, along(at)],
+        MarginBox::Right(at) => [0.0, along(at)],
+        MarginBox::Corner(at) => [
+            if matches!(at, 0 | 3) { 1.0 } else { 0.0 },
+            if at < 2 { 1.0 } else { 0.0 },
+        ],
+    }
+}
+
+/// Share of the spare height that is above a text.
+fn share_above(own: VerticalAlign) -> f32 {
+    match own {
+        VerticalAlign::Top | VerticalAlign::TextTop => 0.0,
+        VerticalAlign::Bottom | VerticalAlign::TextBottom => 1.0,
+        VerticalAlign::Middle => 0.5,
+        _ => 0.5,
+    }
+}

@@ -1,0 +1,71 @@
+<folio-include src="layouts/document.html">
+  <style slot="head">
+    .parties { display: grid; grid-template-columns: 1fr 1fr 48mm; gap: 8mm; margin-bottom: 8mm; }
+    .summary { background: var(--soft); border-radius: 3mm; padding: 4mm 5mm; }
+    .summary b { display: block; font-size: 15pt; color: var(--accent); }
+    .totals { width: 80mm; margin: 6mm 0 0 auto; break-inside: avoid; }
+    .totals td { border: 0; padding: 1.5mm 3mm; }
+    .totals .due td { border-top: 2px solid var(--accent); font-size: 12pt; font-weight: 700; }
+    .payment { display: flex; gap: 6mm; align-items: center; margin-top: 10mm; break-inside: avoid; }
+    .payment folio-qr { width: 26mm; height: 26mm; }
+  </style>
+
+  <div slot="heading" style="text-align: right">
+    <h1>Invoice</h1>
+    <span class="muted">No. {{ invoice.number }}</span>
+  </div>
+
+  <section class="parties">
+    <div>
+      <div class="label">Billed to</div>
+      <strong>{{ customer.name }}</strong><br>
+      {{ customer.address }}
+    </div>
+    <div>
+      <div class="label">Dates</div>
+      Issued {{ invoice.issued | date.to_string '%d %B %Y' }}<br>
+      Due {{ invoice.due | date.to_string '%d %B %Y' }}
+    </div>
+    <div class="summary">
+      <span class="label">Amount due</span>
+      <b>{{ invoice.total | math.format "N2" }} €</b>
+    </div>
+  </section>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Description</th>
+        <th class="number">Quantity</th>
+        <th class="number">Price</th>
+        <th class="number">Amount</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr sb-for="line in invoice.lines">
+        <td>
+          <strong>{{ line.name }}</strong>
+          <div class="muted" sb-if="line.note">{{ line.note }}</div>
+        </td>
+        <td class="number">{{ line.quantity }}</td>
+        <td class="number">{{ line.price | math.format "N2" }}</td>
+        <td class="number">{{ line.quantity * line.price | math.format "N2" }}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <table class="totals">
+    <tr><td>Subtotal</td><td class="number">{{ invoice.subtotal | math.format "N2" }} €</td></tr>
+    <tr><td>VAT 21%</td><td class="number">{{ invoice.tax | math.format "N2" }} €</td></tr>
+    <tr class="due"><td>Total</td><td class="number">{{ invoice.total | math.format "N2" }} €</td></tr>
+  </table>
+
+  <section class="payment">
+    <folio-qr value="{{ invoice.payment_url }}"></folio-qr>
+    <div>
+      <div class="label">Payment</div>
+      Scan the code or transfer the amount to {{ company.iban }}.<br>
+      <span class="muted">Thank you for your business.</span>
+    </div>
+  </section>
+</folio-include>

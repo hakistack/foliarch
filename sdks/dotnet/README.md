@@ -1,7 +1,8 @@
 # Foliarch for .NET
 
 Converts DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF and CSV to PDF and plain
-text, and makes [PDF documents from code](#pdf-documents-from-code). It runs inside your process,
+text, and makes PDF documents from [HTML templates](#html-templates) and
+[from code](#pdf-documents-from-code). It runs inside your process,
 needs neither Microsoft Office nor LibreOffice nor a browser, and starts no other program.
 
 ```bash
@@ -28,9 +29,51 @@ Create one `DocumentConverter` and keep it, for example as a singleton in ASP.NE
 lists the fonts once, and any number of threads can use it at the same time. A conversion
 keeps its thread busy until it ends, so use `Task.Run` to keep a window responsive.
 
+## HTML templates
+
+Write a document in HTML with CSS, and fill it with an object:
+
+```html
+<h1>Invoice {{ number }}</h1>
+<table>
+  <tr sb-for="line in lines">
+    <td>{{ line.name }}</td>
+    <td>{{ line.count * line.unit_price | math.format "N2" }}</td>
+  </tr>
+</table>
+<p>Due on {{ due | date.to_string '%d/%m/%Y' }}</p>
+```
+
+```csharp
+record Line(string Name, int Count, decimal UnitPrice);
+record Invoice(string Number, DateOnly Due, IReadOnlyList<Line> Lines);
+
+using var template = converter.Templates.FromFile("templates/invoice.html");
+
+PdfResult pdf = template.WithModel(invoice).RenderPdf();
+pdf.Save("invoice.pdf");
+```
+
+`UnitPrice` is `unit_price` in the template; `TemplateOptions.Naming` changes that. Decimals keep
+all their digits, and dates stay dates. The template can use the images, fonts, style sheets and
+other templates in its folder, and nothing from a network.
+[The guide](https://github.com/hakistack/foliarch/blob/main/docs/html-templates.md) describes
+templates, headers and footers, and what CSS works.
+
+| | |
+|---|---|
+| `Templates.FromFile`, `Templates.FromString` | Compile a template. Keep it: any number of threads can fill it |
+| `WithModel`, `WithJson` | A record, class, dictionary or anonymous object, or a text in JSON |
+| `RenderPdf`, `RenderPdfAsync`, `RenderHtml` | The PDF file, or the HTML that would become it |
+| `Assets` | Another folder, or files from memory |
+| `converter.CreatePdf(new HtmlDocument(html))` | HTML from elsewhere, without a template |
+
+Mistakes in a template or names that the model does not have throw a `FoliarchException`, whose
+`Problems` have the file, the line and the column.
+
 ## PDF documents from code
 
-Invoices, reports and letters need no template and no HTML:
+Invoices, reports and letters also work without a template or HTML:
 
 ```csharp
 using Foliarch.Documents;

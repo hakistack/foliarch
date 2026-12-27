@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use foliarch::{
     ConvertOptions, DiagnosticKind, Diagnostics, Engine, Error, Format, Limits, Moment, Report,
+    TemplateProblem,
 };
 use serde_json::{Value, json};
 
@@ -15,7 +16,7 @@ pub(crate) fn failure(error: &str, message: &str) -> Value {
     json!({ "ok": false, "error": error, "message": message, "diagnostics": [] })
 }
 
-fn wrong(message: &str) -> Value {
+pub(crate) fn wrong(message: &str) -> Value {
     failure("invalid-argument", message)
 }
 
@@ -106,6 +107,7 @@ pub(crate) fn convert(
             "file_name",
             "folder",
             "now",
+            "assets",
             "input_path",
             "output_path",
         ],
@@ -121,6 +123,7 @@ pub(crate) fn convert(
     options.from = format("from")?;
     options.file_name = text("file_name")?.map(str::to_owned);
     options.folder = text("folder")?.map(str::to_owned);
+    options.assets = text("assets")?.map(Into::into);
     options.now = member(&all, "now", |value| Moment::parse(value.as_str()?))?;
 
     let done = match (text("input_path")?, text("output_path")?) {
@@ -182,7 +185,7 @@ pub(crate) fn draw_page(
 }
 
 /// A report about an error of the engine.
-fn failed(error: &Error) -> Value {
+pub(crate) fn failed(error: &Error) -> Value {
     json!({
         "ok": false,
         "error": kind(error),
@@ -191,6 +194,21 @@ fn failed(error: &Error) -> Value {
             Error::Strict(found) => list(found),
             _ => json!([]),
         },
+        "problems": match error {
+            Error::Template(problems) => problems.iter().map(problem).collect(),
+            _ => json!([]),
+        },
+    })
+}
+
+/// What is wrong in a template.
+fn problem(own: &TemplateProblem) -> Value {
+    json!({
+        "file": own.file,
+        "line": own.line,
+        "column": own.column,
+        "code": own.code,
+        "message": own.message,
     })
 }
 
@@ -216,12 +234,14 @@ fn kind(error: &Error) -> &'static str {
         Error::NoFont(_) => "no-font",
         Error::Recognition(_) => "recognition",
         Error::Export { .. } => "export",
+        Error::Template(_) => "template",
+        Error::Cancelled => "cancelled",
         Error::Strict(_) => "strict",
         _ => "internal",
     }
 }
 
-fn list(diagnostics: &Diagnostics) -> Value {
+pub(crate) fn list(diagnostics: &Diagnostics) -> Value {
     let items = diagnostics.iter().map(|found| {
         let kind = match found.kind {
             DiagnosticKind::Unsupported => "unsupported",

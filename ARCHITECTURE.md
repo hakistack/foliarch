@@ -31,6 +31,8 @@ bytes ──► foliarch-ooxml ──► WordDocument ──► foliarch-layout 
 | `foliarch-calc` | Formulas of conditions and of cells without a stored result; number formats | change a workbook or know how it looks |
 | `foliarch-layout` | Fonts, shaping, lines, tables, pages, plain text | know about file formats |
 | `foliarch-pdf` | PDF output; documents described in code (`document`) | move anything on the page |
+| `foliarch-html` | HTML and CSS: elements, styles, boxes, lines, pages | run scripts, open what the caller does not allow |
+| `foliarch-template` | Templates of several files, their data, and Scribra, which fills them | know about pages |
 | `foliarch` | Detection, conversion table, `Engine`, files | contain conversion logic |
 | `foliarch-cli` | Arguments, batches, JSON | contain conversion logic |
 | `foliarch-native` in `sdks/native` | C functions for other languages: memory, threads, JSON | contain conversion logic |
@@ -42,7 +44,8 @@ bytes ──► foliarch-ooxml ──► WordDocument ──► foliarch-layout 
 `WordDocument` stores styles, lists and direct formatting separately, as the
 file does. Layout resolves them, because the result depends on the place: a
 table style changes the paragraphs of its cells. Properties are optional
-everywhere, and `overlay` puts one layer over another.
+everywhere, and `overlay` puts one layer over another. Paragraphs, runs and cells keep
+theirs in `Shared`, so that thousands of cells that look the same have them in memory once.
 
 DOCX, DOC, RTF and ODT files become the same `WordDocument`, so layout has no code for any
 of them. What several formats say in the same words has one reader in `foliarch-core`: instructions of
@@ -252,18 +255,47 @@ a PDF can have, measured, and laid out again.
 
 Charts go through the layout of charts in Office documents. QR codes and barcodes are
 outlines, so they stay sharp in print. An SVG image becomes a PDF page of its own
-(`document/svg.rs`), which the page then shows. `usvg` reads it and turns its text into shapes
+(`svg.rs`), which the page then shows. `usvg` reads it and turns its text into shapes
 with our choice of fonts. Before that, `svg/cost.rs` estimates how many shapes it asks for,
 because patterns and masks inside of each other can multiply without end.
 
 A table of contents needs the pages of the headings, which it can move. The document is laid
 out until they stay the same, at most five times, and otherwise reported.
 
-Other languages send a document as one JSON object and the images as one block of bytes
+Other languages send such a document as one JSON object and the images as one block of bytes
 (`sdks/native/src/document.rs`), so a table costs no call per cell. A name that the library
 does not know is an error, because the package and its library always have the same version.
 The preview of the .NET library makes the PDF again after a change and shows its pages as
 pictures, which `Engine::draw_page` draws.
+
+## HTML has a layout of its own
+
+The rules of CSS and those of Word disagree about nearly everything: margins, heights of lines,
+widths of tables. `foliarch-html` therefore does not make a `WordDocument`, but goes from HTML to
+the same `Layout` of finished pages, and shares fonts, shaping, codes, SVG images and the PDF
+output with everything else ([ADR 8](docs/adr/0008-lay-out-html-with-own-code.md)).
+
+1. `dom.rs` keeps what html5ever reads, and `css/` finds the style of each element: `sheet.rs`
+   reads rules, `selector.rs` matches them, `cascade.rs` puts them in order and `property.rs`
+   knows each property.
+2. `boxes.rs` makes boxes from elements, with counters, list signs and what `::before` and
+   `::after` add. `legacy.rs`, `usual.css` and `quirks.css` have what browsers do on their own.
+3. `layout.rs` sizes the boxes as if there was one endless page. Taffy does so for blocks, floats,
+   flex and grid; lines (`line.rs`) and tables (`table.rs`) are ours.
+4. `pages.rs` divides that page. It looks for the last place where a page can end, moves what comes
+   after it and repeats the headers of tables. Rows of a grid or a flex box move together.
+   `pages/columns.rs` does the same for columns.
+5. `paint.rs` draws the parts of each page, and `sheets.rs` and `render.rs` its margins and what is
+   on every page.
+
+Page numbers in the text can change the text. The document is then laid out again until they stay
+the same, at most five times. Work runs on a thread with a stack of 128 MB, because elements can
+be deep inside of each other.
+
+`foliarch-template` first puts a template together from its files (`compose.rs`) and remembers where
+each part comes from, so that a mistake is reported in the file and line that have it. Scribra
+then compiles the result once. Values in styles, which Scribra refuses there, are filled in
+afterwards and may only have harmless signs.
 
 ## Differences are data
 

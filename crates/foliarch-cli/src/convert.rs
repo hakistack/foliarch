@@ -8,7 +8,7 @@ use clap::Args;
 use foliarch::{ConvertOptions, Engine, Error, Format, Moment, Report, Result};
 use serde_json::json;
 
-use crate::{EngineArgs, diagnostics_json, local_time, print_diagnostics, processors};
+use crate::{EngineArgs, diagnostics_json, folder_of, local_time, print_diagnostics, processors};
 
 #[derive(Args)]
 pub(crate) struct Convert {
@@ -50,6 +50,10 @@ pub(crate) struct Convert {
     /// Print the folder of a workbook where its header asks for it.
     #[arg(long)]
     show_folder: bool,
+    /// Folder with the images, fonts and style sheets that HTML files can use [default: the
+    /// folder of each file].
+    #[arg(long, value_name = "DIR")]
+    assets: Option<PathBuf>,
     /// Print one JSON object per file.
     #[arg(long)]
     json: bool,
@@ -64,7 +68,7 @@ pub(crate) fn parse_format(name: &str) -> Result<Format, String> {
     Format::from_extension(name).ok_or_else(|| format!("unknown format {name:?}"))
 }
 
-fn parse_moment(text: &str) -> Result<Moment, String> {
+pub(crate) fn parse_moment(text: &str) -> Result<Moment, String> {
     Moment::parse(text).ok_or_else(|| "expected a time such as 2026-12-23T11:04".into())
 }
 
@@ -186,6 +190,8 @@ impl Convert {
             let folder = input.parent().map(|parent| parent.join(""));
             options.folder = folder.map(|folder| folder.to_string_lossy().into_owned());
         }
+        let assets = self.assets.as_deref();
+        options.assets = Some(assets.unwrap_or_else(|| folder_of(&job.input)).to_owned());
         engine.convert_file(&job.input, &job.output, &options)
     }
 

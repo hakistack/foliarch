@@ -2,6 +2,7 @@
 //! documents in code.
 
 pub mod document;
+pub mod svg;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -33,7 +34,7 @@ use krilla::paint::{
 };
 use krilla::pdf::{Pdf, PdfDocument, PdfError};
 use krilla::surface::Surface;
-use krilla::text::{Font, GlyphId, KrillaGlyph};
+use krilla::text::{Font, GlyphId, KrillaGlyph, Tag};
 use krilla::{Data, Document, SerializeSettings};
 
 /// Width of the outline of hollow letters, in points.
@@ -44,6 +45,12 @@ const HAIRLINE: f32 = 0.05;
 const MAX_TILES: f32 = 100.0;
 /// Width of a square of a pattern, in points.
 const SQUARE: f32 = 0.75;
+
+/// Width and height in pixels of a PNG, JPEG, GIF or WebP image.
+pub fn image_size(data: &[u8]) -> Option<[f32; 2]> {
+    let size = imagesize::blob_size(data).ok()?;
+    Some([size.width, size.height].map(|side| side.max(1) as f32))
+}
 
 /// Writes a document's pages as PDF 1.7 with selectable text, links and
 /// outline, or as PDF 2.0 if they contain pages of such a file. The same input
@@ -192,7 +199,8 @@ impl Exporter<'_, '_> {
         let source = self.layout.fonts.get(run.font);
         let font = self.fonts.entry(run.font).or_insert_with(|| {
             let data = Data::from(source.face.data().clone());
-            Font::new(data, source.face.index())
+            let weight = source.face.weight().map(|own| (Tag::new(b"wght"), own));
+            Font::new_variable(data, source.face.index(), weight.as_slice())
         });
         let Some(font) = font else {
             self.diagnostics.report(

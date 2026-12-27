@@ -1,0 +1,34 @@
+<folio-include src="layouts/document.html">
+  <style slot="head">
+    .account { display: flex; gap: 10mm; margin-bottom: 6mm; }
+    .account strong { display: block; font-size: 12pt; }
+    tbody tr:nth-child(even) { background: #f8fafc; }
+    .debit { color: #b91c1c; }
+    tfoot td { border-top: 2px solid var(--accent); border-bottom: 0; font-weight: 700; }
+    /* The sum is at the end of the table, and not on every page. */
+    tfoot { display: table-row-group; }
+  </style>
+
+  <section class="account">
+    <div><span class="label">Account</span><strong>{{ account.number }}</strong></div>
+    <div><span class="label">Holder</span><strong>{{ account.holder }}</strong></div>
+    <div><span class="label">Opening balance</span><strong>{{ account.opening | math.format "N2" }}</strong></div>
+  </section>
+
+  <table>
+    <thead>
+      <tr><th>Date</th><th>Description</th><th class="number">Amount</th><th class="number">Balance</th></tr>
+    </thead>
+    <tbody>
+      <tr sb-for="entry in entries">
+        <td style="white-space: nowrap">{{ entry.date | date.to_string '%d/%m/%Y' }}</td>
+        <td>{{ entry.text }}</td>
+        <td class="number {{ entry.amount < 0 ? 'debit' : '' }}">{{ entry.amount | math.format "N2" }}</td>
+        <td class="number">{{ entry.balance | math.format "N2" }}</td>
+      </tr>
+    </tbody>
+    <tfoot>
+      <tr style="break-before: avoid"><td colspan="3">Closing balance</td><td class="number">{{ account.closing | math.format "N2" }}</td></tr>
+    </tfoot>
+  </table>
+</folio-include>

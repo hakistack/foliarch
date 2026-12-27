@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -115,6 +116,10 @@ pub struct ConvertOptions {
     /// take for the present. The engine never reads the clock, so that the same input
     /// always gives the same output.
     pub now: Option<Moment>,
+    /// Folder with the images, fonts and style sheets that an HTML document can use.
+    /// Without it, the document has only what it brings itself, and what is missing is
+    /// reported.
+    pub assets: Option<PathBuf>,
 }
 
 impl ConvertOptions {
@@ -129,6 +134,7 @@ impl ConvertOptions {
             file_name: None,
             folder: None,
             now: None,
+            assets: None,
         }
     }
 
@@ -171,6 +177,12 @@ impl ConvertOptions {
     /// Sets [`now`](Self::now).
     pub fn now(mut self, now: Moment) -> Self {
         self.now = Some(now);
+        self
+    }
+
+    /// Sets [`assets`](Self::assets).
+    pub fn assets(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.assets = Some(folder.into());
         self
     }
 
@@ -274,25 +286,22 @@ impl Engine {
             });
         }
         let accept_changes = options.accept_changes || to == Format::Txt;
-        let around = options.surroundings();
-        let (doc, mut diagnostics) = self.import(input, from, accept_changes, &around)?;
+        let (doc, mut diagnostics) = self.import(input, from, accept_changes, options)?;
         let (output, pages) = match to {
             Format::Txt => {
                 if doc.is_unread() {
                     let message = "the document is a picture, and there are no models to read it";
                     return Err(Error::Recognition(message.into()));
                 }
-                (doc.text().into_bytes(), None)
+                let (text, found) = self.text(&doc)?;
+                diagnostics.extend(found);
+                (text.into_bytes(), None)
             }
             _ if let Some(pages) = doc.finished_pages() => (input.to_vec(), Some(pages)),
             _ => {
-                let layout = self.layout(&doc, &mut diagnostics)?;
-                let pdf = foliarch_pdf::export_pdf(
-                    &layout,
-                    doc.metadata(),
-                    self.limits(),
-                    &mut diagnostics,
-                )?;
+                let (layout, metadata) = self.layout(&doc, &mut diagnostics)?;
+                let pdf =
+                    foliarch_pdf::export_pdf(&layout, &metadata, self.limits(), &mut diagnostics)?;
                 (pdf, Some(layout.pages.len()))
             }
         };
@@ -379,7 +388,7 @@ impl Engine {
         options: &ConvertOptions,
     ) -> Result<(Workbook, Diagnostics)> {
         let from = Format::detect_or(input, options.from, self.limits())?;
-        match self.import(input, from, false, &options.surroundings())? {
+        match self.import(input, from, false, options)? {
             (Document::Workbook(book), found) => Ok((*book, found)),
             _ => Err(Error::UnsupportedConversion {
                 from: from.to_string(),
@@ -396,7 +405,7 @@ impl Engine {
         options: &ConvertOptions,
     ) -> Result<(Presentation, Diagnostics)> {
         let from = Format::detect_or(input, options.from, self.limits())?;
-        match self.import(input, from, false, &options.surroundings())? {
+        match self.import(input, from, false, options)? {
             (Document::Presentation(slides), found) => Ok((*slides, found)),
             _ => Err(Error::UnsupportedConversion {
                 from: from.to_string(),
@@ -409,7 +418,7 @@ impl Engine {
     /// the options, those about the input count.
     pub fn read_scan(&self, input: &[u8], options: &ConvertOptions) -> Result<(Scan, Diagnostics)> {
         let from = Format::detect_or(input, options.from, self.limits())?;
-        match self.import(input, from, false, &options.surroundings())? {
+        match self.import(input, from, false, options)? {
             (Document::Scan(scan), found) => Ok((*scan, found)),
             _ => Err(Error::UnsupportedConversion {
                 from: from.to_string(),
@@ -434,6 +443,13 @@ impl Engine {
         document.pdf(self.fonts()?, self.limits())
     }
 
+    /// Makes a PDF file of a document in HTML, which can be one that a template filled, with
+    /// the fonts and limits of the engine.
+    #[cfg(feature = "html")]
+    pub fn write_html(&self, html: &foliarch_html::Html) -> Result<Pdf> {
+        html.pdf(self.fonts()?, self.limits())
+    }
+
     /// Draws a page of a PDF file, counted from 0, and returns a PNG file. Large pages
     /// get fewer dots per inch if they would exceed `max_image_pixels`.
     pub fn draw_page(&self, pdf: &[u8], page: usize, dots_per_inch: f32) -> Result<Vec<u8>> {
@@ -444,13 +460,13 @@ impl Engine {
     /// conversion to PDF with these options would lose.
     pub fn inspect(&self, input: &[u8], options: &ConvertOptions) -> Result<Inspection> {
         let format = Format::detect_or(input, options.from, self.limits())?;
-        let around = options.surroundings();
-        let (doc, mut diagnostics) = self.import(input, format, options.accept_changes, &around)?;
-        let layout = self.layout(&doc, &mut diagnostics)?;
+        let accept_changes = options.accept_changes;
+        let (doc, mut diagnostics) = self.import(input, format, accept_changes, options)?;
+        let (layout, metadata) = self.layout(&doc, &mut diagnostics)?;
         Ok(Inspection {
             format,
             pages: layout.pages.len(),
-            metadata: doc.metadata().clone(),
+            metadata: metadata.into_owned(),
             diagnostics,
         })
     }
@@ -460,9 +476,18 @@ impl Engine {
         input: &[u8],
         from: Format,
         accept_changes: bool,
-        around: &Surroundings,
+        options: &ConvertOptions,
     ) -> Result<(Document, Diagnostics)> {
         let limits = self.limits();
+        let around = &options.surroundings();
+        #[cfg(feature = "html")]
+        if from == Format::Html {
+            let mut html = foliarch_html::Html::from_bytes(input);
+            if let Some(assets) = &options.assets {
+                html = html.sources(foliarch_html::Sources::new().folder(assets));
+            }
+            return Ok((Document::Html(html), Diagnostics::default()));
+        }
         if from.is_word_ooxml() {
             let (doc, found) = foliarch_ooxml::import_docx(input, limits, accept_changes)?;
             Ok((Document::Word(Box::new(doc)), found))
@@ -521,16 +546,41 @@ impl Engine {
         }
     }
 
-    fn layout(&self, doc: &Document, diagnostics: &mut Diagnostics) -> Result<Layout<'_>> {
+    fn layout<'d>(
+        &self,
+        doc: &'d Document,
+        diagnostics: &mut Diagnostics,
+    ) -> Result<(Layout<'_>, Cow<'d, Metadata>)> {
         let (fonts, limits) = (self.fonts()?, self.limits());
-        let (layout, found) = match doc {
-            Document::Word(doc) => layout_word(doc, fonts, limits)?,
-            Document::Workbook(book) => layout_workbook(book, fonts, limits)?,
-            Document::Presentation(slides) => layout_presentation(slides, fonts, limits)?,
-            Document::Scan(scan) => layout_scan(scan, fonts)?,
+        let ((layout, found), metadata) = match doc {
+            Document::Word(doc) => (layout_word(doc, fonts, limits)?, &doc.metadata),
+            Document::Workbook(book) => (layout_workbook(book, fonts, limits)?, &book.metadata),
+            Document::Presentation(slides) => (
+                layout_presentation(slides, fonts, limits)?,
+                &slides.metadata,
+            ),
+            Document::Scan(scan) => (layout_scan(scan, fonts)?, &scan.metadata),
+            #[cfg(feature = "html")]
+            Document::Html(html) => {
+                let (layout, metadata, found) = html.layout(fonts, limits)?;
+                diagnostics.extend(found);
+                return Ok((layout, Cow::Owned(metadata)));
+            }
         };
         diagnostics.extend(found);
-        Ok(layout)
+        Ok((layout, Cow::Borrowed(metadata)))
+    }
+
+    fn text(&self, doc: &Document) -> Result<(String, Diagnostics)> {
+        let text = match doc {
+            Document::Word(doc) => word_text(doc),
+            Document::Workbook(book) => workbook_text(book),
+            Document::Presentation(slides) => presentation_text(slides),
+            Document::Scan(scan) => scan_text(scan),
+            #[cfg(feature = "html")]
+            Document::Html(html) => return html.text(self.fonts()?, self.limits()),
+        };
+        Ok((text, Diagnostics::default()))
     }
 }
 
@@ -540,27 +590,11 @@ enum Document {
     Workbook(Box<Workbook>),
     Presentation(Box<Presentation>),
     Scan(Box<Scan>),
+    #[cfg(feature = "html")]
+    Html(foliarch_html::Html),
 }
 
 impl Document {
-    fn metadata(&self) -> &Metadata {
-        match self {
-            Self::Word(doc) => &doc.metadata,
-            Self::Workbook(book) => &book.metadata,
-            Self::Presentation(slides) => &slides.metadata,
-            Self::Scan(scan) => &scan.metadata,
-        }
-    }
-
-    fn text(&self) -> String {
-        match self {
-            Self::Word(doc) => word_text(doc),
-            Self::Workbook(book) => workbook_text(book),
-            Self::Presentation(slides) => presentation_text(slides),
-            Self::Scan(scan) => scan_text(scan),
-        }
-    }
-
     /// Whether all text is in pictures that nobody read.
     fn is_unread(&self) -> bool {
         let is_unread = |page: &ScanPage| page.is_unread && page.lines.is_empty();

@@ -8,7 +8,7 @@ use foliarch_core::drawing::{
     GradientStop, Halo, Hatch, LineCap, Paint, Picture, Stroke, Tiling,
 };
 use foliarch_core::word::Rgb;
-use foliarch_core::{DiagnosticKind, Diagnostics, Limits, Result, Twips};
+use foliarch_core::{DiagnosticKind, Diagnostics, Limits, Result, Twips, decode_base64};
 use foliarch_image::Image;
 use foliarch_package::{Package, normalize};
 use roxmltree::Node;
@@ -71,7 +71,7 @@ impl<'a> Files<'a> {
             return Ok(known.clone());
         }
         let data = match (child(n, "office:binary-data"), &mut self.package) {
-            (Some(data), _) => decode(data.text().unwrap_or_default()),
+            (Some(data), _) => decode_base64(data.text().unwrap_or_default()),
             // Whatever has a colon is somewhere else.
             (None, Some(package)) if !href.is_empty() && !href.contains(':') => {
                 package.read(&part)?
@@ -167,30 +167,6 @@ fn count(items: &[CanvasItem]) -> usize {
         _ => 1,
     });
     own.sum()
-}
-
-/// Decodes base64, in which space counts nothing.
-pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let (mut bits, mut count) = (0u32, 0);
-    for c in text.bytes().filter(|c| !c.is_ascii_whitespace()) {
-        let value = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            _ => return None,
-        };
-        bits = bits << 6 | u32::from(value);
-        count += 6;
-        if count >= 8 {
-            count -= 8;
-            out.push((bits >> count) as u8);
-        }
-    }
-    (!out.is_empty()).then_some(out)
 }
 
 /// What a style says about the fill and the line of something.
@@ -598,12 +574,6 @@ mod tests {
         own(parse_xml("test", &xml, &Default::default())
             .unwrap()
             .root_element())
-    }
-
-    #[test]
-    fn base64_ignores_line_ends() {
-        assert_eq!(decode("Rm9s\n aW8=").as_deref(), Some(&b"Folio"[..]));
-        assert_eq!(decode("F!"), None);
     }
 
     #[test]

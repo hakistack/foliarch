@@ -1,6 +1,6 @@
 [package]
 name = "foliarch"
-description = "Native document conversion to PDF and plain text: DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF, CSV, scanned PDF files and pictures"
+description = "Native document conversion to PDF and plain text: DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF, CSV, HTML, scanned PDF files and pictures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,7 @@ foliarch-core.workspace = true
 foliarch-csv.workspace = true
 foliarch-doc.workspace = true
 foliarch-embed.workspace = true
+foliarch-html = { workspace = true, optional = true }
 foliarch-layout.workspace = true
 foliarch-ocr.workspace = true
 foliarch-odf.workspace = true
@@ -24,11 +25,26 @@ foliarch-ppt.workspace = true
 foliarch-rtf.workspace = true
 foliarch-scan.workspace = true
 foliarch-search.workspace = true
+foliarch-template = { workspace = true, optional = true }
 foliarch-xls.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+serde.workspace = true
 zip.workspace = true
+
+[[example]]
+name = "invoices"
+required-features = ["templates"]
+
+[features]
+# HTML with CSS to PDF.
+html = ["dep:foliarch-html"]
+# HTML templates that Scribra fills with data.
+templates = ["html", "dep:foliarch-template"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints]
 workspace = true

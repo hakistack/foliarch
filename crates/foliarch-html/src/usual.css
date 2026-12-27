@@ -1,0 +1,122 @@
+/* What browsers use for elements that no style sheet mentions, after the section
+   "Rendering" of the HTML standard, with the rules for paper at the end. */
+address, article, aside, blockquote, body, center, dd, details, dialog, dir, div, dl, dt,
+fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, html,
+legend, listing, main, menu, nav, ol, optgroup, option, p, plaintext, pre, search, section,
+summary, ul, xmp { display: block }
+
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style,
+template, title, dialog:not([open]), input[type="hidden"], audio { display: none }
+
+body { margin: 8px }
+p, dl, blockquote, figure, pre, listing, plaintext, xmp, ul, ol, dir, menu {
+  margin-top: 1em; margin-bottom: 1em
+}
+blockquote, figure { margin-left: 40px; margin-right: 40px }
+address, cite, dfn, em, i, var { font-style: italic }
+dd { margin-left: 40px }
+ul, ol, dir, menu { padding-left: 40px }
+[dir="rtl"] > li, ul[dir="rtl"], ol[dir="rtl"] { padding-left: 0 }
+ul[dir="rtl"], ol[dir="rtl"] { padding-right: 40px }
+ol { list-style-type: decimal }
+ul, dir, menu { list-style-type: disc }
+:is(ul, ol, dir, menu) ul { list-style-type: circle }
+:is(ul, ol, dir, menu) :is(ul, ol, dir, menu) ul { list-style-type: square }
+:is(ul, ol, dir, menu) :is(ul, ol, dir, menu) { margin-top: 0; margin-bottom: 0 }
+li { display: list-item }
+summary { display: list-item; list-style: "▸ " inside }
+details[open] > summary { list-style-type: "▾ " }
+
+h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em }
+h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em }
+h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em }
+h4 { margin-top: 1.33em; margin-bottom: 1.33em }
+h5 { font-size: 0.83em; margin-top: 1.67em; margin-bottom: 1.67em }
+h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em }
+h1, h2, h3, h4, h5, h6 { font-weight: bold; break-after: avoid }
+
+b, strong { font-weight: bolder }
+code, kbd, samp, tt, listing, plaintext, pre, xmp { font-family: monospace }
+pre, listing, plaintext, xmp { white-space: pre }
+big { font-size: larger }
+small, sub, sup { font-size: smaller }
+sub { vertical-align: sub }
+sup { vertical-align: super }
+sub, sup { line-height: normal }
+a:any-link { color: #0000ee; text-decoration: underline }
+ins, u { text-decoration: underline }
+del, s, strike { text-decoration: line-through }
+abbr[title], acronym[title] { text-decoration: underline dotted }
+mark { background: yellow; color: black }
+nobr { white-space: nowrap }
+center { text-align: -webkit-center }
+q::before { content: open-quote }
+q::after { content: close-quote }
+
+hr {
+  color: gray; border: 1px inset; margin: 0.5em auto; overflow: hidden; box-sizing: content-box
+}
+fieldset {
+  border: 2px groove #c0c0c0; margin: 0 2px; padding: 0.35em 0.75em 0.625em
+}
+legend { padding: 0 2px }
+
+table {
+  display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box;
+  text-indent: 0
+}
+thead { display: table-header-group; vertical-align: middle }
+tbody { display: table-row-group; vertical-align: middle }
+tfoot { display: table-footer-group; vertical-align: middle }
+tr { display: table-row; vertical-align: inherit }
+td, th { display: table-cell; vertical-align: inherit; padding: 1px }
+th { font-weight: bold; text-align: center }
+col { display: table-column }
+colgroup { display: table-column-group }
+caption { display: table-caption; text-align: center }
+
+img, svg { display: inline }
+canvas, video, iframe, object, embed { display: inline; width: 300px; height: 150px }
+iframe { border: 2px inset #eee }
+input, button, select, textarea, meter, progress {
+  display: inline-block; font-size: 13.3333px; font-family: sans-serif; line-height: normal;
+  letter-spacing: normal; text-align: start; text-indent: 0; box-sizing: border-box
+}
+input, select, textarea { border: 1px solid #767676; padding: 1px 2px; background: white }
+input { width: 185px; min-height: 1.6em }
+input[type="hidden"] { display: none }
+input[type="checkbox"], input[type="radio"] {
+  min-height: 0; width: 13px; height: 13px; padding: 0; margin: 3px 3px 3px 4px;
+  vertical-align: -2px
+}
+input[type="checkbox"] { border-radius: 2.5px }
+input[type="radio"] { border-radius: 50% }
+input[type="checkbox"][checked] {
+  border-color: #0075ff;
+  background: #0075ff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='11'%3E%3Cpath d='M1.5 6l2.5 2.5 5.5-6' fill='none' stroke='white' stroke-width='2'/%3E%3C/svg%3E") no-repeat
+}
+input[type="radio"][checked] { border-color: #0075ff }
+input[type="radio"][checked]::before {
+  content: ""; display: block; margin: 2px; height: 7px; border-radius: 50%; background: #0075ff
+}
+select {
+  padding-right: 20px; border-radius: 5px;
+  background: white url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='black' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 5px center
+}
+textarea { white-space: pre-wrap; font-family: monospace; width: 182px; height: 36px; padding: 2px }
+button, input[type="submit"], input[type="button"], input[type="reset"] {
+  border: 1px solid #767676; border-radius: 3px; background: #efefef; padding: 1px 6px;
+  width: auto; text-align: center
+}
+progress, meter {
+  width: 10em; height: 1em; vertical-align: -0.2em; background: #efefef; border-radius: 0.5em;
+  overflow: hidden
+}
+meter { width: 5em }
+ruby { display: inline }
+rt { font-size: 50% }
+
+folio-qr, folio-barcode { display: inline-block }
+folio-page-break { display: block; break-after: page }
+
+thead, tfoot, tr, img, svg { break-inside: avoid }

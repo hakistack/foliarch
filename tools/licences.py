@@ -19,7 +19,12 @@ SAME_AS = {
     "alloc-stdlib": "alloc-no-stdlib",
     "krilla": "unicode-linebreak",
     "pulp-wasm-simd-flag": "pulp",
+    # The Mozilla Public License 2.0.
+    "selectors": "cssparser",
 }
+
+# Texts of crates that come without one, from the commit that they were made of.
+OWN = Path(__file__).parent / "licences"
 
 
 def crates(package, target):
@@ -46,6 +51,7 @@ def crates(package, target):
 def texts(crate):
     folder = Path(crate["manifest_path"]).parent
     files = sorted(f for f in folder.iterdir() if f.is_file() and f.name.upper().startswith(NAMES))
+    files = files or [f for f in [OWN / f"{crate['name']}.txt"] if f.exists()]
     return [f.read_text(encoding="utf-8", errors="replace").strip() for f in files]
 
 

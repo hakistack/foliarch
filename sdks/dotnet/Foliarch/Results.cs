@@ -18,7 +18,7 @@ public sealed record ConversionReport(
     TimeSpan Duration,
     IReadOnlyList<Diagnostic> Diagnostics);
 
-/// <summary>A PDF file of a <see cref="Documents.Document"/>.</summary>
+/// <summary>A PDF file of a <see cref="Documents.Document"/>, an <see cref="HtmlDocument"/> or a <see cref="Template"/>.</summary>
 /// <param name="Output">Content of the file.</param>
 /// <param name="Pages">Number of pages.</param>
 /// <param name="Duration">Time taken.</param>
@@ -29,7 +29,25 @@ public sealed record PdfResult(
     byte[] Output,
     int Pages,
     TimeSpan Duration,
-    IReadOnlyList<Diagnostic> Diagnostics);
+    IReadOnlyList<Diagnostic> Diagnostics)
+{
+    /// <summary>Writes the file, and replaces one that is there.</summary>
+    public void Save(string path)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        File.WriteAllBytes(path, Output);
+    }
+}
+
+/// <summary>What is wrong in a template, or why a model does not fit it.</summary>
+/// <param name="File">
+/// The template, which can be one that another includes; empty for a problem of the whole model.
+/// </param>
+/// <param name="Line">Line, from 1.</param>
+/// <param name="Column">Character in the line, from 1.</param>
+/// <param name="Code">Stable identifier, such as <c>SBR2001</c> or <c>template.include</c>.</param>
+/// <param name="Message">Explanation in English.</param>
+public sealed record TemplateProblem(string File, int Line, int Column, string Code, string Message);
 
 /// <summary>A way in which the output differs from the document.</summary>
 /// <param name="Kind">What it does to the output.</param>
@@ -93,6 +111,12 @@ public enum FoliarchErrorKind
     /// <summary>The output could not be written.</summary>
     Export,
 
+    /// <summary>
+    /// A template has mistakes, or its model does not fit it. See
+    /// <see cref="FoliarchException.Problems"/>.
+    /// </summary>
+    Template,
+
     /// <summary><see cref="ConversionOptions.Strict"/> is on, and the output would differ.</summary>
     Strict,
 }
@@ -100,9 +124,10 @@ public enum FoliarchErrorKind
 /// <summary>A document could not be converted.</summary>
 public sealed class FoliarchException : Exception
 {
-    internal FoliarchException(FoliarchErrorKind kind, string message, IReadOnlyList<Diagnostic> diagnostics)
+    internal FoliarchException(FoliarchErrorKind kind, string message, IReadOnlyList<Diagnostic> diagnostics, IReadOnlyList<TemplateProblem> problems)
         : base(message)
     {
+        Problems = problems;
         Kind = kind;
         Diagnostics = diagnostics;
     }
@@ -112,4 +137,7 @@ public sealed class FoliarchException : Exception
 
     /// <summary>With <see cref="FoliarchErrorKind.Strict"/>, how the output would differ.</summary>
     public IReadOnlyList<Diagnostic> Diagnostics { get; }
+
+    /// <summary>With <see cref="FoliarchErrorKind.Template"/>, what is wrong and where.</summary>
+    public IReadOnlyList<TemplateProblem> Problems { get; }
 }

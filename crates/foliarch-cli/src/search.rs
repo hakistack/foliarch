@@ -16,7 +16,7 @@ use jiff::tz::TimeZone;
 use serde_json::json;
 
 use crate::convert::{find_documents, parse_format};
-use crate::{EngineArgs, processors};
+use crate::{EngineArgs, folder_of, processors};
 
 /// Fields of a document, the most important first.
 const NAME: &str = "name";
@@ -186,6 +186,7 @@ fn read(engine: &Engine, file: &Path) -> Result<Reading> {
     let input = engine.read(file)?;
     let mut options = ConvertOptions::new(Format::Txt);
     options.from = Format::from_path(file);
+    options.assets = Some(folder_of(file).to_owned());
     let format = Format::detect_or(&input, options.from, engine.limits())?;
     let content = if format == Format::Pdf || format.is_picture() {
         Content::Pages(engine.read_scan(&input, &options)?.0)

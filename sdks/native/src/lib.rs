@@ -17,6 +17,19 @@
 //! void foliarch_draw_page(const void *engine, const uint8_t *request, size_t request_len,
 //!                        const uint8_t *pdf, size_t pdf_len,
 //!                        Buffer *output, Buffer *report);
+//! void foliarch_write_html(const void *engine, const void *stop, const uint8_t *request,
+//!                         size_t request_len, const uint8_t *html, size_t html_len,
+//!                         Buffer *output, Buffer *report);
+//! void *foliarch_template_new(const void *engine, const uint8_t *request, size_t request_len,
+//!                            const uint8_t *source, size_t source_len, Buffer *report);
+//! void foliarch_template_render(const void *engine, const void *template, const void *stop,
+//!                              const uint8_t *request, size_t request_len,
+//!                              const uint8_t *data, size_t data_len,
+//!                              Buffer *output, Buffer *report);
+//! void foliarch_template_free(void *template);
+//! void *foliarch_stop_new(void);
+//! void foliarch_stop_request(const void *stop);
+//! void foliarch_stop_free(void *stop);
 //! void foliarch_engine_free(void *engine);
 //! void foliarch_buffer_free(Buffer buffer);
 //! ```
@@ -25,22 +38,28 @@
 //! `max_input_bytes`, `max_expanded_bytes`, `max_pages`, `max_milliseconds`.
 //!
 //! A request needs `to`, a file extension. Optional are `from`, `strict`, `overwrite`,
-//! `accept_changes`, `file_name`, `folder` and `now`. With `input_path` and
+//! `accept_changes`, `file_name`, `folder`, `assets` and `now`. With `input_path` and
 //! `output_path` it converts a file, and `input` and `output` stay empty.
 //!
 //! A document for `foliarch_write_document` is described in `document.rs`. A request to
 //! draw a page as PNG has its number from 0 as `page`, and `dots_per_inch`.
 //!
+//! Requests about HTML and templates are described in `template.rs`. A `stop` can be null.
+//! With one, another thread can end the work through `foliarch_stop_request`.
+//!
 //! A report has `ok`. If it is true, `from`, `to`, `pages` and `milliseconds` follow, as
 //! far as the function knows them, otherwise `error` and `message`. Both have
-//! `diagnostics`.
+//! `diagnostics`. An error in a template also has `problems` with their places.
 
 mod document;
 mod request;
+mod template;
 
 use std::ptr;
 
 use foliarch::Engine;
+use foliarch::html::Stop;
+use foliarch::template::Template;
 use serde_json::Value;
 
 /// Bytes that this library allocated and [`foliarch_buffer_free`] frees.
@@ -113,11 +132,8 @@ unsafe fn give(place: *mut Buffer, content: Vec<u8>) {
     }
 }
 
-/// What an engine does with a request and its input: the output and the report, or a
-/// report about what went wrong.
-type Work = fn(&Engine, &[u8], &[u8]) -> Result<(Vec<u8>, Value), Value>;
-
-/// Runs some work for a caller.
+/// Runs some work for a caller. From a request and its input it makes the output and the
+/// report, or a report about what went wrong.
 ///
 /// # Safety
 ///
@@ -125,7 +141,7 @@ type Work = fn(&Engine, &[u8], &[u8]) -> Result<(Vec<u8>, Value), Value>;
 /// during the call. `request` and `input` are pointers with their lengths, as for
 /// [`bytes`]. `output` and `report` have to be as for [`give`].
 unsafe fn run(
-    work: Work,
+    work: impl FnOnce(&Engine, &[u8], &[u8]) -> Result<(Vec<u8>, Value), Value> + Send,
     engine: *const Engine,
     request: (*const u8, usize),
     input: (*const u8, usize),
@@ -243,6 +259,141 @@ pub unsafe extern "C" fn foliarch_draw_page(
     let [request, pdf] = [(request, request_len), (pdf, pdf_len)];
     // SAFETY: the caller vouches for the same.
     unsafe { run(request::draw_page, engine, request, pdf, output, report) };
+}
+
+/// Makes a PDF file of HTML.
+///
+/// # Safety
+///
+/// As for [`foliarch_convert`], with the HTML as input. `stop` has to be null or come from
+/// [`foliarch_stop_new`], and it must not be freed during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn foliarch_write_html(
+    engine: *const Engine,
+    stop: *const Stop,
+    request: *const u8,
+    request_len: usize,
+    html: *const u8,
+    html_len: usize,
+    output: *mut Buffer,
+    report: *mut Buffer,
+) {
+    // SAFETY: the caller vouches that it is null or alive. It is only read and is `Sync`.
+    let stop = unsafe { stop.as_ref() };
+    let work = |engine: &Engine, request: &[u8], html: &[u8]| {
+        template::write_html(engine, stop, request, html)
+    };
+    let [request, html] = [(request, request_len), (html, html_len)];
+    // SAFETY: the caller vouches for the same.
+    unsafe { run(work, engine, request, html, output, report) };
+}
+
+/// Compiles a template. Returns null if it is wrong; `report` says why.
+///
+/// # Safety
+///
+/// As for [`foliarch_convert`], with the template as input.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn foliarch_template_new(
+    engine: *const Engine,
+    request: *const u8,
+    request_len: usize,
+    source: *const u8,
+    source_len: usize,
+    report: *mut Buffer,
+) -> *mut Template {
+    let mut made = None;
+    let work = |engine: &Engine, request: &[u8], source: &[u8]| {
+        made = Some(template::compile(engine, request, source)?);
+        Ok((
+            Vec::new(),
+            serde_json::json!({ "ok": true, "diagnostics": [] }),
+        ))
+    };
+    let [request, source] = [(request, request_len), (source, source_len)];
+    // SAFETY: the caller vouches for the same, and a null pointer is allowed as output.
+    unsafe { run(work, engine, request, source, ptr::null_mut(), report) };
+    made.map_or(ptr::null_mut(), |made| Box::into_raw(Box::new(made)))
+}
+
+/// Fills a template with data in JSON. Many threads can use one template at the same time.
+///
+/// # Safety
+///
+/// As for [`foliarch_write_html`], with the data as input. `template` has to be null or come
+/// from [`foliarch_template_new`], and it must not be freed during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn foliarch_template_render(
+    engine: *const Engine,
+    template: *const Template,
+    stop: *const Stop,
+    request: *const u8,
+    request_len: usize,
+    data: *const u8,
+    data_len: usize,
+    output: *mut Buffer,
+    report: *mut Buffer,
+) {
+    // SAFETY: the caller vouches that both are null or alive. They are only read and are
+    // `Sync`.
+    let (template, stop) = unsafe { (template.as_ref(), stop.as_ref()) };
+    let work = |engine: &Engine, request: &[u8], data: &[u8]| match template {
+        Some(template) => template::render(engine, template, stop, request, data),
+        None => Err(request::failure("internal", "there is no template")),
+    };
+    let [request, data] = [(request, request_len), (data, data_len)];
+    // SAFETY: the caller vouches for the same.
+    unsafe { run(work, engine, request, data, output, report) };
+}
+
+/// Frees a template.
+///
+/// # Safety
+///
+/// `template` has to be null or come from [`foliarch_template_new`]. It must not be in use or
+/// be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn foliarch_template_free(template: *mut Template) {
+    if !template.is_null() {
+        // SAFETY: `foliarch_template_new` made the pointer from a box, and the caller
+        // vouches that this is the only call with it.
+        drop(unsafe { Box::from_raw(template) });
+    }
+}
+
+/// Creates what ends work that is running.
+#[unsafe(no_mangle)]
+pub extern "C" fn foliarch_stop_new() -> *mut Stop {
+    Box::into_raw(Box::default())
+}
+
+/// Ends the work that was started with a stop. It can be called from any thread.
+///
+/// # Safety
+///
+/// `stop` has to be null or come from [`foliarch_stop_new`], and it must not be freed during
+/// the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn foliarch_stop_request(stop: *const Stop) {
+    // SAFETY: the caller vouches that it is null or alive. It is only read and is `Sync`.
+    if let Some(stop) = unsafe { stop.as_ref() } {
+        stop.stop();
+    }
+}
+
+/// Frees a stop.
+///
+/// # Safety
+///
+/// `stop` has to be null or come from [`foliarch_stop_new`]. It must not be in use or be used
+/// again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn foliarch_stop_free(stop: *mut Stop) {
+    if !stop.is_null() {
+        // SAFETY: `foliarch_stop_new` made the pointer from a box, and the caller vouches
+        // that this is the only call with it.
+        drop(unsafe { Box::from_raw(stop) });
+    }
 }
 
 /// Frees an engine.

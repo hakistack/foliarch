@@ -223,3 +223,82 @@ fn headers_know_the_time_but_the_folder_only_on_request() {
     assert!(first == pdf("2026-12-23T11:04") && first != pdf("2026-12-24T11:04"));
     assert_eq!(convert(&["--now", "yesterday"]), None);
 }
+
+#[test]
+fn a_template_becomes_one_document_for_each_file_with_data() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let put = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    std::fs::create_dir(root.join("t")).unwrap();
+    put("t/style.css", "@page { size: A5 } h1 { break-after: page }");
+    put("t/part.html", "<p>{{ name }}</p>");
+    put(
+        "t/letter.folio.html",
+        "<link rel=\"stylesheet\" href=\"style.css\"><h1>Hello</h1><folio-include src=\"part.html\"/>",
+    );
+    put("ana.json", r#"{"name": "Ana & Co"}"#);
+    put("bo.json", r#"{"name": "Bo"}"#);
+    put("bad.json", r#"{"nmae": "x"}"#);
+
+    let mut args = vec!["render", "t/letter.folio.html", "--outdir", "out", "--json"];
+    args.extend([
+        "--data", "ana.json", "--data", "bad.json", "--data", "bo.json",
+    ]);
+    let output = foliarch(root, &args);
+    assert_eq!(output.status.code(), Some(1));
+    let lines: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        (&lines[0]["ok"], &lines[0]["pages"]),
+        (&true.into(), &2.into())
+    );
+    assert_eq!(
+        lines[0]["diagnostics"].as_array().unwrap().len(),
+        0,
+        "{}",
+        lines[0]
+    );
+    let problem = &lines[1]["problems"][0];
+    assert_eq!(
+        (&problem["file"], &problem["line"]),
+        (&"part.html".into(), &1.into())
+    );
+    assert!(root.join("out/ana.pdf").exists() && root.join("out/bo.pdf").exists());
+    assert!(!root.join("out/bad.pdf").exists());
+
+    // HTML goes to the standard output, and a PDF file next to the template.
+    let html = foliarch(
+        root,
+        &[
+            "render",
+            "t/letter.folio.html",
+            "--data",
+            "ana.json",
+            "--to",
+            "html",
+        ],
+    );
+    assert!(
+        String::from_utf8(html.stdout)
+            .unwrap()
+            .ends_with("<p>Ana &amp; Co</p>")
+    );
+    let args = ["render", "t/letter.folio.html", "--data", "ana.json"];
+    assert_eq!(foliarch(root, &args).status.code(), Some(0));
+    assert!(root.join("t/letter.pdf").exists());
+    // It does not replace the file, unless the command says so.
+    assert_eq!(foliarch(root, &args).status.code(), Some(1));
+
+    let check = |data: &str| {
+        foliarch(
+            root,
+            &["template", "check", "t/letter.folio.html", "--data", data],
+        )
+        .status
+        .code()
+    };
+    assert_eq!((check("ana.json"), check("bad.json")), (Some(0), Some(1)));
+}

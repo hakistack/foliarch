@@ -37,15 +37,16 @@ const MAX_DEPTH: u32 = 200;
 const MAX_SIDE: f32 = 14_400.0;
 
 /// An SVG image as a PDF file with one page.
-#[derive(Clone)]
-pub(crate) struct Page {
+#[derive(Clone, Debug)]
+pub struct Page {
+    /// The file.
     pub file: Arc<[u8]>,
     /// Width and height in pixels.
     pub size: [f32; 2],
 }
 
 /// Whether data is an SVG file.
-pub(crate) fn is_svg(data: &[u8]) -> bool {
+pub fn is_svg(data: &[u8]) -> bool {
     let start = data.get(..4096).unwrap_or(data);
     let start = String::from_utf8_lossy(start);
     start
@@ -54,8 +55,9 @@ pub(crate) fn is_svg(data: &[u8]) -> bool {
         && data.windows(4).any(|tag| tag == b"<svg" || tag == b":svg")
 }
 
-/// Reads an SVG image. It never opens other files or addresses.
-pub(crate) fn read(
+/// Reads an SVG image. It never opens other files or addresses. The error says in words
+/// why the image cannot be read.
+pub fn read(
     data: &[u8],
     fonts: &FontLibrary,
     max_pixels: u64,
