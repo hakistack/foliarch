@@ -1153,8 +1153,20 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
             let height = height_of(rows);
             (height <= page_height * MAX_REPEATED && self.solid == 0).then_some((rows, height))
         });
+        let earlier = self.paged.repeats.len();
         let outer = self.reserved;
-        let [head, foot] = repeated.map(|own| own.map_or(0.0, |(_, height)| height));
+        let [mut head, mut foot] = repeated.map(|own| own.map_or(0.0, |(_, height)| height));
+        // Halves of shared borders are above the head and below the foot on every page.
+        let outside = nodes[id].shared.as_ref().map(|shared| shared.outside());
+        let [edge, _, under, _] = outside.unwrap_or_default();
+        let edge = repeated[0].map_or(0.0, |_| edge);
+        head += edge;
+        // The space that separates the foot from the rows is free on every page.
+        let gap = repeated[1].map_or(0.0, |([start, _], _)| {
+            let before = start.checked_sub(1).map(|row| grid.rows[row]);
+            before.map_or(0.0, |[top, height]| grid.rows[start][0] - top - height)
+        });
+        foot += gap + repeated[1].map_or(0.0, |_| under);
         let head_end = repeated[0].map_or(0, |(rows, _)| rows[1]);
         let foot_start = repeated[1].map_or(count, |(rows, _)| rows[0]);
         let mut shift = 0.0;
@@ -1225,7 +1237,7 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
                     at = self.fitted(at, lead)?;
                 }
             } else if self.solid == 0 && row == foot_start {
-                at = self.fitted(at, f64::from(foot))?;
+                at = self.fitted(at, f64::from(foot - gap))?;
             }
             let grown = if table.rows[row].source.is_none() {
                 self.cells(id, table.row_cells(row), x, at)?
@@ -1248,16 +1260,19 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
             let first = self.page_at(last_end.map_or(at, |end| end - 2.0 * TOLERANCE))?;
             let last = self.page_at((at + height - 2.0 * TOLERANCE).max(at))?;
             if is_body && self.solid == 0 {
+                let starts = self.page_at(at)?;
                 for page in first..last {
                     let own = [
                         repeated[0].map(|(rows, _)| {
-                            let top = self.paged.pages[page + 1].top + f64::from(outer[0]);
+                            let top = self.paged.pages[page + 1].top + f64::from(outer[0] + edge);
                             (rows, self.paged.pages[page + 1].top, top)
                         }),
                         repeated[1].map(|(rows, _)| {
                             let end = match last_end {
-                                // After the last row that ends there.
-                                Some(end) if page == first && at > end + TOLERANCE => end,
+                                // After the last row, if the next one starts on another page.
+                                Some(end) if page == first && starts > first => {
+                                    self.bottom(page).min(end + f64::from(gap))
+                                }
                                 _ => self.bottom(page),
                             };
                             (rows, self.paged.pages[page].top, end)
@@ -1268,7 +1283,7 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
                             table: id,
                             rows,
                             page,
-                            shift: top - y - f64::from(grid.rows[rows[0]][0]),
+                            shift: top,
                         });
                     }
                 }
@@ -1277,6 +1292,11 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
             shift = at + height - y - f64::from(top + grid.rows[row][1]);
         }
         self.reserved = outer;
+        // Where the foot itself is, from which it moves, is only known now.
+        let own = self.paged.repeats[earlier..].iter_mut();
+        for own in own.filter(|own| own.table == id) {
+            own.shift -= rows[own.rows[0]][0];
+        }
         if table.is_long {
             let around = Around {
                 reserved: [outer[0] + head, outer[1] + foot],

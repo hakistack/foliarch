@@ -393,7 +393,7 @@ impl Shared {
     }
 
     /// Halves of the lines around the table.
-    fn outside(&self) -> [f32; 4] {
+    pub fn outside(&self) -> [f32; 4] {
         let rows = self.down.len() / (self.columns + 1);
         let widest =
             |all: &mut dyn Iterator<Item = Border>| all.map(Border::used).fold(0.0, f32::max) / 2.0;

@@ -108,9 +108,32 @@ h2, h3 { break-after: avoid }
 ```
 
 `<thead>` and `<tfoot>` repeat on every page of a table. Give `tfoot` the style
-`display: table-row-group` if it should only be at the end. Elements with `position: fixed` are on
-every page. Headings become the outline of the PDF file, and links work, also those inside of the
+`display: table-row-group` if it should only be at the end. Headings become the outline of the PDF file, and links work, also those inside of the
 document.
+
+A header or footer with more than a line of text is easier to write as an element. Give a
+`<header>` or `<footer>` that is directly in `<body>` the attribute `data-repeat`, and it is in the
+margin of every page, 20 pixels from the edge of the paper and as wide as the content. Margins that
+are too small for it grow. `<span data-rf-page="number">` and `<span data-rf-page="total">` in it
+are the numbers of the page and of all pages. Templates of ReportForge use the same attributes.
+
+```html
+<body>
+  <header data-repeat><img src="logo.svg" alt=""> <strong>{{ company }}</strong></header>
+  <footer data-repeat>Page <span data-rf-page="number"></span> of <span data-rf-page="total"></span></footer>
+  …
+</body>
+```
+
+Elements with `position: fixed` are on every page, too. With a negative `z-index`, they are
+behind the content and in front of the background of the page, as a watermark should be:
+
+```css
+.watermark {
+  position: fixed; top: 40%; left: 0; right: 0; z-index: -1;
+  text-align: center; font-size: 90px; color: #0001; transform: rotate(-30deg);
+}
+```
 
 Content that is wider than the page is made smaller, to half its size at the least, and
 reported as `html.scale`.

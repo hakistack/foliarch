@@ -1553,8 +1553,10 @@ fn families(input: &mut Parser) -> Parsed<Rc<[Family]>> {
         }
         Ok(match &*name.to_ascii_lowercase() {
             "serif" | "ui-serif" | "math" => Family::Serif,
-            "sans-serif" | "system-ui" | "ui-sans-serif" | "-apple-system"
-            | "blinkmacsystemfont" | "ui-rounded" | "cursive" | "fantasy" | "emoji" => Family::Sans,
+            "system-ui" | "ui-sans-serif" | "-apple-system" | "blinkmacsystemfont" => {
+                Family::System
+            }
+            "sans-serif" | "ui-rounded" | "cursive" | "fantasy" | "emoji" => Family::Sans,
             "monospace" | "ui-monospace" => Family::Mono,
             _ => Family::Named(name),
         })

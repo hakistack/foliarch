@@ -53,8 +53,23 @@ pub(crate) fn text(
         );
         let boxes = builder.element(id, &parent);
         watch.check()?;
+        let [header, footer] = boxes.bands.clone();
+        // The header is on top of the first page.
+        if let Some((id, parent)) = header {
+            let builder = Builder::new(
+                &document,
+                &mut cascade,
+                &mut assets,
+                &mut diagnostics,
+                &known,
+            );
+            let own = builder.element(id, &parent);
+            write(&own, own.root, &mut out);
+            end_line(&mut out);
+        }
         write(&boxes, boxes.root, &mut out);
         end_line(&mut out);
+        open.extend(footer);
         open.extend(boxes.fixed.into_iter().rev());
     }
     diagnostics.extend(assets.found);

@@ -357,11 +357,7 @@ impl SheetReader<'_> {
             return true;
         }
         let style = Style::initial();
-        let units = Units {
-            em: 16.0,
-            rem: 16.0,
-            viewport: self.viewport,
-        };
+        let units = Units::new(16.0, 16.0, self.viewport);
         let mut target = style.clone();
         match property::apply(&own.name, &own.value, &mut target, &style, &units) {
             Ok(()) => true,
@@ -816,11 +812,7 @@ fn media_condition(input: &mut Parser, viewport: [f32; 2]) -> Parsed<bool> {
 }
 
 fn media_feature(input: &mut Parser, viewport: [f32; 2]) -> Parsed<bool> {
-    let units = Units {
-        em: 16.0,
-        rem: 16.0,
-        viewport,
-    };
+    let units = Units::new(16.0, 16.0, viewport);
     let size_of = |name: &str| match name {
         "width" => Some(viewport[0]),
         "height" => Some(viewport[1]),
@@ -914,11 +906,7 @@ fn supports_condition(input: &mut Parser) -> Parsed<bool> {
                 while input.next().is_ok() {}
                 let value = input.slice_from(start);
                 let style = Style::initial();
-                let units = Units {
-                    em: 16.0,
-                    rem: 16.0,
-                    viewport: [1000.0; 2],
-                };
+                let units = Units::new(16.0, 16.0, [1000.0; 2]);
                 let mut target = style.clone();
                 Ok(property::apply(&name, value, &mut target, &style, &units).is_ok())
             })?,

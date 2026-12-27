@@ -17,6 +17,8 @@ pub(crate) enum Family {
     Serif,
     Sans,
     Mono,
+    /// What the system uses for its own texts.
+    System,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

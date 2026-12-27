@@ -280,6 +280,64 @@ fn a_table_repeats_its_head_and_foot_and_keeps_rows_whole() {
 }
 
 #[test]
+fn heads_and_feet_have_their_place_on_every_page() {
+    // Tops of the lines on each page. Chrome has the same ones.
+    let tops = |style: &str, before: &str, rows: usize| {
+        let rows: String = (0..rows)
+            .map(|row| format!("<tr><td>r{row}</td></tr>"))
+            .collect();
+        let found = show(&format!(
+            "<style>@page {{ size: 400px 240px }} td, th {{ padding: 0; font-weight: 400 }} {style}</style>
+             {before}<table><thead><tr><th>head</th></tr></thead><tfoot><tr><td>foot</td></tr></tfoot>
+             <tbody>{rows}</tbody></table>"
+        ));
+        let line = show("<p>x</p>").word("x").y;
+        let page = |page: usize| {
+            let own = found.words.iter().filter(|word| word.page == page);
+            let mut own: Vec<_> = own
+                .map(|word| ((word.y - line).round() as i32, word.text.clone()))
+                .collect();
+            own.sort();
+            own
+        };
+        (0..found.pages).map(page).collect::<Vec<_>>()
+    };
+    let expected = |pages: &[(i32, std::ops::Range<i32>, i32)], step: i32| -> Vec<Vec<_>> {
+        let page = |(head, rows, foot): &(i32, std::ops::Range<i32>, i32)| {
+            let own = rows.clone().zip(1..);
+            let own = own.map(|(row, at)| (head + at * step, format!("r{row}")));
+            let mut all = vec![(*head, "head".to_owned())];
+            all.extend(own);
+            all.push((*foot, "foot".to_owned()));
+            all
+        };
+        pages.iter().map(page).collect()
+    };
+    // Half of a shared border is above the head and below the foot of every page.
+    assert_eq!(
+        tops(
+            "table { border-collapse: collapse } td, th { border: 6px solid #00f }",
+            "<div style='height: 100px'></div>",
+            20
+        ),
+        expected(
+            &[
+                (106, 0..3, 210),
+                (6, 3..10, 214),
+                (6, 10..17, 214),
+                (6, 17..20, 110)
+            ],
+            26
+        )
+    );
+    // The foot keeps its distance from the rows, and nothing is above the head on later pages.
+    assert_eq!(
+        tops("table { border-spacing: 8px }", "", 14),
+        expected(&[(8, 0..6, 204), (0, 6..12, 196), (0, 12..14, 84)], 28)
+    );
+}
+
+#[test]
 fn cells_go_over_columns_and_rows() {
     let page = show(
         "<style>table { border-collapse: collapse; width: 300px; table-layout: fixed }
@@ -424,6 +482,67 @@ fn margins_of_the_page_show_numbers_and_what_is_fixed_is_everywhere() {
         found.colored(0x010000),
         [(0, place), (1, place), (2, place)]
     );
+}
+
+#[test]
+fn a_watermark_is_between_the_background_and_the_text() {
+    let found = show(
+        "<style>body { background: #040000 } div { height: 50px }
+            .fixed { position: fixed; top: 0; width: 100px }</style>
+         <div style='background: #020000'></div>
+         <div class=fixed style='background: #030000'></div>
+         <div class=fixed style='background: #050000; z-index: -1'></div>
+         <div class=fixed style='background: #010000; z-index: -2'></div>
+         <div style='background: #020000; break-before: page'></div>",
+    );
+    assert_eq!(found.pages, 2);
+    for page in 0..2 {
+        let own = found.areas.iter().filter(|(_, own)| own.0 == page);
+        let colors: Vec<_> = own.map(|(color, _)| color >> 16).collect();
+        assert_eq!(colors, [4, 1, 5, 2, 3], "page {page}");
+    }
+}
+
+#[test]
+fn a_header_and_footer_of_the_document_are_in_the_margins_of_every_page() {
+    let body =
+        "<style>@page { margin: 10px 30px } div { height: 20px; background: #030000 }</style>
+        <header data-repeat style='background: #010000; margin: 5px; padding: 10px'>Company</header>
+        <footer data-repeat style='background: #020000'>Page <span data-rf-page=number></span> of
+            <span data-rf-page=total></span></footer>
+        <div></div><div style='break-before: page'></div>";
+    let found = show(body);
+    assert_eq!(found.pages, 2);
+    // The header is 40 pixels high and 20 away from the edge. 12 more are free below it.
+    let both = |area: [f32; 4]| [(0, area), (1, area)];
+    assert_eq!(found.colored(0x010000), both([30.0, 20.0, 340.0, 40.0]));
+    assert_eq!(found.colored(0x030000), both([30.0, 72.0, 340.0, 20.0]));
+    assert_eq!(found.colored(0x020000), both([30.0, 260.0, 340.0, 20.0]));
+    for page in 0..2 {
+        let text = found.page(page).join(" ");
+        assert_eq!(text, format!("Company Page {} of 2", page + 1));
+    }
+    // Margins that have room for them stay as they are.
+    let wide = show(&body.replace("10px 30px", "100px 30px"));
+    assert_eq!(wide.colored(0x030000), both([30.0, 100.0, 340.0, 20.0]));
+    // Only one of each kind can repeat.
+    let twice = Html::new(format!(
+        "{START}<header data-repeat>a</header><header data-repeat>b</header><p>c</p>"
+    ));
+    let problems = self::found(&twice).problems;
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, "html.data-repeat");
+}
+
+#[test]
+fn units_of_the_font_have_its_sizes() {
+    // In Liberation Sans, a zero is 1139 and an `x` 1082 of 2048 units.
+    let found = show(
+        "<div style='background: #010000; height: 20px; width: 20ch'></div>
+         <div style='background: #020000; height: 20px; width: 20ex'></div>",
+    );
+    assert_eq!(found.colored(0x010000), [(0, [0.0, 0.0, 111.2, 20.0])]);
+    assert_eq!(found.colored(0x020000), [(0, [0.0, 20.0, 105.7, 20.0])]);
 }
 
 #[test]

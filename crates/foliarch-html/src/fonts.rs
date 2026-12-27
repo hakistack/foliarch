@@ -1,5 +1,6 @@
 //! Chooses fonts for style sheets and shapes words with them.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -7,8 +8,12 @@ use foliarch_core::{DiagnosticKind, Result};
 use foliarch_layout::{FontId, FontLibrary, FontMetrics, FontSet, Glyph, ShapeStyle};
 
 use crate::assets::Assets;
+use crate::css::cascade::Measure;
 use crate::css::sheet::{FontFace, FontSource};
 use crate::css::style::{Family, Text};
+
+/// What Windows uses for its own texts. Elsewhere, the usual font without serifs is close.
+const SYSTEM_FONT: &str = "Segoe UI";
 
 /// Families, weight, and whether it is italic.
 type Wanted = (Rc<[Family]>, u16, bool);
@@ -92,6 +97,10 @@ impl<'l> Fonts<'l> {
                 }
                 Family::Serif => self.generic("Times New Roman", text),
                 Family::Sans => self.generic("Arial", text),
+                Family::System => self
+                    .generic(SYSTEM_FONT, text)
+                    .filter(|(_, is_own)| *is_own)
+                    .or_else(|| self.generic("Arial", text)),
                 Family::Mono => self.generic("Courier New", text),
             };
             let name = match family {
@@ -295,7 +304,25 @@ impl<'l> Fonts<'l> {
     }
 }
 
-/// Whether a character shows, so that a font has to have it.
+/// The fonts of a document, for units that depend on them.
+pub(crate) struct FontUnits<'a, 'l> {
+    pub fonts: &'a RefCell<Fonts<'l>>,
+    pub faces: &'a [FontFace],
+}
+
+impl Measure for FontUnits<'_, '_> {
+    fn zero_and_x(&self, text: &Text, assets: &mut Assets) -> [f32; 2] {
+        let mut fonts = self.fonts.borrow_mut();
+        // Without any font, the text itself fails later on.
+        let Ok(all) = fonts.choose(text, self.faces, assets) else {
+            return [0.5; 2];
+        };
+        let own = fonts.for_char('0', &all, text);
+        let zero = fonts.word(own, "0", text, false).width;
+        [zero, fonts.metrics(all[0]).x_height]
+    }
+}
+
 /// Fonts with pictures in colour.
 const EMOJI_FONTS: [&str; 4] = [
     "Noto Color Emoji",
@@ -325,6 +352,7 @@ pub(crate) fn is_emoji(c: char) -> bool {
         | 0x1f93c..=0x1f945 | 0x1f947..=0x1f9ff | 0x1fa70..=0x1faff)
 }
 
+/// Whether a character shows, so that a font has to have it.
 fn needs_glyph(c: char) -> bool {
     !c.is_control()
         && !c.is_whitespace()

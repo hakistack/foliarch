@@ -14,16 +14,16 @@ use foliarch_layout::{
 use crate::Html;
 use crate::assets::Assets;
 use crate::boxes::{Boxes, Builder, Known};
-use crate::css::cascade::Cascade;
+use crate::css::cascade::{Cascade, Measure};
 use crate::css::sheet::{MarginBox, SheetReader, Sheets, matches_media};
 use crate::css::style::{Size, Stored, Style, VerticalAlign};
 use crate::dom::{Content, Document, NodeId, ROOT};
-use crate::fonts::Fonts;
+use crate::fonts::{FontUnits, Fonts};
 use crate::layout::{Tree, right_edge};
 use crate::pages::{PageInfo, Paged, Paginator, first_name, names};
 use crate::paint::{Fixed, Painter, Pass, Shared, TWIPS, plain_text};
 use crate::rows::{Laid, Loader, Placing};
-use crate::sheets::{PageBox, PageForm, PageForms};
+use crate::sheets::{BandHeights, PageBox, PageForm, PageForms};
 use crate::watch::Watch;
 
 /// Page numbers in the text can move what they stand for. After this many attempts the
@@ -48,6 +48,9 @@ const NOTED_AT_ONCE: usize = 500;
 /// Height in pixels of what style sheets take for the window if a page has no end.
 const USUAL_HEIGHT: f32 = 1056.0;
 
+/// What is drawn on some of the pages.
+type PageItems = Vec<(usize, Vec<Item>)>;
+
 /// What does not change between attempts.
 struct Run<'r, 'd, 'l> {
     document: &'d Document,
@@ -55,6 +58,7 @@ struct Run<'r, 'd, 'l> {
     fonts: &'r RefCell<Fonts<'l>>,
     assets: Assets<'d>,
     cascade: Cascade<'d>,
+    units: &'d dyn Measure,
     initial: Rc<Style>,
     usual: PageBox,
     is_continuous: bool,
@@ -110,12 +114,17 @@ pub(crate) fn render<'l>(
     forget_unused_fonts(&mut sheets, &document, &texts);
 
     let own_fonts = RefCell::new(Fonts::new(fonts));
+    let units = FontUnits {
+        fonts: &own_fonts,
+        faces: &sheets.fonts,
+    };
     let mut run = Run {
         document: &document,
         sheets: &sheets,
         fonts: &own_fonts,
         assets,
-        cascade: Cascade::new(&document, &sheets, viewport, watch),
+        cascade: Cascade::new(&document, &sheets, viewport, watch).measured(&units),
+        units: &units,
         initial,
         usual,
         is_continuous,
@@ -355,6 +364,12 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
         let canvas = canvas(self.document, &mut boxes);
         let root_style = boxes.all[boxes.root].style.clone();
         let mut forms = PageForms::new(self.sheets, self.usual, self.scale, root_style);
+        if boxes.bands.iter().any(Option::is_some) {
+            let widths = forms.widths(&names(&boxes));
+            let (heights, has_total) = self.band_heights(&boxes.bands, widths, known)?;
+            forms.set_bands(heights);
+            depends |= has_total;
+        }
 
         let loader = Loader {
             document: self.document,
@@ -417,7 +432,8 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
             // Everything becomes smaller, as when browsers print.
             self.scale = excess.min(MAX_SCALE);
             let viewport = self.viewport.map(|side| side * self.scale);
-            self.cascade = Cascade::new(self.document, self.sheets, viewport, self.watch);
+            let cascade = Cascade::new(self.document, self.sheets, viewport, self.watch);
+            self.cascade = cascade.measured(self.units);
             return self.attempt(known, is_first, sink);
         }
         if self.is_continuous {
@@ -490,6 +506,8 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
                 false => painter.run(),
             };
             let mut pages = Vec::with_capacity(range.len());
+            // Number of items on each page that everything else is in front of.
+            let mut backs = Vec::with_capacity(range.len());
             for index in range.clone() {
                 let info = &laid.paged.pages[index];
                 let [width, height] = info.form.page.size;
@@ -509,14 +527,15 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
                 let at = [left - start, top - up];
                 let size = [width - at[0] - right + end, height - at[1] - bottom + down];
                 items.extend(backdrop(own, at, size, true));
-                let mut inner = Vec::new();
                 if let Some(canvas) = &canvas
                     && !info.is_blank
                 {
                     let (at, size) = (info.form.origin(), info.form.area());
-                    inner.extend(backdrop(canvas, at, size, false));
+                    let own = backdrop(canvas, at, size, false);
+                    items.extend(scaled(own, info.form.scale));
                 }
-                inner.extend(content.remove(&index).unwrap_or_default());
+                backs.push(items.len());
+                let inner = content.remove(&index).unwrap_or_default();
                 items.extend(scaled(inner, info.form.scale));
                 pages.push(Page {
                     width: Twips((width * TWIPS).round() as i32),
@@ -545,7 +564,13 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
                 has_total: false,
                 strings: &strings,
             };
-            small.fixed(&laid.boxes, &laid.paged.pages, range.clone(), &mut pages)?;
+            small.fixed(
+                &laid.boxes,
+                &laid.paged.pages,
+                range.clone(),
+                &backs,
+                &mut pages,
+            )?;
             small.margins(&laid.paged.pages, range, &mut pages)?;
             depends |= small.has_total && known.pages != count;
             if !is_draft {
@@ -572,6 +597,41 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
         })
     }
 
+    /// Heights of the header and footer in the margins of all pages for each width, and whether
+    /// these tell how many pages there are.
+    fn band_heights(
+        &mut self,
+        bands: &[Option<(NodeId, Rc<Style>)>; 2],
+        widths: Vec<f32>,
+        known: &Known,
+    ) -> Result<(BandHeights, bool)> {
+        let mut has_total = false;
+        let mut all = Vec::with_capacity(widths.len());
+        for width in widths {
+            let mut heights = [0.0; 2];
+            for (height, band) in heights.iter_mut().zip(bands) {
+                let Some((id, parent)) = band else { continue };
+                // Problems are found again when they are drawn.
+                let mut ignored = Diagnostics::default();
+                let builder = Builder::new(
+                    self.document,
+                    &mut self.cascade,
+                    &mut self.assets,
+                    &mut ignored,
+                    known,
+                );
+                let own = builder.band(*id, parent, width);
+                has_total |= own.has_total;
+                let faces = &self.sheets.fonts;
+                let mut tree = Tree::new(&own, self.fonts, faces, &mut self.assets, self.watch)?;
+                tree.run([width, self.usual.size[1]]);
+                *height = tree.nodes[own.root].layout.size.height;
+            }
+            all.push((width, heights));
+        }
+        Ok((all, has_total))
+    }
+
     /// Makes a page without an end as high as its content.
     fn shorten(&self, paged: &mut Paged) {
         let end = paged.last_height();
@@ -590,6 +650,7 @@ impl<'d, 'l> Run<'_, 'd, 'l> {
             scale: self.scale,
             style: last.form.style.clone(),
             boxes: last.form.boxes.clone(),
+            bands: last.form.bands,
         });
         last.height = last.form.area()[1];
     }
@@ -701,7 +762,7 @@ impl Small<'_, '_, '_, '_, '_> {
         at: &[(usize, [f32; 2])],
         fit: impl FnOnce(&mut Tree),
         pages: &[PageInfo],
-    ) -> Result<Vec<(usize, Vec<Item>)>> {
+    ) -> Result<PageItems> {
         let run = &mut *self.run;
         let faces = &run.sheets.fonts;
         let mut tree = Tree::new(boxes, run.fonts, faces, &mut run.assets, run.watch)?;
@@ -733,70 +794,108 @@ impl Small<'_, '_, '_, '_, '_> {
         Ok(out)
     }
 
-    /// Elements with `position: fixed`, which are on every page, on some of the pages.
+    /// Headers, footers and elements with `position: fixed`, which are on every page, on some of
+    /// the pages. `backs` has the number of items on each of these that belong to its background.
     fn fixed(
         &mut self,
         boxes: &Boxes,
         infos: &[PageInfo],
         range: Range<usize>,
+        backs: &[usize],
         pages: &mut [Page],
     ) -> Result<()> {
+        for (side, band) in boxes.bands.iter().enumerate() {
+            let Some((id, parent)) = band else { continue };
+            let spot = |form: &PageForm| {
+                let area = [form.page.area()[0], form.bands[side]];
+                (area, form.band_origin(side))
+            };
+            let make = |builder: Builder, area: [f32; 2]| builder.band(*id, parent, area[0]);
+            let (_, items) = self.repeated(infos, range.clone(), spot, make)?;
+            for (page, items) in items {
+                pages[page - range.start].items.extend(items);
+            }
+        }
+        let mut drawn: Vec<Vec<(i32, Vec<Item>)>> = Vec::new();
+        drawn.resize_with(pages.len(), Vec::new);
         let mut open = boxes.fixed.clone();
         let mut done = 0;
         while let Some((id, parent)) = open.get(done).cloned() {
             done += 1;
-            // Pages that look the same share their boxes.
-            let mut groups: Vec<(_, Vec<_>)> = Vec::new();
-            for index in range.clone() {
-                let info = &infos[index];
-                let area = info.form.area();
-                let place = (index, info.form.origin());
-                match groups.iter_mut().find(|(own, _)| *own == area) {
-                    Some((_, places)) => places.push(place),
-                    None => groups.push((area, vec![place])),
+            let spot = |form: &PageForm| (form.area(), form.origin());
+            let make = |builder: Builder, area: [f32; 2]| builder.fixed(id, &parent, area);
+            let (last, items) = self.repeated(infos, range.clone(), spot, make)?;
+            let Some(own) = last else { continue };
+            for inner in &own.fixed {
+                if !open.iter().any(|(known, _)| known == &inner.0) {
+                    open.push(inner.clone());
                 }
             }
-            for (area, places) in groups {
-                let mut rest = &places[..];
-                while let Some((first, _)) = rest.first() {
-                    let known = self.known(*first);
-                    let before = std::mem::take(self.diagnostics);
-                    let run = &mut *self.run;
-                    let builder = Builder::new(
-                        run.document,
-                        &mut run.cascade,
-                        &mut run.assets,
-                        self.diagnostics,
-                        &known,
-                    );
-                    let own = builder.fixed(id, &parent, area);
-                    for inner in &own.fixed {
-                        if !open.iter().any(|(known, _)| known == &inner.0) {
-                            open.push(inner.clone());
-                        }
-                    }
-                    self.has_total |= own.has_total;
-                    let count = if own.has_page_number { 1 } else { rest.len() };
-                    let (now, later) = rest.split_at(count);
-                    rest = later;
-                    let z = own.all[own.all[own.root].children[0]].style.z_index;
-                    for (page, items) in self.draw(&own, area, now, |_| {}, infos)? {
-                        let items = scaled(items, self.run.scale);
-                        let all = &mut pages[page - range.start].items;
-                        match z.unwrap_or(0) < 0 {
-                            true => drop(all.splice(0..0, items)),
-                            false => all.extend(items),
-                        }
-                    }
-                    let found = std::mem::replace(self.diagnostics, before);
-                    // The same box on later pages has the same problems.
-                    if range.start == 0 || own.has_page_number {
-                        self.diagnostics.extend(found);
-                    }
-                }
+            let z = own.all[own.all[own.root].children[0]].style.z_index;
+            for (page, items) in items {
+                let items = scaled(items, self.run.scale);
+                drawn[page - range.start].push((z.unwrap_or(0), items));
             }
         }
+        for ((page, back), mut own) in pages.iter_mut().zip(backs).zip(drawn) {
+            own.sort_by_key(|(z, _)| *z);
+            let in_front = own.split_off(own.partition_point(|(z, _)| *z < 0));
+            let behind = own.into_iter().flat_map(|(_, items)| items);
+            page.items.splice(*back..*back, behind);
+            let in_front = in_front.into_iter().flat_map(|(_, items)| items);
+            page.items.extend(in_front);
+        }
         Ok(())
+    }
+
+    /// Draws boxes that are the same on many pages. `spot` tells their area and its place, and
+    /// `make` makes them for an area. Returns the last ones, too.
+    fn repeated(
+        &mut self,
+        infos: &[PageInfo],
+        range: Range<usize>,
+        spot: impl Fn(&PageForm) -> ([f32; 2], [f32; 2]),
+        make: impl Fn(Builder, [f32; 2]) -> Boxes,
+    ) -> Result<(Option<Boxes>, PageItems)> {
+        // Pages that look the same share their boxes.
+        let mut groups: Vec<(_, Vec<_>)> = Vec::new();
+        for index in range.clone() {
+            let (area, at) = spot(&infos[index].form);
+            match groups.iter_mut().find(|(own, _)| *own == area) {
+                Some((_, places)) => places.push((index, at)),
+                None => groups.push((area, vec![(index, at)])),
+            }
+        }
+        let mut last = None;
+        let mut all = Vec::with_capacity(range.len());
+        for (area, places) in groups {
+            let mut rest = &places[..];
+            while let Some((first, _)) = rest.first() {
+                let known = self.known(*first);
+                let before = std::mem::take(self.diagnostics);
+                let run = &mut *self.run;
+                let builder = Builder::new(
+                    run.document,
+                    &mut run.cascade,
+                    &mut run.assets,
+                    self.diagnostics,
+                    &known,
+                );
+                let own = make(builder, area);
+                self.has_total |= own.has_total;
+                let count = if own.has_page_number { 1 } else { rest.len() };
+                let (now, later) = rest.split_at(count);
+                rest = later;
+                all.extend(self.draw(&own, area, now, |_| {}, infos)?);
+                let found = std::mem::replace(self.diagnostics, before);
+                // The same box on later pages has the same problems.
+                if range.start == 0 || own.has_page_number {
+                    self.diagnostics.extend(found);
+                }
+                last = Some(own);
+            }
+        }
+        Ok((last, all))
     }
 
     /// Texts that style sheets put into the margins of some of the pages with `@page`.

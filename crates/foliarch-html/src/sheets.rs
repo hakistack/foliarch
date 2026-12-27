@@ -11,6 +11,14 @@ use crate::css::sheet::{Declaration, MarginBox, PageKind, PageRule, Sheets};
 use crate::css::style::{Style, TextAlign, VerticalAlign};
 use crate::css::value::{self, Parsed, Units, wrong};
 
+/// Pixels between the edge of the paper and a header or footer in the margin, and the least
+/// distance of this one from the content. Chrome has the first one, too.
+const BAND_EDGE: f32 = 20.0;
+const BAND_GAP: f32 = 12.0;
+
+/// Heights of the header and footer in the margins for each width of the content.
+pub(crate) type BandHeights = Vec<(f32, [f32; 2])>;
+
 /// Size and margins of a page in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PageBox {
@@ -39,9 +47,20 @@ pub(crate) struct PageForm {
     pub style: Rc<Style>,
     /// Texts in the margins.
     pub boxes: Vec<(MarginBox, Rc<Style>)>,
+    /// Heights of the header and footer in the margins.
+    pub bands: [f32; 2],
 }
 
 impl PageForm {
+    /// Left and top edge of the header (0) or footer (1) in the margins.
+    pub fn band_origin(&self, side: usize) -> [f32; 2] {
+        let top = match side {
+            0 => BAND_EDGE,
+            _ => self.page.size[1] - BAND_EDGE - self.bands[1],
+        };
+        [self.page.margins[3], top]
+    }
+
     /// Size of the area inside of the margins in pixels of the content.
     pub fn area(&self) -> [f32; 2] {
         self.page.area().map(|side| side * self.scale)
@@ -71,6 +90,7 @@ pub(crate) struct PageForms<'a> {
     /// Style of the document, from which the pages take fonts.
     root: Rc<Style>,
     known: HashMap<Key, Rc<PageForm>>,
+    bands: BandHeights,
     diagnostics: Diagnostics,
 }
 
@@ -82,12 +102,37 @@ impl<'a> PageForms<'a> {
             scale,
             root,
             known: HashMap::new(),
+            bands: Vec::new(),
             diagnostics: Diagnostics::default(),
         }
     }
 
     pub fn into_diagnostics(self) -> Diagnostics {
         self.diagnostics
+    }
+
+    /// All widths that the content of pages with these names can have.
+    pub fn widths(&mut self, names: &[Option<Rc<str>>]) -> Vec<f32> {
+        let mut all = Vec::new();
+        for name in names {
+            for (index, is_blank) in [0, 1, 2]
+                .into_iter()
+                .flat_map(|own| [(own, false), (own, true)])
+            {
+                let width = self.form(name.as_ref(), index, is_blank).page.area()[0];
+                if !all.contains(&width) {
+                    all.push(width);
+                }
+            }
+        }
+        all
+    }
+
+    /// Makes room in the margins for a header and footer, whose heights depend on the width.
+    pub fn set_bands(&mut self, bands: BandHeights) {
+        self.bands = bands;
+        self.known.clear();
+        self.diagnostics = Diagnostics::default();
     }
 
     /// The form of a page, which is counted from zero.
@@ -166,6 +211,15 @@ impl<'a> PageForms<'a> {
             let own = style.border[side].used() + style.padding[side].at(page.size[0]);
             page.margins[side] += own;
         }
+        let width = page.area()[0];
+        let bands = self.bands.iter().find(|(own, _)| *own == width);
+        let bands = bands.map_or([0.0; 2], |(_, heights)| *heights);
+        for (side, height) in [0, 2].into_iter().zip(bands) {
+            if height > 0.0 {
+                let room = (BAND_EDGE + height + BAND_GAP).ceil();
+                page.margins[side] = page.margins[side].max(room);
+            }
+        }
         // Margins that leave nothing would give pages without content.
         for axis in 0..2 {
             let sides = if axis == 0 { [1, 3] } else { [0, 2] };
@@ -203,6 +257,7 @@ impl<'a> PageForms<'a> {
             page,
             scale: self.scale,
             boxes: boxes.collect(),
+            bands,
             style: Rc::new(style),
         }
     }
@@ -232,11 +287,7 @@ fn usual_place(place: MarginBox) -> (TextAlign, VerticalAlign) {
 
 /// Reads `size`: one or two lengths, or the name of a format with a direction.
 pub(crate) fn page_size(text: &str, usual: [f32; 2]) -> Parsed<[f32; 2]> {
-    let units = Units {
-        em: 16.0,
-        rem: 16.0,
-        viewport: usual,
-    };
+    let units = Units::new(16.0, 16.0, usual);
     let mut input = Parser::new(text);
     if let Ok(width) = input.try_parse(|input| value::fixed(input, &units)) {
         let height = input.try_parse(|input| value::fixed(input, &units));

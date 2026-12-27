@@ -112,6 +112,9 @@ pub(crate) struct Boxes {
     pub root: BoxId,
     /// Elements that are on every page, with the style of the one around each.
     pub fixed: Vec<(NodeId, Rc<Style>)>,
+    /// The header and footer of the body that are in the margins of every page, with the style
+    /// of the body.
+    pub bands: [Option<(NodeId, Rc<Style>)>; 2],
     /// Elements whose page the content asks for.
     pub wanted: Vec<NodeId>,
     /// Names and texts that elements store.
@@ -228,6 +231,7 @@ impl Boxes {
             all: Vec::new(),
             root: 0,
             fixed: Vec::new(),
+            bands: [None, None],
             wanted: Vec::new(),
             strings: Vec::new(),
             has_page_number: false,
@@ -245,6 +249,19 @@ impl Boxes {
         });
         self.all.len() - 1
     }
+}
+
+/// Puts boxes into one with a width and height.
+fn within(mut boxes: Boxes, parent: &Style, width: f32, height: Size) -> Boxes {
+    let mut around = Style::inside(parent);
+    around.display = Display::Block;
+    around.position = Position::Relative;
+    around.width = Size::Length(Length::px(width));
+    around.height = height;
+    let inner = boxes.root;
+    boxes.root = boxes.add(None, Rc::new(around), Kind::Block);
+    boxes.all[boxes.root].children = vec![inner];
+    boxes
 }
 
 /// The style of a box that belongs to no element, inside of one that does.
@@ -321,7 +338,9 @@ impl<'a, 'c> Builder<'a, 'c> {
 
     /// Makes the boxes of an element and all that is inside of it.
     pub fn element(mut self, id: NodeId, parent: &Rc<Style>) -> Boxes {
-        let (style, added) = self.cascade.styles(id, parent, self.diagnostics);
+        let (style, added) = self
+            .cascade
+            .styles(id, parent, self.assets, self.diagnostics);
         self.counters.open();
         self.count(id, &style);
         self.boxes.root = self.block(id, style, &added);
@@ -333,16 +352,23 @@ impl<'a, 'c> Builder<'a, 'c> {
     /// Makes the boxes of an element that is on every page, in one of the size of the area
     /// inside of the margins.
     pub fn fixed(self, id: NodeId, parent: &Rc<Style>, area: [f32; 2]) -> Boxes {
+        let boxes = self.element(id, parent);
+        within(boxes, parent, area[0], Size::Length(Length::px(area[1])))
+    }
+
+    /// Makes the boxes of a header or footer that is in the margin of every page. It takes the
+    /// whole width.
+    pub fn band(self, id: NodeId, parent: &Rc<Style>, width: f32) -> Boxes {
         let mut boxes = self.element(id, parent);
-        let mut around = Style::inside(parent);
-        around.display = Display::Block;
-        around.position = Position::Relative;
-        around.width = Size::Length(Length::px(area[0]));
-        around.height = Size::Length(Length::px(area[1]));
-        let inner = boxes.root;
-        boxes.root = boxes.add(None, Rc::new(around), Kind::Block);
-        boxes.all[boxes.root].children = vec![inner];
-        boxes
+        let own = &mut boxes.all[boxes.root].style;
+        let mut style = Style::clone(own);
+        style.margin = [Some(Length::px(0.0)); 4];
+        style.width = Size::Length(Length::px(width));
+        style.border_box = true;
+        style.position = Position::Static;
+        style.float = taffy::Float::None;
+        *own = Rc::new(style);
+        within(boxes, parent, width, Size::Auto)
     }
 
     /// Makes a box with the text that a style adds to a page.
@@ -546,8 +572,16 @@ impl<'a, 'c> Builder<'a, 'c> {
     /// Text of an element that is not in the elements inside of it.
     fn own_text(&mut self, id: NodeId) -> Option<String> {
         let get = |name: &str| self.document.attribute(id, name);
-        let name = self.document.html_name(id)?;
-        Some(match &**name {
+        let name = match &**self.document.html_name(id)? {
+            // ReportForge writes the numbers of pages like this.
+            "span" => match get("data-rf-page")? {
+                "number" => "folio-page-number",
+                "total" => "folio-total-pages",
+                _ => return None,
+            },
+            name => name,
+        };
+        Some(match name {
             "input" => {
                 let kind = get("type").unwrap_or("text").to_ascii_lowercase();
                 let value = get("value");
@@ -604,7 +638,9 @@ impl<'a, 'c> Builder<'a, 'c> {
                 }
                 Content::Element(_) => {
                     let parent = flow.line.spans[flow.span()].style.clone();
-                    let (style, added) = self.cascade.styles(id, &parent, self.diagnostics);
+                    let (style, added) =
+                        self.cascade
+                            .styles(id, &parent, self.assets, self.diagnostics);
                     if style.display.is_table_part() && !flow.is_apart {
                         // Parts without a table are in one of their own.
                         let start = index - 1;
@@ -632,7 +668,9 @@ impl<'a, 'c> Builder<'a, 'c> {
         match &self.document.nodes[id].content {
             Content::Text(text) => text.trim().is_empty(),
             Content::Element(_) => {
-                let (style, _) = self.cascade.styles(id, parent, self.diagnostics);
+                let (style, _) = self
+                    .cascade
+                    .styles(id, parent, self.assets, self.diagnostics);
                 style.display.is_table_part()
             }
             Content::Other => true,
@@ -661,6 +699,18 @@ impl<'a, 'c> Builder<'a, 'c> {
             return;
         }
         self.count(id, &style);
+        if let Some(side) = self.band_side(id) {
+            let parent = flow.line.spans[flow.span()].style.clone();
+            if self.boxes.bands[side].is_none() {
+                self.boxes.bands[side] = Some((id, parent));
+                return;
+            }
+            self.diagnostics.report(
+                DiagnosticKind::Unsupported,
+                "html.data-repeat",
+                "only the first header and the first footer with `data-repeat` are on every page",
+            );
+        }
         if style.position == Position::Fixed {
             let parent = flow.line.spans[flow.span()].style.clone();
             self.boxes.fixed.push((id, parent));
@@ -684,6 +734,19 @@ impl<'a, 'c> Builder<'a, 'c> {
         }
         let index = self.block(id, style.clone(), added);
         self.place(index, &style, flow);
+    }
+
+    /// Whether an element is a header (0) or footer (1) for the margins of all pages: one with
+    /// `data-repeat` directly in the body.
+    fn band_side(&self, id: NodeId) -> Option<usize> {
+        let side = match &**self.document.html_name(id)? {
+            "header" => 0,
+            "footer" => 1,
+            _ => return None,
+        };
+        self.document.attribute(id, "data-repeat")?;
+        let parent = self.document.html_name(self.document.nodes[id].parent?)?;
+        (&**parent == "body").then_some(side)
     }
 
     /// Adds a finished box to the content of a block.
@@ -1423,7 +1486,9 @@ impl<'a, 'c> Builder<'a, 'c> {
             if is_blank {
                 continue;
             }
-            let (style, added) = self.cascade.styles(id, parent, self.diagnostics);
+            let (style, added) = self
+                .cascade
+                .styles(id, parent, self.assets, self.diagnostics);
             let display = match self.document.element(id) {
                 Some(_) => style.display,
                 None => Display::Inline,
@@ -1553,7 +1618,9 @@ impl<'a, 'c> Builder<'a, 'c> {
             if self.document.element(id).is_some() {
                 let (own, added) = match known.next() {
                     Some(known) => known.clone(),
-                    None => self.cascade.styles(id, &style, self.diagnostics),
+                    None => self
+                        .cascade
+                        .styles(id, &style, self.assets, self.diagnostics),
                 };
                 if let Some(all) = &mut self.row_styles {
                     all.push((own.clone(), added.clone()));

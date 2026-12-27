@@ -20,6 +20,35 @@ pub(crate) struct Units {
     pub rem: f32,
     /// Width and height of the area inside the margins of a page.
     pub viewport: [f32; 2],
+    /// Width of a zero and height of an `x` as fractions of the font size.
+    pub zero: f32,
+    pub x: f32,
+}
+
+impl Units {
+    /// Units without a known font. Half of its size stands in for its measures, as the
+    /// specification allows.
+    pub fn new(em: f32, rem: f32, viewport: [f32; 2]) -> Self {
+        Self {
+            em,
+            rem,
+            viewport,
+            zero: 0.5,
+            x: 0.5,
+        }
+    }
+}
+
+/// Whether a value has a unit that depends on the measures of the font.
+pub(crate) fn has_font_units(value: &str) -> bool {
+    let mut bytes = value.as_bytes().windows(3).enumerate();
+    bytes.any(|(at, own)| {
+        let is_unit = own[1..].eq_ignore_ascii_case(b"ch") || own[1..].eq_ignore_ascii_case(b"ex");
+        let goes_on = value.as_bytes().get(at + 3);
+        (own[0].is_ascii_digit() || own[0] == b'.')
+            && is_unit
+            && goes_on.is_none_or(|next| !next.is_ascii_alphanumeric())
+    })
 }
 
 /// Pixels in one unit of a length.
@@ -35,9 +64,8 @@ fn pixels(unit: &str, units: &Units) -> Option<f32> {
         "q" => 96.0 / 101.6,
         "em" => units.em,
         "rem" => units.rem,
-        // Half of the font size stands in for the measures of the font, as the
-        // specification allows.
-        "ex" | "ch" => units.em / 2.0,
+        "ch" => units.em * units.zero,
+        "ex" => units.em * units.x,
         "vw" | "svw" | "lvw" | "dvw" | "vi" => width / 100.0,
         "vh" | "svh" | "lvh" | "dvh" | "vb" => height / 100.0,
         "vmin" => width.min(height) / 100.0,
@@ -436,11 +464,7 @@ fn color_part(input: &mut Parser, whole: f32) -> Parsed<f32> {
     if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
         return Ok(0.0);
     }
-    let units = Units {
-        em: 0.0,
-        rem: 0.0,
-        viewport: [0.0; 2],
-    };
+    let units = Units::new(0.0, 0.0, [0.0; 2]);
     match term(input, &units)? {
         Term::Number(number) => Ok(number),
         Term::Length(length) => Ok(length.at(whole)),

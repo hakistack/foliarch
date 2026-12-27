@@ -91,7 +91,7 @@ Recognised but not readable: txt.
 
 | Status | Meaning | Features |
 |---|---|---|
-| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, Word documents with PDF files that Word wrote, and HTML with Chrome | 82 |
+| validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, Word documents with PDF files that Word wrote, and HTML with Chrome | 83 |
 | supported | Implemented and compared with LibreOffice on the reference corpus, or HTML with Chrome; no test of its own | 6 |
 | partial | Works with the listed limitations | 27 |
 | experimental | Implemented, but not compared with a reference | 1 |
@@ -197,6 +197,7 @@ Recognised but not readable: txt.
 | HTML and templates | Page breaks: `break-*`, `orphans`, `widows` | validated |  |
 | HTML and templates | Columns | validated |  |
 | HTML and templates | `@page` with sizes, margins, names, `:first`, `:left` and `:right`, headers, footers and numbers | validated | No footnotes, and no `:nth()` |
+| HTML and templates | Headers and footers with `data-repeat`, watermarks and other content on every page | validated | One header and one footer, which have to be directly in `<body>` |
 | HTML and templates | Pages as high as their content | validated |  |
 | HTML and templates | Links, outline, `target-counter()`, leaders | validated |  |
 | HTML and templates | Lists, counters, quotes, `::before`, `::after`, `::marker` | validated |  |

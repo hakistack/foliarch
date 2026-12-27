@@ -9,8 +9,9 @@ use foliarch_core::Diagnostics;
 use super::property::{self, Problem};
 use super::selector::{Matcher, PseudoElement};
 use super::sheet::{Declaration, Rule, Sheets, inline_declarations, report_problem};
-use super::style::{Decoration, Display, Family, LineStyle, Style, TextAlign};
-use super::value::{Color, Parsed, Units};
+use super::style::{Decoration, Display, Family, LineStyle, Style, Text, TextAlign};
+use super::value::{Color, Parsed, Units, has_font_units};
+use crate::assets::Assets;
 use crate::dom::{Document, NodeId};
 use crate::legacy;
 use crate::watch::Watch;
@@ -25,6 +26,12 @@ const MAX_VALUE: usize = 1 << 16;
 /// Styles for boxes that a rule adds: before, after and the sign of a list.
 pub(crate) type Added = [Option<Rc<Style>>; 3];
 
+/// Knows the fonts of texts.
+pub(crate) trait Measure {
+    /// Width of a zero and height of an `x` as fractions of the font size.
+    fn zero_and_x(&self, text: &Text, assets: &mut Assets) -> [f32; 2];
+}
+
 pub(crate) struct Cascade<'a> {
     document: &'a Document,
     sheets: &'a Sheets,
@@ -36,6 +43,7 @@ pub(crate) struct Cascade<'a> {
     known: HashMap<(*const Style, Vec<u32>), Vec<Known>>,
     /// Number of styles at which [`Self::trim`] looks for unused ones.
     trim_at: usize,
+    measure: Option<&'a dyn Measure>,
 }
 
 const LEAST_KNOWN: usize = 4096;
@@ -62,7 +70,14 @@ impl<'a> Cascade<'a> {
             root_size: 16.0,
             known: HashMap::new(),
             trim_at: LEAST_KNOWN,
+            measure: None,
         }
+    }
+
+    /// Takes the units `ch` and `ex` from the fonts.
+    pub fn measured(mut self, measure: &'a dyn Measure) -> Self {
+        self.measure = Some(measure);
+        self
     }
 
     /// Drops the styles that nobody uses any more, once there are many.
@@ -82,6 +97,7 @@ impl<'a> Cascade<'a> {
         &mut self,
         id: NodeId,
         parent: &Rc<Style>,
+        assets: &mut Assets,
         diagnostics: &mut Diagnostics,
     ) -> (Rc<Style>, Added) {
         let Some(element) = self.document.element(id).filter(|_| !self.watch.is_over()) else {
@@ -111,13 +127,13 @@ impl<'a> Cascade<'a> {
                 important: false,
             });
         }
-        let style = self.style(&own, &attributes, &inline, parent, diagnostics);
+        let style = self.style(&own, &attributes, &inline, parent, assets, diagnostics);
         if self.document.root_element() == Some(id) {
             self.root_size = style.text.size;
         }
         let added = added.map(|rules| {
             let has_rules = !rules.is_empty();
-            has_rules.then(|| self.style(&rules, &[], &[], &style, diagnostics))
+            has_rules.then(|| self.style(&rules, &[], &[], &style, assets, diagnostics))
         });
         (style, added)
     }
@@ -129,6 +145,7 @@ impl<'a> Cascade<'a> {
         attributes: &[Declaration],
         inline: &[Declaration],
         parent: &Rc<Style>,
+        assets: &mut Assets,
         diagnostics: &mut Diagnostics,
     ) -> Rc<Style> {
         let can_share = attributes.is_empty() && inline.is_empty();
@@ -165,7 +182,7 @@ impl<'a> Cascade<'a> {
             .chain(reversed.iter().filter(important))
             .chain(inline.iter().filter(important))
             .collect();
-        let style = Rc::new(self.apply(&order, parent, diagnostics));
+        let style = Rc::new(self.apply(&order, parent, Some(assets), diagnostics));
         if can_share {
             self.known.entry(key).or_default().push(Known {
                 parent: parent.clone(),
@@ -179,6 +196,7 @@ impl<'a> Cascade<'a> {
         &self,
         order: &[&Declaration],
         parent: &Style,
+        mut assets: Option<&mut Assets>,
         diagnostics: &mut Diagnostics,
     ) -> Style {
         let mut style = Style::inside(parent);
@@ -209,12 +227,9 @@ impl<'a> Cascade<'a> {
             }
             style.text.variables = Rc::new(done);
         }
-        let mut units = Units {
-            em: style.text.size,
-            rem: self.root_size,
-            viewport: self.viewport,
-        };
+        let mut units = Units::new(style.text.size, self.root_size, self.viewport);
         for is_font in [true, false] {
+            let mut is_measured = false;
             for own in order {
                 if own.is_variable() || property::is_font(&own.name) != is_font {
                     continue;
@@ -231,6 +246,15 @@ impl<'a> Cascade<'a> {
                     }
                     true => &value,
                 };
+                if !is_measured
+                    && has_font_units(value)
+                    && let (Some(measure), Some(assets)) = (self.measure, assets.as_deref_mut())
+                {
+                    // Those of the parent count for the font itself.
+                    let text = if is_font { &parent.text } else { &style.text };
+                    [units.zero, units.x] = measure.zero_and_x(text, assets);
+                    is_measured = true;
+                }
                 let result = property::apply(&own.name, value, &mut style, parent, &units);
                 if let Err(problem) = result
                     && !own.name.starts_with('-')
@@ -305,7 +329,7 @@ pub(crate) fn page_style(
     let mut cascade = Cascade::new(&document, &sheets, viewport, &watch);
     cascade.root_size = parent.text.size;
     let order: Vec<_> = declarations.iter().collect();
-    cascade.apply(&order, parent, diagnostics)
+    cascade.apply(&order, parent, None, diagnostics)
 }
 
 /// Replaces `var()` by the values of variables. Fails if one is missing or refers to
