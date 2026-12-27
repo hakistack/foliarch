@@ -574,12 +574,14 @@ impl BodyReader<'_, '_, '_> {
                 leader: None,
             });
         }
+        let mut own_label = None;
         // Empty paragraphs have no bullet and do not end a list.
         if !is_empty
             && let Some(mut label) = self.label(node, &level, (&mut *numbers, index), &mark)
         {
             slide::hang(&mut label, start, &mut first, &mut tabs, body.on_slide);
             runs.insert(0, label);
+            own_label = Some(index as u8);
         }
 
         // Distances are in points or in percent of the size of the text.
@@ -637,6 +639,7 @@ impl BodyReader<'_, '_, '_> {
         Ok(Paragraph {
             props: props.into(),
             mark,
+            label: own_label,
             runs,
             ..Default::default()
         })

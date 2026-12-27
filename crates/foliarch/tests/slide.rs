@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::LazyLock;
 
-use common::{Word, find_words, word, zip};
+use common::{Word, find_words, outline, word, zip};
 use foliarch::layout::{FontLibrary, Item, Layout, layout_presentation};
 use foliarch::{ConvertOptions, Engine, Format, Moment};
 use foliarch_core::drawing::Paint;
@@ -151,12 +151,23 @@ impl Deck {
         let now = Moment::parse("2026-12-23T00:05").unwrap();
         let options = ConvertOptions::new(Format::Pdf).now(now);
         let (slides, read) = engine.read_presentation(&self.build(), &options).unwrap();
-        let (layout, placed) = layout_presentation(&slides, &LIBRARY, engine.limits()).unwrap();
+        let (layout, placed) =
+            layout_presentation(&slides, &LIBRARY, engine.limits(), false).unwrap();
         (layout, common::codes(read.iter().chain(&placed)))
     }
 
     fn words(&self) -> Vec<Word> {
         find_words(&self.pages())
+    }
+
+    /// What people who do not see the slides get to read.
+    fn outline(&self) -> String {
+        let engine = Engine::builder().build();
+        let options = ConvertOptions::new(Format::Pdf);
+        let (slides, _) = engine.read_presentation(&self.build(), &options).unwrap();
+        let library = FontLibrary::new(true, &[""; 0]).unwrap();
+        let (layout, _) = layout_presentation(&slides, &library, engine.limits(), true).unwrap();
+        outline(&layout)
     }
 }
 
@@ -596,4 +607,77 @@ fn diagrams_that_need_endless_work_are_reported() {
         .collect();
     let (_, codes) = diagram(&[(1, "x")], &parts, &layout).lay_out();
     assert_eq!(codes, ["docx.diagram"]);
+}
+
+#[test]
+fn a_slide_is_read_from_its_title_through_its_lists_and_tables() {
+    let place = Some([0, 0, 30, 10]);
+    let item = |level: u8, bullet: &str, text: &str| {
+        let props = format!(
+            r#"<a:pPr lvl="{level}" marL="{0}" indent="-100000">{bullet}</a:pPr>"#,
+            200_000 * (i32::from(level) + 1)
+        );
+        paragraph(&props, text)
+    };
+    let sign = r#"<a:buChar char="•"/>"#;
+    let number = r#"<a:buAutoNum type="arabicPeriod"/>"#;
+    let list = [
+        item(0, sign, "one"),
+        item(1, number, "deep"),
+        item(0, sign, "two"),
+    ];
+    let cell = |text: &str| {
+        format!(
+            "<a:tc><a:txBody><a:bodyPr/>{}</a:txBody></a:tc>",
+            paragraph("", text)
+        )
+    };
+    let table = format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="t"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="2000000"/><a:ext cx="2000000" cy="800000"/></p:xfrm><a:graphic><a:graphicData uri="{OPEN}/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1"/><a:tblGrid><a:gridCol w="1000000"/><a:gridCol w="1000000"/></a:tblGrid><a:tr h="400000">{}{}</a:tr><a:tr h="400000">{}{}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
+        cell("h1"),
+        cell("h2"),
+        cell("a"),
+        cell("b"),
+    );
+    let link = shape("", place, "", &(PLAIN.to_owned() + &paragraph("", "go"))).replace(
+        r#"<p:cNvPr id="2" name="a"/>"#,
+        r#"<p:cNvPr id="2" name="a"><a:hlinkClick r:id="s1"/></p:cNvPr>"#,
+    );
+    let link = link.replace(
+        "<a:hlinkClick",
+        r#"<a:hlinkClick action="ppaction://hlinksldjump""#,
+    );
+    let deck = Deck {
+        master: shape(
+            "",
+            place,
+            "",
+            &(PLAIN.to_owned() + &paragraph("", "on every slide")),
+        ),
+        ..Deck::new(
+            [
+                shape("", place, "", &(PLAIN.to_owned() + &list.concat())),
+                shape(
+                    r#"<p:ph type="title"/>"#,
+                    place,
+                    "",
+                    &(PLAIN.to_owned() + &paragraph("", "Plan")),
+                ),
+                table,
+                shape(
+                    r#"<p:ph type="sldNum"/>"#,
+                    place,
+                    "",
+                    &(PLAIN.to_owned() + &paragraph("", "7")),
+                ),
+                link,
+            ]
+            .concat(),
+        )
+    };
+    assert_eq!(
+        deck.outline(),
+        "Section(H1(Plan)L(LI(Lbl(• )Body(P(one)L(LI(Lbl(1. )Body(P(deep))))))LI(Lbl(• )Body(P(two))))\
+         Table(Head(TR(THColumn(P(h1))THColumn(P(h2))))Rows(TR(TD1x1(P(a))TD1x1(P(b)))))P(Link(go)))"
+    );
 }

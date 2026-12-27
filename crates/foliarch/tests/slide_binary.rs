@@ -315,7 +315,7 @@ impl Ppt {
         static LIBRARY: LazyLock<FontLibrary> =
             LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
         let engine = Engine::builder().build();
-        layout_presentation(&self.read(), &LIBRARY, engine.limits())
+        layout_presentation(&self.read(), &LIBRARY, engine.limits(), false)
             .unwrap()
             .0
     }

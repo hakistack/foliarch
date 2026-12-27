@@ -9,8 +9,10 @@ mod grid;
 mod icon;
 mod look;
 mod paging;
+mod reading;
 mod sparkline;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -28,18 +30,22 @@ use foliarch_core::word::{Alignment, Border, NumberFormat, Paragraph, Rgb, WordD
 use foliarch_core::{Diagnostics, Error, Limits, Result, Twips};
 
 use crate::borders::{border_items, stroked};
-use crate::display::{Area, Destination, Group, Heading, Item, Layout, Outline, Page};
+use crate::display::{Area, Destination, Group, Heading, Item, Layout, Outline, Page, is_tagged};
 use crate::drawing::flatten;
 use crate::flow::{Column, Flow, visible};
 use crate::fonts::{FontLibrary, FontSet};
 use crate::halo::PIXEL_BUDGET;
 use crate::numbering::Counters;
+use crate::reading::Reader;
 use crate::shape::FieldValues;
+use crate::structure::Structure;
+use foliarch_calc::value_format::show_number;
 
 use cell::{Composer, SQUARE, clipped, meet, plain_text};
 use grid::{Axis, Grid};
 use look::Bar;
 use paging::{Box, Frame, HEADINGS, MarginBox, Paging, Part};
+use reading::{SheetReader, Shown, named};
 
 /// Width of the lines between cells in twips.
 const GRID_LINE: f32 = 5.0;
@@ -51,11 +57,13 @@ const WHITE: Rgb = Rgb(255, 255, 255);
 /// Lays out the visible sheets of a workbook as they are printed.
 ///
 /// The diagnostics describe content that is drawn differently from the
-/// source, such as text in a substituted font.
+/// source, such as text in a substituted font. With `is_read`, the layout says what the
+/// content means: each printed area is a table, followed by the objects on it.
 pub fn layout_workbook<'l>(
     book: &Workbook,
     library: &'l FontLibrary,
     limits: &Limits,
+    is_read: bool,
 ) -> Result<(Layout<'l>, Diagnostics)> {
     let started = Instant::now();
     let check = |pages: usize| {
@@ -78,6 +86,9 @@ pub fn layout_workbook<'l>(
     doc.settings.no_leading = true;
     doc.settings.word_lines = false;
     doc.styles.default_run = book.default_font.clone();
+    doc.metadata.language = book.metadata.language.clone();
+    let mut reader = is_read.then(|| Reader::new(&doc));
+    let mut structure = Structure::default();
     let mut composer = Composer {
         flow: Flow {
             doc: &doc,
@@ -91,6 +102,7 @@ pub fn layout_workbook<'l>(
             text_spills: true,
         },
         widths: Default::default(),
+        tag: 0,
     };
     let mut sheets = Vec::new();
     let mut page_count = 0;
@@ -152,17 +164,26 @@ pub fn layout_workbook<'l>(
                 },
             });
         }
+        let mut reader = reader.as_mut().map(SheetReader::new);
         let mut objects = Vec::new();
         for (object, own) in grid.sheet.objects.iter().zip(boxes) {
-            objects.push(draw_object(&mut composer.flow, &object.drawing, own)?);
+            let mut drawing = Cow::Borrowed(&*object.drawing);
+            if let Some(reader) = &mut reader {
+                reader.object(drawing.to_mut());
+            }
+            objects.push(draw_object(&mut composer.flow, &drawing, own)?);
         }
         for part in parts {
             check(pages.len())?;
+            if let Some(reader) = &mut reader {
+                reader.page(grid, part.whole);
+            }
             let mut painter = Painter {
                 composer: &mut composer,
                 grid,
                 boxes,
                 objects: &objects,
+                reader: reader.as_mut(),
                 items: Vec::new(),
             };
             let fields = FieldValues {
@@ -173,9 +194,15 @@ pub fn layout_workbook<'l>(
             painter.margins(&part.frame, fields, position == 0)?;
             if grid.sheet.is_chart {
                 let [left, top, ..] = part.frame.body.map(|v| v as f32);
-                for mut item in objects.iter().flatten().cloned() {
-                    item.translate(left, top);
-                    painter.items.push(item);
+                for (index, (own, items)) in boxes.iter().zip(&objects).enumerate() {
+                    let mut items = items.clone();
+                    if let Some(reader) = &mut painter.reader {
+                        reader.draw(index, own, &mut items);
+                    }
+                    for mut item in items {
+                        item.translate(left, top);
+                        painter.items.push(item);
+                    }
                 }
             } else {
                 painter.cells(part)?;
@@ -199,6 +226,7 @@ pub fn layout_workbook<'l>(
             number += 1;
             position += 1;
         }
+        structure.parts.extend(reader.map(|own| own.finish(grid)));
     }
     for (grid, ..) in &sheets {
         let found = grid.looks.take_diagnostics();
@@ -214,12 +242,16 @@ pub fn layout_workbook<'l>(
             items: Vec::new(),
         });
     }
+    let structure = reader.map(|reader| {
+        composer.flow.diagnostics.extend(reader.diagnostics);
+        structure.into()
+    });
     let layout = Layout {
         pages,
         fonts: composer.flow.fonts,
         headings,
         bookmarks: HashMap::new(),
-        structure: None,
+        structure,
     };
     Ok((layout, composer.flow.diagnostics))
 }
@@ -376,15 +408,17 @@ struct Block {
 }
 
 /// Draws one page in twips of the document, before it is scaled.
-struct Painter<'p, 'b, 'd, 'l> {
+struct Painter<'p, 'b, 'd, 'l, 'r> {
     composer: &'p mut Composer<'d, 'l>,
     grid: &'p Grid<'b>,
     boxes: &'p [Box],
     objects: &'p [Vec<Item>],
+    /// Finds out what the content means, if somebody needs it.
+    reader: Option<&'p mut SheetReader<'r, 'd>>,
     items: Vec<Item>,
 }
 
-impl Painter<'_, '_, '_, '_> {
+impl Painter<'_, '_, '_, '_, '_> {
     fn margins(&mut self, frame: &Frame, fields: FieldValues, is_first: bool) -> Result<()> {
         let print = &self.grid.sheet.print;
         let even = print
@@ -654,6 +688,13 @@ impl Painter<'_, '_, '_, '_> {
                         false => items.push(clipped(icon, area)),
                     }
                 }
+                if look.hides_value
+                    && let Some(reader) = &mut self.reader
+                    && let Some(cell) = grid.cell(row.index, column.index)
+                {
+                    let value = (Shown::Mark, plain_text(grid.book, cell));
+                    items = reader.figure(grid, block, [row.index, column.index], value, items);
+                }
                 self.items.extend(items);
             }
         }
@@ -670,10 +711,17 @@ impl Painter<'_, '_, '_, '_> {
             right: columns.1,
             bottom: rows.1,
         };
-        for own in &self.grid.sheet.sparklines {
-            let cells = self.grid.cells(own.row, own.column);
+        let grid = self.grid;
+        for own in &grid.sheet.sparklines {
+            let cells = grid.cells(own.row, own.column);
             if cells.intersects(&shown) {
-                let items = sparkline::draw(own, self.area(block, &cells));
+                let mut items = sparkline::draw(own, self.area(block, &cells));
+                if let Some(reader) = &mut self.reader {
+                    let points = own.points.iter().flatten();
+                    let values = points.map(|own| show_number("", own.value, false).text);
+                    let values = (Shown::Sparkline, values.collect::<Vec<_>>().join(", "));
+                    items = reader.figure(grid, block, [own.row, own.column], values, items);
+                }
                 self.items.push(clipped(items, block.area));
             }
         }
@@ -888,17 +936,35 @@ impl Painter<'_, '_, '_, '_> {
                 },
             );
         }
-        let drawn = self.composer.draw(grid, [row, column], area, block.area)?;
+        let name = self.reader.as_mut();
+        let name = name.and_then(|reader| reader.name([row, column], Shown::Text));
+        self.composer.tag = name.unwrap_or(0);
+        let drawn = self.composer.draw(grid, [row, column], area, block.area);
+        self.composer.tag = 0;
+        let mut drawn = drawn?;
+        if let (Some(tag), Some(reader)) = (name, &mut self.reader)
+            && drawn.items.iter().any(is_tagged)
+        {
+            reader.add(grid, block, [row, column], (Shown::Text, tag, None));
+            if drawn.text.is_some() {
+                drawn.items = vec![named(tag, drawn.text, drawn.items)];
+            }
+        }
         self.items.extend(drawn.items);
         covered.extend(drawn.covered.into_iter().map(|column| (row, column)));
         Ok(())
     }
 
     fn links(&mut self, block: &Block) {
-        for (range, target) in &self.grid.sheet.links {
+        let grid = self.grid;
+        for (index, (range, target)) in grid.sheet.links.iter().enumerate() {
             let area = meet(self.area(block, range), block.area);
             if area.width > 0.0 && area.height > 0.0 {
-                self.items.push(Item::Link(area, target.clone()));
+                let mut link = Item::Link(area, target.clone());
+                if let Some(reader) = &mut self.reader {
+                    link = reader.link(grid, block, index, (range, target), link);
+                }
+                self.items.push(link);
             }
         }
     }
@@ -973,7 +1039,7 @@ impl Painter<'_, '_, '_, '_> {
             grid.rows.offset(row.index),
         ];
         let objects = grid.sheet.objects.iter().zip(self.boxes);
-        for ((object, own), items) in objects.zip(self.objects) {
+        for (index, ((object, own), items)) in objects.zip(self.objects).enumerate() {
             if object.is_behind != is_behind {
                 continue;
             }
@@ -995,17 +1061,18 @@ impl Painter<'_, '_, '_, '_> {
             {
                 continue;
             }
-            let items = items.iter().cloned().map(|mut item| {
-                item.translate(x, y);
-                item
-            });
+            let mut items = items.clone();
+            if let Some(reader) = &mut self.reader {
+                reader.draw(index, own, &mut items);
+            }
+            items.iter_mut().for_each(|item| item.translate(x, y));
             let is_inside = left >= page.x
                 && top >= page.y
                 && right <= page.x + page.width
                 && bottom <= page.y + page.height;
             match is_inside {
                 true => self.items.extend(items),
-                false => self.items.push(clipped(items.collect(), page)),
+                false => self.items.push(clipped(items, page)),
             }
         }
     }

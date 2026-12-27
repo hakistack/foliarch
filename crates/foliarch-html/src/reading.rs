@@ -612,7 +612,7 @@ impl<'d> Walk<'_, 'd> {
                 parts: rows,
             }));
         }
-        self.add(id, Role::Table, parts, false, out);
+        self.add(id, Role::Table(None), parts, false, out);
     }
 
     /// Children with one of these names that are seen. Other content goes to what is loose.

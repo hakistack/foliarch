@@ -170,7 +170,7 @@ impl Xls {
         let engine = Engine::builder().build();
         let options = ConvertOptions::new(Format::Pdf);
         let (book, _) = engine.read_workbook(&self.build(), &options).unwrap();
-        let (mut layout, _) = layout_workbook(&book, &LIBRARY, engine.limits()).unwrap();
+        let (mut layout, _) = layout_workbook(&book, &LIBRARY, engine.limits(), false).unwrap();
         flatten_pages(&mut layout);
         layout
     }

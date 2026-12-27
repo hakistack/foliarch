@@ -5,20 +5,26 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use foliarch_core::drawing::{Drawing, DrawingContent, Shape, Table as DrawingTable};
+use foliarch_core::slide::Slide;
 use foliarch_core::word::{
     Block, FieldKind, Inline, LinkTarget, Note, NumberFormat, NumberingRef, Paragraph,
     ParagraphProps, Run, Table, TableCell, VerticalMerge, WordDocument,
 };
 use foliarch_core::{DiagnosticKind, Diagnostics};
 
+use crate::chart::chart_text;
+use crate::display::{Item, Tagged};
 use crate::flow::{paragraph_props, plain_text};
 use crate::structure::{ContentId, Element, Numbering, Part, Role, Scope, Span, Structure};
+use crate::symbols::SymbolFont;
 
 /// Names the content of a document and returns what it means, in the order in which it is read.
 /// Headers, footers, and what is on every page are decoration.
 ///
 /// A document without a language gets that of its default formatting or of most of its text.
-pub fn read_structure(doc: &mut WordDocument) -> (Structure, Diagnostics) {
+/// `is_foreign` tells whether another program wrote it, so that nobody can be asked for the
+/// descriptions that are missing; its charts are then described by their values.
+pub fn read_structure(doc: &mut WordDocument, is_foreign: bool) -> (Structure, Diagnostics) {
     let mut sections = std::mem::take(&mut doc.sections);
     let mut objects = std::mem::take(&mut doc.page_objects);
     let notes = std::mem::take(&mut doc.notes);
@@ -29,11 +35,9 @@ pub fn read_structure(doc: &mut WordDocument) -> (Structure, Diagnostics) {
         doc.metadata.language = usual.language.or_else(|| most_used(blocks));
     }
     let mut reader = Reader {
-        doc,
         notes: notes.into_iter().map(|note| (note, false)).collect(),
-        last: 0,
-        images: 0,
-        diagnostics: Diagnostics::default(),
+        is_foreign,
+        ..Reader::new(doc)
     };
     let mut parts = Vec::new();
     for section in &mut sections {
@@ -50,6 +54,42 @@ pub fn read_structure(doc: &mut WordDocument) -> (Structure, Diagnostics) {
     doc.notes = notes.into_iter().map(|(note, _)| note).collect();
     (doc.sections, doc.page_objects) = (sections, objects);
     (Structure { parts }, diagnostics)
+}
+
+/// The language of most of the text on the slides, if they say it.
+pub fn slides_language(slides: &[Slide]) -> Option<String> {
+    let shown = slides.iter().filter(|slide| !slide.hidden);
+    let objects = shown.flat_map(|slide| &slide.objects);
+    let mut blocks = Vec::new();
+    objects.for_each(|own| text_of(&own.drawing.content, &mut blocks));
+    most_used(blocks.into_iter())
+}
+
+/// Collects the text in shapes, groups, tables and diagrams.
+fn text_of<'d>(content: &'d DrawingContent, out: &mut Vec<&'d Block>) {
+    match content {
+        DrawingContent::Shape(shape) => {
+            out.extend(shape.text.iter().flat_map(|own| own.blocks.iter()));
+        }
+        DrawingContent::Group(items) => {
+            items
+                .iter()
+                .for_each(|item| text_of(&item.drawing.content, out));
+        }
+        DrawingContent::Table(table) => {
+            let cells = table.rows.iter().flat_map(|row| &row.cells);
+            out.extend(cells.flat_map(|cell| cell.text.blocks.iter()));
+        }
+        DrawingContent::Diagram(diagram) => {
+            let texts = diagram.nodes.iter().filter_map(|node| node.text.as_ref());
+            out.extend(texts.flat_map(|text| &text.blocks));
+        }
+        DrawingContent::Stage(stage) => out.extend(stage.blocks.iter()),
+        DrawingContent::Picture(_)
+        | DrawingContent::Canvas(_)
+        | DrawingContent::Chart(_)
+        | DrawingContent::PdfPage(..) => {}
+    }
 }
 
 /// The language of most runs of the paragraphs, unless most of them name none.
@@ -69,7 +109,7 @@ fn most_used<'b>(blocks: impl Iterator<Item = &'b Block>) -> Option<String> {
     most.and_then(|(own, _)| own).map(str::to_owned)
 }
 
-struct Reader<'d> {
+pub(crate) struct Reader<'d> {
     doc: &'d WordDocument,
     /// Notes, and whether they have their place already.
     notes: Vec<(Note, bool)>,
@@ -77,7 +117,28 @@ struct Reader<'d> {
     last: u32,
     /// Number of images so far.
     images: usize,
-    diagnostics: Diagnostics,
+    /// Whether another program wrote the document.
+    is_foreign: bool,
+    pub diagnostics: Diagnostics,
+}
+
+/// The name of a link around a whole object, and what it says.
+pub(crate) struct NamedLink {
+    pub id: ContentId,
+    pub description: Arc<str>,
+}
+
+impl NamedLink {
+    /// The area of the link with its name.
+    pub fn around(&self, link: Item) -> Item {
+        Item::Tagged(Box::new(Tagged {
+            id: self.id,
+            at: 0,
+            description: Some(self.description.clone()),
+            text: None,
+            items: vec![link],
+        }))
+    }
 }
 
 /// A list whose end was not reached.
@@ -115,10 +176,70 @@ struct Line {
     after: Vec<Part>,
 }
 
-impl Reader<'_> {
-    fn name(&mut self) -> u32 {
+impl<'d> Reader<'d> {
+    /// For a workbook or a presentation, whose text is laid out like that of `doc`.
+    pub fn new(doc: &'d WordDocument) -> Self {
+        Self {
+            doc,
+            notes: Vec::new(),
+            last: 0,
+            images: 0,
+            is_foreign: true,
+            diagnostics: Diagnostics::default(),
+        }
+    }
+
+    pub fn name(&mut self) -> u32 {
         self.last += 1;
         self.last
+    }
+
+    /// Names an object that is in no text.
+    pub fn object(&mut self, drawing: &mut Drawing) -> Vec<Part> {
+        let Drawn { figure, mut inside } = self.drawing(drawing);
+        inside.splice(0..0, figure);
+        inside
+    }
+
+    /// Makes an object with these parts a link.
+    pub fn link(&mut self, parts: &mut Vec<Part>, own: &Drawing, to: &LinkTarget) -> NamedLink {
+        let id = ContentId(self.name());
+        let mut blocks = Vec::new();
+        text_of(&own.content, &mut blocks);
+        let text = blocks_text(blocks.iter().copied());
+        let known = own.description.clone().unwrap_or_default();
+        let known = [known, text].into_iter().find(|own| !own.is_empty());
+        let (LinkTarget::Uri(target) | LinkTarget::Bookmark(target)) = to;
+        // The first text or image is inside of the link.
+        let first = parts.iter_mut().find_map(|part| match part {
+            Part::Element(own) => match own.role {
+                Role::Paragraph | Role::Heading(..) => Some(&mut own.parts),
+                _ => None,
+            },
+            Part::Content(_) => None,
+        });
+        let is_link = |part: &Part| matches!(part, Part::Element(own) if own.role == Role::Link);
+        let is_figure = |part: &Part| matches!(part, Part::Element(own) if matches!(own.role, Role::Figure { .. }));
+        let area = Part::Content(id);
+        match first.filter(|own| !own.iter().any(is_link)) {
+            Some(own) => {
+                let mut inside = std::mem::take(own);
+                inside.push(area);
+                own.push(element(Role::Link, inside));
+            }
+            None => {
+                let mut inside = match parts.iter().all(is_figure) {
+                    true => std::mem::take(parts),
+                    false => Vec::new(),
+                };
+                inside.push(area);
+                parts.insert(0, element(Role::Link, inside));
+            }
+        }
+        NamedLink {
+            id,
+            description: known.as_deref().unwrap_or(target).into(),
+        }
     }
 
     fn blocks(&mut self, blocks: &mut [Block]) -> Vec<Part> {
@@ -133,11 +254,26 @@ impl Reader<'_> {
                     let title = plain_text(own);
                     let level = props.outline_level.filter(|level| *level < 9);
                     let level = level.filter(|_| !title.trim().is_empty());
-                    let item = props.numbering.item();
-                    let label = item.map(|_| {
+                    let mut item = props.numbering.item();
+                    let mut label = item.map(|_| {
                         own.tag = self.name();
                         content(own.tag)
                     });
+                    let mut kind = item.map_or(Numbering::None, |item| self.numbering(item));
+                    if let Some(level) = own.label
+                        && let Some(first) = own.runs.first_mut()
+                    {
+                        first.tag = self.name();
+                        label = Some(content(first.tag));
+                        kind = label_kind(first);
+                        // Lists of another kind are other lists.
+                        let num_id = match kind {
+                            Numbering::Decimal => u32::MAX,
+                            Numbering::Signs => u32::MAX - 1,
+                            _ => u32::MAX - 2,
+                        };
+                        item = Some(NumberingRef { num_id, level });
+                    }
                     let Line {
                         parts: mut line,
                         has_text,
@@ -157,7 +293,7 @@ impl Reader<'_> {
                         };
                         parts.append(&mut after);
                         if let Some(item) = item {
-                            let list = self.list(item, indent, &mut open, &mut out);
+                            let list = self::list(item, kind, indent, &mut open, &mut out);
                             let label = element(Role::Label, label.into_iter().collect());
                             list.items.push(Element {
                                 role: Role::Item,
@@ -190,51 +326,39 @@ impl Reader<'_> {
         out
     }
 
-    /// The list that an item belongs to.
-    fn list<'o>(
-        &self,
-        item: NumberingRef,
-        indent: i32,
-        open: &'o mut Vec<OpenList>,
-        out: &mut Vec<Part>,
-    ) -> &'o mut OpenList {
-        close(open, out, |own| match own.item.num_id == item.num_id {
-            true => item.level < own.item.level,
-            false => indent <= own.indent,
-        });
-        if open.last().is_none_or(|own| own.item != item) {
-            let list = self.doc.lists.get(&item.num_id);
-            let level = list.and_then(|list| list.levels.get(usize::from(item.level)));
-            open.push(OpenList {
-                item,
-                indent,
-                numbering: level.map_or(Numbering::None, |level| numbering(level.format)),
-                items: Vec::new(),
-            });
-        }
-        let last = open.len() - 1;
-        &mut open[last]
+    /// What the items of a list start with.
+    fn numbering(&self, item: NumberingRef) -> Numbering {
+        let list = self.doc.lists.get(&item.num_id);
+        let level = list.and_then(|list| list.levels.get(usize::from(item.level)));
+        level.map_or(Numbering::None, |level| numbering(level.format))
     }
 
     fn line(&mut self, paragraph: &mut Paragraph) -> Line {
-        divide_runs(&mut paragraph.runs);
+        let label = usize::from(paragraph.label.is_some()).min(paragraph.runs.len());
+        let mut runs = paragraph.runs.split_off(label);
+        divide_runs(&mut runs);
         let mut out = Line {
             parts: Vec::new(),
-            has_text: paragraph.runs.iter().any(has_text),
+            has_text: runs.iter().any(has_text),
             after: Vec::new(),
         };
         // Language, link and name of the text right before.
         let mut before: Option<(Option<String>, Option<Arc<LinkTarget>>, u32)> = None;
         // Where the last link is in the line.
         let mut link: Option<(Arc<LinkTarget>, Vec<Part>)> = None;
-        for run in &mut paragraph.runs {
+        for run in &mut runs {
             if link.as_ref().map(|(own, _)| own) != run.link.as_ref() {
                 end_link(&mut link, &mut out.parts);
                 link = run.link.clone().map(|own| (own, Vec::new()));
             }
             let mut parts = Vec::new();
             let language = run.props.language.clone();
-            let language = language.filter(|own| self.doc.metadata.language.as_ref() != Some(own));
+            let language = language.filter(|own| {
+                // A document in `en` does not have to say that a part is in `en-US`.
+                let usual = self.doc.metadata.language.as_deref().unwrap_or_default();
+                let rest = own.strip_prefix(usual).filter(|_| !usual.is_empty());
+                rest.is_none_or(|rest| !rest.is_empty() && !rest.starts_with('-'))
+            });
             match &mut run.content[..] {
                 [Inline::Equation(equation)] => {
                     let text = equation.to_string().replace('\n', " ");
@@ -288,6 +412,7 @@ impl Reader<'_> {
             }
         }
         end_link(&mut link, &mut out.parts);
+        paragraph.runs.append(&mut runs);
         out
     }
 
@@ -315,7 +440,10 @@ impl Reader<'_> {
                 Some(parts) => inside = parts,
                 None => {
                     // Letters that are bent are only drawn as shapes.
-                    let text = shape.text.as_ref().map(|own| blocks_text(&own.blocks));
+                    let text = shape
+                        .text
+                        .as_ref()
+                        .map(|own| blocks_text(own.blocks.iter()));
                     description = description.or(text.filter(|text| !text.is_empty()));
                     if description.is_none() {
                         self.diagnostics.report(
@@ -360,8 +488,24 @@ impl Reader<'_> {
                 };
             }
             DrawingContent::Table(table) => inside = self.drawing_table(Arc::make_mut(table)),
-            DrawingContent::Chart(_) => kind = "chart",
-            DrawingContent::Diagram(_) => kind = "diagram",
+            DrawingContent::Chart(chart) => {
+                kind = "chart";
+                if description.is_none() && self.is_foreign {
+                    description = Some(chart_text(chart)).filter(|text| !text.is_empty());
+                    self.diagnostics.report(
+                        DiagnosticKind::Approximated,
+                        "structure.chart",
+                        "charts without a description are described by their values",
+                    );
+                }
+            }
+            DrawingContent::Diagram(diagram) => {
+                kind = "diagram";
+                let nodes = &mut Arc::make_mut(diagram).nodes;
+                for text in nodes.iter_mut().filter_map(|node| node.text.as_mut()) {
+                    inside.append(&mut self.blocks(&mut text.blocks));
+                }
+            }
             DrawingContent::Picture(_)
             | DrawingContent::Canvas(_)
             | DrawingContent::PdfPage(..) => {}
@@ -428,7 +572,7 @@ impl Reader<'_> {
                 parts.push(element(role, rows));
             }
         }
-        vec![element(Role::Table, parts)]
+        vec![element(Role::Table(None), parts)]
     }
 
     /// Rows of one part of a table, which merged cells do not leave.
@@ -528,6 +672,7 @@ impl Reader<'_> {
     fn drawing_table(&mut self, table: &mut DrawingTable) -> Vec<Part> {
         let width = table.columns.len();
         let count = table.rows.len();
+        let [has_head, has_names] = table.has_headers;
         let mut free = vec![vec![true; width]; count];
         let mut rows = Vec::with_capacity(count);
         for (index, row) in table.rows.iter_mut().enumerate() {
@@ -539,7 +684,12 @@ impl Reader<'_> {
                     own[columns.clone()].fill(false);
                 }
                 let parts = self.blocks(Arc::make_mut(&mut cell.text.blocks));
-                cells.push((columns.start, empty_cell(columns.len(), down.len(), parts)));
+                let mut own = empty_cell(columns.len(), down.len(), parts);
+                let scope = scope([has_head && index == 0, has_names && columns.start == 0]);
+                if let (Some(scope), Role::Cell(span)) = (scope, &own.role) {
+                    own.role = Role::HeaderCell(scope, *span);
+                }
+                cells.push((columns.start, own));
             }
             let missing = (0..width).filter(|column| free[index][*column]);
             cells.extend(missing.map(|column| (column, empty_cell(1, 1, Vec::new()))));
@@ -547,7 +697,14 @@ impl Reader<'_> {
             let cells = cells.into_iter().map(|(_, own)| Part::Element(own));
             rows.push(element(Role::Row, cells.collect()));
         }
-        vec![element(Role::Table, vec![element(Role::TableBody, rows)])]
+        // Cells do not reach out of the head.
+        let is_short =
+            |row: &foliarch_core::drawing::TableRow| row.cells.iter().all(|cell| cell.span[1] < 2);
+        let has_head = has_head && count > 1 && is_short(&table.rows[0]);
+        let body = rows.split_off(usize::from(has_head));
+        let head = has_head.then(|| element(Role::TableHead, rows));
+        let parts = head.into_iter().chain([element(Role::TableBody, body)]);
+        vec![element(Role::Table(None), parts.collect())]
     }
 }
 
@@ -560,7 +717,17 @@ impl Drawn {
     }
 }
 
-fn empty_cell(columns: usize, rows: usize, parts: Vec<Part>) -> Element {
+/// Which cells one names that is in a row or in a column of names.
+pub(crate) fn scope(is_in: [bool; 2]) -> Option<Scope> {
+    match is_in {
+        [true, true] => Some(Scope::Both),
+        [true, false] => Some(Scope::Column),
+        [false, true] => Some(Scope::Row),
+        [false, false] => None,
+    }
+}
+
+pub(crate) fn empty_cell(columns: usize, rows: usize, parts: Vec<Part>) -> Element {
     let [columns, rows] = [columns, rows].map(|own| u32::try_from(own).unwrap_or(u32::MAX));
     Element {
         role: Role::Cell(Span { columns, rows }),
@@ -569,11 +736,23 @@ fn empty_cell(columns: usize, rows: usize, parts: Vec<Part>) -> Element {
     }
 }
 
+/// Makes the paragraphs of a title a heading.
+pub(crate) fn heading(title: &str, mut parts: Vec<Part>) -> Vec<Part> {
+    let role = Role::Heading(1, title.to_owned());
+    match &mut parts[..] {
+        [Part::Element(own)] if own.role == Role::Paragraph => {
+            own.role = role;
+            parts
+        }
+        _ => vec![element(role, parts)],
+    }
+}
+
 fn content(tag: u32) -> Part {
     Part::Content(ContentId(tag))
 }
 
-fn element(role: Role, parts: Vec<Part>) -> Part {
+pub(crate) fn element(role: Role, parts: Vec<Part>) -> Part {
     Part::Element(Element {
         role,
         language: None,
@@ -586,6 +765,30 @@ fn end_link(link: &mut Option<(Arc<LinkTarget>, Vec<Part>)>, out: &mut Vec<Part>
     if let Some((_, parts)) = link.take() {
         out.push(element(Role::Link, parts));
     }
+}
+
+/// The list that an item belongs to.
+fn list<'o>(
+    item: NumberingRef,
+    numbering: Numbering,
+    indent: i32,
+    open: &'o mut Vec<OpenList>,
+    out: &mut Vec<Part>,
+) -> &'o mut OpenList {
+    close(open, out, |own| match own.item.num_id == item.num_id {
+        true => item.level < own.item.level,
+        false => indent <= own.indent,
+    });
+    if open.last().is_none_or(|own| own.item != item) {
+        open.push(OpenList {
+            item,
+            indent,
+            numbering,
+            items: Vec::new(),
+        });
+    }
+    let last = open.len() - 1;
+    &mut open[last]
 }
 
 /// Ends the innermost lists while they have to.
@@ -659,7 +862,7 @@ fn has_letters(drawing: &Drawing) -> bool {
         DrawingContent::Shape(shape) => shape
             .text
             .as_ref()
-            .is_some_and(|own| own.warp.is_none() && !blocks_text(&own.blocks).is_empty()),
+            .is_some_and(|own| own.warp.is_none() && !blocks_text(own.blocks.iter()).is_empty()),
         DrawingContent::Group(items) => items.iter().any(|item| has_letters(&item.drawing)),
         DrawingContent::Table(_) | DrawingContent::Stage(_) => true,
         _ => false,
@@ -667,8 +870,8 @@ fn has_letters(drawing: &Drawing) -> bool {
 }
 
 /// The text of the paragraphs.
-fn blocks_text(blocks: &[Block]) -> String {
-    let text = blocks.iter().filter_map(|block| match block {
+fn blocks_text<'b>(blocks: impl Iterator<Item = &'b Block>) -> String {
+    let text = blocks.filter_map(|block| match block {
         Block::Paragraph(own) => Some(plain_text(own)),
         _ => None,
     });
@@ -678,6 +881,27 @@ fn blocks_text(blocks: &[Block]) -> String {
 
 fn is_numbered(paragraph: &Paragraph) -> bool {
     paragraph.props.numbering.item().is_some()
+}
+
+/// What a sign or number that is text stands for.
+fn label_kind(label: &Run) -> Numbering {
+    if label
+        .props
+        .font
+        .as_deref()
+        .is_some_and(|font| SymbolFont::of(font).is_some())
+    {
+        return Numbering::Signs;
+    }
+    let text = label.content.iter().find_map(|item| match item {
+        Inline::Text(text) => text.chars().find(|c| c.is_alphanumeric()),
+        _ => None,
+    });
+    match text {
+        Some(c) if c.is_numeric() => Numbering::Decimal,
+        Some(c) => Numbering::Letters(c.is_uppercase()),
+        None => Numbering::Signs,
+    }
 }
 
 fn numbering(format: NumberFormat) -> Numbering {

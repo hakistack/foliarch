@@ -323,7 +323,7 @@ fn newer_data_bars_add_to_the_colour_of_older_ones() {
     let options = ConvertOptions::new(Format::Pdf);
     let (book, _) = engine.read_workbook(&book.build(), &options).unwrap();
     let fonts = FontLibrary::new(true, &[""; 0]).unwrap();
-    let (layout, _) = layout_workbook(&book, &fonts, engine.limits()).unwrap();
+    let (layout, _) = layout_workbook(&book, &fonts, engine.limits(), false).unwrap();
     let items = layout.pages[0].items.iter();
     let bars = items.filter_map(|item| match item {
         Item::Rect(_, color) => Some(*color),

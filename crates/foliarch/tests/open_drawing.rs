@@ -75,7 +75,7 @@ impl Drawing {
         let (drawing, found) = engine
             .read_presentation(self.build().as_bytes(), &options)
             .unwrap();
-        let (layout, _) = layout_presentation(&drawing, &LIBRARY, engine.limits()).unwrap();
+        let (layout, _) = layout_presentation(&drawing, &LIBRARY, engine.limits(), false).unwrap();
         (layout, found)
     }
 

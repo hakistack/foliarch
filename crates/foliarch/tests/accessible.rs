@@ -7,15 +7,13 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use common::{Docx, SECTION, p};
+use common::{Docx, SECTION, outline, p};
 use foliarch::document::{
     Cell, Chart, Column, Document, Figure, Image, Layer, List, Panel, Row, Span, Table, Text,
 };
-use foliarch::layout::structure::{ContentId, Element, Part, Role};
-use foliarch::layout::{FontLibrary, Item, Layout, layout_word, read_structure};
+use foliarch::layout::{FontLibrary, layout_word, read_structure};
 use foliarch::{Archive, ConvertOptions, Engine, Error, Format, Limits, Moment, Standards};
 
 static FONTS: LazyLock<FontLibrary> = LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
@@ -29,82 +27,6 @@ fn standards() -> Standards {
         .archive(Archive::A2a)
         .accessible()
         .date(now)
-}
-
-type Pieces = BTreeMap<(ContentId, u32, usize), String>;
-
-/// Collects the text of the named content, with `*` for what is no text.
-fn collect(items: &[Item], name: Option<(ContentId, u32)>, out: &mut Pieces) {
-    for item in items {
-        let text = match item {
-            Item::Tagged(own) => {
-                collect(&own.items, Some((own.id, own.at)), out);
-                continue;
-            }
-            Item::Group(group) => {
-                collect(&group.items, name, out);
-                continue;
-            }
-            Item::Text(run) => {
-                let starts = run.glyphs.iter().map(|glyph| glyph.text.start);
-                let ends = run.glyphs.iter().map(|glyph| glyph.text.end);
-                run.text[starts.min().unwrap_or(0)..ends.max().unwrap_or(0)].to_owned()
-            }
-            Item::Link(..) => continue,
-            _ => "*".into(),
-        };
-        if let Some((id, at)) = name {
-            out.insert((id, at, out.len()), text);
-        }
-    }
-}
-
-/// The structure in one line, such as `P(See Link(this))`.
-fn outline(layout: &Layout) -> String {
-    let mut pieces = Pieces::new();
-    for page in &layout.pages {
-        collect(&page.items, None, &mut pieces);
-    }
-    let parts = &layout.structure.as_ref().unwrap().parts;
-    parts.iter().map(|part| write(part, &pieces)).collect()
-}
-
-fn write(part: &Part, pieces: &Pieces) -> String {
-    let Element {
-        role,
-        language,
-        parts,
-    } = match part {
-        Part::Content(id) => {
-            let own = pieces.range((*id, 0, 0)..(ContentId(id.0 + 1), 0, 0));
-            return own.map(|(_, text)| text.as_str()).collect();
-        }
-        Part::Element(own) => own,
-    };
-    let name = match role {
-        Role::Heading(level, _) => format!("H{level}"),
-        Role::Paragraph => "P".into(),
-        Role::List(_) => "L".into(),
-        Role::Item => "LI".into(),
-        Role::Label => "Lbl".into(),
-        Role::Body => "Body".into(),
-        Role::TableHead => "Head".into(),
-        Role::TableBody => "Rows".into(),
-        Role::TableFoot => "Foot".into(),
-        Role::Row => "TR".into(),
-        Role::Cell(span) => format!("TD{}x{}", span.columns, span.rows),
-        Role::HeaderCell(scope, _) => format!("TH{scope:?}"),
-        Role::Figure { description, .. } => {
-            format!("Figure[{}]", description.as_deref().unwrap_or("?"))
-        }
-        other => format!("{other:?}"),
-    };
-    let language = language.as_ref().map(|own| format!("@{own}"));
-    let inside: String = parts.iter().map(|part| write(part, pieces)).collect();
-    if inside.is_empty() && !name.starts_with('T') {
-        return inside;
-    }
-    format!("{name}{}({inside})", language.unwrap_or_default())
 }
 
 #[test]
@@ -175,7 +97,7 @@ fn a_word_document_is_read_like_it_is_written() {
 
     let engine = Engine::builder().build();
     let (mut doc, _) = engine.read_word(&docx.build()).unwrap();
-    let (structure, _) = read_structure(&mut doc);
+    let (structure, _) = read_structure(&mut doc, true);
     let (mut layout, _) = layout_word(&doc, &FONTS, engine.limits()).unwrap();
     layout.structure = Some(structure.into());
     assert_eq!(
@@ -290,11 +212,13 @@ fn html_is_read_as_its_elements_say() {
 #[test]
 fn what_has_no_structure_only_follows_the_other_standards() {
     let engine = Engine::builder().build();
-    let options = ConvertOptions::new(Format::Pdf).from(Format::Csv);
+    let options = ConvertOptions::new(Format::Pdf);
+    // Nobody knows what a scanned page means.
+    let picture = include_bytes!("data/page.png");
     let archive = |level| {
         let standards = Standards::new().archive(level);
         let now = Moment::parse("2026-12-27T10:00").unwrap();
-        engine.convert(b"a,b", &options.clone().standards(standards).now(now))
+        engine.convert(picture, &options.clone().standards(standards).now(now))
     };
     let (pdf, _) = archive(Archive::A2u).unwrap();
     assert!(String::from_utf8_lossy(&pdf).contains("<pdfaid:conformance>U<"));
@@ -305,7 +229,7 @@ fn what_has_no_structure_only_follows_the_other_standards() {
     );
     // The clock is never read.
     let options = options.standards(Standards::new().archive(Archive::A2b));
-    let error = engine.convert(b"a,b", &options).unwrap_err().to_string();
+    let error = engine.convert(picture, &options).unwrap_err().to_string();
     assert!(error.contains("the date of the file is not set"), "{error}");
 }
 

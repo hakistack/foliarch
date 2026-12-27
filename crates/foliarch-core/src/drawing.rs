@@ -874,6 +874,8 @@ pub struct Table {
     pub rows: Vec<TableRow>,
     /// Fill below that of the cells.
     pub background: Option<Fill>,
+    /// Whether the first row names the columns, and the first column the rows.
+    pub has_headers: [bool; 2],
 }
 
 /// A row of a [`Table`].

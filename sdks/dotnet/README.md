@@ -169,9 +169,9 @@ new Document("Invoice 42").Language("en").Standards(Both).Add(
 ```
 
 A document that cannot follow them throws a `FoliarchException` of the kind `Export`, whose message
-says what is missing. PDF/UA-1 needs a title, a language, descriptions of images and charts, and
-headings that skip no level. `PdfA2a` and `PdfUA1` work with text documents, HTML and documents
-from code; workbooks and slides can follow `PdfA2b` and `PdfA2u`.
+says what is missing. PDF/UA-1 needs a title, a language, descriptions of images, and headings that
+skip no level. `PdfA2a` and `PdfUA1` work with everything but scans. Excel files seldom say their
+language, so set `Language` for them.
 
 ## Requirements
 

@@ -884,7 +884,8 @@ An engine that also reads the rows one by one needs 62 MB for the same 50,000 ro
 Files with a structure, for PDF/A-2a and PDF/UA-1, cost more. A plain HTML table with 50,000 rows
 and five columns took 8.3 s instead of 6.6 s, 712 MB instead of 275 MB, and its file had 38 MB
 instead of 2.5 MB: every cell is an element of its own, and krilla does not compress them. The
-invoice of the examples grew from 32 to 42 KB. PDF/A-2b and 2u cost nothing that can be measured.
+invoice of the examples grew from 32 to 42 KB. A sheet with 50,000 rows and eight columns took 7.9 s
+instead of 5.3 s, 914 MB instead of 236 MB, and its file had 57 MB instead of 2.2 MB. PDF/A-2b and 2u cost nothing that can be measured.
 
 ## HTML looks like in Chrome with a few exceptions
 

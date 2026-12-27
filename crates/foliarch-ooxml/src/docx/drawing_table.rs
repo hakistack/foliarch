@@ -337,6 +337,7 @@ impl BodyReader<'_, '_, '_> {
                 columns,
                 rows: out,
                 background,
+                has_headers: [look.first_row, look.first_column],
             }
             .into(),
         ))

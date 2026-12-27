@@ -37,7 +37,7 @@ use krilla::paint::{
 };
 use krilla::pdf::{Pdf, PdfDocument, PdfError};
 use krilla::surface::Surface;
-use krilla::tagging::{Artifact, ContentTag};
+use krilla::tagging::{Artifact, ContentTag, SpanTag};
 use krilla::text::{Font, GlyphId, KrillaGlyph, Tag};
 use krilla::{Data, Document, SerializeSettings};
 
@@ -376,9 +376,12 @@ impl Painter<'_> {
             Item::Tagged(own) if self.is_inside || !self.is_tagged => {
                 self.items(&own.items, fonts, surface);
             }
-            Item::Tagged(own) => self.content((own.id, own.at), surface, |this, surface| {
-                this.items(&own.items, fonts, surface);
-            }),
+            Item::Tagged(own) => {
+                let text = own.text.as_deref();
+                self.content((own.id, own.at), text, surface, |this, surface| {
+                    this.items(&own.items, fonts, surface);
+                });
+            }
             Item::Text(run) => self.text(run, fonts, surface),
             _ if self.is_hidden => {}
             Item::Rect(area, color) => fill(*area, *color, surface),
@@ -389,14 +392,18 @@ impl Painter<'_> {
         }
     }
 
-    /// Draws a piece of content.
+    /// Draws a piece of content, which can have a text that is read instead of its letters.
     fn content(
         &mut self,
         (id, at): (ContentId, u32),
+        text: Option<&str>,
         surface: &mut Surface,
         draw: impl FnOnce(&mut Self, &mut Surface),
     ) {
-        let identifier = surface.start_tagged(ContentTag::Other);
+        let identifier = surface.start_tagged(match text {
+            Some(_) => ContentTag::Span(SpanTag::empty().with_actual_text(text)),
+            None => ContentTag::Other,
+        });
         self.contents.push(Piece {
             id,
             at,
@@ -416,7 +423,7 @@ impl Painter<'_> {
             let mut ids = contents(&group.items);
             if let Some(first) = ids.next() {
                 if ids.all(|(id, _)| id == first.0) {
-                    return self.content(first, surface, |this, surface| {
+                    return self.content(first, None, surface, |this, surface| {
                         this.group(group, fonts, surface);
                     });
                 }

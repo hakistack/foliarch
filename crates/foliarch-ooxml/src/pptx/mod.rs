@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use foliarch_core::calendar::Moment;
 use foliarch_core::drawing::{Drawing, DrawingContent};
-use foliarch_core::slide::{Presentation, Slide, SlideLayout, SlideObject};
+use foliarch_core::slide::{Presentation, Purpose, Slide, SlideLayout, SlideObject};
 use foliarch_core::word::FontInfo;
 use foliarch_core::{Diagnostics, Error, Limits, Result, Twips};
 use roxmltree::{Document, Node};
@@ -631,5 +631,10 @@ fn read_object<'x>(
         y,
         drawing,
         link: click.and_then(|n| reader.click(n)).map(Arc::new),
+        purpose: match own.and_then(|n| n.attribute("type")) {
+            Some("title" | "ctrTitle") => Purpose::Title,
+            Some("dt" | "ftr" | "hdr" | "sldNum") => Purpose::Margin,
+            _ => Purpose::Content,
+        },
     }))
 }

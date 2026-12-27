@@ -418,11 +418,13 @@ impl<'a> Reader<'a> {
                 leader: None,
             });
         }
+        let mut own_label = None;
         // Empty paragraphs have no bullet and do not end a list.
         if !runs.is_empty() {
             if let Some(mut label) = self.label(&lines, level, numbers, &mark) {
                 slide::hang(&mut label, start, &mut first, &mut tabs, true);
                 runs.insert(0, label);
+                own_label = Some(level as u8);
             }
             first = first.max(-start);
         }
@@ -467,6 +469,7 @@ impl<'a> Reader<'a> {
         Paragraph {
             props: props.into(),
             mark,
+            label: own_label,
             runs,
             ..Default::default()
         }

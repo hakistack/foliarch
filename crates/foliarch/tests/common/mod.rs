@@ -2,9 +2,11 @@
 #![allow(dead_code, reason = "every test binary uses a part of this module")]
 #![allow(clippy::unwrap_used, reason = "a failed setup fails the test")]
 
+use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
 
 use foliarch::Diagnostic;
+use foliarch::layout::structure::{ContentId, Element, Part, Role};
 use foliarch::layout::{Item, Layout, Page};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -260,4 +262,86 @@ pub fn word<'w>(words: &'w [Word], text: &str) -> &'w Word {
 pub fn codes<'d>(diagnostics: impl Iterator<Item = &'d Diagnostic>) -> Vec<&'static str> {
     let codes = diagnostics.map(|diagnostic| diagnostic.code);
     codes.filter(|code| *code != "font.substitution").collect()
+}
+
+type Pieces = BTreeMap<(ContentId, u32, usize), String>;
+
+/// Collects the text of the named content, with `*` for what is no text.
+fn collect(items: &[Item], name: Option<(ContentId, u32)>, out: &mut Pieces) {
+    for item in items {
+        let text = match item {
+            Item::Tagged(own) => {
+                let name = (own.id, own.at);
+                match &own.text {
+                    Some(text) => drop(out.insert((own.id, own.at, out.len()), text.to_string())),
+                    None => collect(&own.items, Some(name), out),
+                }
+                continue;
+            }
+            Item::Group(group) => {
+                collect(&group.items, name, out);
+                continue;
+            }
+            Item::Text(run) => {
+                let starts = run.glyphs.iter().map(|glyph| glyph.text.start);
+                let ends = run.glyphs.iter().map(|glyph| glyph.text.end);
+                run.text[starts.min().unwrap_or(0)..ends.max().unwrap_or(0)].to_owned()
+            }
+            Item::Link(..) => continue,
+            _ => "*".into(),
+        };
+        if let Some((id, at)) = name {
+            out.insert((id, at, out.len()), text);
+        }
+    }
+}
+
+/// The structure in one line, such as `P(See Link(this))`.
+pub fn outline(layout: &Layout) -> String {
+    let mut pieces = Pieces::new();
+    for page in &layout.pages {
+        collect(&page.items, None, &mut pieces);
+    }
+    let parts = &layout.structure.as_ref().unwrap().parts;
+    parts.iter().map(|part| write(part, &pieces)).collect()
+}
+
+fn write(part: &Part, pieces: &Pieces) -> String {
+    let Element {
+        role,
+        language,
+        parts,
+    } = match part {
+        Part::Content(id) => {
+            let own = pieces.range((*id, 0, 0)..(ContentId(id.0 + 1), 0, 0));
+            return own.map(|(_, text)| text.as_str()).collect();
+        }
+        Part::Element(own) => own,
+    };
+    let name = match role {
+        Role::Heading(level, _) => format!("H{level}"),
+        Role::Table(None) => "Table".into(),
+        Role::Table(Some(about)) => format!("Table[{about}]"),
+        Role::Paragraph => "P".into(),
+        Role::List(_) => "L".into(),
+        Role::Item => "LI".into(),
+        Role::Label => "Lbl".into(),
+        Role::Body => "Body".into(),
+        Role::TableHead => "Head".into(),
+        Role::TableBody => "Rows".into(),
+        Role::TableFoot => "Foot".into(),
+        Role::Row => "TR".into(),
+        Role::Cell(span) => format!("TD{}x{}", span.columns, span.rows),
+        Role::HeaderCell(scope, _) => format!("TH{scope:?}"),
+        Role::Figure { description, .. } => {
+            format!("Figure[{}]", description.as_deref().unwrap_or("?"))
+        }
+        other => format!("{other:?}"),
+    };
+    let language = language.as_ref().map(|own| format!("@{own}"));
+    let inside: String = parts.iter().map(|part| write(part, pieces)).collect();
+    if inside.is_empty() && !name.starts_with('T') {
+        return inside;
+    }
+    format!("{name}{}({inside})", language.unwrap_or_default())
 }

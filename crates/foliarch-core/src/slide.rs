@@ -72,6 +72,20 @@ pub struct SlideObject {
     pub drawing: Drawing,
     /// Where a click on the object leads.
     pub link: Option<Arc<LinkTarget>>,
+    /// What it is for.
+    pub purpose: Purpose,
+}
+
+/// What an object on a slide is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Purpose {
+    /// Content.
+    #[default]
+    Content,
+    /// The title of the slide.
+    Title,
+    /// Date, number, header or footer, which most slides repeat.
+    Margin,
 }
 
 /// Numbers of the last item on each level, with the kind and start of its list.

@@ -379,6 +379,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
                 id,
                 at: at as u32,
                 description: None,
+                text: None,
                 items,
             };
             self.emit(spot, Item::Tagged(Box::new(own)));
@@ -403,6 +404,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
                     id: *id,
                     at: u32::MAX,
                     description: description.clone(),
+                    text: None,
                     items: vec![link],
                 }))],
                 None => vec![link],

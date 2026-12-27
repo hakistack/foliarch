@@ -113,7 +113,9 @@ impl Document {
             let now = Moment::parse("2026-12-23T00:05").unwrap();
             let options = ConvertOptions::new(Format::Pdf).now(now);
             let (slides, _) = engine.read_presentation(input, &options).unwrap();
-            layout_presentation(&slides, &LIBRARY, limits).unwrap().0
+            layout_presentation(&slides, &LIBRARY, limits, false)
+                .unwrap()
+                .0
         };
         flatten_pages(&mut layout);
         find_words(&layout)

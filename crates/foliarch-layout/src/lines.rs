@@ -1587,6 +1587,7 @@ impl Painter<'_> {
             id: ContentId(style.tag),
             at: at as u32,
             description,
+            text: None,
             items,
         }))]
     }

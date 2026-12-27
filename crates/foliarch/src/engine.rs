@@ -13,8 +13,8 @@ use foliarch_core::word::{Metadata, WordDocument};
 use foliarch_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use foliarch_layout::{
     FontLibrary, Layout, layout_presentation, layout_scan, layout_word, layout_word_to,
-    layout_workbook, presentation_text, read_structure, scan_text, structure::Structure, word_text,
-    workbook_text,
+    layout_workbook, presentation_text, read_structure, scan_text, slides_language,
+    structure::Structure, word_text, workbook_text,
 };
 use foliarch_ocr::Reader;
 use foliarch_pdf::{Standards, document::Pdf};
@@ -367,7 +367,17 @@ impl Engine {
                 (pdf.bytes, Some(pdf.pages))
             }
             _ => {
-                let (layout, metadata) = self.layout(&doc, &mut diagnostics)?;
+                if let Some(metadata) = doc.metadata_mut() {
+                    options.describe(metadata);
+                }
+                let is_read = standards.needs_structure();
+                if let Document::Presentation(show) = &mut doc
+                    && is_read
+                    && show.metadata.language.is_none()
+                {
+                    show.metadata.language = slides_language(&show.slides);
+                }
+                let (layout, metadata) = self.layout(&doc, is_read, &mut diagnostics)?;
                 let mut metadata = metadata.into_owned();
                 options.describe(&mut metadata);
                 let pdf = foliarch_pdf::export_pdf(
@@ -513,7 +523,7 @@ impl Engine {
         if !standards.needs_structure() {
             return self.write_pages(doc, standards, None);
         }
-        let (structure, found) = read_structure(doc);
+        let (structure, found) = read_structure(doc, true);
         let mut pdf = self.write_pages(doc, standards, Some(structure.into()))?;
         pdf.diagnostics.extend(found);
         Ok(pdf)
@@ -558,7 +568,7 @@ impl Engine {
         let format = Format::detect_or(input, options.from, self.limits())?;
         let accept_changes = options.accept_changes;
         let (doc, mut diagnostics) = self.import(input, format, accept_changes, options)?;
-        let (layout, metadata) = self.layout(&doc, &mut diagnostics)?;
+        let (layout, metadata) = self.layout(&doc, false, &mut diagnostics)?;
         Ok(Inspection {
             format,
             pages: layout.pages.len(),
@@ -646,14 +656,18 @@ impl Engine {
     fn layout<'d>(
         &self,
         doc: &'d Document,
+        is_read: bool,
         diagnostics: &mut Diagnostics,
     ) -> Result<(Layout<'_>, Cow<'d, Metadata>)> {
         let (fonts, limits) = (self.fonts()?, self.limits());
         let ((layout, found), metadata) = match doc {
             Document::Word(doc) => (layout_word(doc, fonts, limits)?, &doc.metadata),
-            Document::Workbook(book) => (layout_workbook(book, fonts, limits)?, &book.metadata),
+            Document::Workbook(book) => (
+                layout_workbook(book, fonts, limits, is_read)?,
+                &book.metadata,
+            ),
             Document::Presentation(slides) => (
-                layout_presentation(slides, fonts, limits)?,
+                layout_presentation(slides, fonts, limits, is_read)?,
                 &slides.metadata,
             ),
             Document::Scan(scan) => (layout_scan(scan, fonts)?, &scan.metadata),
@@ -692,6 +706,18 @@ enum Document {
 }
 
 impl Document {
+    /// The metadata, if they are known before the pages are.
+    fn metadata_mut(&mut self) -> Option<&mut Metadata> {
+        Some(match self {
+            Self::Word(doc) => &mut doc.metadata,
+            Self::Workbook(book) => &mut book.metadata,
+            Self::Presentation(show) => &mut show.metadata,
+            Self::Scan(scan) => &mut scan.metadata,
+            #[cfg(feature = "html")]
+            Self::Html(_) => return None,
+        })
+    }
+
     /// Whether all text is in pictures that nobody read.
     fn is_unread(&self) -> bool {
         let is_unread = |page: &ScanPage| page.is_unread && page.lines.is_empty();

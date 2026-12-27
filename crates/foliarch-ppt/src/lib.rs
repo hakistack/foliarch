@@ -19,7 +19,7 @@ use foliarch_art::{
 };
 use foliarch_core::calendar::Moment;
 use foliarch_core::drawing::{DrawingContent, TextBox};
-use foliarch_core::slide::{Presentation, Slide, SlideLayout, SlideObject};
+use foliarch_core::slide::{Presentation, Purpose, Slide, SlideLayout, SlideObject};
 use foliarch_core::word::{Block, Inline, Paragraph, Rgb, TextDirection};
 use foliarch_core::{DiagnosticKind, Diagnostics, Limits, Result, Twips};
 
@@ -52,6 +52,7 @@ const USUAL_COLORS: [Rgb; 8] = [
 const MASTER_DATE: u8 = 7;
 const MASTER_NUMBER: u8 = 8;
 const MASTER_FOOTER: u8 = 9;
+const MASTER_HEADER: u8 = 10;
 
 /// What a slide or master takes from the master that it follows.
 #[derive(Clone, Copy)]
@@ -490,10 +491,11 @@ impl<'a> Reader<'a> {
             }
         }
         for shape in &page.shapes {
-            let is_title = matches!(placeholder(shape), Some(13 | 15 | 17));
             let object = self.object(shape, master);
-            if is_title && out.title.is_none() {
-                out.title = object.as_ref().and_then(title);
+            if out.title.is_none() {
+                let object = object.as_ref();
+                let object = object.filter(|own| own.purpose == Purpose::Title);
+                out.title = object.and_then(title);
             }
             out.objects.extend(object);
         }
@@ -526,6 +528,13 @@ impl<'a> Reader<'a> {
             y,
             drawing,
             link: click.and_then(|click| self.click(&click)).map(Into::into),
+            purpose: match placeholder(&shape) {
+                Some(13 | 15 | 17) => Purpose::Title,
+                Some(MASTER_DATE | MASTER_NUMBER | MASTER_FOOTER | MASTER_HEADER) => {
+                    Purpose::Margin
+                }
+                _ => Purpose::Content,
+            },
         })
     }
 }

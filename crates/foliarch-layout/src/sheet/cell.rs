@@ -16,7 +16,7 @@ use foliarch_core::word::{
 };
 use foliarch_core::{Result, Twips};
 
-use crate::display::{Area, Group, Item};
+use crate::display::{Area, Group, Item, is_tagged};
 use crate::drawing::turned;
 use crate::flow::Flow;
 use crate::lines::{Line, LineFormat, break_lines};
@@ -92,6 +92,8 @@ pub(super) struct Composer<'d, 'l> {
     /// Widths of texts that cells share, by the address of the text and the
     /// format of the cell.
     pub widths: HashMap<(*const u8, usize), f32>,
+    /// Name of the text in the structure, or zero.
+    pub tag: u32,
 }
 
 impl Composer<'_, '_> {
@@ -137,6 +139,7 @@ impl Composer<'_, '_> {
         let flow = &mut self.flow;
         let mut shaper = Shaper::new(&mut flow.fonts, &mut flow.diagnostics, false, true);
         shaper.start_with(&runs);
+        shaper.tag = self.tag;
         let mark = match runs.last() {
             Some((_, props)) => shaper.line_height(props)?,
             None => (0, 0),
@@ -426,7 +429,13 @@ impl Composer<'_, '_> {
             _ => {}
         }
 
+        // What the letters stand for if they are not those of the cell.
+        let whole = |runs: &[(String, RunProps)]| {
+            let texts = runs.iter().map(|(text, _)| text.as_str());
+            Some(texts.collect::<String>())
+        };
         if format.stacked && format.horizontal != HorizontalAlign::Fill {
+            out.text = whole(&runs);
             let text = self.text(&stacked(&runs), shape)?;
             let x = area.x
                 + match horizontal {
@@ -481,6 +490,9 @@ impl Composer<'_, '_> {
                 }
                 _ => None,
             };
+            if shorter.is_none() {
+                out.text = whole(&runs);
+            }
             runs[0].0 = shorter.unwrap_or_else(|| TOO_WIDE.to_owned());
             fill = None;
             text = self.text(&runs, shape)?;
@@ -530,6 +542,7 @@ impl Composer<'_, '_> {
             let sample: String = std::iter::repeat_n(c, 20).collect();
             let width = self.simple(&sample, &runs[0].1)?.1 / 20.0;
             if width >= 1.0 && -missing > width {
+                out.text = whole(&runs);
                 let count = (-missing / width) as usize;
                 let more: String = std::iter::repeat_n(c, count.min(1000)).collect();
                 runs[0].0.insert_str(at, &more);
@@ -539,6 +552,7 @@ impl Composer<'_, '_> {
         if is_repeated && missing < 0.0 && text.width > 0.0 {
             let count = ((area.width - left - right) / text.width) as usize;
             if count > 1 {
+                out.text = whole(&runs);
                 let once = runs.clone();
                 for _ in 1..count.min(1000) {
                     runs.extend(once.iter().cloned());
@@ -740,6 +754,8 @@ pub(super) struct Drawn {
     pub items: Vec<Item>,
     /// Columns whose right edge the text covers, so that no line shows there.
     pub covered: Vec<u32>,
+    /// What is read instead of the letters.
+    pub text: Option<String>,
 }
 
 impl Drawn {
@@ -754,6 +770,13 @@ impl Drawn {
         if clip.width <= 0.0 || clip.height <= 0.0 {
             return;
         }
+        if items.iter().any(is_tagged) {
+            // It is read as a whole where a part of it shows.
+            if items.iter().any(|item| shows(item, clip)) {
+                self.items.push(clipped(items, clip));
+            }
+            return;
+        }
         for item in &mut items {
             if let Item::Text(run) = item {
                 shorten(run, clip);
@@ -763,6 +786,18 @@ impl Drawn {
         if !items.is_empty() {
             self.items.push(clipped(items, clip));
         }
+    }
+}
+
+/// Whether letters show between the left and right edge of an area.
+fn shows(item: &Item, clip: Area) -> bool {
+    match item {
+        Item::Tagged(own) => own.items.iter().any(|item| shows(item, clip)),
+        Item::Text(run) => {
+            let width: f32 = run.glyphs.iter().map(|glyph| glyph.advance).sum();
+            run.x < clip.x + clip.width && run.x + width * run.size > clip.x
+        }
+        _ => false,
     }
 }
 

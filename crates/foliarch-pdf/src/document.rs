@@ -426,7 +426,7 @@ impl Document {
         let mut build = |known: &Known| {
             let mut built = build(self, known, &mut drawings)?;
             if self.standards.needs_structure() {
-                structure = Some(read_structure(&mut built.doc));
+                structure = Some(read_structure(&mut built.doc, false));
             }
             Ok::<_, Error>(built)
         };

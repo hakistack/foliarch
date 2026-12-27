@@ -365,6 +365,46 @@ fn range_name(range: &NumberRange, number: impl Fn(f64) -> String) -> String {
     }
 }
 
+/// The title of a chart with its series and their values, for people who do not see it. Of
+/// charts with many values it only has the lowest and the highest of each series.
+pub(crate) fn chart_text(chart: &Chart) -> String {
+    const MOST: usize = 200;
+    let mut out = Vec::new();
+    for title in chart.title.iter().chain(&chart.subtitle) {
+        let lines = title.text.iter();
+        let lines = lines.map(|line| line.iter().map(|span| &*span.text).collect::<String>());
+        out.extend(lines.filter(|line| !line.trim().is_empty()));
+    }
+    let all = chart.groups.iter().flat_map(|group| &group.series);
+    let is_long = all.map(|series| series.values.len()).sum::<usize>() > MOST;
+    for group in &chart.groups {
+        for (index, series) in group.series.iter().enumerate() {
+            let number = |value| format_number(&series.format, value, chart.date_1904);
+            let known = series.values.iter().enumerate();
+            let known = known.filter_map(|(point, value)| Some((point, (*value)?)));
+            let values = if is_long {
+                let ends = known.fold(None, |ends: Option<[f64; 2]>, (_, value)| {
+                    let [low, high] = ends.unwrap_or([value; 2]);
+                    Some([low.min(value), high.max(value)])
+                });
+                ends.map_or_else(String::new, |[low, high]| {
+                    format!("{} – {}", number(low), number(high))
+                })
+            } else {
+                let place = |point: usize| match series.positions.get(point) {
+                    Some(position) => position.map(general).unwrap_or_default(),
+                    None => category_name(chart, group.axes, point),
+                };
+                let values = known
+                    .map(|(point, value)| format!("{} {}", place(point).trim(), number(value)));
+                values.collect::<Vec<_>>().join(", ")
+            };
+            out.push(format!("{}: {values}", series_name(series, index)));
+        }
+    }
+    out.join("; ")
+}
+
 /// The name of a series, given its position in its group.
 fn series_name(series: &Series, index: usize) -> String {
     match series.name.is_empty() {

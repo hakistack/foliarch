@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use foliarch_core::drawing::{Drawing, DrawingContent};
-use foliarch_core::slide::{Presentation, SlideObject};
+use foliarch_core::slide::{Presentation, Purpose, SlideObject};
 use foliarch_core::word::{NumberFormat, RunProps, WordDocument};
 use foliarch_core::{Diagnostics, Error, Limits, Result, Twips};
 
@@ -13,16 +13,20 @@ use crate::flow::{Column, Flow};
 use crate::fonts::{FontLibrary, FontSet};
 use crate::halo::PIXEL_BUDGET;
 use crate::numbering::Counters;
+use crate::reading::{NamedLink, Reader, element, heading};
 use crate::shape::FieldValues;
+use crate::structure::{Role, Structure};
 
 /// Lays out the visible slides of a presentation, one on each page.
 ///
 /// The diagnostics describe content that is drawn differently from the
-/// source, such as text in a substituted font.
+/// source, such as text in a substituted font. With `is_read`, the layout says what the
+/// content means; what slides have in common is decoration.
 pub fn layout_presentation<'l>(
     presentation: &Presentation,
     library: &'l FontLibrary,
     limits: &Limits,
+    is_read: bool,
 ) -> Result<(Layout<'l>, Diagnostics)> {
     let started = Instant::now();
     let mut doc = WordDocument::default();
@@ -39,6 +43,9 @@ pub fn layout_presentation<'l>(
         size_complex: Some(Twips(360)),
         ..Default::default()
     };
+    doc.metadata.language = presentation.metadata.language.clone();
+    let mut reader = is_read.then(|| Reader::new(&doc));
+    let mut structure = Structure::default();
     let mut flow = Flow {
         doc: &doc,
         fonts: FontSet::new(library, presentation.fonts.clone()),
@@ -85,8 +92,34 @@ pub fn layout_presentation<'l>(
         }
         let shared = layout.filter(|_| slide.shows_layout);
         let shared = shared.map_or(&[][..], |layout| &layout.objects);
-        for object in shared.iter().chain(&slide.objects) {
-            items.extend(flow.slide_object(object, fields)?);
+        for object in shared {
+            items.extend(flow.slide_object(object, None, fields)?);
+        }
+        let mut parts = Vec::new();
+        let mut title = slide.title.as_ref();
+        for object in &slide.objects {
+            let reader = reader
+                .as_mut()
+                .filter(|_| object.purpose != Purpose::Margin);
+            let Some(reader) = reader else {
+                items.extend(flow.slide_object(object, None, fields)?);
+                continue;
+            };
+            let mut object = object.clone();
+            let mut own = reader.object(&mut object.drawing);
+            let title = title.take_if(|_| object.purpose == Purpose::Title && !own.is_empty());
+            if let Some(title) = title {
+                own = heading(title, own);
+            }
+            let link = object.link.as_ref();
+            let link = link.map(|link| reader.link(&mut own, &object.drawing, link));
+            items.extend(flow.slide_object(&object, link, fields)?);
+            // The title tells what the others are about.
+            let place = if title.is_some() { 0 } else { parts.len() };
+            parts.splice(place..place, own);
+        }
+        if reader.is_some() {
+            structure.parts.push(element(Role::Section, parts));
         }
         let target = Destination {
             page: pages.len(),
@@ -117,12 +150,16 @@ pub fn layout_presentation<'l>(
             items: Vec::new(),
         });
     }
+    let structure = reader.map(|reader| {
+        flow.diagnostics.extend(reader.diagnostics);
+        structure.into()
+    });
     let layout = Layout {
         pages,
         fonts: flow.fonts,
         headings,
         bookmarks,
-        structure: None,
+        structure,
     };
     Ok((layout, flow.diagnostics))
 }
@@ -139,7 +176,12 @@ impl Flow<'_, '_> {
         Ok(self.draw_box(&drawing, &column)?.items)
     }
 
-    fn slide_object(&mut self, object: &SlideObject, fields: FieldValues) -> Result<Vec<Item>> {
+    fn slide_object(
+        &mut self,
+        object: &SlideObject,
+        name: Option<NamedLink>,
+        fields: FieldValues,
+    ) -> Result<Vec<Item>> {
         let drawing = &object.drawing;
         let column = Column::new(drawing.width.0, fields);
         let drawn = self.draw_box(drawing, &column)?;
@@ -155,7 +197,11 @@ impl Flow<'_, '_> {
                 width: drawn.width as f32,
                 height: drawn.height as f32,
             };
-            items.push(Item::Link(area, link.clone()));
+            let link = Item::Link(area, link.clone());
+            items.push(match name {
+                Some(name) => name.around(link),
+                None => link,
+            });
         }
         Ok(items)
     }

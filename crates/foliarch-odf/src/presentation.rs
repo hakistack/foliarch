@@ -6,7 +6,7 @@ use std::sync::Arc;
 use foliarch_core::drawing::{Drawing, DrawingContent, GroupItem, Shape};
 use foliarch_core::geometry::rectangle;
 use foliarch_core::sheet::Surroundings;
-use foliarch_core::slide::{Presentation, Slide, SlideLayout, SlideObject};
+use foliarch_core::slide::{Presentation, Purpose, Slide, SlideLayout, SlideObject};
 use foliarch_core::word::{LinkTarget, Rgb};
 use foliarch_core::{Diagnostics, Error, Limits, Result, Twips, decode_base64};
 use foliarch_package::parse_xml;
@@ -442,6 +442,11 @@ impl<'d, 'x: 'd> Reader<'_, 'd, 'x> {
                 y,
                 drawing: placed.drawing(),
                 link,
+                purpose: match get(n, "presentation:class") {
+                    Some("title") => Purpose::Title,
+                    Some("header" | "footer" | "date-time" | "page-number") => Purpose::Margin,
+                    _ => Purpose::Content,
+                },
             };
             let order: i64 = number(n, "draw:z-index").unwrap_or(index as i64);
             out.push((order, object));

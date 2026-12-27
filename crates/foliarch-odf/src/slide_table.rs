@@ -115,10 +115,12 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
         let mut all = Vec::new();
         rows(n, &mut all);
         let size = [all.len(), columns.len()];
+        let [first_row, _, first_column, ..] = design.uses;
         let mut out = Table {
             columns,
             rows: Vec::new(),
             background: None,
+            has_headers: [first_row, first_column],
         };
         for (index, row) in all.into_iter().enumerate() {
             let chain = styles.chain("table-row", get(row, "table:style-name"));

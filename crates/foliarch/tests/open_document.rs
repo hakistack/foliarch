@@ -111,7 +111,7 @@ fn pages(document: &[u8]) -> Layout<'static> {
     let now = Moment::parse("2026-12-23T00:05").unwrap();
     let options = ConvertOptions::new(Format::Pdf).now(now);
     let (book, _) = engine.read_workbook(document, &options).unwrap();
-    let (mut layout, _) = layout_workbook(&book, &LIBRARY, engine.limits()).unwrap();
+    let (mut layout, _) = layout_workbook(&book, &LIBRARY, engine.limits(), false).unwrap();
     flatten_pages(&mut layout);
     layout
 }

@@ -55,8 +55,8 @@ pub enum Role {
     Label,
     /// The content of an item.
     Body,
-    /// A table.
-    Table,
+    /// A table with what it is about, if that is not on the pages.
+    Table(Option<String>),
     /// Rows at the head of a table.
     TableHead,
     /// Rows between its head and its foot.

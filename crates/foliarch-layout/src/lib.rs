@@ -41,7 +41,7 @@ pub use fonts::{DocumentFont, Face, FontId, FontLibrary, FontSet};
 pub use halo::{PIXEL_BUDGET, add_halos};
 pub use pages::{layout_word, layout_word_to};
 pub use plain::{FontMetrics, ShapeStyle};
-pub use reading::read_structure;
+pub use reading::{read_structure, slides_language};
 pub use scan::{layout_scan, scan_text};
 pub use sheet::{layout_workbook, workbook_text};
 pub use slide::layout_presentation;

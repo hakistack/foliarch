@@ -583,6 +583,7 @@ impl Flow<'_, '_> {
                 id: ContentId(drawing.tag),
                 at: 0,
                 description: None,
+                text: None,
                 items: std::mem::take(&mut object.items),
             };
             object.items.push(Item::Tagged(Box::new(own)));

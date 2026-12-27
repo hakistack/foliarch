@@ -189,6 +189,7 @@ impl<'d, 'x: 'd> ShapeText<'_, 'd, 'x> {
         if item.member.is_none() {
             counts.end(0);
         }
+        let mut own_label = None;
         if let Some(member) = item.member
             && let Some((level, n)) = self.level(member, size)
         {
@@ -202,11 +203,13 @@ impl<'d, 'x: 'd> ShapeText<'_, 'd, 'x> {
             }
             let first = runs.first().map_or(&mark, |run| &run.props);
             let label = label.map(|label| label_run(label, &level, first, automatic));
+            own_label = label.as_ref().map(|_| member.level as u8);
             place(&mut props, label, &level, &mut runs);
         }
         Paragraph {
             props: props.into(),
             mark: mark.into(),
+            label: own_label,
             runs,
             ..Default::default()
         }

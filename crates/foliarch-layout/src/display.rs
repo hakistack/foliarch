@@ -101,6 +101,8 @@ pub struct Tagged {
     pub at: u32,
     /// What the links in it say to people who do not see them.
     pub description: Option<Arc<str>>,
+    /// What is read instead of its letters.
+    pub text: Option<Arc<str>>,
     /// The items, in drawing order. None of them is tagged itself.
     pub items: Vec<Item>,
 }

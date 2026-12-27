@@ -87,6 +87,7 @@ impl Tags {
     fn element(&mut self, own: &Element, contents: &mut Contents) -> Option<TagGroup> {
         let before = [self.figures.len(), self.headings.len()];
         let is_link = own.role == Role::Link;
+        let is_table = matches!(own.role, Role::Table(_));
         if is_link {
             contents.links.push(Vec::new());
         }
@@ -105,12 +106,12 @@ impl Tags {
             return None;
         }
         // A table whose cells are all empty is nothing to read.
-        if own.role == Role::Table && !children.iter().any(has_content) {
+        if is_table && !children.iter().any(has_content) {
             self.figures.truncate(before[0]);
             self.headings.truncate(before[1]);
             return None;
         }
-        if own.role == Role::Table {
+        if is_table {
             has_body(&mut children);
         }
         let mut kind = self.kind(&own.role);
@@ -145,7 +146,7 @@ impl Tags {
             Role::Item => Tag::LI.into(),
             Role::Label => Tag::Lbl.into(),
             Role::Body => Tag::LBody.into(),
-            Role::Table => Tag::Table.into(),
+            Role::Table(about) => Tag::Table.with_summary(about.clone()).into(),
             Role::TableHead => Tag::THead.into(),
             Role::TableBody => Tag::TBody.into(),
             Role::TableFoot => Tag::TFoot.into(),

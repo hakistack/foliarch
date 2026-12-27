@@ -3,12 +3,13 @@
 
 mod common;
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
-use common::{Word, close, find_words, flatten_pages, word, zip};
+use common::{Word, close, find_words, flatten_pages, outline, word, zip};
 use foliarch::layout::{FontLibrary, Item, Layout, layout_workbook};
 use foliarch::{ConvertOptions, Engine, Error, Format, Moment};
-use foliarch_core::word::Rgb;
+use foliarch_core::sheet::CellRange;
+use foliarch_core::word::{LinkTarget, Rgb};
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -138,7 +139,7 @@ impl Xlsx {
             LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
         let engine = Engine::builder().build();
         let (book, _) = engine.read_workbook(&self.build(), options).unwrap();
-        let (mut layout, _) = layout_workbook(&book, &LIBRARY, engine.limits()).unwrap();
+        let (mut layout, _) = layout_workbook(&book, &LIBRARY, engine.limits(), false).unwrap();
         flatten_pages(&mut layout);
         layout
     }
@@ -1040,7 +1041,7 @@ fn table_words(content: &str) -> Vec<Word> {
     let options = ConvertOptions::new(Format::Pdf).from(Format::Csv);
     let (book, _) = engine.read_workbook(input, &options).unwrap();
     let library = FontLibrary::new(true, &[""; 0]).unwrap();
-    let (layout, _) = layout_workbook(&book, &library, engine.limits()).unwrap();
+    let (layout, _) = layout_workbook(&book, &library, engine.limits(), false).unwrap();
     let mut words = find_words(&layout);
     let margins: Vec<_> = words.drain(..3).map(|word| word.text).collect();
     assert_eq!(margins, ["Sheet1", "Page", "1"]);
@@ -1073,4 +1074,55 @@ fn columns_of_text_tables_have_room_for_every_value() {
     let line = height("one", "two");
     assert!(line > 150.0);
     assert!(close(height("two", "end"), height("a", "b")));
+}
+
+#[test]
+fn cells_are_read_once_and_as_a_whole() {
+    let text =
+        |at: &str, text: &str| format!(r#"<c r="{at}" t="inlineStr"><is><t>{text}</t></is></c>"#);
+    // The fourth column is on a page of its own, and so is the last row.
+    let mut rows = [
+        "<row r=\"1\">".to_owned(),
+        text("A1", "Item"),
+        text("C1", "Sum"),
+        text("D1", "Note"),
+        "</row><row r=\"3\">".into(),
+        text("A3", "tall"),
+        text("C3", "goes on over the edge of the page"),
+        "</row><row r=\"4\">".into(),
+        r#"<c r="C4" s="1"><v>123456789</v></c>"#.into(),
+        text("D4", "seen"),
+        "</row>".into(),
+    ]
+    .concat();
+    rows += &format!("<row r=\"30\">{}</row>", text("A30", "last"));
+    let after = format!(r#"<mergeCells count="1"><mergeCell ref="A3:B4"/></mergeCells>{SETUP}"#);
+    let columns = r#"<cols><col min="1" max="2" width="9" customWidth="1"/><col min="3" max="3" width="6" customWidth="1"/><col min="4" max="4" width="30" customWidth="1"/></cols>"#;
+    let mut book = Xlsx::new(columns, &rows, &after);
+    book.names = r#"<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">Sheet1!$1:$1</definedName></definedNames>"#;
+    book.formats = r#"<xf numFmtId="2" applyNumberFormat="1"/>"#;
+
+    let engine = Engine::builder().build();
+    let options = ConvertOptions::new(Format::Pdf);
+    let (mut book, _) = engine.read_workbook(&book.build(), &options).unwrap();
+    let target = Arc::new(LinkTarget::Uri("https://example.com".into()));
+    book.sheets[0].links.push((
+        CellRange {
+            left: 0,
+            top: 29,
+            right: 1,
+            bottom: 29,
+        },
+        target,
+    ));
+    let library = FontLibrary::new(true, &[""; 0]).unwrap();
+    let (layout, _) = layout_workbook(&book, &library, engine.limits(), true).unwrap();
+    assert_eq!(layout.pages.len(), 3);
+    // Empty rows and columns are left out. The number shows as signs, but is read.
+    assert_eq!(
+        outline(&layout),
+        "Section(Table[Sheet1](Head(TR(THColumn(Item)THColumn(Sum)THColumn(Note)))\
+         Rows(TR(TD1x2(tall)TD1x1(goes on over the edge of the page)TD1x1())\
+         TR(TD1x1(123456789.00)TD1x1(seen))TR(TD1x1(Link(last))TD2x1()))))"
+    );
 }

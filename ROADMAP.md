@@ -97,11 +97,9 @@ parts that Scribra fills, for Rust, .NET and the command line.
 
 ## Done: PDF/A and accessible PDF files, first version
 
-PDF/A-2b and 2u from every format. PDF/A-2a and PDF/UA-1 from text documents, HTML, templates and
-code, with headings, lists, tables, links, notes, descriptions and languages.
-
-Next is the structure of workbooks and slides: tables with the names of their sheets, and the
-order in which a slide is read.
+PDF/A-2b and 2u from every format. PDF/A-2a and PDF/UA-1 from every format but scans, with
+headings, lists, tables, links, notes, descriptions and languages. Printed areas of sheets are
+tables, and slides are read from their title on.
 
 ## Next: the rest of HTML
 

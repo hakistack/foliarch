@@ -47,6 +47,8 @@ pub(super) struct Frame {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Part {
     pub area: CellRange,
+    /// The printed area that it is a part of.
+    pub whole: CellRange,
     pub frame: Frame,
 }
 
@@ -60,7 +62,11 @@ impl Part {
             bottom: 0,
         };
         let frame = frame(composer, print, 100)?;
-        Ok(Self { area, frame })
+        Ok(Self {
+            area,
+            whole: area,
+            frame,
+        })
     }
 }
 
@@ -107,6 +113,7 @@ impl Paging<'_, '_> {
         };
         let (frame, pages) = self.scaled_pages(composer, area)?;
         let [columns, rows] = pages;
+        let whole = area;
         let start = out.len();
         // Pages without any content do not count.
         for (top, bottom) in rows {
@@ -124,7 +131,7 @@ impl Paging<'_, '_> {
                 let is_empty = self.is_blank(composer, &area, left_is_empty)?;
                 left_is_empty = is_empty;
                 if !is_empty {
-                    out.push(Part { area, frame });
+                    out.push(Part { area, whole, frame });
                     (self.check)(out.len())?;
                 }
             }

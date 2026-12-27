@@ -900,6 +900,8 @@ pub struct Paragraph {
     pub room: Twips,
     /// Name of its list label in the structure that the file gets, or zero.
     pub tag: u32,
+    /// Level of the list whose sign or number is the first run, if there is one.
+    pub label: Option<u8>,
     /// Content.
     pub runs: Vec<Run>,
 }

@@ -219,7 +219,7 @@ Recognised but not readable: txt.
 | Scans | PNG, JPEG, TIFF, BMP and GIF as pages | validated | All pages of a TIFF file, the first picture of a GIF file. Photos are turned as their Exif data say |
 | PDF | Subset fonts, text extraction, links, outline, metadata | experimental |  |
 | PDF | PDF/A-2b and PDF/A-2u | validated | Not for finished PDF files. No PDF/A-1, 3 or 4 |
-| PDF | PDF/A-2a and PDF/UA-1 with headings, lists, tables, links, notes, descriptions and languages | validated | From text documents, HTML and code; not from workbooks, slides, drawings and scans |
+| PDF | PDF/A-2a and PDF/UA-1 with headings, lists, tables, links, notes, descriptions and languages | validated | Not from scans. Charts in files without a description are described by their values |
 | PDF | Encryption, forms | missing |  |
 | Search | Words with typing and reading errors, phrases, excluded words | validated | Every word of a query counts the same. Chinese and Japanese text is not divided into words |
 | Search | Places of the words on scanned pages | validated | Other documents have no pages in the index |
