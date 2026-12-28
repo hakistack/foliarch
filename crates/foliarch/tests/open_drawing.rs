@@ -47,6 +47,7 @@ impl Drawing {
             ("dr3d", "dr3d"),
             ("fo", "xsl-fo-compatible"),
             ("svg", "svg-compatible"),
+            ("table", "table"),
         ]
         .iter()
         .map(|(name, uri)| {
@@ -68,15 +69,7 @@ impl Drawing {
     }
 
     fn layout(&self) -> (Layout<'static>, Diagnostics) {
-        static LIBRARY: LazyLock<FontLibrary> =
-            LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
-        let engine = Engine::builder().build();
-        let options = ConvertOptions::new(Format::Pdf);
-        let (drawing, found) = engine
-            .read_presentation(self.build().as_bytes(), &options)
-            .unwrap();
-        let (layout, _) = layout_presentation(&drawing, &LIBRARY, engine.limits(), false).unwrap();
-        (layout, found)
+        layout(&self.build())
     }
 
     fn outlines(&self) -> Vec<Outline> {
@@ -95,12 +88,26 @@ impl Drawing {
     }
 }
 
+fn layout(document: &str) -> (Layout<'static>, Diagnostics) {
+    static LIBRARY: LazyLock<FontLibrary> =
+        LazyLock::new(|| FontLibrary::new(true, &[""; 0]).unwrap());
+    let engine = Engine::builder().build();
+    let options = ConvertOptions::new(Format::Pdf);
+    let (drawing, found) = engine
+        .read_presentation(document.as_bytes(), &options)
+        .unwrap();
+    let (layout, _) = layout_presentation(&drawing, &LIBRARY, engine.limits(), false).unwrap();
+    (layout, found)
+}
+
 /// Corners of an outline in centimetres from the corner of the page.
 #[derive(Debug)]
 struct Outline {
     corners: Vec<[f32; 2]>,
     fill: Option<Rgb>,
     is_line: bool,
+    /// Colour of the line.
+    line: Option<Rgb>,
 }
 
 fn outlines(items: &[Item], [a, b, c, d, e, f]: [f32; 6], out: &mut Vec<Outline>) {
@@ -135,6 +142,7 @@ fn outlines(items: &[Item], [a, b, c, d, e, f]: [f32; 6], out: &mut Vec<Outline>
                     corners: corners.collect(),
                     fill: own.fill.as_ref().and_then(|fill| fill.color()),
                     is_line: own.stroke.is_some(),
+                    line: own.stroke.as_ref().map(|stroke| stroke.color),
                 });
             }
             _ => {}
@@ -147,6 +155,9 @@ fn is_at(own: &[[f32; 2]], places: &[[f32; 2]]) -> bool {
     let is_near = |(a, b): (&[f32; 2], &[f32; 2])| (0..2).all(|i| (a[i] - b[i]).abs() < 0.01);
     own.len() == places.len() && own.iter().zip(places).all(is_near)
 }
+
+/// The styles that [`TABLE`] and its design name.
+const DESIGN: &str = r##"<style:style style:name="column" style:family="table-column"><style:table-column-properties style:column-width="4cm"/></style:style><style:style style:name="row" style:family="table-row"><style:table-row-properties style:row-height="1cm"/></style:style><style:style style:name="head" style:family="table-cell"><style:graphic-properties draw:fill="solid" draw:fill-color="#000099"/></style:style><style:style style:name="odd" style:family="table-cell"><style:graphic-properties draw:fill="solid" draw:fill-color="#009900"/></style:style><style:style style:name="body" style:family="table-cell"><style:graphic-properties draw:fill="solid" draw:fill-color="#990000"/></style:style><style:style style:name="wide" style:family="table-cell"><style:paragraph-properties fo:border="0.05cm solid #000000"/></style:style><style:style style:name="thin" style:family="table-cell"><style:paragraph-properties fo:border="0.01cm solid #ffffff"/></style:style>"##;
 
 const LINE: &str = r#"<style:style style:name="line" style:family="graphic"><style:graphic-properties draw:stroke="solid" svg:stroke-width="0.05cm" draw:fill="none"/></style:style>"#;
 
@@ -166,6 +177,39 @@ fn drawings_are_told_by_both_names_of_their_type() {
     assert_eq!(detect(&package(MIME)), Format::Odg);
     let other = "application/vnd.oasis.opendocument.drawing";
     assert_eq!(detect(&package(other)), Format::Odg);
+}
+
+/// Two columns of 4 cm and three rows of 1 cm at 1 cm from the corner of the page. Its cells
+/// have a style of their own that says nothing about colours.
+const TABLE: &str = r#"<draw:frame svg:x="1cm" svg:y="1cm" svg:width="8cm" svg:height="3cm"><table:table table:template-name="design" table:use-first-row-styles="true" table:use-banding-rows-styles="true"><table:table-column table:style-name="column" table:number-columns-repeated="2"/><table:table-row table:style-name="row" table:number-rows-repeated="3"><table:table-cell table:style-name="wide"/><table:table-cell table:style-name="thin"/></table:table-row></table:table></draw:frame>"#;
+
+#[test]
+fn tables_have_the_colours_of_their_design_and_the_wider_of_two_borders() {
+    // LibreOffice writes `table:style-name` in templates, and other programs `text:style-name`.
+    let styles = [
+        r##"<table:table-template table:name="design"><table:first-row table:style-name="head"/><table:odd-rows table:style-name="odd"/><table:body table:style-name="body"/></table:table-template>"##,
+        r##"<table:table-template text:style-name="design"><table:first-row text:style-name="head"/><table:odd-rows text:style-name="odd"/><table:body text:style-name="body"/></table:table-template>"##,
+    ];
+    for template in styles {
+        let drawing = Drawing::page(DESIGN, TABLE);
+        let own = drawing
+            .build()
+            .replace("<office:styles>", &format!("<office:styles>{template}"));
+        let mut all = Vec::new();
+        for page in &layout(&own).0.pages {
+            outlines(&page.items, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &mut all);
+        }
+        let fills: Vec<_> = all.iter().filter_map(|own| own.fill).collect();
+        let [head, odd, body] = [Rgb(0, 0, 0x99), Rgb(0, 0x99, 0), Rgb(0x99, 0, 0)];
+        assert_eq!(fills, [head, head, odd, odd, body, body], "{template}");
+        // The edge between the cells of a row.
+        let edge = [[5.0, 1.0], [5.0, 2.0]];
+        let between = all
+            .iter()
+            .filter(|own| own.is_line && is_at(&own.corners, &edge));
+        let colors: Vec<_> = between.map(|own| own.line).collect();
+        assert_eq!(colors.last(), Some(&Some(Rgb(0, 0, 0))), "{colors:?}");
+    }
 }
 
 #[test]

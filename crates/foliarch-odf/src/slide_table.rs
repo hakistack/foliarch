@@ -52,7 +52,12 @@ impl<'d, 'x: 'd> Design<'d, 'x> {
                 false => "table:odd-columns",
             },
         ];
-        let own = |name: &str| get(child(self.template?, name)?, "table:style-name");
+        // LibreOffice reads both (`XMLTableTemplateContext` in
+        // `xmloff/source/table/XMLTableImport.cxx`), and older programs wrote the second.
+        let own = |name: &str| {
+            let n = child(self.template?, name)?;
+            get(n, "table:style-name").or_else(|| get(n, "text:style-name"))
+        };
         let mut all = names.iter().zip(is_there).zip(self.uses);
         let special = all.find_map(|((name, is_there), is_used)| {
             (is_there && is_used).then(|| own(name)).flatten()

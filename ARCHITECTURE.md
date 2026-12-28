@@ -227,8 +227,8 @@ the diagram, or with too much work, is dropped and reported.
 links. A backend draws them and decides nothing about layout. An image or SVG
 backend can use the same pages.
 
-`write_pdf` does not wait for all pages. The layouts of texts and HTML give each finished page to a
-`PageSink`, which writes it and forgets it. `pages.rs` lays out tables of more than 200 rows in parts
+`write_pdf` does not wait for all pages. The layouts of texts, workbooks and HTML give each finished
+page to a `PageSink`, which writes it and forgets it. `pages.rs` lays out tables of more than 200 rows in parts
 for the same reason, and `render.rs` draws at least 32 pages of HTML at a time, in more passes the
 longer the document is. All pages stay
 together only if a later one can change them or a link leads to a place that is not known yet. The
