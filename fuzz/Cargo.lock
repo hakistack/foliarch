@@ -534,7 +534,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "foliarch"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cfb",
  "foliarch-core",
@@ -558,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-art"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-calc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "foliarch-core",
  "libm",
@@ -576,14 +576,14 @@ dependencies = [
 
 [[package]]
 name = "foliarch-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "foliarch-csv"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "encoding_rs",
  "foliarch-core",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-doc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cfb",
  "foliarch-art",
@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-embed"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "foliarch-core",
  "foliarch-net",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-html"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cssparser",
  "encoding_rs",
@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-image"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-layout"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "foliarch-calc",
  "foliarch-core",
@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-net"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "pulp",
  "rayon",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-ocr"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "foliarch-core",
  "foliarch-image",
@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-odf"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "foliarch-calc",
  "foliarch-core",
@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-ooxml"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "foliarch-calc",
  "foliarch-core",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-package"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "foliarch-core",
  "roxmltree",
@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-pdf"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "foliarch-core",
  "foliarch-image",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-ppt"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cfb",
  "foliarch-art",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-rtf"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "encoding_rs",
  "foliarch-art",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-scan"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "foliarch-core",
  "foliarch-image",
@@ -765,14 +765,14 @@ dependencies = [
 
 [[package]]
 name = "foliarch-search"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "foliarch-core",
 ]
 
 [[package]]
 name = "foliarch-template"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "foliarch-core",
  "foliarch-html",
@@ -788,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "foliarch-xls"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cfb",
  "foliarch-art",

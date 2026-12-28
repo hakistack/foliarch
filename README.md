@@ -42,7 +42,7 @@ and what does not, and [ROADMAP.md](ROADMAP.md) says what comes next.
 ## Quick start
 
 ```sh
-cargo install --path crates/foliarch-cli    # needs Rust 1.95 or later
+cargo install foliarch-cli    # needs Rust 1.95 or later
 
 foliarch convert docs/samples/proposal.docx -o proposal.pdf
 foliarch convert documents/ -r --to pdf --outdir out/

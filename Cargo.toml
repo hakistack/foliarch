@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "sdks/native"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MPL-2.0"
@@ -17,28 +17,28 @@ encoding_rs = "0.8.44"
 flate2 = "1.1.11"
 gif = "0.14.2"
 hayro = "0.7.1"
-foliarch = { path = "crates/foliarch", version = "=0.3.0" }
-foliarch-art = { path = "crates/foliarch-art", version = "=0.3.0" }
-foliarch-core = { path = "crates/foliarch-core", version = "=0.3.0" }
-foliarch-doc = { path = "crates/foliarch-doc", version = "=0.3.0" }
-foliarch-csv = { path = "crates/foliarch-csv", version = "=0.3.0" }
-foliarch-calc = { path = "crates/foliarch-calc", version = "=0.3.0" }
-foliarch-embed = { path = "crates/foliarch-embed", version = "=0.3.0" }
-foliarch-html = { path = "crates/foliarch-html", version = "=0.3.0" }
-foliarch-image = { path = "crates/foliarch-image", version = "=0.3.0" }
-foliarch-layout = { path = "crates/foliarch-layout", version = "=0.3.0" }
-foliarch-ooxml = { path = "crates/foliarch-ooxml", version = "=0.3.0" }
-foliarch-ocr = { path = "crates/foliarch-ocr", version = "=0.3.0" }
-foliarch-net = { path = "crates/foliarch-net", version = "=0.3.0" }
-foliarch-rtf = { path = "crates/foliarch-rtf", version = "=0.3.0" }
-foliarch-odf = { path = "crates/foliarch-odf", version = "=0.3.0" }
-foliarch-package = { path = "crates/foliarch-package", version = "=0.3.0" }
-foliarch-ppt = { path = "crates/foliarch-ppt", version = "=0.3.0" }
-foliarch-pdf = { path = "crates/foliarch-pdf", version = "=0.3.0" }
-foliarch-scan = { path = "crates/foliarch-scan", version = "=0.3.0" }
-foliarch-template = { path = "crates/foliarch-template", version = "=0.3.0" }
-foliarch-search = { path = "crates/foliarch-search", version = "=0.3.0" }
-foliarch-xls = { path = "crates/foliarch-xls", version = "=0.3.0" }
+foliarch = { path = "crates/foliarch", version = "=0.4.0" }
+foliarch-art = { path = "crates/foliarch-art", version = "=0.4.0" }
+foliarch-core = { path = "crates/foliarch-core", version = "=0.4.0" }
+foliarch-doc = { path = "crates/foliarch-doc", version = "=0.4.0" }
+foliarch-csv = { path = "crates/foliarch-csv", version = "=0.4.0" }
+foliarch-calc = { path = "crates/foliarch-calc", version = "=0.4.0" }
+foliarch-embed = { path = "crates/foliarch-embed", version = "=0.4.0" }
+foliarch-html = { path = "crates/foliarch-html", version = "=0.4.0" }
+foliarch-image = { path = "crates/foliarch-image", version = "=0.4.0" }
+foliarch-layout = { path = "crates/foliarch-layout", version = "=0.4.0" }
+foliarch-ooxml = { path = "crates/foliarch-ooxml", version = "=0.4.0" }
+foliarch-ocr = { path = "crates/foliarch-ocr", version = "=0.4.0" }
+foliarch-net = { path = "crates/foliarch-net", version = "=0.4.0" }
+foliarch-rtf = { path = "crates/foliarch-rtf", version = "=0.4.0" }
+foliarch-odf = { path = "crates/foliarch-odf", version = "=0.4.0" }
+foliarch-package = { path = "crates/foliarch-package", version = "=0.4.0" }
+foliarch-ppt = { path = "crates/foliarch-ppt", version = "=0.4.0" }
+foliarch-pdf = { path = "crates/foliarch-pdf", version = "=0.4.0" }
+foliarch-scan = { path = "crates/foliarch-scan", version = "=0.4.0" }
+foliarch-template = { path = "crates/foliarch-template", version = "=0.4.0" }
+foliarch-search = { path = "crates/foliarch-search", version = "=0.4.0" }
+foliarch-xls = { path = "crates/foliarch-xls", version = "=0.4.0" }
 fontdb = { version = "0.24.0", default-features = false, features = ["fs", "fontconfig"] }
 harfrust = "0.16.2"
 read-fonts = "0.47.0"

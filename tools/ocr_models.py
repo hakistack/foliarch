@@ -11,9 +11,9 @@ script takes fixed revisions, checks them and writes what Foliarch looks for:
     read.onnx, characters.txt     reads those again that were doubtful
     hand.onnx, hand.txt           reads what still is, such as handwriting
 
-Foliarch trained the last one further and keeps it in a release. While that repository
-is private, set GITHUB_TOKEN, for example with `GITHUB_TOKEN=$(gh auth token)`.
-Without access, the script says so and leaves it out; Foliarch works without it.
+Foliarch trained the last one further and keeps it in a release. GitHub limits requests
+without an account; GITHUB_TOKEN, for example from `gh auth token`, raises that limit.
+If GitHub refuses, the script says so and leaves it out; Foliarch works without it.
 """
 
 import argparse
