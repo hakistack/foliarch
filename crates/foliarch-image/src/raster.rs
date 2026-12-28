@@ -16,6 +16,10 @@ pub struct Raster {
 
 impl Raster {
     /// An image of one colour, unless it is empty or too big.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an explanation if it has no pixels or more than `max_pixels`.
     pub fn new(width: u32, height: u32, color: [u8; 4], max_pixels: u64) -> Result<Self, String> {
         let count = u64::from(width) * u64::from(height);
         if count == 0 {
@@ -73,6 +77,7 @@ impl Raster {
     }
 
     /// The image as it is seen upright.
+    #[must_use]
     pub fn turned(self, orientation: Orientation) -> Self {
         let Orientation {
             quarters,

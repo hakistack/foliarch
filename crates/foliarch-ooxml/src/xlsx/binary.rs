@@ -237,11 +237,11 @@ impl Facts {
             .find(|id| matches!(id, 129 | 131 | 159 | 278 | 280 | 343));
         match kind {
             Some(129) => self.sheet(&mut records, &mut xml, limits)?,
-            Some(131) => self.workbook(&mut records, &mut xml),
+            Some(131) => self.workbook(&mut records, &mut xml, limits)?,
             Some(159) => self.strings(&mut records, &mut xml, limits)?,
-            Some(278) => self.styles(&mut records, &mut xml),
-            Some(280) => self.pivot(&mut records, &mut xml),
-            Some(343) => self.table(&mut records, &mut xml),
+            Some(278) => self.styles(&mut records, &mut xml, limits)?,
+            Some(280) => self.pivot(&mut records, &mut xml, limits)?,
+            Some(343) => self.table(&mut records, &mut xml, limits)?,
             _ => return Err(Error::invalid(part, "a binary part of an unknown kind")),
         }
         if records.is_cut {
@@ -261,6 +261,11 @@ impl Facts {
     /// damaged.
     fn formula(&self, tokens: Tokens, base: (u32, u32), form: Form) -> Option<String> {
         self.links.text(tokens, base, form)
+    }
+
+    /// Whether formulas were left out because there are too many.
+    pub fn has_too_many_formulas(&self) -> bool {
+        self.links.is_exhausted()
     }
 
     /// Reads what formulas need to know about a table.
@@ -285,7 +290,7 @@ impl Facts {
         self.links.tables.extend(table);
     }
 
-    fn workbook(&mut self, records: &mut Records, xml: &mut Xml) {
+    fn workbook(&mut self, records: &mut Records, xml: &mut Xml, limits: &Limits) -> Result<()> {
         self.links.is_wide = true;
         let mut names = Vec::new();
         let mut sheets = Xml::default();
@@ -324,6 +329,7 @@ impl Facts {
                 _ => Some(()),
             };
             self.known(result, "a part of the workbook");
+            sheets.check(limits)?;
         }
         xml.wrap("sheets", &sheets);
         xml.tag("definedNames").open();
@@ -332,10 +338,12 @@ impl Facts {
             if let Some(text) = text {
                 let tag = xml.tag("definedName").attr("name", &own.name);
                 tag.some("localSheetId", own.sheet).text(&text);
+                xml.check(limits)?;
             }
         }
         xml.close("definedNames");
         xml.close("workbook");
+        Ok(())
     }
 
     fn sheet_entry(&mut self, mut bytes: Bytes, xml: &mut Xml) -> Option<()> {
@@ -371,7 +379,7 @@ impl Facts {
             if id == 19 {
                 // Cells refer to texts by their number.
                 xml.tag("si").open();
-                let result = self.rich_text(bytes, xml);
+                let result = self.rich_text(bytes, xml, limits);
                 self.known(result, "a text");
                 xml.close("si");
                 xml.check(limits)?;
@@ -382,7 +390,7 @@ impl Facts {
     }
 
     /// Writes a text with the fonts of its parts.
-    fn rich_text(&self, mut bytes: Bytes, xml: &mut Xml) -> Option<()> {
+    fn rich_text(&self, mut bytes: Bytes, xml: &mut Xml, limits: &Limits) -> Option<()> {
         let flags = bytes.u8()?;
         let count = bytes.u32()? as usize;
         let units = bytes.units(count)?;
@@ -415,6 +423,8 @@ impl Facts {
             }
             write(xml, text);
             xml.close("r");
+            // The caller reports the limit.
+            xml.check(limits).ok()?;
         }
         Some(())
     }

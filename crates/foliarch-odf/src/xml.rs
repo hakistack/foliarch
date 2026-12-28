@@ -78,7 +78,7 @@ pub(crate) fn is_true(value: Option<&str>) -> bool {
     value == Some("true")
 }
 
-/// A length such as `2.5cm` in points.
+/// A length such as `2.5cm` in points, at most 35 metres, so that sums of many still fit in twips.
 pub(crate) fn points(value: &str) -> Option<f64> {
     let value = value.trim();
     let end = value.find(|c: char| c.is_ascii_alphabetic() && c != 'e' && c != 'E');
@@ -95,7 +95,7 @@ pub(crate) fn points(value: &str) -> Option<f64> {
         _ => return None,
     };
     let points = number * scale;
-    points.is_finite().then(|| points.clamp(-1e7, 1e7))
+    points.is_finite().then(|| points.clamp(-1e5, 1e5))
 }
 
 /// A length in twips. LibreOffice counts in hundredths of a millimetre first.
@@ -104,10 +104,17 @@ pub(crate) fn length(value: &str) -> Option<Twips> {
     Some(Twips((hundredths * 1440.0 / 2540.0).round() as i32))
 }
 
-/// A share such as `80%`, as a number near 1.
+/// A share of a length, in the range that [`length`] has.
+pub(crate) fn share_of(whole: Twips, share: f64) -> Twips {
+    Twips((f64::from(whole.0) * share).clamp(-2e6, 2e6) as i32)
+}
+
+/// A share such as `80%`, as a number near 1 and at most 100.
 pub(crate) fn percent(value: &str) -> Option<f64> {
     let number: f64 = value.trim().strip_suffix('%')?.trim().parse().ok()?;
-    number.is_finite().then_some(number / 100.0)
+    number
+        .is_finite()
+        .then(|| (number / 100.0).clamp(-100.0, 100.0))
 }
 
 /// A colour such as `#ff0000`; nothing for `transparent`.
@@ -146,6 +153,7 @@ mod tests {
             ("-1in", Some(-72.0)),
             ("6pt", Some(6.0)),
             ("0", Some(0.0)),
+            ("-2147483648cm", Some(-1e5)),
             ("3", None),
             ("NaNcm", None),
             ("1furlong", None),

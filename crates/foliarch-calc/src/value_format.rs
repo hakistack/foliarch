@@ -176,14 +176,17 @@ fn show_with(code: &str, value: f64, date_1904: bool, digits: u8) -> Shown {
     let tokens = tokens(&section);
     let text = if tokens.iter().any(|t| matches!(t, Token::Date(..))) {
         let epoch = if date_1904 { EPOCH_1904 } else { 0 };
-        let days = value + epoch as f64;
+        // Workbooks that count from 1904 have times before it, with a sign.
+        let is_before = date_1904 && value < 0.0;
+        let days = if is_before { -value } else { value } + epoch as f64;
         // Office knows the years up to 9999.
         match (0.0..2_958_466.0).contains(&days) {
             true => {
                 // Only Japanese writes the year of the emperor without a name.
                 let has_era = section.contains("-411]")
                     || tokens.iter().any(|t| matches!(t, Token::Date('g', ..)));
-                date(&tokens, days, epoch, has_era, day, locale)
+                let text = date(&tokens, days, epoch, has_era, day, locale);
+                if is_before { format!("-{text}") } else { text }
             }
             false => localize(rounded(value, digits), locale),
         }
@@ -508,7 +511,7 @@ fn number(tokens: &[Token], value: f64, digits: u8, locale: &Locale) -> String {
         };
     }
 
-    if let Some(text) = fraction(tokens, value) {
+    if let Some(text) = fraction(tokens, value, locale) {
         return text;
     }
 
@@ -540,17 +543,20 @@ fn number(tokens: &[Token], value: f64, digits: u8, locale: &Locale) -> String {
         places(decimals, "0").min(MAX_DECIMALS),
     );
     let mut power = 0;
+    // With several places before the point, the exponent is a multiple of their number.
+    let step = places(whole, "0#?").clamp(1, 15) as i32;
     if exponent.is_some() && scaled > 0.0 {
-        power = scaled.log10().floor() as i32;
+        power = (scaled.log10().floor() as i32).div_euclid(step) * step;
         scaled /= 10f64.powi(power);
     }
     if !scaled.is_finite() || scaled >= 1e18 {
         return localize(rounded(value, digits), locale);
     }
     let mut text = decimal(scaled, most);
-    if exponent.is_some() && text.starts_with("10") {
-        power += 1;
-        text = decimal(scaled / 10.0, most);
+    let length = text.find('.').unwrap_or(text.len());
+    if exponent.is_some() && length > step as usize {
+        power += step;
+        text = decimal(scaled / 10f64.powi(step), most);
     }
     let (integer, fraction) = text.split_once('.').unwrap_or((&text, ""));
     let mut fraction = fraction.to_owned();
@@ -670,7 +676,7 @@ fn decimal(value: f64, places: usize) -> String {
 
 /// Writes a number as a fraction if the code has places on both sides of a
 /// slash (`SvNumberformat::ImpGetFractionOutput`).
-fn fraction(tokens: &[Token], value: f64) -> Option<String> {
+fn fraction(tokens: &[Token], value: f64, locale: &Locale) -> Option<String> {
     let slash = tokens
         .iter()
         .position(|t| matches!(t, Token::Literal(text) if text == "/"))?;
@@ -693,8 +699,8 @@ fn fraction(tokens: &[Token], value: f64) -> Option<String> {
     let (below, rest) = below.split_at(length);
     let whole = tokens[..start].iter().rposition(is_digit).map(|at| at + 1);
     let size = value.abs();
-    if size >= 1e9 {
-        return None;
+    if size >= 1e15 {
+        return Some(rounded(value, 10));
     }
     let part = if whole.is_some() { size.fract() } else { size };
     // A denominator with digits of its own is fixed.
@@ -744,12 +750,24 @@ fn fraction(tokens: &[Token], value: f64) -> Option<String> {
             Token::Literal(text) => Some(text.as_str()),
             _ => None,
         }));
-        if integer != 0.0 || !needs_part {
-            out += &format!("{integer:.0}");
-        }
+        let places = |kind| {
+            let is_kind = |t: &&Token| **t == Token::Digit(kind);
+            tokens[..end].iter().filter(is_kind).count().min(30)
+        };
+        let (zeros, blanks) = (places('0'), places('?'));
+        let has_whole = integer != 0.0 || !needs_part || zeros > 0;
+        let digits = match has_whole {
+            true => format!("{integer:0>zeros$.0}"),
+            false => String::new(),
+        };
+        out += &" ".repeat((zeros + blanks).saturating_sub(digits.len()).min(blanks));
+        out += &match tokens[..end].contains(&Token::Comma) {
+            true => grouped(&digits, locale.group),
+            false => digits,
+        };
         for token in tokens[end..start].iter().filter(|t| gap(t)) {
             if let Token::Literal(text) = token {
-                match integer != 0.0 && needs_part {
+                match has_whole && needs_part {
                     true => out += text,
                     false if is_plain => {}
                     false => out += &" ".repeat(text.len()),
@@ -944,6 +962,9 @@ mod tests {
             ("# ?/?", 2.5, "2 1/2"),
             ("# ??/??", 0.3125, "  5/16"),
             ("# ?/?", -3.0, "-3    "),
+            ("000 ?/?", 0.125, "000 1/8"),
+            ("?00 ?/?", -1.25, "- 01 1/4"),
+            ("#,##0 ?/?", 1234.5, "1,234 1/2"),
             ("?/8", 1.25, "10/8"),
             ("0.0??", 1.5, "1.5  "),
             ("???", 7.0, "  7"),

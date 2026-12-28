@@ -78,7 +78,7 @@ impl<'s, 'd, 'x: 'd> Formats<'s, 'd, 'x> {
             _ => "",
         };
         if own && !is_truth && !number.is_empty() {
-            format.number = usual_code(number);
+            format.number = usual_code(number).into();
         }
         // Excel centres them, unlike LibreOffice.
         let is_value = is_truth || matches!(kind, Kind::Truth | Kind::Error);
@@ -157,7 +157,7 @@ pub(crate) fn change<'d, 'x: 'd>(
     let number = number.and_then(|name| code(styles, name));
     FormatChange {
         font: styles.run_props(&chain),
-        number: number.filter(|code| !is_general(code)),
+        number: number.filter(|code| !is_general(code)).map(Into::into),
         fill: chain.get(CELL, "fo:background-color").and_then(color),
         borders: sides(&chain, "fo:border").map(|value| value.and_then(border)),
         inner: Default::default(),
@@ -243,7 +243,8 @@ fn read<'d, 'x: 'd>(
         font: font(styles, &chain),
         number: number
             .and_then(|name| code(styles, name))
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into(),
         fill: cell("fo:background-color").and_then(color),
         borders: sides(&chain, "fo:border").map(|value| value.and_then(border)),
         diagonals: ["style:diagonal-tl-br", "style:diagonal-bl-tr"]

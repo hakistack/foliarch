@@ -113,6 +113,10 @@ fn open<'a>(bytes: &'a [u8], limits: &'a Limits) -> Result<Parts<'a>> {
 ///
 /// Formulas keep the results that the document stores. Those without one are
 /// calculated.
+///
+/// # Errors
+///
+/// Fails if the file is damaged, is encrypted or exceeds one of the limits.
 pub fn import_ods(
     bytes: &[u8],
     around: &Surroundings,
@@ -135,7 +139,8 @@ pub fn import_ods(
     const OWN: &[&str] = &["office:font-face-decls", "office:automatic-styles"];
     const MASTERS: &[&str] = &["office:automatic-styles", "office:master-styles"];
     let master_styles = Styles::read(lists(common, SHARED).chain(lists(common, MASTERS)));
-    let cell_styles = Styles::read(lists(common, SHARED).chain(lists(content, OWN)));
+    let mut cell_styles = Styles::read(lists(common, SHARED).chain(lists(content, OWN)));
+    cell_styles.add_formats(&master_styles);
 
     let metadata = child(meta, "office:meta").map(metadata).unwrap_or_default();
     let settings = child(book, "table:calculation-settings");

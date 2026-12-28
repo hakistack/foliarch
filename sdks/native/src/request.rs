@@ -50,7 +50,7 @@ pub(crate) fn standards(names: Option<&str>, now: Option<&str>) -> Result<Standa
     let Some(names) = names else {
         return Ok(Standards::new());
     };
-    let standards: Standards = names.parse()?;
+    let standards: Standards = names.parse().map_err(|error| format!("{error}"))?;
     Ok(match now {
         Some(now) => standards.date(Moment::parse(now).ok_or("now has a wrong value")?),
         None => standards,

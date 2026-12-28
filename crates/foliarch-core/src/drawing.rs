@@ -404,6 +404,7 @@ impl Fill {
     }
 
     /// The fill with a changed brightness, from -1 for black to 1 for white.
+    #[must_use]
     pub fn shaded(&self, change: f32) -> Self {
         let mut fill = self.clone();
         if change == 0.0 {

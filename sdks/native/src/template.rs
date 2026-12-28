@@ -67,6 +67,7 @@ struct Source {
 }
 
 /// A compiled template.
+#[derive(Debug)]
 pub enum Template {
     Html(foliarch::template::Template),
     Word(WordTemplate),
@@ -174,6 +175,7 @@ pub(crate) fn compile(engine: &Engine, request: &[u8], input: &[u8]) -> Result<T
     let (sources, input) = source.assets.sources(input)?;
     let mut templates = Templates::new()
         .sources(sources)
+        .limits(engine.limits().clone())
         .allow_missing(source.allow_missing)
         .allow_raw_html(source.allow_raw_html);
     if let Some(now) = source.now {

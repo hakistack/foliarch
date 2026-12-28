@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use foliarch_core::drawing::{Fill, Placement};
 use foliarch_core::word::{
@@ -13,7 +14,7 @@ use foliarch_core::word::{
     LabelSuffix, LineAlign, LineSpacing, NoteKind, Numbering, Paragraph, ParagraphProps,
     ParagraphSpace, Rgb, Run, RunProps, StyleKind, WordDocument,
 };
-use foliarch_core::{Diagnostics, Result, Twips};
+use foliarch_core::{Diagnostics, Error, Result, Twips};
 
 use crate::borders::{border_items, box_items};
 use crate::changes;
@@ -184,6 +185,14 @@ impl Strip {
             Content::Row(row) => row.untag(),
         }
         out
+    }
+
+    /// Takes over the bookmarks, headings and footnotes in its objects.
+    pub fn take_references(&mut self) {
+        for float in &mut self.floats {
+            self.marks.append(&mut float.object.marks);
+            self.notes.append(&mut float.object.notes);
+        }
     }
 
     /// Adapts the strip to being the first on a page.
@@ -482,7 +491,7 @@ impl Placed {
     pub fn divide(&mut self, cuts: Vec<Cut>, room: i32) -> Option<Self> {
         let nested = *self.row.take()?;
         let room = room - nested.closing.height;
-        let ((head, head_height), (tail, tail_height)) = nested.row.divide(cuts, room);
+        let ((head, head_height), (tail, tail_height)) = nested.row.divide(cuts, [i32::MAX, room]);
         let part = |row: Row, height, continues| Self {
             height,
             notes: row.notes().collect(),
@@ -527,11 +536,19 @@ pub(crate) struct Flow<'d, 'l> {
     pub text_spills: bool,
     /// Content of other documents that this one shows.
     pub inserts: &'d [Insert],
+    /// When it started and how long it may take.
+    pub time: Option<(Instant, Duration)>,
+    /// Whether only the size of the content counts, as it is laid out again.
+    pub measures: bool,
 }
 
 impl<'d, 'l> Flow<'d, 'l> {
     /// For objects and cells instead of a text with pages.
-    pub fn for_objects(doc: &'d WordDocument, fonts: FontSet<'l>) -> Self {
+    pub fn for_objects(
+        doc: &'d WordDocument,
+        fonts: FontSet<'l>,
+        time: Option<(Instant, Duration)>,
+    ) -> Self {
         Self {
             doc,
             fonts,
@@ -543,17 +560,30 @@ impl<'d, 'l> Flow<'d, 'l> {
             halo_pixels: PIXEL_BUDGET,
             text_spills: true,
             inserts: &[],
+            time,
+            measures: false,
         }
     }
 }
 
 impl Flow<'_, '_> {
+    pub fn check_time(&self) -> Result<()> {
+        match self.time {
+            Some((started, max)) if started.elapsed() > max => Err(Error::LimitExceeded {
+                limit: "max_duration (milliseconds)",
+                max: max.as_millis() as u64,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     pub fn block(
         &mut self,
         block: &Block,
         column: &mut Column,
         out: &mut Vec<Strip>,
     ) -> Result<()> {
+        self.check_time()?;
         match block {
             Block::Paragraph(paragraph) if column.allows_breaks && has_page_break(paragraph) => {
                 self.divided_paragraph(paragraph, column, out)
@@ -580,6 +610,7 @@ impl Flow<'_, '_> {
             let mut strip = Strip::empty();
             let y = column.site.y + column.site.closing;
             strip.floats = place_frames(column, y);
+            strip.take_references();
             out.push(strip);
         }
     }
@@ -602,10 +633,11 @@ impl Flow<'_, '_> {
         shaper.word_lines = self.doc.settings.word_lines;
         let (ascent, height) = shaper.line_height(&own.run)?;
         let [first, pitch] = match own.spacing {
-            LineSpacing::Exact(exact) => [exact.0 * 4 / 5, exact.0],
-            LineSpacing::AtLeast(least) => {
-                [(least.0 - height).max(0) + ascent, height.max(least.0)]
-            }
+            LineSpacing::Exact(exact) => [exact.0 / 5 * 4 + exact.0 % 5 * 4 / 5, exact.0],
+            LineSpacing::AtLeast(least) => [
+                least.0.saturating_sub(height).max(0).saturating_add(ascent),
+                height.max(least.0),
+            ],
             LineSpacing::Multiple(share) => [ascent, height * share.max(120) / 240],
             LineSpacing::Leading(space) => [ascent, height.saturating_add(space.0)],
         };
@@ -810,11 +842,12 @@ impl Flow<'_, '_> {
             .iter()
             .flat_map(|(run, _)| run.content.iter().map(|item| (item, &run.changes)));
         let mut changed_anchor = false;
-        let mut marks_inside = Vec::new();
+        let (mut marks_inside, mut notes_inside) = (Vec::new(), Vec::new());
         for (item, changes) in content {
             if let Inline::Drawing(drawing) = item {
                 let mut object = self.draw_changed(drawing, changes, column)?;
                 marks_inside.append(&mut object.marks);
+                notes_inside.append(&mut object.notes);
                 match drawing.placement {
                     Some(placement) => {
                         changed_anchor |= !changes.is_empty();
@@ -1053,6 +1086,7 @@ impl Flow<'_, '_> {
         let parts = Parts {
             lines,
             marks,
+            notes: notes_inside,
             floats,
         };
         let start = out.len();
@@ -1241,6 +1275,7 @@ impl Flow<'_, '_> {
         let Parts {
             lines,
             mut marks,
+            mut notes,
             mut floats,
         } = parts;
         let previous = column.previous.take().unwrap_or_default();
@@ -1281,7 +1316,7 @@ impl Flow<'_, '_> {
                 items.insert(0, rect(left, -between, right - left, between, color));
             }
             items.shrink_to_fit();
-            let mut notes = Vec::new();
+            let mut notes = std::mem::take(&mut notes);
             for note in line.notes {
                 match self.doc.notes.get(note).map(|note| note.kind) {
                     Some(NoteKind::Footnote) => notes.push(note),
@@ -1292,7 +1327,7 @@ impl Flow<'_, '_> {
                     _ => {}
                 }
             }
-            out.push(Strip {
+            let mut strip = Strip {
                 before: if first && !joined { between } else { 0 },
                 top_before: if first { spacing.top_before } else { 0 },
                 cell_before: if first { spacing.cell_before } else { 0 },
@@ -1320,7 +1355,9 @@ impl Flow<'_, '_> {
                 },
                 header: None,
                 hyphen: line.hyphenated.then_some(column.lines + i),
-            });
+            };
+            strip.take_references();
+            out.push(strip);
         }
         column.lines += count;
         column.previous = Some(Previous {
@@ -1372,6 +1409,8 @@ impl Spacing {
 struct Parts {
     lines: Vec<Line>,
     marks: Vec<Mark>,
+    /// Footnotes in its objects.
+    notes: Vec<usize>,
     floats: Vec<Float>,
 }
 

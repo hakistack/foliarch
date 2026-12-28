@@ -38,7 +38,14 @@ public sealed class Sheet(byte[] file, string? name = null, string? format = nul
     /// Name of the sheet, which can be hidden. By default it is the first one that is not.
     /// </param>
     public static Sheet FromFile(string path, string? name = null) =>
-        new(File.ReadAllBytes(path), name, Path.GetExtension(path).TrimStart('.'));
+        new(File.ReadAllBytes(path), name, TextFormat(path));
+
+    /// <summary>The extension if the content cannot tell the format, as that of other files does.</summary>
+    private static string? TextFormat(string path)
+    {
+        var extension = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+        return extension is "csv" or "tsv" ? extension : null;
+    }
 
     /// <summary>
     /// Only these cells, such as <c>A1:F40</c> or <c>A:F</c>, or those that the name of a table or of

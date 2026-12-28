@@ -22,7 +22,7 @@ use crate::xml::{child, children, color, get, is, is_true, number};
 /// Interior of points without a colour of their own.
 const FILL: Rgb = Rgb(0x99, 0xCC, 0xFF);
 /// Most points of a series.
-const MAX_POINTS: usize = 32_000;
+pub(super) const MAX_POINTS: usize = 32_000;
 /// Interiors that LibreOffice gives to the points of a series in turns.
 const COLORS: [Rgb; 12] = [
     Rgb(0x00, 0x45, 0x86),
@@ -181,7 +181,12 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
 
         if matches!(kind, GroupKind::Pie { .. } | GroupKind::Doughnut { .. }) {
             // `PieChart::createOneRing`
-            for index in 0..=values.len() {
+            let count = (values.len() + 1).min(self.points_left);
+            if count <= values.len() {
+                self.approximated("some of very many points of a chart have the same colour");
+            }
+            self.points_left -= count;
+            for index in 0..count {
                 if colored.contains(&index) {
                     continue;
                 }
@@ -209,7 +214,7 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
             _ => LineShape::Straight,
         };
         let trend_lines = self.trend_lines(n, &own, &name)?;
-        let error_bars = self.error_bars(n, &own)?;
+        let error_bars = self.error_bars(n, &own, values.len())?;
         Ok(Some(Series {
             name,
             values,
@@ -543,7 +548,12 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
         }))
     }
 
-    fn error_bars(&mut self, n: Node<'d, 'x>, own: &Chain<'d, 'x>) -> Result<Vec<ErrorBars>> {
+    fn error_bars(
+        &mut self,
+        n: Node<'d, 'x>,
+        own: &Chain<'d, 'x>,
+        count: usize,
+    ) -> Result<Vec<ErrorBars>> {
         let mut out = Vec::new();
         let bars = children(Some(n), "chart:error-indicator").take(2);
         let bars = bars.map(|n| (get(n, "chart:dimension") == Some("x"), self.style(n)));
@@ -569,10 +579,7 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
                     let down = value("chart:error-upper-limit").unwrap_or(0.0);
                     match up == down {
                         true => ErrorAmount::Fixed(up),
-                        false => ErrorAmount::Each(
-                            vec![Some(up); MAX_POINTS],
-                            vec![Some(down); MAX_POINTS],
-                        ),
+                        false => ErrorAmount::Each(vec![Some(up); count], vec![Some(down); count]),
                     }
                 }
                 "percentage" => {

@@ -126,6 +126,11 @@ pub(crate) fn measure(value: &str) -> Option<Twips> {
     integer(value).map(|value| limited(Twips(value)))
 }
 
+/// A number of half points, or a length with a unit suffix.
+pub(super) fn half_points(value: &str) -> Option<i32> {
+    integer(value).or_else(|| measure(value).map(|length| length.0 / 10))
+}
+
 /// A length attribute.
 pub(super) fn length(node: Node, name: &str) -> Option<Twips> {
     attr(node, name).and_then(measure)

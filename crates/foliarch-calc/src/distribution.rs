@@ -276,17 +276,21 @@ fn result(name: &str, count: usize, v: [f64; 6]) -> Outcome {
         }
         "BINOM.INV" | "CRITBINOM" => {
             let all = a.trunc();
-            checked(all >= 0.0 && is_part(b) && is_part(c), &|| {
-                let (mut from, mut to) = (0.0, all);
-                while from < to {
-                    let middle = ((from + to) / 2.0f64).floor();
-                    match binomial_sum(middle, all, b) >= c {
-                        true => to = middle,
-                        false => from = middle + 1.0,
+            // Beyond it, the sums are not exact enough to find a whole number.
+            checked(
+                (0.0..=1e10).contains(&all) && is_part(b) && is_part(c),
+                &|| {
+                    let (mut from, mut to) = (0.0, all);
+                    while from < to {
+                        let middle = ((from + to) / 2.0f64).floor();
+                        match binomial_sum(middle, all, b) >= c {
+                            true => to = middle,
+                            false => from = middle + 1.0,
+                        }
                     }
-                }
-                to
-            })
+                    to
+                },
+            )
         }
         "NEGBINOM.DIST" | "NEGBINOMDIST" => {
             let (lost, won) = (a.trunc(), b.trunc());

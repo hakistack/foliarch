@@ -224,7 +224,7 @@ impl<'a> ChartReader<'a, '_> {
             out.text = self.font(font.word(0), flags & 1 != 0, color);
         }
         if let Some(format) = node.child(FORMAT) {
-            out.format = self.styles.code(format.word(0));
+            out.format = self.styles.code(format.word(0)).to_string();
         }
 
         if has_names {

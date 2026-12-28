@@ -21,6 +21,10 @@ use crate::records::{
 
 /// Items of vector images that a document can have in all.
 const MAX_IMAGE_ITEMS: usize = 10_000_000;
+/// Room for the shapes of a document: each takes some, and so does each byte of its
+/// points and texts. A small file can show the same shape many times.
+const MAX_SHAPE_SPACE: usize = 40_000_000;
+const SHAPE_SPACE: usize = 100;
 /// Longest side of an object. Word allows 22 inches.
 pub const MAX_SIDE: i32 = 20 * 1440 * 4;
 
@@ -61,6 +65,10 @@ pub trait Host<'a> {
 /// Reads a shape, picture or group of this size with its flips and rotation.
 pub fn object<'a, H: Host<'a>>(host: &mut H, shape: &Shape<'a>, size: [Twips; 2]) -> Drawing {
     let properties = &shape.properties;
+    if !host.painter().take_space(properties) {
+        let nothing = DrawingContent::Shape(Outlines::default());
+        return Drawing::new(nothing, size[0], size[1]);
+    }
     let content = if let Some(own) = host.content(shape, size) {
         own
     } else if shape.is_group() {
@@ -133,6 +141,9 @@ fn group<'a, H: Host<'a>>(host: &mut H, shape: &Shape<'a>, size: [Twips; 2]) -> 
         let Some(place) = member.place else {
             continue;
         };
+        if host.painter().is_exhausted() {
+            break;
+        }
         let edge = |i: usize| {
             let axis = i % 2;
             let edge = (f64::from(place[i]) - space[axis]) * scale[axis];
@@ -212,6 +223,7 @@ pub fn text_box(properties: &Properties, area: [f32; 4], blocks: Arc<[Block]>) -
 }
 
 /// Draws what does not depend on the program.
+#[derive(Debug)]
 pub struct Painter<'a> {
     /// Entries for the pictures of the document.
     pub pictures: Vec<&'a [u8]>,
@@ -225,6 +237,7 @@ pub struct Painter<'a> {
     image_items: usize,
     image_bytes: u64,
     recolor_pixels: u64,
+    shape_space: usize,
     /// What could not be drawn as the document says.
     pub diagnostics: Diagnostics,
 }
@@ -242,6 +255,7 @@ impl<'a> Painter<'a> {
             image_items: MAX_IMAGE_ITEMS,
             image_bytes: limits.max_expanded_bytes,
             recolor_pixels: limits.max_image_pixels.saturating_mul(4),
+            shape_space: MAX_SHAPE_SPACE,
             diagnostics: Diagnostics::default(),
         }
     }
@@ -254,6 +268,28 @@ impl<'a> Painter<'a> {
     fn approximated(&mut self, code: &'static str, message: impl Into<String>) {
         let kind = DiagnosticKind::Approximated;
         self.diagnostics.report(kind, code, message);
+    }
+
+    /// Whether the document has more shapes than can be drawn.
+    pub fn is_exhausted(&self) -> bool {
+        self.shape_space == 0
+    }
+
+    /// Makes room for a shape. Returns `false` if there is none.
+    fn take_space(&mut self, properties: &Properties) -> bool {
+        /// Points, how they are joined, those for wrapping, and text along a shape.
+        const LONG: [u16; 4] = [0x145, 0x146, 0x383, 0xC0];
+        if self.is_exhausted() {
+            return false;
+        }
+        let sizes = LONG.map(|number| properties.data(number).map_or(0, <[u8]>::len));
+        let size = SHAPE_SPACE + sizes.iter().sum::<usize>();
+        self.shape_space = self.shape_space.saturating_sub(size);
+        if self.is_exhausted() {
+            let message = "the shapes of a document are too complex; the rest was left out";
+            self.unsupported("art.shape", message);
+        }
+        !self.is_exhausted()
     }
 
     /// The image whose record is given, with the line and fill of its shape.
@@ -307,6 +343,9 @@ impl<'a> Painter<'a> {
             });
         };
         let halos: Vec<_> = shadow(properties).into_iter().collect();
+        if fill.is_none() && !halos.is_empty() {
+            self.unsupported("art.shadow", "the shadow of a picture was left out");
+        }
         if fill.is_none() && line.0.is_none() {
             return content;
         }

@@ -41,7 +41,7 @@ use krilla::tagging::{Artifact, ContentTag, SpanTag};
 use krilla::text::{Font, GlyphId, KrillaGlyph, Tag};
 use krilla::{Data, Document, SerializeSettings};
 
-pub use standard::{Archive, Standards};
+pub use standard::{Archive, ParseStandardsError, Standards};
 use tags::{Piece, Tags};
 
 /// Width of the outline of hollow letters, in points.
@@ -65,6 +65,10 @@ pub fn image_size(data: &[u8]) -> Option<[f32; 2]> {
 ///
 /// Images that cannot be decoded are left out and reported. A document that cannot follow the
 /// standards is an error.
+///
+/// # Errors
+///
+/// Fails if the document cannot follow the standards or cannot be written.
 pub fn export_pdf(
     layout: &Layout,
     metadata: &Metadata,
@@ -97,6 +101,10 @@ pub fn export_pdf(
 /// does. Those that nothing refers to are never in memory together.
 ///
 /// `lay_out` gives finished pages to the sink, if there is one, and returns the rest.
+///
+/// # Errors
+///
+/// Fails as `lay_out` and [`export_pdf`] do.
 pub fn write_pdf<'l>(
     standards: Standards,
     limits: &Limits,
@@ -892,6 +900,9 @@ fn pdf_metadata(source: &Metadata, standards: Standards) -> krilla::metadata::Me
     out
 }
 
+/// Most pixels of a GIF file that krilla unpacks: its decoder stops at 50 MB.
+const MAX_GIF_PIXELS: usize = 12_500_000;
+
 /// Reads an image's header; the pixels are decoded when the PDF is written.
 fn decode(data: &Arc<[u8]>, max_pixels: u64) -> Result<Image, String> {
     let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(data.clone());
@@ -902,10 +913,17 @@ fn decode(data: &Arc<[u8]>, max_pixels: u64) -> Result<Image, String> {
     };
     // krilla unpacks every image but a JPEG at once, and takes the memory for
     // the size that the file claims.
+    let mut count = 0;
     if let Ok(size) = imagesize::blob_size(data) {
         check(size.width as u64, size.height as u64)?;
+        count = size.width * size.height;
     }
     let image = match &**data {
+        [b'G', b'I', b'F', b'8', ..] if count > MAX_GIF_PIXELS => {
+            let image = foliarch_image::pixels(data, max_pixels)?;
+            let pixels = image.pixels.into_flattened();
+            Ok(Image::from_rgba8(pixels, image.width, image.height))
+        }
         [0x89, b'P', b'N', b'G', ..] => Image::from_png(blob, false),
         [0xFF, 0xD8, ..] => Image::from_jpeg(blob, false),
         [b'G', b'I', b'F', b'8', ..] => Image::from_gif(blob, false),
@@ -1458,10 +1476,15 @@ fn around(points: impl IntoIterator<Item = [f32; 2]>) -> Area {
     }
 }
 
+/// Keeps a coordinate in the range that `pdf-writer` counts with. It overflows at -2^31.
+fn coordinate(value: f32) -> f32 {
+    value.clamp(-1e9, 1e9)
+}
+
 fn outline(area: Area, steps: &[PathCommand]) -> Option<krilla::geom::Path> {
     let at = |[x, y]: [f32; 2]| {
         let (x, y) = (area.x + x * area.width, area.y + y * area.height);
-        (x / 20.0, y / 20.0)
+        (coordinate(x / 20.0), coordinate(y / 20.0))
     };
     let mut path = PathBuilder::new();
     // Without a start, which damaged files can lack, the PDF would be invalid.

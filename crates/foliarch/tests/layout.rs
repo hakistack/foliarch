@@ -471,6 +471,37 @@ fn long_footnotes_follow_each_other() {
 }
 
 #[test]
+fn notes_of_a_high_row_and_of_what_floats_are_all_shown() {
+    let refers = |props: &str, id: usize| {
+        format!(
+            r#"<w:p><w:pPr>{props}</w:pPr><w:r><w:t>t{id}</w:t></w:r><w:r><w:footnoteReference w:id="{id}"/></w:r></w:p>"#
+        )
+    };
+    let table = |props: &str, content: &str| {
+        format!(
+            r#"<w:tbl><w:tblPr>{props}</w:tblPr><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc><w:tcPr/>{content}</w:tc></w:tr></w:tbl>"#
+        )
+    };
+    let rows: String = (0..30).map(|id| refers("", id)).collect();
+    let floats =
+        r#"<w:tblpPr w:vertAnchor="text" w:horzAnchor="margin" w:tblpX="100" w:tblpY="100"/>"#;
+    let frame = r#"<w:framePr w:w="2000" w:wrap="around" w:vAnchor="text" w:hAnchor="page" w:x="5000" w:y="200"/>"#;
+    let body = table("", &rows) + &p("", "between") + &table(floats, &refers("", 30));
+    let body = body + &p("", "anchor") + &refers(frame, 31) + &p("", "end");
+    let notes: String = (0..32)
+        .map(|id| {
+            let text = p("", &format!("n{id}"));
+            format!(r#"<w:footnote w:id="{id}">{text}</w:footnote>"#)
+        })
+        .collect();
+    let found = lay_out(&Docx::new(body).part("footnotes", notes));
+    for id in 0..32 {
+        let note = word(&found, &format!("n{id}"));
+        assert!(note.y < BOTTOM + 20.0, "{note:?}");
+    }
+}
+
+#[test]
 fn footnotes_can_be_numbered_anew_on_every_page() {
     let rules =
         r#"<w:footnotePr><w:numStart w:val="4"/><w:numRestart w:val="eachPage"/></w:footnotePr>"#;

@@ -28,6 +28,7 @@ const WORDS_SHARE: f32 = 0.07;
 
 /// A passage that may answer a question.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Answer {
     /// Id of its document.
     pub id: String,

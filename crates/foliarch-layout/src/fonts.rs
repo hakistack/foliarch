@@ -222,6 +222,14 @@ pub struct FontLibrary {
     cache: Mutex<FaceCache>,
 }
 
+impl std::fmt::Debug for FontLibrary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontLibrary")
+            .field("faces", &self.ordered.len())
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Default)]
 struct FaceCache {
     faces: HashMap<ID, Option<Arc<Face>>>,
@@ -238,6 +246,10 @@ impl FaceCache {
 impl FontLibrary {
     /// Lists fonts without loading them: those the operating system knows if
     /// `system` is set, and those below `directories`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if no font is found.
     pub fn new(system: bool, directories: &[impl AsRef<Path>]) -> Result<Self> {
         let mut db = Database::new();
         directories.iter().for_each(|dir| db.load_fonts_dir(dir));
@@ -376,6 +388,16 @@ pub struct Face {
     /// Lines below and through text.
     pub(crate) underline: TextLine,
     pub(crate) strikeout: TextLine,
+}
+
+impl std::fmt::Debug for Face {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Face")
+            .field("index", &self.index)
+            .field("weight", &self.weight)
+            .field("units_per_em", &self.units_per_em)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Position of a line that goes with text, as fractions of the em.
@@ -611,7 +633,7 @@ fn line_metrics(font: &Font) -> (f32, f32, f32) {
 pub struct FontId(usize);
 
 /// A face as one document uses it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct DocumentFont {
     /// The face.
     pub face: Arc<Face>,
@@ -670,6 +692,14 @@ pub struct FontSet<'l> {
     /// What shaping prepares for a font, script, language and features, which
     /// takes longer than shaping a word.
     plans: RefCell<HashMap<FontId, Vec<ShapePlan>>>,
+}
+
+impl std::fmt::Debug for FontSet<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontSet")
+            .field("fonts", &self.fonts)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'l> FontSet<'l> {
@@ -823,6 +853,10 @@ impl<'l> FontSet<'l> {
     /// Finds the font for a requested family, reporting a substitution. A
     /// substitute has a glyph for `sample`, a character with its language,
     /// when an installed font does. Several families are divided by semicolons.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no font that can stand in for the family.
     pub fn select(
         &mut self,
         family: &str,

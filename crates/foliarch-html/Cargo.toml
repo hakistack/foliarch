@@ -5,12 +5,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 cssparser.workspace = true
 encoding_rs.workspace = true
 foliarch-core.workspace = true
-foliarch-image.workspace = true
 foliarch-layout.workspace = true
 foliarch-pdf.workspace = true
 html5ever.workspace = true

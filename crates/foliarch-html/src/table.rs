@@ -3,8 +3,11 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use foliarch_core::Result;
-use taffy::{AvailableSpace, Baselines, LayoutInput, LayoutOutput, RequestedAxis, RunMode};
+use foliarch_core::{Error, Result};
+use taffy::{
+    AvailableSpace, Baselines, LayoutInput, LayoutOutput, OofCandidates, OofPositioningArea, Point,
+    RequestedAxis, RunMode,
+};
 
 use crate::boxes::{BoxId, Boxes, Kind, Piece};
 use crate::counters::Counters;
@@ -14,8 +17,11 @@ use crate::dom::NodeId;
 use crate::layout::{Tree, right_edge};
 use crate::pages::shows;
 
-/// Rows and columns that cells can go over.
-const MAX_COLUMNS: usize = 10_000;
+/// Most columns of a table.
+pub(crate) const MAX_COLUMNS: usize = 10_000;
+
+/// Most places of lines that cells share, which are rows times columns.
+const MAX_SHARED: usize = 1 << 24;
 
 /// Rows from which the body of a table is laid out in parts.
 pub(crate) const LONG: usize = 5000;
@@ -224,7 +230,6 @@ impl Table {
                 }
             };
             cell.down = cell.down.min(end - cell.row).max(1);
-            cell.across = cell.across.min(MAX_COLUMNS);
         }
         if order.iter().enumerate().any(|(new, old)| new != *old) {
             let mut places = vec![0; order.len()];
@@ -301,8 +306,14 @@ impl Shared {
     }
 
     /// Finds the strongest line for each place.
-    pub fn new(table: &Table, style: &Style, styles: impl Fn(BoxId) -> Rc<Style>) -> Self {
+    pub fn new(table: &Table, style: &Style, styles: impl Fn(BoxId) -> Rc<Style>) -> Result<Self> {
         let (columns, rows) = (table.width, table.rows.len());
+        if (rows + 1).saturating_mul(columns + 1) > MAX_SHARED {
+            return Err(Error::LimitExceeded {
+                limit: "cells of a table with collapsed borders",
+                max: MAX_SHARED as u64,
+            });
+        }
         let mut own = Self {
             across: vec![Border::NONE; (rows + 1) * columns],
             down: vec![Border::NONE; rows * (columns + 1)],
@@ -370,7 +381,7 @@ impl Shared {
                 }
             }
         }
-        own
+        Ok(own)
     }
 
     /// Halves of the lines around a cell, which take space inside of it: top, right,
@@ -462,6 +473,8 @@ pub(crate) struct RowSizes {
     depths: Vec<f32>,
     /// Sizes of the cells that have their boxes.
     natural: Vec<CellSize>,
+    /// Boxes in cells whose place depends on what is around the table.
+    outside: Vec<(BoxId, OofCandidates)>,
     edge: f32,
     shows: Vec<Shows>,
 }
@@ -666,6 +679,14 @@ impl<'l> Tree<'_, 'l> {
             let end = (cell.column + cell.across).min(columns.len());
             let columns = &mut columns[cell.column..end];
             let gaps = gap * columns.len().saturating_sub(1) as f32;
+            if let (true, Some(px)) = (is_fixed, own.px) {
+                let is_open = |own: &Column| own.px.is_none() && own.fraction.is_none();
+                let known: f32 = columns.iter().filter_map(|column| column.px).sum();
+                let open = columns.iter().filter(|column| is_open(column)).count();
+                for column in columns.iter_mut().filter(|column| is_open(column)) {
+                    column.px = Some((px - gaps - known).max(0.0) / open as f32);
+                }
+            }
             if let Some(whole) = own.fraction {
                 let known: f32 = columns.iter().filter_map(|column| column.fraction).sum();
                 let open = columns
@@ -769,11 +790,21 @@ impl<'l> Tree<'_, 'l> {
     }
 
     /// Lays out a cell in its columns.
-    fn cell_size(&mut self, cell: &TableCell, widths: &[f32], gap: f32) -> CellSize {
+    fn cell_size(
+        &mut self,
+        cell: &TableCell,
+        widths: &[f32],
+        gap: f32,
+        outside: &mut Vec<(BoxId, OofCandidates)>,
+    ) -> CellSize {
         let end = (cell.column + cell.across).min(widths.len());
         let own: f32 = widths[cell.column..end].iter().sum();
         let own = own + gap * (end - cell.column).saturating_sub(1) as f32;
-        let output = self.lay(cell.index, Some(own), None, own);
+        let mut output = self.lay(cell.index, Some(own), None, own);
+        let inside = output.oof_candidates.take();
+        if !inside.is_empty() {
+            outside.push((cell.index, inside));
+        }
         let style = &self.boxes.all[cell.index].style;
         let own = match style.height {
             Size::Length(length) => length.fixed().unwrap_or(0.0),
@@ -814,6 +845,7 @@ impl<'l> Tree<'_, 'l> {
             lines: vec![0.0; rows],
             depths: vec![0.0; rows],
             natural: Vec::with_capacity(table.cells.len()),
+            outside: Vec::new(),
             edge: f32::NEG_INFINITY,
             shows: vec![Shows::Nothing; if table.is_long { rows } else { 0 }],
             widths,
@@ -821,7 +853,7 @@ impl<'l> Tree<'_, 'l> {
         let is_rtl = self.boxes.all[id].style.text.rtl;
         self.each_part(id, table, rows, &mut |tree, cells, is_apart| {
             for cell in cells {
-                let size = tree.cell_size(cell, &own.widths, grid.gap);
+                let size = tree.cell_size(cell, &own.widths, grid.gap, &mut own.outside);
                 if is_final {
                     tree.forget(cell.index);
                 }
@@ -910,7 +942,7 @@ impl<'l> Tree<'_, 'l> {
         let widths: Vec<f32> = grid.ltr.iter().map(|[_, width]| *width).collect();
         let sizes = cells
             .iter()
-            .map(|cell| self.cell_size(cell, &widths, grid.gap));
+            .map(|cell| self.cell_size(cell, &widths, grid.gap, &mut Vec::new()));
         let sizes: Vec<_> = sizes.collect();
         let mut from = 0;
         for row in cells.chunk_by(|a, b| a.row == b.row) {
@@ -1048,11 +1080,13 @@ impl<'l> Tree<'_, 'l> {
         // Captions are as wide as the table.
         let mut y = 0.0;
         let mut below = Vec::new();
+        let mut outside = Vec::new();
         for caption in &table.captions {
             let is_below = self.boxes.all[*caption].style.text.caption_below;
             let own = self.boxes.all[*caption].style.clone();
             let sides = [0, 1, 2, 3].map(|side| own.margin[side].map_or(0.0, |own| own.at(width)));
-            let size = self.lay(*caption, Some(width - sides[1] - sides[3]), None, width);
+            let mut size = self.lay(*caption, Some(width - sides[1] - sides[3]), None, width);
+            outside.push((*caption, size.oof_candidates.take()));
             match is_below {
                 true => below.push((*caption, sides, size.size.height)),
                 false => {
@@ -1164,11 +1198,36 @@ impl<'l> Tree<'_, 'l> {
             grid.shows.clone_from(&sizes.shows);
             self.nodes[id].grid = Some(Rc::new(grid));
         }
-        LayoutOutput::from_sizes_and_baselines(
+        let mut output = LayoutOutput::from_sizes_and_baselines(
             taffy::Size { width, height },
             taffy::ScrollableOverflow::ZERO,
             Baselines::from_first(baseline),
-        )
+        );
+        if is_final {
+            outside.extend(sizes.outside.iter().cloned());
+            for (own, mut inside) in outside {
+                let node = &self.nodes[own];
+                let Point { x, y } = node.layout.location;
+                let y = y + node.shift;
+                inside.translate(Point { x, y });
+                output.oof_candidates.append(&mut inside);
+            }
+            let [above, at_right, below, at_left] = match self.nodes[id].shared {
+                Some(_) => [0.0; 4],
+                None => style.border_widths(),
+            };
+            output.oof_positioning_area = Some(OofPositioningArea {
+                size: taffy::Size {
+                    width: width - at_left - at_right,
+                    height: height - above - below,
+                },
+                offset: Point {
+                    x: at_left,
+                    y: above,
+                },
+            });
+        }
+        output
     }
 }
 

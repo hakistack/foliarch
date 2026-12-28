@@ -57,6 +57,30 @@ fn characters_of_symbol_fonts_are_extracted_as_unicode() {
 }
 
 #[test]
+fn text_that_word_offers_instead_of_something_newer_is_shown() {
+    let choice = |other: &str, text: &str| {
+        format!(
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w16se">{other}</mc:Choice><mc:Fallback>{text}</mc:Fallback></mc:AlternateContent>"#
+        )
+    };
+    let run = choice("<w:tab/>", "<w:t>:-)</w:t>");
+    let paragraph = choice("", "<w:r><w:t>whole</w:t></w:r>");
+    // What a prefix stands for decides, not the prefix.
+    let shape = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+    let newer = choice("<w:r><w:t>newer</w:t></w:r>", "<w:r><w:t>older</w:t></w:r>");
+    let known = format!(r#"<w:p xmlns:w16se="{shape}">{newer}</w:p>"#);
+    let unknown = newer.replace(r#"Requires="w16se""#, r#"xmlns:wps="urn:x" Requires="wps""#);
+    let body = format!(
+        "<w:p><w:r><w:t>Hi</w:t>{run}</w:r></w:p><w:p>{paragraph}</w:p>{known}<w:p>{unknown}</w:p>"
+    );
+    let text = engine().convert(&Docx::new(body).build(), &to(Format::Txt));
+    assert_eq!(
+        String::from_utf8(text.unwrap().0).unwrap(),
+        "Hi:-)\nwhole\nnewer\nolder\n"
+    );
+}
+
+#[test]
 fn embedded_documents_join_the_text_with_their_own_lists_and_notes() {
     let numbering = |text: &str, format: &str| {
         format!(
@@ -139,6 +163,16 @@ fn accepted_changes_leave_the_final_text() {
     let convert = |input: &[u8], options| engine().convert(input, &options).unwrap().0;
     let text = convert(&input, to(Format::Txt));
     assert_eq!(String::from_utf8(text).unwrap(), "1. one\n2. new\nkept\n");
+
+    // Only a paragraph takes the text of one whose mark is gone, and no cell or table.
+    let mark = format!("<w:rPr>{gone}</w:rPr>");
+    let cells = |mark: &str| {
+        let [first, second] = [p(mark, "a"), p("", "b")].map(|text| format!("<w:tc>{text}</w:tc>"));
+        format!("<w:tbl><w:tblPr/><w:tr>{first}{second}</w:tr></w:tbl>")
+    };
+    let body = cells(&mark) + &p(&mark, "c") + &cells("") + &p(&mark, "d") + &p("", "e");
+    let text = convert(&Docx::new(body).build(), to(Format::Txt));
+    assert_eq!(String::from_utf8(text).unwrap(), "a\nb\nc\na\nb\nde\n");
 
     // Pages show the changes, unless the caller or the document says no.
     let shown = convert(&input, to(Format::Pdf));

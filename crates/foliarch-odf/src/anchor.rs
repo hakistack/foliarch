@@ -206,11 +206,11 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
         let own = drawing.width.0;
         let left = match look.get("style:horizontal-pos").unwrap_or("from-left") {
             "left" | "inside" => distance[0].0,
-            "center" => (width - own) / 2,
-            "right" | "outside" => width - own - distance[2].0,
+            "center" => width.saturating_sub(own) / 2,
+            "right" | "outside" => width.saturating_sub(own).saturating_sub(distance[2].0),
             _ => x.0,
         };
-        let horizontal = (across, Offset::Fixed(Twips(from + left)));
+        let horizontal = (across, Offset::Fixed(Twips(from.saturating_add(left))));
 
         let above = match props.space_before {
             Some(ParagraphSpace::Fixed(above)) => above.0,
@@ -436,9 +436,11 @@ fn raise(look: &Look, height: Twips, y: Option<Twips>, size: Twips) -> Twips {
         Some("line" | "char" | "text")
     );
     Twips(match look.get("style:vertical-pos") {
-        Some("from-top") => y.map_or(0, |y| -y.0 - height),
+        Some("from-top") => y.map_or(0, |y| y.0.saturating_neg().saturating_sub(height)),
         // Without a style, zero is no position.
-        None => y.filter(|y| y.0 < 0).map_or(0, |y| -y.0 - height),
+        None => y
+            .filter(|y| y.0 < 0)
+            .map_or(0, |y| y.0.saturating_neg().saturating_sub(height)),
         Some("top") if is_line => ascent - height,
         Some("middle") if is_line => (ascent - descent - height) / 2,
         Some("bottom") if is_line => -descent,

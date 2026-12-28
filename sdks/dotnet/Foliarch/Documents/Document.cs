@@ -313,7 +313,7 @@ public sealed class Document(string? title = null) : Pages<Document>
     public void Save(string path)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        File.WriteAllBytes(path, ToPdf());
+        OutputFile.Write(path, ToPdf());
     }
 
     internal (ReadOnlyMemory<byte> Document, byte[] Files) Write()

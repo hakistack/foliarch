@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use foliarch_core::scan::{PagePicture, Scan, ScanPage, TextLine, TextWord};
 use foliarch_core::word::Metadata;
@@ -18,10 +19,10 @@ use hayro::hayro_syntax::object::Dict;
 use hayro::hayro_syntax::page::Page;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::vello_cpu::kurbo::{Affine, BezPath, Rect, Vec2};
+use hayro::vello_cpu::kurbo::{Affine, BezPath, Point, Rect, Vec2};
 use hayro::{RenderCache, RenderSettings, render};
 
-use crate::{read_pages, too_many_pages};
+use crate::{check_time, read_pages, scaled, too_many_pages};
 
 /// Dots per point of a page that is read, for 150 to 300 dots per inch.
 const DENSITY: std::ops::RangeInclusive<f32> = 150.0 / 72.0..=300.0 / 72.0;
@@ -43,6 +44,11 @@ const CELL_GAP: f64 = 1.2;
 
 /// Reads a PDF file. The text of a page comes from the file if it is there.
 /// Otherwise the picture of the page is read.
+///
+/// # Errors
+///
+/// Fails if the file is damaged, is encrypted or exceeds one of the limits, and if a page is only
+/// a picture and nothing can read it.
 pub fn import_pdf(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Result<Scan> {
     let file: Arc<[u8]> = bytes.into();
     let pdf = open(file.clone())?;
@@ -62,7 +68,9 @@ pub fn import_pdf(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Res
     };
     let mut densities = Vec::new();
     let mut waiting = Vec::new();
+    let started = Instant::now();
     for (index, page) in pages.iter().enumerate() {
+        check_time(started, limits)?;
         let content = content(page, &settings);
         let has_text = content.is_text(page);
         if !has_text {
@@ -71,14 +79,15 @@ pub fn import_pdf(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Res
         densities.push(content.density);
         scan.has_extras |= page.raw().contains_key("Annots");
         let (width, height) = page.render_dimensions();
+        let unit = user_unit(page);
         scan.pages.push(ScanPage {
-            size: [width, height].map(|v| Twips((v * 20.0).round() as i32)),
+            size: [width, height].map(|v| Twips((v * unit * 20.0).round() as i32)),
             picture: PagePicture::Pdf {
                 file: file.clone(),
                 index,
                 has_text,
             },
-            lines: content.lines(),
+            lines: scaled(content.lines(), unit),
             is_unread: !has_text && reader.is_none(),
         });
     }
@@ -91,11 +100,19 @@ pub fn import_pdf(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Res
                 density.clamp(*DENSITY.start(), *DENSITY.end())
             });
             let picture = picture(page, density, &cache, &settings, limits)?;
-            let twips = page.render_dimensions().0 * 20.0 / picture.width as f32;
+            let width = page.render_dimensions().0 * user_unit(page);
+            let twips = width * 20.0 / picture.width as f32;
             Ok((picture, twips))
         })?;
     }
     Ok(scan)
+}
+
+/// Points in a unit of a page. Large plans have more than one.
+fn user_unit(page: &Page) -> f32 {
+    let unit = page.raw().get::<f32>("UserUnit");
+    unit.filter(|unit| (0.01..=100.0).contains(unit))
+        .unwrap_or(1.0)
 }
 
 fn open(file: Arc<[u8]>) -> Result<Pdf> {
@@ -108,6 +125,10 @@ fn open(file: Arc<[u8]>) -> Result<Pdf> {
 
 /// Draws a page of a PDF file, counted from 0, and returns a PNG file. A page that
 /// would have more pixels than the limit gets fewer dots per inch.
+///
+/// # Errors
+///
+/// Fails if the file is damaged or does not have the page.
 pub fn draw_page(
     bytes: &[u8],
     page: usize,
@@ -147,10 +168,20 @@ fn picture<'a>(
 ) -> Result<Raster> {
     let (width, height) = page.render_dimensions();
     // A picture that fits exactly stays sharp.
-    let most = (limits.max_image_pixels as f32 / (width * height).max(1.0)).sqrt();
+    let most = limits.max_image_pixels as f32 / (width * height).max(1.0);
+    // Less than the root, as both sides are rounded.
+    let most = most.sqrt() * 0.9999;
     let longest = f32::from(u16::MAX) / width.max(height).max(1.0);
     let scale = density.min(most).min(longest);
-    let size = [width, height].map(|v| (v * scale).round().clamp(1.0, 65535.0) as u16);
+    let size = [width, height].map(|v| {
+        let pixels = v * scale;
+        let whole = if scale < density {
+            pixels.floor()
+        } else {
+            pixels.round()
+        };
+        whole.clamp(1.0, 65535.0) as u16
+    });
     let settings_of_page = RenderSettings {
         x_scale: f32::from(size[0]) / width,
         y_scale: f32::from(size[1]) / height,
@@ -211,7 +242,9 @@ impl Content {
         let known = self.letters.iter().filter(|l| !l.text.trim().is_empty());
         let known = known.count();
         if known + self.unknown == 0 {
-            return self.pictures == 0.0 && self.paths < DRAWN;
+            // Many blanks are letters whose meaning the file tells wrongly.
+            let is_blank = self.letters.len() < FEW;
+            return is_blank && self.pictures == 0.0 && self.paths < DRAWN;
         }
         let is_covered = self.pictures > f64::from(width * height) / 2.0;
         let least = match (is_covered, self.is_hidden) {
@@ -256,19 +289,62 @@ impl Content {
 /// Puts the letters of Hebrew and Arabic lines, which a page lists from left to
 /// right, in the order of reading.
 fn turn_leftward(line: &mut TextLine) {
-    let is_leftward = |c: char| matches!(c, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}');
     let letters = line.words.iter().flat_map(|word| word.text.chars());
     let (leftward, others): (Vec<_>, Vec<_>) = letters
         .filter(|c| c.is_alphabetic())
         .partition(|c| is_leftward(*c));
     for word in &mut line.words {
         if word.text.contains(is_leftward) {
-            word.text = word.text.chars().rev().collect();
+            word.text = turned(&word.text);
         }
     }
     if leftward.len() > others.len() {
-        line.words.reverse();
+        let is_latin = |word: &TextWord| {
+            let mut letters = word.text.chars().filter(|c| c.is_alphabetic());
+            !word.text.contains(is_leftward) && letters.next().is_some()
+        };
+        let is_number = |word: &TextWord| {
+            !word.text.contains(is_leftward) && word.text.contains(char::is_numeric)
+        };
+        // Words of other languages keep their order, with the numbers after them.
+        let words = std::mem::take(&mut line.words);
+        let mut runs: Vec<Vec<TextWord>> = Vec::new();
+        for word in words {
+            match runs.last_mut() {
+                Some(run) if is_latin(&run[0]) && (is_latin(&word) || is_number(&word)) => {
+                    run.push(word);
+                }
+                _ => runs.push(vec![word]),
+            }
+        }
+        line.words = runs.into_iter().rev().flatten().collect();
     }
+}
+
+/// Whether a letter is of a script that goes from right to left.
+fn is_leftward(c: char) -> bool {
+    matches!(c, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}')
+}
+
+/// Turns a word around, but not the numbers and the letters of other scripts in it.
+fn turned(word: &str) -> String {
+    let mut out: Vec<char> = word.chars().rev().collect();
+    let goes_right = |c: char| c.is_numeric() || c.is_alphabetic() && !is_leftward(c);
+    let mut at = 0;
+    while at < out.len() {
+        let mut end = at;
+        while end < out.len() {
+            let is_between = end > at && ".,:/-+".contains(out[end]);
+            let goes_on = out.get(end + 1).is_some_and(|c| goes_right(*c));
+            if !goes_right(out[end]) && !(is_between && goes_on) {
+                break;
+            }
+            end += 1;
+        }
+        out[at..end].reverse();
+        at = end.max(at + 1);
+    }
+    out.into_iter().collect()
 }
 
 /// Letters on one baseline, in points.
@@ -358,7 +434,7 @@ impl<'a> Device<'a> for Content {
         glyph: &Glyph<'a>,
         transform: Affine,
         glyph_transform: Affine,
-        _: &Paint<'a>,
+        paint: &Paint<'a>,
         mode: &GlyphDrawMode,
     ) {
         let [a, b, c, d, x, y] = (transform * glyph_transform).as_coeffs();
@@ -379,17 +455,27 @@ impl<'a> Device<'a> for Content {
             return;
         }
         self.is_hidden |= matches!(mode, GlyphDrawMode::Invisible);
+        let at = Vec2::new(x, y);
+        let along = right / right.hypot();
         let width = match glyph {
-            Glyph::Outline(glyph) => glyph.advance_width(),
-            Glyph::Type3(_) => None,
+            Glyph::Outline(glyph) => glyph.advance_width().map(|width| f64::from(width) / EM),
+            // The width that the font says is not known here, but where the letter ends.
+            Glyph::Type3(glyph) => {
+                let mut ink = Ink {
+                    at,
+                    along,
+                    end: 0.0,
+                };
+                glyph.interpret(&mut ink, transform, glyph_transform, paint);
+                (ink.end > 0.0).then_some(ink.end / right.hypot())
+            }
         };
-        let width = width.map_or(0.5, |width| f64::from(width) / EM);
         self.letters.push(Letter {
             text: text.replace(char::is_control, " "),
-            at: Vec2::new(x, y),
-            along: right / right.hypot(),
+            at,
+            along,
             size,
-            width: width.clamp(0.0, 5.0) * right.hypot(),
+            width: width.unwrap_or(0.5).clamp(0.0, 5.0) * right.hypot(),
         });
     }
 
@@ -409,6 +495,59 @@ impl<'a> Device<'a> for Content {
         self.paths += 1;
     }
 
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn pop_clip_path(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+}
+
+/// How far what is drawn goes from a place in one direction.
+struct Ink {
+    at: Vec2,
+    along: Vec2,
+    end: f64,
+}
+
+impl Ink {
+    fn add(&mut self, area: Rect, transform: Affine) {
+        for (x, y) in [
+            (area.x0, area.y0),
+            (area.x1, area.y0),
+            (area.x0, area.y1),
+            (area.x1, area.y1),
+        ] {
+            let corner = (transform * Point::new(x, y)).to_vec2();
+            let end = (corner - self.at).dot(self.along);
+            self.end = if end.is_finite() {
+                self.end.max(end)
+            } else {
+                self.end
+            };
+        }
+    }
+}
+
+impl<'a> Device<'a> for Ink {
+    fn draw_path(&mut self, path: &BezPath, transform: Affine, _: &Paint<'a>, _: &PathDrawMode) {
+        self.add(path.control_box(), transform);
+    }
+
+    fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
+        let (width, height) = (image.width().into(), image.height().into());
+        self.add(Rect::new(0.0, 0.0, width, height), transform);
+    }
+
+    fn draw_glyph(
+        &mut self,
+        _: &Glyph<'a>,
+        _: Affine,
+        _: Affine,
+        _: &Paint<'a>,
+        _: &GlyphDrawMode,
+    ) {
+    }
+    fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
+    fn set_blend_mode(&mut self, _: BlendMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
     fn pop_clip_path(&mut self) {}
@@ -444,6 +583,21 @@ fn text_string(bytes: &[u8]) -> String {
                 .collect()
         }
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        _ => bytes.iter().map(|byte| char::from(*byte)).collect(),
+        _ => bytes.iter().map(|byte| document_letter(*byte)).collect(),
+    }
+}
+
+/// A letter in `PDFDocEncoding`, which is Latin-1 but for some signs.
+fn document_letter(byte: u8) -> char {
+    const LOW: [char; 8] = ['˘', 'ˇ', 'ˆ', '˙', '˝', '˛', '˚', '˜'];
+    const HIGH: [char; 31] = [
+        '•', '†', '‡', '…', '—', '–', 'ƒ', '⁄', '‹', '›', '−', '‰', '„', '“', '”', '‘', '’', '‚',
+        '™', 'ﬁ', 'ﬂ', 'Ł', 'Œ', 'Š', 'Ÿ', 'Ž', 'ı', 'ł', 'œ', 'š', 'ž',
+    ];
+    match byte {
+        0x18..=0x1F => LOW[usize::from(byte - 0x18)],
+        0x80..=0x9E => HIGH[usize::from(byte - 0x80)],
+        0xA0 => '€',
+        _ => char::from(byte),
     }
 }

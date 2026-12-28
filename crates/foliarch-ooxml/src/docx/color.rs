@@ -95,7 +95,7 @@ pub(super) fn blend(color: Rgb, grey: u8, amount: f32) -> Rgb {
 /// lightness.
 pub(super) fn between(from: Rgb, to: Rgb, share: f32) -> Rgb {
     let end = Cell::new([0.0; 3]);
-    to.map_hsl(|color| {
+    let _ = to.map_hsl(|color| {
         end.set(color);
         color
     });

@@ -64,9 +64,9 @@ impl Builder {
             }
         }
         if let (Some(left), Some(first)) = (left, out.edges.first()) {
-            let shift = left - gap.unwrap_or(0) - first;
+            let shift = (left - gap.unwrap_or(0)).saturating_sub(*first);
             for edge in &mut out.edges {
-                *edge += shift;
+                *edge = edge.saturating_add(shift);
             }
         }
         if let Some(gap) = gap {
@@ -135,7 +135,7 @@ impl Builder {
             let edge = self.edges[i];
             self.edges.insert(i + 1, edge);
             for edge in &mut self.edges[i + 1..] {
-                *edge += width;
+                *edge = edge.saturating_add(width);
             }
         }
     }
@@ -152,9 +152,9 @@ impl Builder {
     fn resize(&mut self, sprm: &Sprm) {
         let width = i16_at(sprm.operand, 2).map_or(0, i32::from).max(0);
         for i in self.range(sprm.operand) {
-            let change = width - (self.edges[i + 1] - self.edges[i]);
+            let change = width.saturating_sub(self.edges[i + 1].saturating_sub(self.edges[i]));
             for edge in &mut self.edges[i + 1..] {
-                *edge += change;
+                *edge = edge.saturating_add(change);
             }
         }
     }

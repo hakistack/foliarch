@@ -55,9 +55,19 @@ pub(crate) struct Object {
     pub rows: Vec<Placed>,
     /// Bookmarks and headings in its content.
     pub marks: Vec<Mark>,
+    /// Footnotes that its content refers to.
+    pub notes: Vec<usize>,
 }
 
 impl Object {
+    /// Takes over what others need to know of lines that are only drawn.
+    fn refer(&mut self, lines: &mut [Placed]) {
+        for line in lines {
+            self.marks.append(&mut line.take_marks());
+            self.notes.append(&mut line.notes);
+        }
+    }
+
     /// Turns the object against vertical lines, so that it stands upright.
     fn stand_up(&mut self) {
         (self.width, self.height) = (self.height, self.width);
@@ -530,7 +540,7 @@ impl Flow<'_, '_> {
                 }
             }
             DrawingContent::Shape(shape) => self.shape(shape, &mut object, column)?,
-            DrawingContent::Group(items) => object.items = self.draw_all(items, column)?,
+            DrawingContent::Group(items) => self.draw_all(items, &mut object, column)?,
             DrawingContent::Canvas(canvas) => {
                 let items = self.canvas(canvas, object.area())?;
                 object.items.extend(items);
@@ -549,7 +559,7 @@ impl Flow<'_, '_> {
             DrawingContent::Diagram(diagram) => {
                 let (width, height) = (Twips(object.width), Twips(object.height));
                 let items = self.diagram(diagram, width, height, column.fields)?;
-                object.items = self.draw_all(&items, column)?;
+                self.draw_all(&items, &mut object, column)?;
             }
             DrawingContent::Chart(chart) => {
                 let area = object.area();
@@ -598,16 +608,22 @@ impl Flow<'_, '_> {
     }
 
     /// Draws the objects of a group.
-    fn draw_all(&mut self, items: &[GroupItem], column: &Column) -> Result<Vec<Item>> {
-        let mut out = Vec::new();
+    fn draw_all(
+        &mut self,
+        items: &[GroupItem],
+        object: &mut Object,
+        column: &Column,
+    ) -> Result<()> {
         for item in items {
             let mut inner = self.draw_box(&item.drawing, column)?;
             for drawn in &mut inner.items {
                 drawn.translate(item.x.0 as f32, item.y.0 as f32);
             }
-            out.append(&mut inner.items);
+            object.items.append(&mut inner.items);
+            object.marks.append(&mut inner.marks);
+            object.notes.append(&mut inner.notes);
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Lays out content that is drawn as one piece.
@@ -655,7 +671,7 @@ impl Flow<'_, '_> {
         let mut text = Vec::new();
         for mut line in lines {
             let y = line.y;
-            object.marks.append(&mut line.take_marks());
+            object.refer(std::slice::from_mut(&mut line));
             text.extend(line.draw().0.into_iter().map(|mut item| {
                 item.translate(0.0, y as f32);
                 item
@@ -946,6 +962,7 @@ impl Flow<'_, '_> {
                     CellAlign::Center => free / 2,
                     CellAlign::Bottom => free,
                 };
+                object.refer(&mut lines);
                 text = match vertical {
                     true => {
                         let area = [left, top, width, height].map(|v| v as f32);
@@ -1206,20 +1223,19 @@ impl Flow<'_, '_> {
             lines.retain(|line| line.y + line.height / 2 <= room);
         }
         let mut items = box_items([0, 0, width, height], edges.borders);
-        let mut rows = Vec::new();
-        if is_table && column.in_table {
-            rows = lines;
-        } else {
-            items.extend(flatten(lines, left, top));
-        }
-        let object = Object {
+        let mut object = Object {
             width,
             height,
-            items,
             is_table,
-            rows,
             ..Default::default()
         };
+        if is_table && column.in_table {
+            object.rows = lines;
+        } else {
+            object.refer(&mut lines);
+            items.extend(flatten(lines, left, top));
+        }
+        object.items = items;
         let placement = frame.placement.moved_left(inner.outdent);
         column.frames.push((object, placement));
         Ok(())
@@ -1301,7 +1317,7 @@ impl Flow<'_, '_> {
         let mut inner = Column::new(length - top - bottom, column.fields);
         inner.upright = frame.direction.is_upright();
         inner.bordered = edges.are_drawn();
-        let (lines, needed) = self.stack(&frame.blocks, &mut inner)?;
+        let (mut lines, needed) = self.stack(&frame.blocks, &mut inner)?;
         let length = match frame.height {
             Some(_) => inner.width,
             None => inner.extent.clamp(1, inner.width),
@@ -1311,13 +1327,15 @@ impl Flow<'_, '_> {
         let height = length + top + bottom;
         let area = [left, top, width - left - right, length].map(|v| v as f32);
         let mut items = box_items([0, 0, width, height], edges.borders);
-        items.push(sideways(lines, 0, frame.direction, area));
-        Ok(Object {
+        let mut object = Object {
             width,
             height,
-            items,
             ..Default::default()
-        })
+        };
+        object.refer(&mut lines);
+        items.push(sideways(lines, 0, frame.direction, area));
+        object.items = items;
+        Ok(object)
     }
 }
 

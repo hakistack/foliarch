@@ -23,8 +23,9 @@ use crate::lines::contrast;
 use crate::math_font::{Growth, MathFont, Sign};
 use crate::math_symbols::{Class, combining, space_width, spacing, styled, typeset};
 
-/// Deepest nesting that is laid out; importers stop earlier.
-const MAX_DEPTH: usize = 48;
+/// Deepest nesting that is laid out. Importers stop at 64, and a background
+/// counts as a level.
+const MAX_DEPTH: usize = 130;
 /// Largest extent of a piece above or below the baseline.
 const MAX_EXTENT: f32 = 131_072.0;
 /// Part of its content that an ordinary bracket has to cover, so that it does
@@ -531,6 +532,12 @@ impl Setter<'_, '_, '_> {
                 self.atoms(node, style, &mut atoms)?;
             }
             self.depth -= 1;
+        } else if !nodes.is_empty() {
+            self.flow.diagnostics.report(
+                DiagnosticKind::Unsupported,
+                "equation.depth",
+                "a part of an equation was left out: it is nested too deeply",
+            );
         }
         settle_binary(&mut atoms);
 
@@ -612,7 +619,16 @@ impl Setter<'_, '_, '_> {
         }
         match &node.kind {
             _ if look.background.is_some() => {
-                let content = self.highlighted(node, &look, style)?;
+                let mut content = self.highlighted(node, &look, style)?;
+                if let MathKind::Symbols(symbols) = &node.kind
+                    && !symbols.literal
+                {
+                    // Its neighbours decide on the space around an operator.
+                    let class = |c: Option<char>| c.map(|c| Class::of(typeset(c)));
+                    let mut chars = symbols.text.chars();
+                    content.left = class(chars.next()).unwrap_or_default();
+                    content.right = class(chars.next_back()).unwrap_or(content.left);
+                }
                 out.push(content.into());
             }
             MathKind::Symbols(symbols) => self.symbols(symbols, &look, style, out)?,

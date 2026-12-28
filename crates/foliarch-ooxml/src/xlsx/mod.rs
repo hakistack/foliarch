@@ -33,6 +33,10 @@ use crate::package::{Package, main_part, parse_xml};
 /// calculated.
 /// Content that the model or the importer cannot represent is listed in the
 /// returned diagnostics.
+///
+/// # Errors
+///
+/// Fails if the file is damaged, is encrypted or exceeds one of the limits.
 pub fn import_xlsx(
     bytes: &[u8],
     around: &Surroundings,
@@ -194,6 +198,13 @@ pub fn import_xlsx(
     for what in std::mem::take(&mut package.facts.damage) {
         let message = format!("{what} is damaged and was left out");
         diagnostics.report(DiagnosticKind::Malformed, "xlsx.damaged-record", message);
+    }
+    if package.facts.has_too_many_formulas() {
+        diagnostics.report(
+            DiagnosticKind::Unsupported,
+            "xlsx.formula",
+            "the formulas of a workbook are too long; the rest only has its stored results",
+        );
     }
     out.default_font = styles.default_font;
     out.formats = styles.formats;

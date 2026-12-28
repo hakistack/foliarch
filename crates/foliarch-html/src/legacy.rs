@@ -15,6 +15,7 @@ pub(crate) fn declarations(document: &Document, id: NodeId) -> Vec<Declaration> 
             name: name.to_owned(),
             value,
             important: false,
+            is_checked: false,
         });
     };
     let get = |name: &str| document.attribute(id, name).map(str::trim);

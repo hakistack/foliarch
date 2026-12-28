@@ -56,6 +56,10 @@ struct Parents<'x> {
 ///
 /// Dates in it are those of `now`. Content that the model or the importer cannot
 /// represent is listed in the returned diagnostics.
+///
+/// # Errors
+///
+/// Fails if the file is damaged, is encrypted or exceeds one of the limits.
 pub fn import_pptx(
     bytes: &[u8],
     now: Option<Moment>,

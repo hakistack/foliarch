@@ -4,8 +4,9 @@ use foliarch_core::word::{BreakKind, Rgb};
 
 use crate::display::Item;
 use crate::drawing::Float;
-use crate::flow::{Placed, Strip, rect};
+use crate::flow::{Content, Placed, Strip, rect};
 use crate::lines::Obstacle;
+use crate::table::Division;
 
 /// An object may reach this far into the text above, about a point, before
 /// the text gives way.
@@ -128,6 +129,8 @@ pub(crate) struct Region {
     pub explicit: bool,
     /// Whether other text is above on the same page.
     pub follows: bool,
+    /// Whether the document itself ends one of the columns.
+    pub has_column_break: bool,
     /// Parts of floating tables that go on on other pages.
     pub table_parts: Vec<TablePart>,
 }
@@ -153,6 +156,7 @@ impl Region {
             page_top: top,
             explicit: false,
             follows: false,
+            has_column_break: false,
             table_parts: Vec::new(),
         }
     }
@@ -228,6 +232,29 @@ impl Region {
         slot.strips.push((y, strip));
     }
 
+    /// The height of the header that a strip repeats at the top of a column, if that leaves
+    /// room for a part of the strip.
+    pub fn repeats_header(&self, strip: &Strip) -> Option<i32> {
+        let height = strip.header.iter().flat_map(|header| header.iter());
+        let height: i32 = height.map(|strip| strip.height).sum();
+        let page = self.bottom - self.top;
+        let room = page - height - strip.closing.height;
+        let fits = strip.height <= room
+            || matches!(&strip.content, Content::Row(row)
+                if [Division::Usual, Division::Anywhere]
+                    .iter()
+                    .any(|division| row.cuts(room, *division).is_some()));
+        (strip.header.is_some() && height < page / 2 && fits).then_some(height)
+    }
+
+    /// Adds the header that a strip repeats to an empty column.
+    pub fn push_header(&mut self, strip: &Strip) {
+        for strip in strip.header.iter().flat_map(|header| header.iter()) {
+            self.push(strip.clone(), Vec::new());
+        }
+        self.slot_mut().repeated = self.slot().strips.len();
+    }
+
     /// Moves the text down by this part of the space below it.
     pub fn align(&mut self, part: f32, separator: i32) {
         let free = self
@@ -277,7 +304,7 @@ impl Region {
     /// is left. Balancing gives all columns about the same height.
     pub fn balance(&mut self, balance: bool, separator: i32) -> (i32, i32) {
         let has_notes = self.slots.iter().any(|slot| !slot.notes.is_empty());
-        if balance && self.areas.len() > 1 && !has_notes {
+        if balance && self.areas.len() > 1 && !has_notes && !self.has_column_break {
             self.distribute();
         }
         let ends = self.slots.iter().map(|slot| slot.end(self.top));
@@ -287,12 +314,12 @@ impl Region {
     }
 
     fn distribute(&mut self) {
-        let strips: Vec<Strip> = self
+        // Other columns get the headers of tables again.
+        let strips = self
             .slots
-            .iter_mut()
-            .flat_map(|slot| std::mem::take(&mut slot.strips))
-            .map(|(_, strip)| strip)
-            .collect();
+            .iter()
+            .flat_map(|slot| &slot.strips[slot.repeated..]);
+        let strips: Vec<Strip> = strips.map(|(_, strip)| strip.clone()).collect();
         // The smallest height that is enough, to within a twip.
         let (mut low, mut high) = (0, self.bottom - self.top);
         while low < high {
@@ -302,15 +329,23 @@ impl Region {
                 None => low = middle + 1,
             }
         }
-        let starts = self
-            .fill(&strips, high)
-            .unwrap_or_else(|| vec![0; self.areas.len()]);
+        let Some(starts) = self.fill(&strips, high) else {
+            // It only fits as it is.
+            return;
+        };
+        for slot in &mut self.slots {
+            slot.strips.clear();
+            slot.repeated = 0;
+        }
         self.current = 0;
         for (i, mut strip) in strips.into_iter().enumerate() {
             while self.current + 1 < self.areas.len() && i >= starts[self.current + 1] {
                 self.current += 1;
             }
             if self.slot().is_empty() {
+                if self.repeats_header(&strip).is_some() {
+                    self.push_header(&strip);
+                }
                 strip.trim_top();
             }
             self.push(strip, Vec::new());
@@ -330,7 +365,7 @@ impl Region {
                 let closing = strips[i - 1].closing.height;
                 y += strip.before + strip.pushed + if strip.continues { 0 } else { closing };
             } else {
-                y = 0;
+                y = self.repeats_header(strip).unwrap_or(0);
             }
             if y + strip.height + strip.closing.height > height {
                 let next = (start + 1..=i).rev().find(|i| strips[*i].can_break)?;

@@ -123,7 +123,7 @@ impl Source<'_> {
                         && out.format.is_none()
                     {
                         let format = self.formats.get(cell.format);
-                        out.format = format.map(|format| format.number.clone());
+                        out.format = format.map(|format| format.number.to_string());
                     }
                 }
             }

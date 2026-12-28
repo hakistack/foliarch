@@ -29,6 +29,7 @@ use crate::text::{Decoder, plain, sign, symbol};
 const MAX_GROUPS: usize = 2000;
 /// Texts inside of others, such as a shape in a header, that are read.
 const MAX_STORIES: usize = 12;
+const MAX_NESTED: usize = 16;
 
 /// Where text goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,6 +102,8 @@ pub(crate) struct Reader<'a> {
     decoder: Decoder,
     /// Stories around this one.
     depth: usize,
+    /// Groups in this story that are read on their own, inside of each other.
+    nested: usize,
     /// Whether the next word can be left out with its group if it is not known.
     is_optional: bool,
     document: DocumentState,
@@ -154,6 +157,7 @@ impl<'a> Reader<'a> {
             states: vec![state],
             decoder: Decoder::default(),
             depth: 0,
+            nested: 0,
             is_optional: false,
             document: DocumentState::default(),
             section: SectionState::default(),
@@ -298,7 +302,9 @@ impl<'a> Reader<'a> {
                 // A line end after the backslash.
                 Token::Symbol(b'\r' | b'\n') => self.word("par", None),
                 Token::Symbol(own) => {
-                    if let Some(own) = symbol(own) {
+                    if let Some(own) = symbol(own)
+                        && !self.decoder.skips_one()
+                    {
                         self.flush();
                         self.text(own);
                     }
@@ -311,6 +317,18 @@ impl<'a> Reader<'a> {
             }
         }
         None
+    }
+
+    /// Reads the rest of a group in other groups that are read like that.
+    fn read_nested(&mut self) {
+        if self.nested >= MAX_NESTED {
+            let message = "content in too many levels was dropped";
+            crate::unsupported(&mut self.diagnostics, "rtf.depth", message);
+            return self.drop_group();
+        }
+        self.nested += 1;
+        self.read();
+        self.nested -= 1;
     }
 
     /// Reads a text in a group of its own, which has been entered.
@@ -373,7 +391,7 @@ impl<'a> Reader<'a> {
         let look = self.state().run.clone();
         if self.state().place == Place::Instruction {
             let props = look.props(&self.tables);
-            let field = self.story.fields.0.last_mut();
+            let field = self.story.fields.innermost();
             if let (Some(field), Inline::Text(text)) = (field.filter(|f| !f.in_result), item) {
                 field.instruction.push((text, props));
             }
@@ -392,7 +410,7 @@ impl<'a> Reader<'a> {
             Gate::Drop => return,
             Gate::Replace(kind) => Inline::Field(kind),
         };
-        if let Some(field) = self.story.fields.0.last_mut() {
+        if let Some(field) = self.story.fields.innermost() {
             field.emitted |= field.in_result;
         }
         let props = look.props(&self.tables);
@@ -650,7 +668,7 @@ impl<'a> Reader<'a> {
         let fields = std::mem::take(&mut self.story.fields);
         let grouped = self.story.grouped.take();
         self.state().place = Place::Text;
-        self.read();
+        self.read_nested();
         (self.story.fields, self.story.grouped) = (fields, grouped);
         self.story.label = std::mem::replace(&mut self.story.runs, around);
     }
@@ -806,7 +824,7 @@ impl<'a> Reader<'a> {
             }
             "nesttableprops" => {
                 let around = std::mem::take(&mut self.story.row);
-                self.read();
+                self.read_nested();
                 self.story.row = around;
             }
             "moMathPara" | "moMath" => {
@@ -859,7 +877,10 @@ impl<'a> Reader<'a> {
             return self.drop_group();
         }
         if let Some(sign) = sign(name) {
-            return self.text(sign);
+            if !self.decoder.skips_one() {
+                self.text(sign);
+            }
+            return;
         }
         match name {
             "par" => {

@@ -269,6 +269,7 @@ pub trait PageSink {
 }
 
 /// A paginated document.
+#[derive(Debug)]
 pub struct Layout<'l> {
     /// Pages in order, without those that a [`PageSink`] took.
     pub pages: Vec<Page>,

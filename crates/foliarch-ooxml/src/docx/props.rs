@@ -13,7 +13,9 @@ use roxmltree::{Document, Node};
 
 use super::color;
 use super::math::MathSettings;
-use super::xml::{attr, children, find, flag, integer, is_on, length, limited, unqualified, val};
+use super::xml::{
+    attr, children, find, flag, half_points, integer, is_on, length, limited, unqualified, val,
+};
 
 /// Word's extension for effects of letters.
 const WORD_2010: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
@@ -280,11 +282,11 @@ impl Context {
                     out.language = val(n).map(Into::into);
                 }
                 "sz" => {
-                    let half_points = val(n).and_then(integer).filter(|v| *v > 0);
+                    let half_points = val(n).and_then(half_points).filter(|v| *v > 0);
                     out.size = half_points.map(|v| Twips(v.min(3276) * 10));
                 }
                 "szCs" => {
-                    let half_points = val(n).and_then(integer).filter(|v| *v > 0);
+                    let half_points = val(n).and_then(half_points).filter(|v| *v > 0);
                     out.size_complex = half_points.map(|v| Twips(v.min(3276) * 10));
                 }
                 "b" => out.bold = Some(flag(n)),
@@ -292,7 +294,7 @@ impl Context {
                 "i" => out.italic = Some(flag(n)),
                 "iCs" => out.italic_complex = Some(flag(n)),
                 "position" => {
-                    let half_points = val(n).and_then(integer);
+                    let half_points = val(n).and_then(half_points);
                     out.raise = half_points.map(|v| Twips(v.clamp(-3276, 3276) * 10));
                 }
                 "u" => out.underline = val(n).map(|_| underline(n)),

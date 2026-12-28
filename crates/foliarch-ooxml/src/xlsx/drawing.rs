@@ -37,12 +37,16 @@ fn objects(
     reader.relationships = reader.package.relationships(part)?;
     // Objects of newer kinds come with a second form for older programs.
     let anchors = doc.root_element().children().flat_map(|n| {
-        let choice = match n.tag_name().name() {
-            "AlternateContent" => child(n, "Choice"),
+        let is_known = |form: &Node| form.children().any(|anchor| object(anchor).is_some());
+        let form = match n.tag_name().name() {
+            "AlternateContent" => {
+                let choice = child(n, "Choice").filter(is_known);
+                choice.or_else(|| child(n, "Fallback"))
+            }
             _ => None,
         };
-        let inside = choice.into_iter().flat_map(|choice| choice.children());
-        inside.chain(choice.is_none().then_some(n))
+        let inside = form.into_iter().flat_map(|form| form.children());
+        inside.chain(form.is_none().then_some(n))
     });
     for anchor in anchors.filter(Node::is_element) {
         let printed = child(anchor, "clientData").and_then(|n| n.attribute("fPrintsWithSheet"));
@@ -87,9 +91,12 @@ fn object<'a, 'i>(anchor: Node<'a, 'i>) -> Option<(Node<'a, 'i>, Option<Node<'a,
         names.contains(&n.tag_name().name())
     };
     // The first form is for programs that know the newest features.
-    let nested = child(anchor, "AlternateContent").and_then(|n| child(n, "Choice"));
+    let forms = child(anchor, "AlternateContent");
+    let nested = |name| child(forms?, name)?.children().find(is_object);
     let object = anchor.children().find(is_object);
-    let object = object.or_else(|| nested?.children().find(is_object))?;
+    let object = object
+        .or_else(|| nested("Choice"))
+        .or_else(|| nested("Fallback"))?;
     let mut properties = object.children().filter_map(|n| child(n, "cNvPr"));
     Some((object, properties.next()))
 }

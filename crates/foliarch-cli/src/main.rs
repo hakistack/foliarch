@@ -4,9 +4,12 @@ mod convert;
 mod render;
 mod search;
 
+use std::fmt::Display;
+use std::io::{ErrorKind, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
@@ -109,7 +112,59 @@ impl EngineArgs {
     }
 }
 
+/// Whether output was lost, for example because the disk is full.
+static IS_CUT: AtomicBool = AtomicBool::new(false);
+
+/// Writes to the standard output. When whoever reads it has stopped, as `head` does, the work
+/// goes on without it.
+fn put(bytes: &[u8]) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(bytes).and_then(|()| out.flush()) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Prints a line.
+fn say(line: impl Display) {
+    if let Err(error) = put(format!("{line}\n").as_bytes())
+        && !IS_CUT.swap(true, Ordering::Relaxed)
+    {
+        complain(format!("error: the output cannot be written: {error}"));
+    }
+}
+
+/// Prints a line about a problem, which can quote a document.
+fn complain(line: impl Display) {
+    let is_code = |c: char| c.is_control() && c != '\n';
+    let line = line.to_string().replace(is_code, " ");
+    // There is nowhere left to tell about an error.
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+/// Text for one line, without the codes that control a terminal, which documents of
+/// strangers can hold.
+fn shown(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c.is_whitespace() || c.is_control() {
+            true if out.ends_with(' ') => {}
+            true => out.push(' '),
+            false => out.push(c),
+        }
+    }
+    out
+}
+
 fn main() -> ExitCode {
+    let code = run();
+    match IS_CUT.load(Ordering::Relaxed) {
+        true => ExitCode::FAILURE,
+        false => code,
+    }
+}
+
+fn run() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Convert(convert) => return convert.run(),
         Command::Render(render) => return render.run(),
@@ -132,7 +187,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {error}");
+            complain(format!("error: {error}"));
             ExitCode::FAILURE
         }
     }
@@ -188,26 +243,25 @@ fn inspect(file: &PathBuf, engine: &Engine, as_json: bool) -> Result<()> {
             "metadata": metadata,
             "diagnostics": diagnostics_json(&found.diagnostics),
         });
-        println!("{value:#}");
+        say(format!("{value:#}"));
         return Ok(());
     }
-    println!("format: {}\npages: {}", found.format, found.pages);
+    say(format!("format: {}\npages: {}", found.format, found.pages));
     for (name, value) in fields {
         if let Some(value) = value {
-            println!("{name}: {value}");
+            say(format!("{name}: {}", shown(value)));
         }
     }
-    print_diagnostics(&found.diagnostics, |line| println!("{line}"));
+    print_diagnostics(&found.diagnostics, say);
     Ok(())
 }
 
 fn extract_text(file: &PathBuf, engine: &Engine) -> Result<()> {
-    use std::io::Write;
     let mut options = ConvertOptions::new(Format::Txt);
     options.from = Format::from_path(file);
     options.assets = Some(folder_of(file).to_owned());
     let (text, _) = engine.convert(&engine.read(file)?, &options)?;
-    std::io::stdout().write_all(&text)?;
+    put(&text)?;
     Ok(())
 }
 
@@ -226,19 +280,17 @@ fn formats(as_json: bool) {
         let formats: Vec<_> = Format::all()
             .map(|f| json!({ "extension": f.extension(), "mime": f.mime() }))
             .collect();
-        println!(
-            "{:#}",
-            json!({ "conversions": conversions, "formats": formats })
-        );
+        let value = json!({ "conversions": conversions, "formats": formats });
+        say(format!("{value:#}"));
         return;
     }
-    println!("Conversions:");
+    say("Conversions:");
     for conversion in Format::conversions() {
         let (from, to) = (conversion.from, conversion.to);
-        println!("  {from} -> {to} ({})", fidelity(&conversion));
+        say(format!("  {from} -> {to} ({})", fidelity(&conversion)));
     }
     let known: Vec<_> = Format::all().map(Format::extension).collect();
-    println!("Recognised formats: {}", known.join(", "));
+    say(format!("Recognised formats: {}", known.join(", ")));
 }
 
 fn diagnostics_json(diagnostics: &Diagnostics) -> Value {
@@ -270,6 +322,7 @@ fn print_diagnostics(diagnostics: &Diagnostics, mut print: impl FnMut(String)) {
             1 => String::new(),
             count => format!(" ({count} times)"),
         };
-        print(format!("  {}: {}{times}", kind_name(d.kind), d.message));
+        let message = shown(&d.message);
+        print(format!("  {}: {message}{times}", kind_name(d.kind)));
     }
 }

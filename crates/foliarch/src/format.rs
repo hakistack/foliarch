@@ -324,10 +324,17 @@ impl Format {
     /// format that it is expected to have. This is the only way to recognise
     /// [`Format::Csv`], [`Format::Tsv`] and HTML that does not start with a
     /// document type or the element `html`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if neither the content nor `expected` tells the format, or the container is damaged.
     pub fn detect_or(bytes: &[u8], expected: Option<Self>, limits: &Limits) -> Result<Self> {
         match (Self::detect(bytes, limits), expected) {
-            (Err(Error::UnknownFormat(_)), Some(format))
-                if (format.is_table() || format == Self::Html) && foliarch_csv::is_text(bytes) =>
+            // Text can mention the mark of PDF files, which can be after other content.
+            (Err(Error::UnknownFormat(_)) | Ok(Self::Pdf), Some(format))
+                if (format.is_table() || format == Self::Html)
+                    && !bytes.starts_with(PDF)
+                    && foliarch_csv::is_text(bytes) =>
             {
                 Ok(format)
             }
@@ -348,6 +355,10 @@ impl Format {
     }
 
     /// Recognises a document by its content.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the format is not known or the container is damaged.
     pub fn detect(bytes: &[u8], limits: &Limits) -> Result<Self> {
         let unknown = |why: String| Err(Error::UnknownFormat(why));
         // Readers accept a PDF header within the first 1024 bytes.
@@ -388,7 +399,9 @@ impl Format {
             }
         } else if bytes.starts_with(b"{\\rtf") {
             Ok(Self::Rtf)
-        } else if start.windows(5).any(|window| window == b"%PDF-") {
+        } else if is_html(start) {
+            Ok(Self::Html)
+        } else if start.windows(PDF.len()).any(|window| window == PDF) {
             Ok(Self::Pdf)
         } else if let Some(format) = Self::picture(bytes) {
             Ok(format)
@@ -398,13 +411,14 @@ impl Format {
                 Some((format, ..)) => Ok(*format),
                 None => unknown(format!("a document of type {mime:?}")),
             }
-        } else if is_html(start) {
-            Ok(Self::Html)
         } else {
             unknown("the content matches no known format".into())
         }
     }
 }
+
+/// Start of PDF files.
+const PDF: &[u8] = b"%PDF-";
 
 /// Whether text starts as only HTML does, after blanks and comments.
 fn is_html(start: &[u8]) -> bool {

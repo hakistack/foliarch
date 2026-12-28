@@ -44,6 +44,10 @@ const EMPTY_WIDTH: ColumnWidth = ColumnWidth::Length(Twips(1280));
 /// say what is a number and in which language. The page looks like that of a new
 /// sheet in LibreOffice, with the name of the file above and the number of the
 /// page below.
+///
+/// # Errors
+///
+/// Fails if the file has more content than the limit.
 pub fn import_csv(
     bytes: &[u8],
     delimiter: Option<char>,

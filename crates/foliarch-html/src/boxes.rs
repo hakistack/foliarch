@@ -16,8 +16,10 @@ use crate::css::style::{
 use crate::css::value::{Color, Length};
 use crate::dom::{Content, Document, NodeId, ROOT};
 use crate::paint::plain_text;
-use crate::reading::{Origin, Slot};
-use crate::table::{Before, CellBorders, CellStyle, LONG, Source, Table, TableCell, TableRow};
+use crate::reading::{MOST_SPAN, Origin, Slot};
+use crate::table::{
+    Before, CellBorders, CellStyle, LONG, MAX_COLUMNS, Source, Table, TableCell, TableRow,
+};
 
 /// Position of a box in [`Boxes`].
 pub(crate) type BoxId = usize;
@@ -1571,10 +1573,13 @@ impl<'a, 'c> Builder<'a, 'c> {
         self.loose_row(&mut loose, parent, group, table, taken);
     }
 
+    /// Columns or rows that a cell or column goes over, as far as HTML allows it.
     fn span_of(&self, id: NodeId, name: &str) -> usize {
         let value = self.document.attribute(id, name);
         let value = value.and_then(|value| value.trim().parse::<usize>().ok());
-        value.unwrap_or(1).clamp(1, 1000)
+        let [columns, rows] = MOST_SPAN;
+        let most = if name == "rowspan" { rows } else { columns };
+        value.unwrap_or(1).clamp(1, most as usize)
     }
 
     fn loose_row(
@@ -1618,6 +1623,15 @@ impl<'a, 'c> Builder<'a, 'c> {
             while taken.get(column).is_some_and(|left| *left > 0) {
                 column += 1;
             }
+            if column + across > MAX_COLUMNS {
+                this.diagnostics.report(
+                    DiagnosticKind::Unsupported,
+                    "html.table-columns",
+                    format!("columns of a table after the first {MAX_COLUMNS} became one"),
+                );
+                column = column.min(MAX_COLUMNS - 1);
+            }
+            let across = across.min(MAX_COLUMNS - column);
             if taken.len() < column + across {
                 taken.resize(column + across, 0);
             }
@@ -1626,7 +1640,6 @@ impl<'a, 'c> Builder<'a, 'c> {
                 .cells
                 .push(TableCell::new(index, [column, row], [across, down]));
             column += across;
-            let _ = this;
         };
         for id in cells.iter().copied() {
             let is_blank = match &self.document.nodes[id].content {

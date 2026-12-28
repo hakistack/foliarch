@@ -419,7 +419,8 @@ impl DocFile {
     /// Character formatting from a position on.
     pub fn characters(&self, position: u32) -> Stretch<'_> {
         let Some(piece) = self.piece(position) else {
-            let next = self.pieces.iter().find(|piece| piece.start > position);
+            let next = self.pieces.partition_point(|piece| piece.start <= position);
+            let next = self.pieces.get(next);
             return Stretch {
                 end: next.map_or(u32::MAX, |piece| piece.start),
                 lists: [&[]; 2],

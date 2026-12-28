@@ -1,5 +1,6 @@
 //! What each property of CSS does.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use cssparser::{ParseError, Parser, Token};
@@ -181,7 +182,40 @@ pub(crate) fn is_font(name: &str) -> bool {
     )
 }
 
-/// Applies a declaration. The parent is where inherited values come from.
+/// Whether `font` sets a property that is not part of [`is_font`] to its usual value.
+pub(crate) fn is_reset_by_font(name: &str) -> bool {
+    name == "line-height" || name.starts_with("font-")
+}
+
+/// Whether a value is a word that every property has.
+pub(crate) fn is_keyword(value: &str) -> bool {
+    let words = ["inherit", "initial", "unset"];
+    goes_back(value)
+        || words
+            .iter()
+            .any(|own| value.trim().eq_ignore_ascii_case(own))
+}
+
+/// Whether a value stands for that without the style sheets of authors. Other layers than the
+/// own one are taken for these.
+pub(crate) fn goes_back(value: &str) -> bool {
+    let words = ["revert", "revert-layer"];
+    words
+        .iter()
+        .any(|own| value.trim().eq_ignore_ascii_case(own))
+}
+
+/// Takes a property from another style.
+pub(crate) fn take(name: &str, to: &mut Style, from: &Style) -> Result<(), Problem> {
+    let name = plain_name(name);
+    match IGNORED.contains(&name) {
+        true => Ok(()),
+        false => copy_all(name, to, from, None),
+    }
+}
+
+/// Applies a declaration. The parent is where inherited values come from. After an error, a part
+/// of the value can be in the style.
 pub(crate) fn apply(
     name: &str,
     value: &str,
@@ -193,9 +227,8 @@ pub(crate) fn apply(
     if IGNORED.contains(&name) {
         return Ok(());
     }
-    let word = value.trim();
-    let is = |keyword: &str| word.eq_ignore_ascii_case(keyword);
-    if is("inherit") || is("initial") || is("unset") || is("revert") || is("revert-layer") {
+    let is = |keyword: &str| value.trim().eq_ignore_ascii_case(keyword);
+    if is_keyword(value) {
         let source = match is("inherit") {
             true => parent,
             false => &Style::initial(),
@@ -273,6 +306,26 @@ fn copy_all(
             .iter()
             .try_for_each(|part| copy_all(part, to, from, unset));
     }
+    if name == "all" {
+        let text = &unset.unwrap_or(from).text;
+        *to = Style {
+            // The font has its turn before the others, and the rest is no part of it.
+            text: Text {
+                families: to.text.families.clone(),
+                size: to.text.size,
+                is_absolute_size: to.text.is_absolute_size,
+                weight: to.text.weight,
+                italic: to.text.italic,
+                rtl: to.text.rtl,
+                language: to.text.language.clone(),
+                decorations: to.text.decorations.clone(),
+                variables: to.text.variables.clone(),
+                ..text.clone()
+            },
+            ..from.clone()
+        };
+        return Ok(());
+    }
     // Inherited properties are inherited again when they are unset.
     let from = match unset {
         Some(parent) if is_inherited(name) => parent,
@@ -322,6 +375,15 @@ fn copy(name: &str, to: &mut Style, from: &Style) -> bool {
         ($($field:ident).+ [$index:expr]) => {
             to.$($field).+[$index] = from.$($field).+[$index].clone()
         };
+    }
+    if let Some((side, part)) = border_part(name) {
+        let (to, from) = (&mut to.border[side], &from.border[side]);
+        match part {
+            "width" => to.width = from.width,
+            "style" => to.style = from.style,
+            _ => to.color = from.color,
+        }
+        return true;
     }
     match name {
         "color" => take!(text.color),
@@ -425,7 +487,10 @@ fn copy(name: &str, to: &mut Style, from: &Style) -> bool {
         "outline" | "outline-width" | "outline-style" | "outline-color" => take!(outline),
         "outline-offset" => take!(outline_offset),
         "opacity" => take!(opacity),
-        "transform" | "rotate" | "scale" | "translate" => take!(transform),
+        "transform" => take!(transform),
+        "translate" => take!(moves[0]),
+        "rotate" => take!(moves[1]),
+        "scale" => take!(moves[2]),
         "transform-origin" => take!(transform_origin),
         "vertical-align" => take!(vertical_align),
         "text-decoration-line" => take!(decoration_places),
@@ -476,14 +541,18 @@ fn copy(name: &str, to: &mut Style, from: &Style) -> bool {
         "page" => take!(page),
         "object-fit" => take!(object_fit),
         "object-position" => take!(object_position),
-        "all" => {
-            let text = to.text.clone();
-            *to = from.clone();
-            to.text = text;
-        }
         _ => return false,
     }
     true
+}
+
+/// Side and part of a border that a name such as `border-top-color` is about.
+fn border_part(name: &str) -> Option<(usize, &str)> {
+    let (side, part) = name.strip_prefix("border-")?.split_once('-')?;
+    let side = ["top", "right", "bottom", "left"]
+        .iter()
+        .position(|own| *own == side)?;
+    matches!(part, "width" | "style" | "color").then_some((side, part))
 }
 
 const LINE_STYLES: &[(&str, LineStyle)] = &[
@@ -552,6 +621,13 @@ fn auto_length(input: &mut Parser, units: &Units) -> Parsed<Option<Length>> {
 
 /// A length that is not negative.
 fn positive(input: &mut Parser, units: &Units) -> Parsed<Length> {
+    let is_negative = |input: &mut Parser| match input.next()? {
+        Token::Percentage { unit_value, .. } if *unit_value < 0.0 => Parsed::Ok(()),
+        _ => wrong(),
+    };
+    if input.try_parse(is_negative).is_ok() {
+        return wrong();
+    }
     let length = length(input, units)?;
     match length.fixed().is_some_and(|px| px < 0.0) {
         true => wrong(),
@@ -605,17 +681,10 @@ fn read_box(name: &str, input: &mut Parser, style: &mut Style, units: &Units) ->
                 ("relative", Position::Relative),
                 ("absolute", Position::Absolute),
                 ("fixed", Position::Fixed),
-                // Nothing scrolls on paper, so it stays where it is.
-                ("sticky", Position::Relative),
-                ("-webkit-sticky", Position::Relative),
+                ("sticky", Position::Sticky),
+                ("-webkit-sticky", Position::Sticky),
             ];
-            let is_sticky = input
-                .clone_word()
-                .is_some_and(|word| word.ends_with("sticky"));
             style.position = keyword(input, &words)?;
-            if is_sticky {
-                style.inset = [None; 4];
-            }
         }
         "float" => {
             let words = [
@@ -765,20 +834,6 @@ fn pair(name: &str) -> [usize; 2] {
     }
 }
 
-/// Looks at the next word without reading it.
-trait Peek {
-    fn clone_word(&mut self) -> Option<String>;
-}
-
-impl Peek for Parser<'_> {
-    fn clone_word(&mut self) -> Option<String> {
-        let start = self.state();
-        let word = self.expect_ident().ok().map(|word| word.to_string());
-        self.reset(&start);
-        word
-    }
-}
-
 fn display(input: &mut Parser) -> Parsed<Display> {
     let words = [
         ("none", Display::None),
@@ -902,24 +957,23 @@ fn read_paint(name: &str, input: &mut Parser, style: &mut Style, units: &Units) 
             }
         }
         "rotate" => {
-            let angle = if word(input, "none") {
-                0.0
-            } else {
-                angle(input)?
+            style.moves[1] = match word(input, "none") {
+                true => None,
+                false => Some(turned(angle(input)?)),
             };
-            style.transform.insert(0, turned(angle));
+        }
+        "scale" | "translate" if word(input, "none") => {
+            style.moves[if name == "scale" { 2 } else { 0 }] = None;
         }
         "scale" => {
             let x = fraction(input, units)?;
             let y = input.try_parse(|input| fraction(input, units)).unwrap_or(x);
-            let step = Transform::Matrix([x, 0.0, 0.0, y, 0.0, 0.0]);
-            style.transform.insert(0, step);
+            style.moves[2] = Some(Transform::Matrix([x, 0.0, 0.0, y, 0.0, 0.0]));
         }
         "translate" => {
             let x = length(input, units)?;
             let y = input.try_parse(|input| length(input, units));
-            let step = Transform::Move([x, y.unwrap_or(Length::ZERO)]);
-            style.transform.insert(0, step);
+            style.moves[0] = Some(Transform::Move([x, y.unwrap_or(Length::ZERO)]));
         }
         "transform-origin" => {
             style.transform_origin = position(input, units)?;
@@ -2384,24 +2438,29 @@ fn named_areas(rows: &[String]) -> Parsed<GridTemplateAreas<String>> {
         return wrong();
     };
     let mut areas: Vec<GridTemplateArea<String>> = Vec::new();
+    let mut known: HashMap<&str, usize> = HashMap::new();
     for (y, row) in (1..).zip(&rows) {
         for (x, name) in (1..).zip(row) {
             if name.starts_with('.') {
                 continue;
             }
-            match areas.iter_mut().find(|area| area.name == *name) {
-                Some(area) => {
+            match known.get(name) {
+                Some(index) => {
+                    let area = &mut areas[*index];
                     area.row_end = area.row_end.max(y + 1);
                     area.column_start = area.column_start.min(x);
                     area.column_end = area.column_end.max(x + 1);
                 }
-                None => areas.push(GridTemplateArea {
-                    name: (*name).to_owned(),
-                    row_start: y,
-                    row_end: y + 1,
-                    column_start: x,
-                    column_end: x + 1,
-                }),
+                None => {
+                    known.insert(name, areas.len());
+                    areas.push(GridTemplateArea {
+                        name: (*name).to_owned(),
+                        row_start: y,
+                        row_end: y + 1,
+                        column_start: x,
+                        column_end: x + 1,
+                    });
+                }
             }
         }
     }

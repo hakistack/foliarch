@@ -55,15 +55,18 @@ impl Picture {
 /// All pictures that a document gets.
 pub(super) struct Pictures<'s> {
     sources: &'s Sources,
+    /// Start of the names of the files.
+    prefix: &'s str,
     known: HashMap<String, Picture>,
     files: Vec<(String, Arc<[u8]>)>,
     length: usize,
 }
 
 impl<'s> Pictures<'s> {
-    pub fn new(sources: &'s Sources) -> Self {
+    pub fn new(sources: &'s Sources, prefix: &'s str) -> Self {
         Self {
             sources,
+            prefix,
             known: HashMap::new(),
             files: Vec::new(),
             length: 0,
@@ -115,7 +118,8 @@ impl<'s> Pictures<'s> {
         if self.length > MAX_PICTURES {
             return Err("the pictures are too large together".into());
         }
-        let name = format!("word/media/folio{}.{extension}", self.files.len() + 1);
+        let number = self.files.len() + 1;
+        let name = format!("word/media/{}{number}.{extension}", self.prefix);
         self.files.push((name.clone(), data));
         Ok(Picture {
             name,
@@ -130,7 +134,8 @@ impl<'s> Pictures<'s> {
         let mut own = String::new();
         for extension in ["png", "jpeg", "gif"] {
             let is_used = self.files.iter().any(|(name, _)| name.ends_with(extension));
-            if is_used && !small.contains(&format!("extension=\"{extension}\"")) {
+            let is_known = ['"', '\''].map(|q| format!("extension={q}{extension}{q}"));
+            if is_used && !is_known.iter().any(|own| small.contains(own)) {
                 let _ = write!(
                     own,
                     "<Default Extension=\"{extension}\" ContentType=\"image/{extension}\"/>"

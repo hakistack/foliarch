@@ -44,7 +44,7 @@ enum Operator {
     Mean,
     Join(i64),
     Repeat(usize),
-    Softmax,
+    Softmax(i64),
     Multiply,
     /// A product with a constant matrix.
     Project(Filter),
@@ -271,6 +271,8 @@ impl Planner {
                 .and_then(|v| v.int)
                 .unwrap_or(or)
         };
+        let keeps_axes = node.attributes.get("keepdims").and_then(|v| v.int);
+        let keeps_axes = keeps_axes.unwrap_or(1);
         let second = node.inputs.get(1).and_then(|name| self.constants.get(name));
         let operator = match &node.operator[..] {
             "Conv" => return self.filter(node),
@@ -313,6 +315,9 @@ impl Planner {
                 }
             }
             "GlobalAveragePool" => Operator::PictureMean,
+            "ReduceMean" if keeps_axes != 1 => {
+                return Err("a mean without its axes is not known".into());
+            }
             "ReduceMean" => match axes(second)[..] {
                 [2, 3] => Operator::PictureMean,
                 [-1] => Operator::Mean,
@@ -337,7 +342,7 @@ impl Planner {
                     _ => return Err("this way to resize is not known".into()),
                 }
             }
-            "Softmax" => Operator::Softmax,
+            "Softmax" => Operator::Softmax(axis(-1)),
             "MatMul" => match second.map(|array| (&array.shape[..], &array.data)) {
                 Some((&[_, columns], data)) if !data.is_empty() => {
                     inputs.truncate(1);
@@ -350,6 +355,9 @@ impl Planner {
                 let order = node.attributes.get("perm").map(|v| &v.ints[..]);
                 let order = order.ok_or("a transposition needs an order")?;
                 Operator::Transpose(order.iter().map(|axis| *axis as usize).collect())
+            }
+            "Squeeze" if axes(second).is_empty() => {
+                return Err("axes that are left out need numbers".into());
             }
             "Squeeze" => Operator::Squeeze(axes(second)),
             "Unsqueeze" => Operator::Unsqueeze(axes(second)),
@@ -591,7 +599,7 @@ impl Step {
             Operator::Function(_)
                 | Operator::Scale(..)
                 | Operator::Combine(_)
-                | Operator::Softmax
+                | Operator::Softmax(_)
                 | Operator::Reshape
                 | Operator::Squeeze(_)
                 | Operator::Unsqueeze(_)
@@ -681,8 +689,12 @@ impl Step {
                 joined(&parts, *axis, buffers)
             }
             Operator::Repeat(times) => repeated(get(0)?, *times, buffers),
-            Operator::Softmax => {
+            Operator::Softmax(axis) => {
                 let mut out = owned()?.into_plain();
+                let rank = out.shape.len();
+                if !has_axis(&[*axis], rank.saturating_sub(1), rank) {
+                    return Err("a softmax is only known along the last axis".into());
+                }
                 math::softmax(&mut out.data, *out.shape.last().ok_or("it has no axis")?);
                 Ok(out)
             }

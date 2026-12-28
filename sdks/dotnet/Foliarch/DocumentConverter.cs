@@ -214,7 +214,7 @@ public sealed class DocumentConverter : IDisposable
         {
             return Read(output, found);
         }
-        catch (FoliarchException) when (cancellation.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             throw new OperationCanceledException(cancellation);
         }
@@ -329,7 +329,9 @@ public sealed class DocumentConverter : IDisposable
         }
         if (!report.Ok)
         {
-            throw Failure(report);
+            throw report.Error == "cancelled"
+                ? new OperationCanceledException(report.Message)
+                : Failure(report);
         }
         return (bytes, report);
     }

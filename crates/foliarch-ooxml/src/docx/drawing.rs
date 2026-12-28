@@ -49,22 +49,44 @@ pub(super) fn has_paint(node: &Node) -> bool {
     node.children().any(is_paint)
 }
 
+/// Extensions by Microsoft that are read, apart from the charts of 2016.
+const KNOWN: [&str; 10] = [
+    "drawing/2010/main",
+    "drawing/2014/main",
+    "powerpoint/2010/main",
+    "powerpoint/2012/main",
+    "powerpoint/2015/09/main",
+    "word/2010/wordml",
+    "word/2012/wordml",
+    "word/2010/wordprocessingCanvas",
+    "word/2010/wordprocessingGroup",
+    "word/2010/wordprocessingShape",
+];
+
 /// The form of `mc:AlternateContent` that is read: the first one that asks for
 /// nothing unknown.
 pub(crate) fn alternative<'a, 'i>(node: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
-    let is_known = |name: &str| {
-        name.starts_with("cx")
-            || matches!(name, "a14" | "a16" | "p14" | "p15" | "p159")
-            || matches!(name, "wps" | "wpg" | "wpc")
+    // Files choose the prefixes themselves, so only their namespaces count.
+    let is_known = |n: Node, prefix: &str| {
+        let name = n.lookup_namespace_uri(Some(prefix)).unwrap_or_default();
+        let own = name.strip_prefix("http://schemas.microsoft.com/office/");
+        own.is_some_and(|own| {
+            (own.starts_with("drawing/") && own.ends_with("/chartex")) || KNOWN.contains(&own)
+        })
     };
     let mut choices = node.children().filter(|n| n.tag_name().name() == "Choice");
     let choice = choices.find(|n| {
         let needs = n.attribute("Requires").unwrap_or_default();
         let ink = n.first_element_child();
-        needs.split_whitespace().all(is_known)
+        needs.split_whitespace().all(|prefix| is_known(*n, prefix))
             && ink.is_some_and(|n| n.tag_name().name() != "contentPart")
     });
     choice.or_else(|| child(node, "Fallback"))
+}
+
+/// The same for text, where an unknown form is better than none.
+pub(super) fn known_form<'a, 'i>(node: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    alternative(node).or_else(|| node.first_element_child())
 }
 
 /// The coordinate system of a group: maps child coordinates to the group.
@@ -723,6 +745,14 @@ impl BodyReader<'_, '_, '_> {
                 }
                 continue;
             }
+            let mut outer = n
+                .children()
+                .filter(|n| n.tag_name().name().starts_with("nv"));
+            let own = child(n, "cNvPr").or_else(|| outer.find_map(|n| child(n, "cNvPr")));
+            let hidden = own.and_then(|n| n.attribute("hidden"));
+            if hidden.is_some_and(|v| is_on(Some(v))) {
+                continue;
+            }
             let transform = ["spPr", "grpSpPr"]
                 .iter()
                 .find_map(|name| child(child(n, name)?, "xfrm"))
@@ -770,7 +800,13 @@ impl BodyReader<'_, '_, '_> {
                 _ => Offset::Start,
             })
         };
-        let (horizontal, vertical) = (child(node, "positionH"), child(node, "positionV"));
+        // Positions in percent come in a form for newer programs.
+        let axis = |name| {
+            let mut forms = node.children();
+            let form = |n| child(child(n, "Choice")?, name);
+            child(node, name).or_else(|| forms.find_map(form))
+        };
+        let (horizontal, vertical) = (axis("positionH"), axis("positionV"));
         let base = [horizontal, vertical].map(|axis| {
             let base = axis.and_then(|n| n.attribute("relativeFrom"));
             base.unwrap_or_default().to_owned()

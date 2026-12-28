@@ -75,6 +75,10 @@ impl Sources {
     }
 
     /// Reads what an address names, up to a size in bytes, or tells why it cannot.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an explanation if the address is unknown, not allowed or names too much.
     pub fn read(&self, address: &str, max: u64) -> Result<Arc<[u8]>, String> {
         let address = address.trim();
         if let Some(rest) = strip_scheme(address, "data:") {
@@ -205,6 +209,9 @@ fn data(rest: &str, max: u64) -> Result<Arc<[u8]>, String> {
         }
         false => body,
     };
+    if out.len() as u64 > max {
+        return Err("it is too large".to_owned());
+    }
     Ok(out.into())
 }
 
@@ -279,7 +286,8 @@ impl<'a> Assets<'a> {
         let max = self.limits.max_input_bytes.min(self.budget);
         match self.sources.read(address, max) {
             Ok(data) => {
-                self.budget -= data.len() as u64;
+                // What the caller adds by name can be larger.
+                self.budget = self.budget.saturating_sub(data.len() as u64);
                 Some(data)
             }
             Err(error) => {
@@ -351,7 +359,10 @@ impl<'a> Assets<'a> {
                 let [width, height] = page.size;
                 Some(Rc::new(Loaded {
                     content: LoadedContent::Page(page.file),
-                    size: [Some(width), Some(height)],
+                    size: match page.is_sized {
+                        true => [Some(width), Some(height)],
+                        false => [None; 2],
+                    },
                     ratio: (height > 0.0).then(|| width / height),
                 }))
             }
@@ -413,36 +424,78 @@ impl Import for Assets<'_> {
     }
 }
 
-/// Puts a folder before the addresses in a style sheet.
+/// Puts a folder before the addresses in a style sheet: those of `url()` and `@import`.
 fn moved(text: &str, folder: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest
-        .find("url(")
-        .into_iter()
-        .chain(rest.find("@import"))
-        .min()
-    {
-        let is_url = rest[at..].starts_with("url(");
-        let mut end = at + if is_url { 4 } else { 7 };
-        end += rest[end..].len() - rest[end..].trim_start().len();
-        if rest[end..].starts_with(['"', '\'']) {
-            end += 1;
-        } else if !is_url {
-            // What follows is `url()`.
-            out.push_str(&rest[..end]);
-            rest = &rest[end..];
-            continue;
+    let bytes = text.as_bytes();
+    let is_at = |at: usize, word: &str| {
+        let own = bytes.get(at..at + word.len());
+        own.is_some_and(|own| own.eq_ignore_ascii_case(word.as_bytes()))
+    };
+    let is_name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_') || !c.is_ascii();
+    // Place after the string that starts at another one.
+    let after_string = |start: usize| {
+        let mut at = start + 1;
+        while let Some(c) = bytes.get(at).filter(|c| **c != b'\n') {
+            at += if *c == b'\\' { 2 } else { 1 };
+            if *c == bytes[start] {
+                break;
+            }
         }
-        out.push_str(&rest[..end]);
-        rest = &rest[end..];
-        let word = rest.split(['"', '\'', ')']).next().unwrap_or("");
-        if !word.contains(':') && !word.starts_with(['/', '#']) {
+        at.min(bytes.len())
+    };
+    let mut out = String::with_capacity(text.len());
+    let (mut at, mut copied) = (0, 0);
+    let mut is_import = false;
+    while at < bytes.len() {
+        let start = match bytes[at] {
+            b'/' if is_at(at, "/*") => {
+                let end = text[at + 2..].find("*/");
+                at = end.map_or(bytes.len(), |end| at + end + 4);
+                continue;
+            }
+            b'"' | b'\'' => {
+                let start = at + 1;
+                at = after_string(at);
+                if !std::mem::take(&mut is_import) {
+                    continue;
+                }
+                start
+            }
+            b'u' | b'U' if is_at(at, "url(") && (at == 0 || !is_name(bytes[at - 1])) => {
+                is_import = false;
+                let rest = &text[at + 4..];
+                let start = at + 4 + rest.len() - rest.trim_start().len();
+                match bytes.get(start) {
+                    Some(b'"' | b'\'') => {
+                        at = after_string(start);
+                        start + 1
+                    }
+                    _ => {
+                        let end = text[start..].find(')');
+                        at = end.map_or(bytes.len(), |end| start + end);
+                        start
+                    }
+                }
+            }
+            c => {
+                if is_at(at, "@import") {
+                    is_import = true;
+                } else if matches!(c, b';' | b'{' | b'}') {
+                    is_import = false;
+                }
+                at += if c == b'\\' { 2 } else { 1 };
+                continue;
+            }
+        };
+        let address = text[start..at].trim_end_matches(['"', '\'']);
+        if !address.is_empty() && !address.contains(':') && !address.starts_with(['/', '#']) {
+            out.push_str(&text[copied..start]);
             out.push_str(folder);
             out.push('/');
+            copied = start;
         }
     }
-    out.push_str(rest);
+    out.push_str(&text[copied..]);
     out
 }
 
@@ -495,12 +548,14 @@ mod tests {
     #[test]
     fn addresses_in_a_style_sheet_become_relative_to_the_document() {
         let text = "@import 'a.css';@import url(b.css);x{y:url(\"../i.png\")}z{y:url(data:,1)}";
-        let moved = moved(text, "css/print");
         assert_eq!(
-            moved,
+            moved(text, "css/print"),
             "@import 'css/print/a.css';@import url(css/print/b.css);\
              x{y:url(\"css/print/../i.png\")}z{y:url(data:,1)}"
         );
+        let others = "/* url(a) */x{y:\"see url(b)\";z:url( data:image/svg+xml,url(%23g))}\
+                      @media x{a{b:my-url(c);d:url()}}@import 'é.css' layer(x);";
+        assert_eq!(moved(others, "f"), others.replace("é", "f/é"));
     }
 
     #[test]
@@ -509,6 +564,7 @@ mod tests {
             data("text/plain;base64,Rm9saW8", 99).as_deref(),
             Ok(&b"Folio"[..])
         );
+        assert!(data("text/plain;base64,Rm9saW8", 4).is_err());
         assert_eq!(data(",a%20b", 99).as_deref(), Ok(&b"a b"[..]));
         assert!(data("text/plain", 99).is_err());
     }

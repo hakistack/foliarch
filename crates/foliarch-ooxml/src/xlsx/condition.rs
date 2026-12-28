@@ -3,6 +3,7 @@
 //! Newer features are in an extension at the end of the worksheet, where they
 //! either are rules of their own or add to a data bar by its identifier.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use foliarch_core::excel::range;
@@ -32,11 +33,13 @@ pub(super) fn read(root: Node, styles: &Styles, ctx: &mut Context) -> Vec<Condit
         .flat_map(|n| n.descendants())
         .filter(|n| n.tag_name().name() == "conditionalFormatting")
         .collect();
-    let bars: Vec<_> = extensions
-        .iter()
-        .flat_map(|n| items(Some(*n), "cfRule"))
-        .filter(|n| n.attribute("type") == Some("dataBar"))
-        .collect();
+    let mut bars = HashMap::new();
+    let rules = extensions.iter().flat_map(|n| items(Some(*n), "cfRule"));
+    for bar in rules.filter(|n| n.attribute("type") == Some("dataBar")) {
+        if let Some(id) = bar.attribute("id") {
+            bars.entry(id).or_insert(bar);
+        }
+    }
     let mut out: Vec<(i32, Condition)> = Vec::new();
     let own = items(Some(root), "conditionalFormatting");
     for format in own.chain(extensions) {
@@ -55,10 +58,7 @@ pub(super) fn read(root: Node, styles: &Styles, ctx: &mut Context) -> Vec<Condit
             let id = child(n, "extLst")
                 .and_then(|n| find(n, "id"))
                 .and_then(|n| n.text());
-            let extension = id.and_then(|id| {
-                bars.iter()
-                    .find(|bar| bar.attribute("id") == Some(id.trim()))
-            });
+            let extension = id.and_then(|id| bars.get(id.trim()));
             let Some(rule) = rule(n, extension.copied(), styles) else {
                 let kind = n.attribute("type").unwrap_or("unknown");
                 ctx.unsupported(

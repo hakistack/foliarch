@@ -91,6 +91,10 @@ impl Value {
     }
 
     /// The value of a cell. A formula without a stored result has none.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the cell has a formula without a result.
     pub fn of(cell: Option<&Cell>) -> Result<Self, Unsupported> {
         let Some(cell) = cell else {
             return Ok(Self::Blank);
@@ -121,7 +125,19 @@ impl Value {
         }
     }
 
+    /// The number, with a date in text as the days that the workbook counts.
+    fn number_in(&self, date_1904: bool) -> Result<f64, Self> {
+        match self {
+            Self::Text(text) if date_1904 => text::read_number_1904(text),
+            other => other.number(),
+        }
+    }
+
     /// The truth value, or the error that prevents one.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the error value if this is one, or if a text is no truth value.
     pub fn truth(&self) -> Result<bool, Self> {
         match self {
             Self::Text(text) if text.eq_ignore_ascii_case("true") => Ok(true),
@@ -132,6 +148,10 @@ impl Value {
     }
 
     /// The value as text, or the error that prevents it.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the error value if this is one.
     pub fn text(&self) -> Result<String, Self> {
         match self {
             Self::Blank => Ok(String::new()),
@@ -144,6 +164,10 @@ impl Value {
 
     /// Compares two values as the operators of formulas do. Upper and lower
     /// case are equal. Errors compare with nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the error value if one of both is one.
     pub fn compare(&self, other: &Self) -> Result<Ordering, Self> {
         use Value::*;
         let rank = |value: &Self| match value {
@@ -173,6 +197,10 @@ impl Value {
     }
 
     /// Whether two values compare in a certain way.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the error value if one of both is one.
     pub fn is(&self, comparison: Comparison, other: &Self) -> Result<bool, Self> {
         let order = self.compare(other)?;
         Ok(match comparison {
@@ -234,6 +262,10 @@ pub struct Formula(Expr);
 
 impl Formula {
     /// Reads a formula without the equals sign before it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the formula is wrong or uses something that is not known here.
     pub fn parse(text: &str) -> Result<Self, Unsupported> {
         parser::parse(text).map(Self)
     }
@@ -290,6 +322,16 @@ pub struct Calculator<'b> {
     reads: u64,
 }
 
+impl std::fmt::Debug for Calculator<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Calculator")
+            .field("sheet", &self.sheet.name)
+            .field("results", &self.results.len())
+            .field("reads", &self.reads)
+            .finish_non_exhaustive()
+    }
+}
+
 /// An area and the position of its sheet.
 type Area = (usize, CellRange);
 
@@ -320,6 +362,11 @@ impl<'b> Calculator<'b> {
     }
 
     /// Evaluates a formula for a cell.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the formula needs a function or content that is not known here, or reads too
+    /// many cells.
     pub fn evaluate(&mut self, formula: &Formula, place: Place) -> Result<Value, Unsupported> {
         self.value(&formula.0, place)
     }
@@ -578,7 +625,7 @@ impl<'b> Calculator<'b> {
         let mut out = self.nested(|own| own.single(first, place))?;
         for (operator, b) in rest.into_iter().rev() {
             let b = self.nested(|own| own.value(b, place))?;
-            out = binary(operator, &out, &b).unwrap_or_else(|error| error);
+            out = binary(operator, &out, &b, self.book.date_1904).unwrap_or_else(|error| error);
             out.check()?;
         }
         Ok(out)
@@ -644,13 +691,13 @@ fn number(result: Result<f64, Value>) -> Value {
     }
 }
 
-fn binary(operator: Operator, a: &Value, b: &Value) -> Result<Value, Value> {
+fn binary(operator: Operator, a: &Value, b: &Value, date_1904: bool) -> Result<Value, Value> {
     match operator {
         Operator::Compare(comparison) => return a.is(comparison, b).map(Value::Bool),
         Operator::Join => return text::text(a.text()? + &b.text()?),
         _ => {}
     }
-    let (a, b) = (a.number()?, b.number()?);
+    let (a, b) = (a.number_in(date_1904)?, b.number_in(date_1904)?);
     let result = match operator {
         // What is left of numbers that only differ by noise is nothing.
         Operator::Add if is_near(a, -b) => 0.0,
@@ -765,6 +812,15 @@ mod tests {
             ("1+1=2", "TRUE"),
             ("0.1+0.2=0.3", "TRUE"),
             ("1/3", "0.333333333333333"),
+            ("INT(99999999999999.9)", "99999999999999"),
+            ("ROUND(2.675,2)", "2.68"),
+            ("ROUND(3,400)", "3"),
+            ("LOG(8,-2)", "#NUM!"),
+            ("SEARCH(\"*c\",\"abc\")", "1"),
+            ("SEARCH(\"b*d\",\"abcabcd\")", "2"),
+            ("SEARCH(\"b\",\"\u{130}b\")", "2"),
+            ("RIGHT(\"\u{1F600} ab\",LEN(\"\u{1F600} ab\")-2)", "ab"),
+            ("DATE(9999,12,32)", "#NUM!"),
             // Text is more than numbers, and truth values are more than text.
             ("\"a\">99", "TRUE"),
             ("\"A\"=\"a\"", "TRUE"),

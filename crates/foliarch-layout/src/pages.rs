@@ -45,6 +45,10 @@ const NOTE_LINE: (i32, i32) = (2880, 10);
 ///
 /// The diagnostics describe content that is drawn differently from the
 /// source, such as text in a substituted font.
+///
+/// # Errors
+///
+/// Fails if the document exceeds one of the limits or no font can be used.
 pub fn layout_word<'l>(
     doc: &WordDocument,
     library: &'l FontLibrary,
@@ -57,6 +61,10 @@ pub fn layout_word<'l>(
 /// sink as soon as nothing can change it. The layout has the other pages: all of them if the
 /// document has objects outside of its text, notes or links to its own places. `inserts` has
 /// what the document shows of others.
+///
+/// # Errors
+///
+/// Fails if the document exceeds one of the limits or no font can be used.
 pub fn layout_word_to<'l>(
     doc: &WordDocument,
     library: &'l FontLibrary,
@@ -95,6 +103,8 @@ pub fn layout_word_to<'l>(
                 halo_pixels: PIXEL_BUDGET,
                 text_spills: false,
                 inserts: inserts.map_or(&[], |own| &own.all),
+                time: limits.max_duration.map(|max| (started, max)),
+                measures: false,
             },
             limits,
             page_count,
@@ -258,8 +268,12 @@ impl<'d> Paginator<'d, '_, '_> {
                 self.next_number = section.page_number_start.unwrap_or(self.next_number);
                 let odd = self.next_number % 2 == 1;
                 match section.start {
-                    SectionStart::EvenPage if odd => self.next_number += 1,
-                    SectionStart::OddPage if !odd => self.next_number += 1,
+                    SectionStart::EvenPage if odd => {
+                        self.next_number = self.next_number.saturating_add(1);
+                    }
+                    SectionStart::OddPage if !odd => {
+                        self.next_number = self.next_number.saturating_add(1);
+                    }
                     _ => {}
                 }
                 self.note_line = section.note_line;
@@ -598,6 +612,8 @@ impl<'d> Paginator<'d, '_, '_> {
         if let Some(anchor @ Block::Paragraph(_)) = anchor {
             let mut probe = column.clone();
             probe.frames.clear();
+            // A break at its start comes after the table, which is anchored above it.
+            probe.section_start = true;
             let counters = self.flow.counters.clone();
             self.flow.block(anchor, &mut probe, &mut lines)?;
             self.flow.counters = counters;
@@ -658,8 +674,16 @@ impl<'d> Paginator<'d, '_, '_> {
             // rows fit.
             let moves = kind == VerticalAnchor::Paragraph && !region.is_blank();
             let page = region.bottom - region.top;
-            if !moves || can_start(&rows, bottom - y, page) {
+            if can_start(&rows, bottom - y, page) {
                 break (place.left, y, bottom);
+            }
+            if !moves {
+                // Its place would be below the text area, where nobody sees it.
+                let first = rows
+                    .first()
+                    .map_or(0, |row| row.height + row.closing.height);
+                let lowest = (bottom - first).max(region.top);
+                break (place.left, y.min(lowest), bottom);
             }
             self.next_column(section, false)?;
         };
@@ -672,6 +696,7 @@ impl<'d> Paginator<'d, '_, '_> {
             let mut strip = Strip::empty();
             let anchor = open.region.slot().position(&strip, &open.region);
             strip.floats = place_frames(column, anchor);
+            strip.take_references();
             open.region.push(strip, Vec::new());
         }
         self.divided = Some(DividedTable {
@@ -1045,22 +1070,17 @@ impl<'d> Paginator<'d, '_, '_> {
             if let Some(kind) = strip.force_break.take()
                 && region.can_end(kind)
             {
-                if kind != BreakKind::Column {
-                    region.skip_columns();
+                match kind {
+                    BreakKind::Column => region.has_column_break = true,
+                    _ => region.skip_columns(),
                 }
                 queue.push_front(strip);
                 return Ok(Some(true));
             }
             let starts_page =
                 region.slot().is_empty() && !(region.explicit && region.is_first_slot());
-            if starts_page && let Some(header) = &strip.header {
-                let height: i32 = header.iter().map(|strip| strip.height).sum();
-                if height < (region.bottom - region.top) / 2 {
-                    for strip in header.iter() {
-                        region.push(strip.clone(), Vec::new());
-                    }
-                    region.slot_mut().repeated = region.slot().strips.len();
-                }
+            if starts_page && region.repeats_header(&strip).is_some() {
+                region.push_header(&strip);
             }
             if region.slot().is_empty() {
                 strip.trim_top();
@@ -1088,12 +1108,13 @@ impl<'d> Paginator<'d, '_, '_> {
                 continue;
             }
 
-            let is_first = region.slot().strips.len() == region.slot().repeated
+            let is_alone = region.slot().strips.len() == region.slot().repeated
                 && region.table_parts.is_empty();
+            // Below other text, the next page has more room.
+            let is_first = is_alone && !region.follows;
             use Division::{Anywhere, Forced, Usual};
             let divisions: &[Division] = match is_first {
-                true if self.flow.doc.settings.cells_are_boxes => &[Usual, Anywhere, Forced],
-                true => &[Usual, Anywhere],
+                true => &[Usual, Anywhere, Forced],
                 false => &[Usual],
             };
             // A footnote may go on in the next column if it starts in this one.
@@ -1111,9 +1132,20 @@ impl<'d> Paginator<'d, '_, '_> {
                 }
             } else if let Content::Row(row) = &strip.content
                 && (is_first || !row.cant_split)
-                && let Some(cuts) = divisions
-                    .iter()
-                    .find_map(|division| row.cuts(available - extra, *division))
+                && let Some(cuts) = {
+                    // With more notes than fit on a page, some of them go on on the next one.
+                    let least = footnotes.first().map_or(0, |line| line.height + separator);
+                    let rooms = [available - extra, available / 2, available - least];
+                    let rooms = match is_first && extra > 0 {
+                        true => &rooms[..],
+                        false => &rooms[..1],
+                    };
+                    let cuts = |division: &Division| {
+                        let mut rooms = rooms.iter();
+                        rooms.find_map(|room| row.cuts(*room, *division))
+                    };
+                    divisions.iter().find_map(cuts)
+                }
                 && let Content::Row(row) =
                     std::mem::replace(&mut strip.content, Content::Items(Vec::new()))
             {
@@ -1121,7 +1153,8 @@ impl<'d> Paginator<'d, '_, '_> {
                 let header: i32 = header.map(|strip| strip.height).sum();
                 let page = region.bottom - region.top;
                 let header = if header < page / 2 { header } else { 0 };
-                let (head, tail) = row.divide(cuts, page - header - strip.closing.height);
+                let room = page - header - strip.closing.height;
+                let (head, tail) = row.divide(cuts, [available, room]);
                 let part = |(row, height): (_, i32)| Strip {
                     height,
                     content: Content::Row(Box::new(row)),
@@ -1131,12 +1164,26 @@ impl<'d> Paginator<'d, '_, '_> {
                 rest.can_break = true;
                 rest.continues = true;
                 rest.floats.clear();
+                rest.marks.clear();
+                rest.notes.clear();
                 rest.pushed = 0;
                 let mut head = part(head);
                 head.closing = head.closing.unread();
-                let footnotes = self.footnotes(&head, section)?;
+                let mut footnotes = self.footnotes(&head, section)?;
                 if let Some(open) = &mut self.open {
+                    let mut rest = Vec::new();
+                    if !waits && let Some(last) = footnotes.last() {
+                        let space = match open.region.slot().notes.is_empty() {
+                            true => separator,
+                            false => 0,
+                        };
+                        let room = available - head.height - head.closing.height - space;
+                        if last.y + last.height > room {
+                            (footnotes, rest) = split_lines(footnotes, room);
+                        }
+                    }
                     open.region.push(head, footnotes);
+                    stack_lines(&mut open.region.slot_mut().overflow, rest);
                 }
                 queue.push_front(rest);
                 return Ok(Some(false));
@@ -1145,6 +1192,16 @@ impl<'d> Paginator<'d, '_, '_> {
                 // Nothing would change in another column.
                 region.push(strip, footnotes);
                 continue;
+            }
+            if is_alone {
+                // The other columns of this part of the page are just as low.
+                let slot = region.slot_mut();
+                slot.strips.clear();
+                slot.repeated = 0;
+                region.skip_columns();
+                strip.leave_objects();
+                queue.push_front(strip);
+                return Ok(Some(false));
             }
             // Go back to the last place where the column may end.
             let slot = region.slot_mut();
@@ -1439,6 +1496,7 @@ impl<'d> Paginator<'d, '_, '_> {
                 let (items, marks, notes) = match strip.content {
                     Content::Items(items) => (items, strip.marks, strip.notes),
                     Content::Row(row) => {
+                        let (mut marks, mut notes) = (strip.marks, strip.notes);
                         if !strip.continues {
                             floor = start;
                         }
@@ -1448,7 +1506,9 @@ impl<'d> Paginator<'d, '_, '_> {
                         // Text of a merged cell can reach into this row.
                         text[floor..start + count].rotate_right(count);
                         floor += count;
-                        (Vec::new(), row.1, row.2)
+                        marks.extend(row.1);
+                        notes.extend(row.2);
+                        (Vec::new(), marks, notes)
                     }
                 };
                 add_items(items, x, y, &mut text);

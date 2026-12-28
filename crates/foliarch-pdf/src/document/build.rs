@@ -243,7 +243,9 @@ pub(crate) struct Placed<'f> {
     pub all: Inserts<'f>,
     /// Number of the insert, and its width and height.
     pub slides: HashMap<*const Slide, (usize, [Twips; 2])>,
-    pub sheets: HashMap<*const Sheet, Vec<SheetPart>>,
+    /// Sheets by the width and height that they have, as a header can be on pages of several
+    /// sizes.
+    pub sheets: HashMap<(*const Sheet, [i32; 2]), Vec<SheetPart>>,
 }
 
 /// Formatting used lately, which content that looks the same shares.
@@ -462,7 +464,7 @@ impl<'r> Builder<'r, '_, '_> {
     fn stack(&mut self, elements: &'r [Element], place: &Place) -> Result<Vec<Block>> {
         let mut blocks: Vec<Block> = Vec::new();
         // Space that the next element needs above it, besides the usual one.
-        let mut more = 0;
+        let mut more = 0i32;
         let mut breaks = false;
         // Height that has to be left for the next element.
         let mut room = Twips::ZERO;
@@ -484,7 +486,7 @@ impl<'r> Builder<'r, '_, '_> {
                 Element::Sheet(sheet) => self.workbook(sheet, place)?,
                 Element::Slide(slide) => vec![Block::Paragraph(self.slide(slide, place)?)],
                 Element::Space(points) => {
-                    more += length(*points).0;
+                    more = more.saturating_add(length(*points).0);
                     continue;
                 }
                 Element::PageBreak if place.is_body => {
@@ -942,7 +944,7 @@ impl<'r> Builder<'r, '_, '_> {
                     widths.len()
                 ));
             };
-            let end = at + cell.columns;
+            let end = cell.columns.saturating_add(at);
             let is_free = covered.get(at..end);
             if !is_free.is_some_and(|own| own.iter().all(|(rows, _)| *rows == 0)) {
                 return wrong("a cell of a table covers more columns than are free");
@@ -1090,7 +1092,7 @@ impl<'r> Builder<'r, '_, '_> {
     /// Tables that have a piece of the sheet in each row.
     fn workbook(&mut self, sheet: &'r Sheet, place: &Place) -> Result<Vec<Block>> {
         let room = place.width - place.indent;
-        let key = ptr::from_ref(sheet);
+        let key = (ptr::from_ref(sheet), [room, place.height]);
         if !self.inserts.sheets.contains_key(&key) {
             let (index, range) = sheet.find()?;
             let view = SheetView {

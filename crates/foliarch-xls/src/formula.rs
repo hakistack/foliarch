@@ -2,6 +2,8 @@
 //! text like that in XLSX files. XLSB files store them with more room for rows,
 //! columns and texts (MS-XLSB 2.5.98).
 
+use std::cell::Cell;
+
 use foliarch_core::sheet::column_name;
 
 use crate::functions::FUNCTIONS;
@@ -9,6 +11,10 @@ use crate::record::{Reader, Record};
 
 /// Longest text of a formula. Excel allows 8192 characters.
 const MAX_TEXT: usize = 32_768;
+/// Most bytes in the formulas of a workbook, and most that are copied to write them.
+/// Names and shared parts let a small file have very long formulas.
+const MAX_WRITTEN: u64 = 128 << 20;
+const MAX_COPIED: u64 = 8 << 30;
 /// Most values in a constant array.
 const MAX_ARRAY: usize = 65_536;
 
@@ -22,7 +28,7 @@ const OPERATORS: [&str; 15] = [
 ];
 
 /// Whose sheets and names a reference means.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Book {
     /// Whether it is this workbook itself.
     pub is_own: bool,
@@ -33,6 +39,7 @@ pub struct Book {
 }
 
 /// A table that formulas refer to.
+#[derive(Debug)]
 pub struct Table {
     /// The number that formulas use.
     pub id: u32,
@@ -43,7 +50,7 @@ pub struct Table {
 }
 
 /// What formulas refer to by number.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Links {
     /// Whether the formulas are those of an XLSB file.
     pub is_wide: bool,
@@ -57,10 +64,12 @@ pub struct Links {
     pub places: Vec<[u16; 3]>,
     /// Tables of all sheets.
     pub tables: Vec<Table>,
+    /// Bytes in all formulas so far, and those that were copied for them.
+    pub spent: Cell<[u64; 2]>,
 }
 
 /// The tokens of a formula, and the values of arrays in it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Tokens<'a> {
     /// The tokens.
     pub main: &'a [u8],
@@ -93,7 +102,7 @@ impl<'a> Tokens<'a> {
 }
 
 /// How references are stored.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Form {
     /// Those to other sheets are positions.
     Cell,
@@ -285,10 +294,34 @@ impl Links {
         ))
     }
 
+    /// Whether the formulas are longer than a workbook may have. The rest has no text.
+    pub fn is_exhausted(&self) -> bool {
+        let [written, copied] = self.spent.get();
+        written > MAX_WRITTEN || copied > MAX_COPIED
+    }
+
     /// The text of a formula without the equals sign. `base` is the cell that it
-    /// belongs to. There is none for formulas about other files and for
-    /// damaged ones.
+    /// belongs to. There is none for formulas about other files, for damaged ones and
+    /// when the workbook has too many.
     pub fn text(&self, tokens: Tokens, base: (u32, u32), form: Form) -> Option<String> {
+        if self.is_exhausted() {
+            return None;
+        }
+        let mut copied = 0;
+        let text = self.compose(tokens, base, form, &mut copied);
+        let [all, all_copied] = self.spent.get();
+        let written = text.as_ref().map_or(0, |text| text.len() as u64);
+        self.spent.set([all + written, all_copied + copied]);
+        text
+    }
+
+    fn compose(
+        &self,
+        tokens: Tokens,
+        base: (u32, u32),
+        form: Form,
+        copied: &mut u64,
+    ) -> Option<String> {
         let [main, extra] = [tokens.main, tokens.extra].map(|data| Record {
             id: 0,
             data,
@@ -403,6 +436,7 @@ impl Links {
                 }
                 _ => return None,
             };
+            *copied += text.len() as u64;
             if text.len() > MAX_TEXT || stack.len() > MAX_TEXT {
                 return None;
             }

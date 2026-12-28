@@ -72,7 +72,9 @@ pub(crate) fn pieces<'d, 'x: 'd>(n: Node<'d, 'x>, collapses: bool) -> Vec<Piece<
 }
 
 /// Stands for a space that counts, while others are removed.
-const SPACE: char = '\u{E000}';
+///
+/// No document can have this one.
+const SPACE: char = '\u{FFFF}';
 
 fn collect<'d, 'x: 'd>(
     n: Node<'d, 'x>,
@@ -132,7 +134,7 @@ fn collect<'d, 'x: 'd>(
             }
         }
         "bookmark" | "bookmark-start" | "bookmark-end" | "ruby-text" | "note"
-        | "soft-page-break" => {}
+        | "soft-page-break" | "script" => {}
         name => {
             let stored = n.descendants().filter(Node::is_text);
             let stored = stored.filter_map(|n| n.text()).collect();

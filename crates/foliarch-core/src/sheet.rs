@@ -112,14 +112,20 @@ impl Sheet {
     /// Removes merged areas with a single cell and those that overlap an earlier
     /// one, which only damaged documents have.
     pub fn separate_merges(&mut self) {
-        let mut open: Vec<CellRange> = Vec::new();
+        // Those that reach the present row, by their left column. They share no column, so
+        // only the next one to the left of a right edge can overlap.
+        let mut open: BTreeMap<u32, CellRange> = BTreeMap::new();
         self.merges.sort_by_key(|area| (area.top, area.left));
         self.merges.retain(|area| {
-            open.retain(|other| other.bottom >= area.top);
+            let mut before = open.range(..=area.right).next_back();
+            while let Some((&left, _)) = before.filter(|(_, other)| other.bottom < area.top) {
+                open.remove(&left);
+                before = open.range(..=area.right).next_back();
+            }
             let is_single = area.left == area.right && area.top == area.bottom;
-            let is_kept = !is_single && !open.iter().any(|other| other.intersects(area));
+            let is_kept = !is_single && before.is_none_or(|(_, other)| other.right < area.left);
             if is_kept {
-                open.push(*area);
+                open.insert(area.left, *area);
             }
             is_kept
         });
@@ -239,7 +245,7 @@ pub struct CellFormat {
     /// Font.
     pub font: RunProps,
     /// Number format code, such as `0.00`; empty for the general format.
-    pub number: String,
+    pub number: Arc<str>,
     /// Background.
     pub fill: Option<Rgb>,
     /// Left, top, right and bottom border.
@@ -316,7 +322,7 @@ pub struct FormatChange {
     /// Properties of the font.
     pub font: RunProps,
     /// Number format code.
-    pub number: Option<String>,
+    pub number: Option<Arc<str>>,
     /// Background.
     pub fill: Option<Rgb>,
     /// Left, top, right and bottom border, of the whole area in a table.

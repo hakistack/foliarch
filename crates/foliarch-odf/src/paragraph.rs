@@ -8,7 +8,7 @@ use foliarch_core::word::{
 use roxmltree::Node;
 
 use crate::style::{Chain, Styles, border};
-use crate::xml::{child, children, color, get, is, length, number, percent};
+use crate::xml::{child, children, color, get, is, length, number, percent, share_of};
 
 pub(crate) const PARAGRAPH: &str = "style:paragraph-properties";
 const TEXT: &str = "style:text-properties";
@@ -190,7 +190,7 @@ pub(crate) fn properties(chain: &Chain, size: Twips) -> ParagraphProps {
         let margin = |name: &str, above: Twips| {
             let value = own(name).or_else(|| own("fo:margin"))?;
             match percent(value) {
-                Some(share) => Some(Twips((f64::from(above.0) * share) as i32)),
+                Some(share) => Some(share_of(above, share)),
                 None => length(value),
             }
         };
@@ -210,7 +210,7 @@ pub(crate) fn properties(chain: &Chain, size: Twips) -> ParagraphProps {
         out.space_after = bottom.map(ParagraphSpace::Fixed).or(out.space_after);
         if let Some(value) = own("fo:text-indent") {
             indent = match percent(value) {
-                Some(share) => Twips((f64::from(indent.0) * share) as i32),
+                Some(share) => share_of(indent, share),
                 None => length(value).unwrap_or(indent),
             };
         }

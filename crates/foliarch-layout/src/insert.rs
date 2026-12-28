@@ -6,7 +6,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use foliarch_core::slide::Presentation;
 use foliarch_core::word::{FontInfo, Rgb, WordDocument};
@@ -71,6 +71,16 @@ pub struct Inserts<'l> {
     pub diagnostics: Diagnostics,
 }
 
+impl std::fmt::Debug for Inserts<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inserts")
+            .field("fonts", &self.fonts)
+            .field("all", &self.all.len())
+            .field("diagnostics", &self.diagnostics)
+            .finish_non_exhaustive()
+    }
+}
+
 type Source = dyn Any + Send + Sync;
 
 impl<'l> Inserts<'l> {
@@ -100,6 +110,10 @@ impl<'l> Inserts<'l> {
 
     /// Adds a slide by its position in the presentation, even if it is hidden. Returns its
     /// number, and its width and height.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the presentation has no such slide, or it cannot be laid out.
     pub fn slide(
         &mut self,
         presentation: &Arc<Presentation>,
@@ -117,7 +131,7 @@ impl<'l> Inserts<'l> {
         let mut doc = slide::settings(presentation);
         doc.metadata.language = language.clone().or_else(|| self.language.clone());
         let fonts = self.start(presentation.clone(), &presentation.fonts);
-        let mut flow = Flow::for_objects(&doc, fonts);
+        let mut flow = Flow::for_objects(&doc, fonts, self.time());
         let mut reader = self.reader(&doc);
         // The headings are those of the document.
         let (mut items, parts) =
@@ -196,6 +210,10 @@ impl<'l> Inserts<'l> {
             self.counts = reader.counts();
             self.diagnostics.extend(reader.diagnostics);
         }
+    }
+
+    pub(crate) fn time(&self) -> Option<(Instant, Duration)> {
+        self.limits.max_duration.map(|max| (self.started, max))
     }
 
     pub(crate) fn check_time(&self) -> Result<()> {

@@ -91,9 +91,17 @@ impl Context {
         let mut inserted_by = marks.inserted.unwrap_or(0);
         let mut deleted_by = marks.deleted.unwrap_or(0);
         let mut shade = None;
+        // What the styles give only depends on the character style.
+        let mut known: Option<(Option<String>, RunProps)> = None;
         for sprm in sprms(list).filter(|sprm| sprm.target() == Some(Target::Character)) {
-            let toggled = |own: Option<bool>, field: fn(&RunProps) -> Option<bool>| {
-                let style = || field(&inherited(out)).unwrap_or(false);
+            let mut toggled = |own: Option<bool>, field: fn(&RunProps) -> Option<bool>| {
+                let mut style = || {
+                    let known = match &mut known {
+                        Some(known) if known.0 == out.style => known,
+                        known => known.insert((out.style.clone(), inherited(out))),
+                    };
+                    field(&known.1).unwrap_or(false)
+                };
                 match sprm.byte() {
                     0 => Some(false),
                     0x80 => own.and(Some(style())),
@@ -425,10 +433,12 @@ fn set_border(out: &mut ParagraphProps, side: u16, line: Option<Border>) {
 
 /// Stops that are removed, then those that are added (MS-DOC 2.9.181).
 fn change_tabs(sprm: &Sprm, out: &mut ParagraphProps) {
+    /// Most stops in either list.
+    const MAX_TABS: usize = 64;
     let list = sprm.operand;
     let removed = usize::from(u8_at(list, 0).unwrap_or(0));
     let position = |at| i16_at(list, at).map(|v| Twips(v.into()));
-    for i in 0..removed {
+    for i in 0..removed.min(MAX_TABS) {
         if let Some(position) = position(1 + 2 * i) {
             out.tabs.set(TabStop {
                 position,
@@ -441,7 +451,7 @@ fn change_tabs(sprm: &Sprm, out: &mut ParagraphProps) {
     let size = if sprm.code == CHANGE_TABS { 4 } else { 2 };
     let at = 1 + size * removed;
     let added = usize::from(u8_at(list, at).unwrap_or(0));
-    for i in 0..added {
+    for i in 0..added.min(MAX_TABS) {
         let kind = u8_at(list, at + 1 + 2 * added + i);
         let (Some(position), Some(kind)) = (position(at + 1 + 2 * i), kind) else {
             break;

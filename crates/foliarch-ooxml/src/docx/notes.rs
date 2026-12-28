@@ -1,5 +1,7 @@
 //! Footnotes and endnotes.
 
+use std::collections::HashMap;
+
 use foliarch_core::Result;
 use foliarch_core::word::{FieldKind, Inline, Note, NoteKind, NumberFormat};
 use roxmltree::Node;
@@ -17,8 +19,23 @@ const MAX_NOTES: usize = 65_536;
 
 /// A part with notes, by kind.
 pub(crate) struct NotePart<'x> {
-    pub root: Node<'x, 'x>,
-    pub relationships: &'x Relationships,
+    notes: HashMap<&'x str, Node<'x, 'x>>,
+    relationships: &'x Relationships,
+}
+
+impl<'x> NotePart<'x> {
+    pub fn new(root: Node<'x, 'x>, relationships: &'x Relationships) -> Self {
+        let mut notes = HashMap::new();
+        for n in children(root) {
+            if let Some(id) = attr(n, "id") {
+                notes.entry(id).or_insert(n);
+            }
+        }
+        Self {
+            notes,
+            relationships,
+        }
+    }
 }
 
 /// How the notes of one kind are numbered.
@@ -147,8 +164,7 @@ impl BodyReader<'_, '_, '_> {
 
         let source = self.note_parts[slot].as_ref();
         let relationships = source.map(|part| part.relationships.clone());
-        let content =
-            source.and_then(|part| children(part.root).find(|n| attr(*n, "id") == Some(id)));
+        let content = source.and_then(|part| part.notes.get(id).copied());
         let (Some(content), Some(relationships)) = (content, relationships) else {
             self.ctx
                 .unsupported("docx.note", "a note without content was dropped");

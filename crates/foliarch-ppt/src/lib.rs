@@ -124,6 +124,8 @@ struct Reader<'a> {
     scope: Scope<'a>,
     /// Paragraphs and runs so far.
     items: usize,
+    /// Characters of all texts so far.
+    units: usize,
 }
 
 /// Reads a presentation. Dates in it are those of `now`.
@@ -211,6 +213,7 @@ pub fn import_ppt(
             headers: Headers::default(),
         },
         items: 0,
+        units: 0,
     };
     for listed in masters {
         let page = page(&mut store, &listed.record);

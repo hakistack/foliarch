@@ -109,7 +109,14 @@ impl Found {
                 Item::Group(group) => {
                     let [a, _, _, d, e, f] = group.transform;
                     let inner = [sx * a, sy * d, dx + sx * e, dy + sy * f];
+                    let first = self.areas.len();
                     self.read(page, &group.items, inner);
+                    if let Some((clip, _)) = &group.clip {
+                        let (_, clip) = place(clip);
+                        for (_, (_, own)) in &mut self.areas[first..] {
+                            *own = common(*own, clip);
+                        }
+                    }
                 }
                 Item::Path(..) => {}
             }
@@ -133,6 +140,13 @@ impl Found {
         let own = self.areas.iter().filter(|(own, _)| *own == color);
         own.map(|(_, place)| *place).collect()
     }
+}
+
+/// The common part of two areas.
+fn common(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let start = [0, 1].map(|i| a[i].max(b[i]));
+    let size = [0, 1].map(|i| (a[i] + a[i + 2]).min(b[i] + b[i + 2]) - start[i]);
+    [start[0], start[1], size[0].max(0.0), size[1].max(0.0)]
 }
 
 fn found(html: &Html) -> Found {
@@ -246,6 +260,34 @@ fn flex_and_grid_share_their_room() {
     assert_eq!(page.colored(0x050000), [(0, [120.0, 30.0, 280.0, 10.0])]);
     assert_eq!(page.colored(0x060000), [(0, [270.0, 50.0, 130.0, 10.0])]);
     assert_eq!(page.colored(0x070000), [(0, [375.0, 84.0, 20.0, 10.0])]);
+}
+
+#[test]
+fn a_box_only_cuts_off_what_has_its_place_in_it() {
+    let found = show(
+        "<style>i { width: 30px; height: 10px; position: absolute; left: 40px } \
+         .cut { width: 50px; height: 20px; overflow: hidden }</style>\
+         <div style='position: relative'><div class=cut>\
+         <i style='top: 15px; background: #010101'></i>\
+         <i style='position: relative; display: block; z-index: 1; background: #020202'></i>\
+         </div></div>\
+         <div class=cut style='position: relative'>\
+         <i style='top: 15px; background: #030303'></i></div>",
+    );
+    assert_eq!(found.colored(0x0001_0101), [(0, [40.0, 15.0, 30.0, 10.0])]);
+    assert_eq!(found.colored(0x0002_0202), [(0, [40.0, 0.0, 10.0, 10.0])]);
+    assert_eq!(found.colored(0x0003_0303), [(0, [40.0, 35.0, 10.0, 5.0])]);
+}
+
+#[test]
+fn positioned_boxes_inside_of_cells_and_inline_blocks_are_drawn() {
+    let found = show(
+        "<style>i { position: absolute; left: 100px; width: 10px; height: 10px }</style>\
+         <b style='display: inline-block'>x<i style='top: 50px; background: #010101'></i></b>\
+         <table><tr><td>y<i style='top: 70px; background: #020202'></i></table>",
+    );
+    assert_eq!(found.colored(0x0001_0101), [(0, [100.0, 50.0, 10.0, 10.0])]);
+    assert_eq!(found.colored(0x0002_0202), [(0, [100.0, 70.0, 10.0, 10.0])]);
 }
 
 #[test]

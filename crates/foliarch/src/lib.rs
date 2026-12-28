@@ -17,7 +17,6 @@
 //!
 //! The module [`document`] describes new documents in code, such as invoices and
 //! reports, and [`Engine::write_document`] makes PDF files of them.
-
 //!
 //! With the feature `html`, the module [`html`] lays out HTML with CSS, and
 //! [`Engine::write_html`] makes PDF files of it. With the feature `templates`, the module
@@ -53,7 +52,7 @@ pub use foliarch_embed::Embedder;
 #[cfg(feature = "html")]
 pub use foliarch_html as html;
 pub use foliarch_layout as layout;
-pub use foliarch_pdf::{Archive, Standards, document};
+pub use foliarch_pdf::{Archive, ParseStandardsError, Standards, document};
 pub use foliarch_search as search;
 #[cfg(feature = "templates")]
 pub use foliarch_template as template;

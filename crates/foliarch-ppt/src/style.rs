@@ -211,10 +211,16 @@ impl Lines {
 
 /// Reads tab stops (MS-PPT 2.9.23).
 fn tabs(cursor: &mut Cursor) -> Option<Vec<[u16; 2]>> {
-    let count = cursor.word()?;
-    (0..count)
-        .map(|_| Some([cursor.word()?, cursor.word()?]))
-        .collect()
+    /// Most stops that a paragraph keeps.
+    const MAX_TABS: usize = 64;
+    let mut out = Vec::new();
+    for _ in 0..cursor.word()? {
+        let stop = [cursor.word()?, cursor.word()?];
+        if out.len() < MAX_TABS {
+            out.push(stop);
+        }
+    }
+    Some(out)
 }
 
 impl Letters {

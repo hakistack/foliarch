@@ -1,6 +1,7 @@
 //! Lists of text documents and the numbers of headings.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use foliarch_core::Twips;
 use foliarch_core::word::{
@@ -20,7 +21,7 @@ const HEADINGS: u32 = 1;
 
 /// A level of a list style, with positions that count from the margin.
 #[derive(Clone, Debug)]
-pub(crate) struct Level<'d> {
+pub(crate) struct Level<'d, 'x> {
     pub model: ListLevel,
     /// Start of the text, and of the first line from there.
     pub indents: [Twips; 2],
@@ -29,7 +30,7 @@ pub(crate) struct Level<'d> {
     /// Tab stop after the label.
     pub tab: Option<Twips>,
     /// Reference to a picture in place of the label.
-    pub picture: Option<&'d str>,
+    pub picture: Option<Node<'d, 'x>>,
 }
 
 /// The levels of a style. `scale` is the size of text that sizes in percent
@@ -38,7 +39,7 @@ pub(crate) fn levels<'d, 'x: 'd>(
     styles: &Styles<'d, 'x>,
     style: Node<'d, 'x>,
     size: Twips,
-) -> Vec<Level<'d>> {
+) -> Vec<Level<'d, 'x>> {
     let mut out: Vec<Level> = Vec::new();
     let all = style.children().filter(Node::is_element);
     let mut all: Vec<_> = all
@@ -56,7 +57,7 @@ pub(crate) fn levels<'d, 'x: 'd>(
     out
 }
 
-fn missing<'d>() -> Level<'d> {
+fn missing<'d, 'x>() -> Level<'d, 'x> {
     Level {
         model: ListLevel {
             start: 1,
@@ -78,7 +79,7 @@ fn missing<'d>() -> Level<'d> {
 }
 
 /// The bullets of a list without a style (`XMLTextListBlockContext`).
-fn usual_levels<'d>() -> Vec<Level<'d>> {
+fn usual_levels<'d, 'x>() -> Vec<Level<'d, 'x>> {
     const STEP: i32 = 360;
     let level = |i: usize| {
         let mut out = missing();
@@ -98,7 +99,7 @@ pub(crate) fn read<'d, 'x: 'd>(
     level: usize,
     above: &[NumberFormat],
     size: Twips,
-) -> Level<'d> {
+) -> Level<'d, 'x> {
     let mut out = missing();
     let model = &mut out.model;
     model.start = number(n, "text:start-value").unwrap_or(1);
@@ -122,7 +123,7 @@ pub(crate) fn read<'d, 'x: 'd>(
     } else if is(n, "text:list-level-style-image") {
         model.format = NumberFormat::Bullet;
         model.text = "\u{2022}".to_owned();
-        out.picture = Some(get(n, "xlink:href").unwrap_or_default());
+        out.picture = Some(n);
     } else {
         model.format = format(get(n, "style:num-format").unwrap_or_default());
         let count = number(n, "text:display-levels")
@@ -288,22 +289,26 @@ pub(crate) struct Place<'d> {
     pub is_item: bool,
 }
 
+/// What the levels of a list depend on: whether it is in a margin, as the text and the margins can
+/// have different styles of the same name, the name, and the size of the text around.
+type StyleKey<'d> = (bool, &'d str, Twips);
+
 /// All lists of a document.
 #[derive(Default)]
-pub(crate) struct Lists<'d> {
+pub(crate) struct Lists<'d, 'x> {
     /// Lists for the model.
     pub model: HashMap<u32, List>,
     /// Instances by definition and style, where the last number counts.
-    instances: HashMap<(u32, &'d str), u32>,
-    levels: HashMap<&'d str, Vec<Level<'d>>>,
-    /// Definitions by the identifiers of lists.
-    named: HashMap<&'d str, u32>,
-    /// The last list outside of others, with its style.
-    last: Option<(u32, Option<&'d str>)>,
+    instances: HashMap<(u32, StyleKey<'d>), u32>,
+    levels: HashMap<StyleKey<'d>, Vec<Level<'d, 'x>>>,
+    /// Definitions by the identifiers of lists, and whether those are in margins.
+    named: HashMap<(bool, &'d str), u32>,
+    /// The last list outside of others, with its style, in the body and in margins.
+    last: [Option<(u32, Option<&'d str>)>; 2],
     count: u32,
 }
 
-impl<'d> Lists<'d> {
+impl<'d, 'x: 'd> Lists<'d, 'x> {
     pub fn new() -> Self {
         Self {
             count: HEADINGS,
@@ -312,9 +317,10 @@ impl<'d> Lists<'d> {
     }
 
     /// Enters `text:list`, which may be inside of another one.
-    pub fn enter<'x: 'd>(
+    pub fn enter(
         &mut self,
         styles: &Styles<'d, 'x>,
+        in_margin: bool,
         n: Node<'d, 'x>,
         outer: Option<&Place<'d>>,
     ) -> Place<'d> {
@@ -329,10 +335,13 @@ impl<'d> Lists<'d> {
             };
         }
         let id = n.attributes().find(|a| a.name() == "id");
-        let id = id.map(|id| id.value());
-        let continued = get(n, "text:continue-list").and_then(|id| self.named.get(id).copied());
+        // Paragraphs with a number of their own name the list that they are in.
+        let own = get(n, "text:list-id");
+        let continued = get(n, "text:continue-list").or(own);
+        let continued = continued.and_then(|id| self.named.get(&(in_margin, id)).copied());
+        let id = id.map(|id| id.value()).or(own);
         let continues = get(n, "text:continue-numbering") == Some("true");
-        let last = self.last.filter(|(_, own)| continues && *own == style);
+        let last = self.last[usize::from(in_margin)].filter(|(_, own)| continues && *own == style);
         // A list can have the style of the headings and then counts with them.
         let outline = styles.outline.and_then(|n| get(n, "style:name"));
         let headings = style.is_some() && style == outline;
@@ -342,8 +351,8 @@ impl<'d> Lists<'d> {
             self.count += 1;
             self.count
         });
-        self.named.extend(id.map(|id| (id, list)));
-        self.last = Some((list, style));
+        self.named.extend(id.map(|id| ((in_margin, id), list)));
+        self.last[usize::from(in_margin)] = Some((list, style));
         Place {
             list,
             style,
@@ -364,31 +373,38 @@ impl<'d> Lists<'d> {
         own.or(common.filter(named)).or(Some(USUAL))
     }
 
-    pub fn levels<'x: 'd>(
+    pub fn levels(
         &mut self,
         styles: &Styles<'d, 'x>,
+        in_margin: bool,
         name: &'d str,
         size: Twips,
-    ) -> Option<&mut Vec<Level<'d>>> {
-        if !self.levels.contains_key(name) {
-            let style = styles.lists.get(name);
-            let own = style.map(|style| levels(styles, *style, size));
-            let own = own.or_else(|| (name == USUAL).then(usual_levels))?;
-            self.levels.insert(name, own);
-        }
-        self.levels.get_mut(name)
+    ) -> Option<&mut Vec<Level<'d, 'x>>> {
+        Some(match self.levels.entry((in_margin, name, size)) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(free) => {
+                let style = styles.lists.get(name);
+                let own = style.map(|style| levels(styles, *style, size));
+                free.insert(own.or_else(|| (name == USUAL).then(usual_levels))?)
+            }
+        })
     }
 
     /// The list in the model for an item, whose number can start again.
-    pub fn instance(&mut self, place: &Place<'d>, style: &'d str, levels: &[Level<'d>]) -> u32 {
+    pub fn instance(
+        &mut self,
+        place: &Place<'d>,
+        style: StyleKey<'d>,
+        levels: &[Level<'d, 'x>],
+    ) -> u32 {
         self.of(place.list, style, levels, place.level, place.start)
     }
 
     fn of(
         &mut self,
         list: u32,
-        style: &'d str,
-        levels: &[Level<'d>],
+        style: StyleKey<'d>,
+        levels: &[Level<'d, 'x>],
         level: usize,
         start: Option<u32>,
     ) -> u32 {
@@ -419,23 +435,22 @@ impl<'d> Lists<'d> {
 
     /// The list of headings with the format of a level, where levels without a
     /// label are in no list.
-    pub fn heading<'x: 'd>(
+    pub fn heading(
         &mut self,
         styles: &Styles<'d, 'x>,
         size: Twips,
         level: usize,
         start: Option<u32>,
-    ) -> Option<(Option<u32>, Level<'d>)> {
+    ) -> Option<(Option<u32>, Level<'d, 'x>)> {
         // No list style has an empty name.
-        const NAME: &str = "";
-        if !self.levels.contains_key(NAME) {
-            self.levels
-                .insert(NAME, levels(styles, styles.outline?, size));
-        }
-        let levels = self.levels.get(NAME)?.clone();
+        let key = (false, "", size);
+        let levels = match self.levels.entry(key) {
+            Entry::Occupied(known) => known.get().clone(),
+            Entry::Vacant(free) => free.insert(levels(styles, styles.outline?, size)).clone(),
+        };
         let own = levels.get(level)?.clone();
         let has_label = !own.model.text.is_empty();
-        let list = has_label.then(|| self.of(HEADINGS, NAME, &levels, level, start));
+        let list = has_label.then(|| self.of(HEADINGS, key, &levels, level, start));
         Some((list, own))
     }
 }

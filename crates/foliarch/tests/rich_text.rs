@@ -53,6 +53,8 @@ fn characters_come_from_numbers_code_pages_and_symbols() {
     // character before it.
     assert_eq!(text(r"one\'0dtwo"), "one\ntwo");
     assert_eq!(text(r"one\u269\'0dtwo"), "onečtwo");
+    // A control word or symbol is the whole replacement.
+    assert_eq!(text(r"it\u8217\rquote s A\u160\~x"), "it’s A\u{A0}x");
     // Only the start of a group can say that it may be left out.
     assert_eq!(
         text(r"{\b0\*\cs7 kept}{\*\cs7 too}{\*\other not}"),

@@ -1,6 +1,7 @@
 //! Fonts, colours, number formats and the formats of cells.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use foliarch_art::bytes::{i16_at, u8_at, u16_at, u32_at};
 use foliarch_core::Twips;
@@ -100,7 +101,7 @@ type Extension = Vec<(u16, Option<Rgb>)>;
 pub(crate) struct Styles {
     pub palette: Palette,
     /// Codes by number.
-    pub codes: HashMap<u16, String>,
+    pub codes: HashMap<u16, Arc<str>>,
     /// What the document says about its fonts.
     pub infos: HashMap<String, FontInfo>,
     /// Fonts and the numbers of their colours.
@@ -135,7 +136,7 @@ impl Styles {
             0x41E => {
                 let mut reader = record.reader();
                 if let (Some(number), Some(code)) = (reader.u16(), reader.text()) {
-                    self.codes.insert(number, code);
+                    self.codes.insert(number, code.into());
                 }
             }
             // The style "Normal", which is built in and has the number 0.
@@ -240,10 +241,10 @@ impl Styles {
     }
 
     /// The code of a number format.
-    pub fn code(&self, number: u16) -> String {
+    pub fn code(&self, number: u16) -> Arc<str> {
         match self.codes.get(&number) {
             Some(code) => code.clone(),
-            None => built_in(number.into()).to_owned(),
+            None => built_in(number.into()).into(),
         }
     }
 
@@ -252,14 +253,15 @@ impl Styles {
     pub fn runs(&self, text: &RichText, mut font: Option<u16>) -> Vec<(RunProps, String)> {
         let mut out = Vec::new();
         let mut start = 0;
-        let end = [text.units.len() as u16, 0];
-        for [next, number] in text.runs.iter().chain([&end]) {
-            let next = usize::from(*next).clamp(start, text.units.len());
+        let parts = text.runs.iter();
+        let parts = parts.map(|[next, number]| (usize::from(*next), *number));
+        for (next, number) in parts.chain([(text.units.len(), 0)]) {
+            let next = next.clamp(start, text.units.len());
             if next > start {
                 let props = font.map(|font| self.font(font)).unwrap_or_default();
                 out.push((props, plain(&text.units[start..next])));
             }
-            (start, font) = (next, Some(*number));
+            (start, font) = (next, Some(number));
         }
         out
     }

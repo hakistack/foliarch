@@ -835,7 +835,7 @@ impl<'a, 'x> Composer<'_, 'a, 'x> {
         let ranges = codes_of(text);
         let Some(first) = ranges.first() else { return };
         let code = straight(&text[first.clone()]);
-        let inner = code[2..code.len() - 2].trim();
+        let inner = code[2..code.len() - 2].trim_matches(['-', '~']).trim();
         let value = match word(&code) {
             "image" => format!("folio_image ({})", inner[5..].trim()),
             "qr" => format!("folio_qr ({})", inner[2..].trim()),

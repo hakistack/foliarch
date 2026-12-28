@@ -1,5 +1,6 @@
 //! From the text of a document to its pages.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -107,13 +108,14 @@ pub(crate) fn render<'l>(
     let texts = sheet_texts(&document, html, window(usual.area()), &mut assets);
     let mut viewport = window(usual.area());
     let mut found = Diagnostics::default();
-    let mut sheets = read_sheets(&texts, document.quirks, viewport, &mut assets, &mut found);
+    let quirks = document.quirks;
+    let mut sheets = read_sheets(&texts, quirks, viewport, &mut assets, &mut found, watch)?;
     // Conditions depend on the size of the page, which a style sheet can set.
     let form = PageForms::new(&sheets, usual, 1.0, initial.clone()).usual(None);
     if window(form.area()) != viewport {
         viewport = window(form.area());
         found = Diagnostics::default();
-        sheets = read_sheets(&texts, document.quirks, viewport, &mut assets, &mut found);
+        sheets = read_sheets(&texts, quirks, viewport, &mut assets, &mut found, watch)?;
     }
     diagnostics.extend(found);
     forget_unused_fonts(&mut sheets, &document, &texts);
@@ -222,7 +224,13 @@ pub(crate) fn sheet_texts(
     assets: &mut Assets,
 ) -> Vec<(String, u32)> {
     let mut all = Vec::new();
-    let mut from = 0;
+    // The parser reads all ends of lines as this one.
+    let html = match html.contains('\r') {
+        true => Cow::Owned(html.replace("\r\n", "\n").replace('\r', "\n")),
+        false => Cow::Borrowed(html),
+    };
+    // What follows the last style sheet, and the line on which that is.
+    let mut rest = Some((&*html, 1));
     for id in document.descendants(ROOT) {
         let get = |name: &str| document.attribute(id, name);
         let is_for_paper = get("media").is_none_or(|media| matches_media(media, viewport));
@@ -233,13 +241,14 @@ pub(crate) fn sheet_texts(
                 });
                 let text = document.text(id);
                 // The parser keeps no lines, but the text is in the source as it is.
-                let line = html[from..].find(&text).map(|at| {
-                    let line = html[..from + at].matches('\n').count();
-                    from += at + text.len();
-                    u32::try_from(line).unwrap_or(u32::MAX - 1)
+                rest = rest.and_then(|(own, line)| {
+                    let (before, after) = own.split_once(&*text)?;
+                    let line = line + before.matches('\n').count();
+                    Some((after, line + text.matches('\n').count()))
                 });
+                let line = rest.map_or(1, |(_, line)| line - text.matches('\n').count());
                 if is_css && is_for_paper {
-                    all.push((text, line.unwrap_or(0)));
+                    all.push((text, u32::try_from(line).unwrap_or(1)));
                 }
             }
             Some("link") => {
@@ -250,7 +259,7 @@ pub(crate) fn sheet_texts(
                 if let (true, true, Some(address)) = (is_sheet, is_for_paper, get("href"))
                     && let Some(text) = assets.sheet(address)
                 {
-                    all.push((text, 0));
+                    all.push((text, 1));
                 }
             }
             _ => {}
@@ -265,7 +274,8 @@ pub(crate) fn read_sheets(
     viewport: [f32; 2],
     assets: &mut Assets,
     diagnostics: &mut Diagnostics,
-) -> Sheets {
+    watch: &Watch,
+) -> Result<Sheets> {
     let mut sheets = Sheets::default();
     let mut reader = SheetReader {
         sheets: &mut sheets,
@@ -273,6 +283,9 @@ pub(crate) fn read_sheets(
         diagnostics,
         viewport,
         is_author: false,
+        watch,
+        open: Vec::new(),
+        imports: 0,
     };
     reader.read(include_str!("usual.css"), 0);
     if is_old {
@@ -282,7 +295,9 @@ pub(crate) fn read_sheets(
     for (text, line) in texts {
         reader.read(text, *line);
     }
-    sheets
+    watch.check()?;
+    sheets.finish();
+    Ok(sheets)
 }
 
 /// Drops the parts of fonts whose characters are nowhere, so that nobody looks for their files.

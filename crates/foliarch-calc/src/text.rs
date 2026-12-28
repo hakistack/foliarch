@@ -1,6 +1,6 @@
 //! What text means as a number or as a pattern.
 
-use foliarch_core::calendar::Moment;
+use foliarch_core::calendar::{EPOCH_1904, Moment};
 
 use crate::Value;
 use crate::value_format::MONTHS;
@@ -26,6 +26,20 @@ pub(crate) const UNSURE: &str = "?";
 /// count from 1904.
 pub(crate) fn read_number(text: &str) -> Result<f64, Value> {
     amount(text.trim()).map_or_else(|| read_moment(text), Ok)
+}
+
+/// The same for workbooks that count from 1904.
+pub(crate) fn read_number_1904(text: &str) -> Result<f64, Value> {
+    amount(text.trim()).map_or_else(
+        || {
+            read_moment(text).map(|own| match own >= 1.0 {
+                true => own - EPOCH_1904 as f64,
+                // A time has no day.
+                false => own,
+            })
+        },
+        Ok,
+    )
 }
 
 /// Reads a date or a time.
@@ -250,6 +264,25 @@ impl Pattern {
     /// What a comparison with a text of this length can cost, in cells.
     pub fn cost(&self, length: usize) -> u64 {
         1 + (self.0.len() * length / 64) as u64
+    }
+
+    /// Whether it starts with any text.
+    pub fn starts_free(&self) -> bool {
+        self.0.first() == Some(&Part::Many)
+    }
+
+    /// What trying it at every place of a text can cost, in cells.
+    pub fn search_cost(&self, text: &str) -> u64 {
+        let starts = match self.0.first() {
+            Some(Part::One(first)) => {
+                let letters = text.chars().flat_map(char::to_lowercase);
+                letters.filter(|c| c == first).count()
+            }
+            Some(Part::Any) => text.chars().count(),
+            _ => 1,
+        };
+        let length = text.chars().count();
+        self.cost(length).saturating_mul(starts as u64)
     }
 
     /// Whether text in lower case fits.

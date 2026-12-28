@@ -716,8 +716,7 @@ impl LineLayout<'_, '_> {
             'fill: while let Some((_, first)) = rest.front() {
                 match first.kind {
                     AtomKind::End => {
-                        let (_, atom) = rest.pop_front().unwrap_or_else(|| unreachable!());
-                        filling.atoms.push(atom);
+                        filling.atoms.extend(rest.pop_front().map(|(_, atom)| atom));
                         is_forced = true;
                         break;
                     }

@@ -19,6 +19,28 @@ const BYTES: usize = 64;
 /// Elements that take about as long as a letter, which becomes a shape with many points.
 const LETTER: u64 = 40;
 
+/// Rules of style sheets times elements. `usvg` tries each rule for each element.
+const MAX_TRIALS: usize = 20_000_000;
+
+/// Whether an image has a width or height of its own, or nothing else to take them from.
+pub(super) fn is_sized(data: &[u8]) -> bool {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let text = std::str::from_utf8(data).unwrap_or_default();
+    let Ok(xml) = Document::parse_with_options(text, options) else {
+        return true;
+    };
+    let get = |name: &str| xml.root_element().attribute(name);
+    let is_length = |own: &str| !matches!(own.trim(), "" | "auto") && !own.trim().ends_with('%');
+    get("viewBox").is_none()
+        || ["width", "height"]
+            .into_iter()
+            .filter_map(get)
+            .any(is_length)
+}
+
 /// Estimates the number of elements to draw, with those that are used again. It is more
 /// than [`MAX_COST`] if that is not worth finding out.
 pub(super) fn cost(text: &str) -> Result<u64, String> {
@@ -32,10 +54,27 @@ pub(super) fn cost(text: &str) -> Result<u64, String> {
         .clone()
         .filter_map(|own| Some((own.attribute("id")?, own)));
     let styles = elements.filter(|own| own.tag_name().name() == "style");
-    let styles = styles.filter_map(|own| own.text());
+    let styles: Vec<_> = styles.filter_map(|own| own.text()).collect();
+    let selectors = |sheet: &&str| -> usize {
+        let rules = sheet.split('}').filter_map(|rule| rule.rsplit_once('{'));
+        rules.map(|(own, _)| own.split(',').count()).sum()
+    };
+    let count = xml.descendants().filter(Node::is_element).count();
+    if count.saturating_mul(styles.iter().map(selectors).sum()) > MAX_TRIALS {
+        return Ok(MAX_COST + 1);
+    }
+    let mut targets = Vec::new();
+    let mut rules: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (names, own) in styles.into_iter().flat_map(self::rules) {
+        for name in names {
+            rules.entry(name).or_default().push(targets.len());
+        }
+        targets.push(own);
+    }
     let mut estimate = Estimate {
         ids: ids.collect(),
-        rules: styles.flat_map(rules).collect(),
+        rules,
+        targets,
         known: HashMap::new(),
         looked_at: 0,
     };
@@ -47,7 +86,10 @@ type Rule<'a> = (Vec<&'a str>, Vec<&'a str>);
 
 struct Estimate<'a, 'i> {
     ids: HashMap<&'a str, Node<'a, 'i>>,
-    rules: Vec<Rule<'a>>,
+    /// Rules by the names in their selectors.
+    rules: HashMap<&'a str, Vec<usize>>,
+    /// What each rule refers to.
+    targets: Vec<Vec<&'a str>>,
     known: HashMap<NodeId, u64>,
     looked_at: u64,
 }
@@ -104,14 +146,23 @@ impl<'a, 'i: 'a> Estimate<'a, 'i> {
                 total = total.saturating_add(used.saturating_mul(times));
             }
         }
-        for index in 0..self.rules.len() {
-            let (names, targets) = &self.rules[index];
-            let classes = own.attribute("class").unwrap_or_default();
-            let mut own_names = classes.split_ascii_whitespace().chain(own.attribute("id"));
-            let applies = names.contains(&"*")
-                || names.contains(&own.tag_name().name())
-                || own_names.any(|name| names.contains(&name));
-            for target in targets.clone().into_iter().filter(|_| applies) {
+        if self.rules.is_empty() {
+            return total;
+        }
+        let classes = own.attribute("class").unwrap_or_default();
+        let names = ["*", own.tag_name().name()].into_iter();
+        let names = names.chain(classes.split_ascii_whitespace());
+        let names = names.chain(own.attribute("id"));
+        let rules = names.filter_map(|name| self.rules.get(name));
+        let mut rules: Vec<usize> = rules.flatten().copied().collect();
+        rules.sort_unstable();
+        rules.dedup();
+        for index in rules {
+            self.looked_at += 1;
+            if self.looked_at > MAX_COST {
+                return MAX_COST + 1;
+            }
+            for target in self.targets[index].clone() {
                 let used = self.of_id(target, nesting);
                 let times = self.times(own, "style");
                 total = total.saturating_add(used.saturating_mul(times));

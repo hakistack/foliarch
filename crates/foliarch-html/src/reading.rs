@@ -11,7 +11,7 @@ use crate::dom::{Content, Document, NodeId, ROOT};
 use crate::paint::plain_text;
 
 /// Most columns and rows that a cell can take, as in browsers.
-const MOST_SPAN: [u32; 2] = [1000, 65_534];
+pub(crate) const MOST_SPAN: [u32; 2] = [1000, 65_534];
 /// Letters of an address that a message shows.
 const SHOWN: usize = 60;
 

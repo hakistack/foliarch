@@ -84,6 +84,9 @@ fn notch(path: &[PathCommand], least: f64) -> Option<f64> {
     crossings.get(before).copied().filter(|_| before % 2 == 1)
 }
 
+/// Most steps of all marks of a line, whose parts have copies of them.
+const MAX_COPIED: usize = 100_000;
+
 /// Puts marks at the ends of the open parts of a line, which get shorter. The
 /// shape has this size in twips.
 pub(crate) fn with_marks(
@@ -102,6 +105,7 @@ pub(crate) fn with_marks(
     let small = |[x, y]: [f32; 2]| [x / size[0], y / size[1]];
     let mut line = Vec::new();
     let mut heads = Vec::new();
+    let mut copied = 0;
     for contour in contours(&outline.path) {
         if contour.contains(&Close) {
             line.extend_from_slice(contour);
@@ -114,6 +118,10 @@ pub(crate) fn with_marks(
             let Some(path) = placed(mark, &whole, is_start) else {
                 continue;
             };
+            copied += path.len();
+            if copied > MAX_COPIED {
+                continue;
+            }
             heads.push(ShapeOutline {
                 path: path.iter().map(|step| mapped(*step, small)).collect(),
                 fill: Some(filled(&stroke)),

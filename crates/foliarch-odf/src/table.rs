@@ -63,7 +63,8 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
             (Some(share), _) => Some((f64::from(self.available) * share) as i32),
             (_, width) => width.map(|width| width.0),
         };
-        let room = (self.available - left.0 - right.0).max(20);
+        let room = self.available.saturating_sub(left.0);
+        let room = room.saturating_sub(right.0).max(20);
         let width = match (align, width) {
             ("margins", _) | (_, None) => room,
             (_, Some(width)) => width,
@@ -101,7 +102,11 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
         let mut tall: Vec<Option<Tall>> = vec![None; columns.len()];
         for source in rows {
             let repeated: usize = number(source.row, "table:number-rows-repeated").unwrap_or(1);
-            for _ in 0..repeated.clamp(1, MAX_REPEATED) {
+            let repeated = repeated.clamp(1, MAX_REPEATED);
+            if repeated > 1 {
+                self.charge(source.row, repeated - 1)?;
+            }
+            for _ in 0..repeated {
                 let row = self.row(&source, &columns, &table.grid, &mut tall, fill)?;
                 table.rows.push(row);
             }

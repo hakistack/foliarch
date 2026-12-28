@@ -375,7 +375,9 @@ impl<'d, 'x: 'd> Reader<'_, 'd, 'x> {
         }
         let name = get(n, "table:style-name").or(row_style);
         if !self.has_conditions {
-            for (from, to, usual) in &out.column_styles {
+            let next = out.column_styles.partition_point(|(_, to, _)| *to < first);
+            let near = out.column_styles[next..].iter();
+            for (from, to, usual) in near.take_while(|(from, ..)| *from <= last) {
                 let (left, right) = (first.max(*from), last.min(*to));
                 let Some(style) = name.or(*usual).filter(|_| left <= right) else {
                     continue;
@@ -406,8 +408,9 @@ impl<'d, 'x: 'd> Reader<'_, 'd, 'x> {
                     let format = match content.kind {
                         Kind::Plain => format,
                         kind => {
-                            let mut own = out.column_styles.iter();
-                            let own = own.find(|(from, to, _)| (*from..=*to).contains(&column));
+                            let all = &out.column_styles;
+                            let next = all.partition_point(|(_, to, _)| *to < column);
+                            let own = all.get(next).filter(|(from, ..)| *from <= column);
                             let name = own.and_then(|(.., name)| *name);
                             self.formats.find(name, kind, &mut self.diagnostics)
                         }

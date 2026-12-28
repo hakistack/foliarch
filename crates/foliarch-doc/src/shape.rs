@@ -22,6 +22,8 @@ use crate::file::{DocFile, Part};
 
 /// Boxes that share a text.
 const MAX_BOXES: usize = 100;
+/// Text boxes inside of each other.
+const MAX_DEPTH: usize = 16;
 
 /// Numbers of properties.
 const TEXT_ID: u16 = 0x80;
@@ -57,6 +59,8 @@ pub(crate) struct Drawings<'a> {
     read_texts: HashMap<TextKey, Arc<[Block]>>,
     /// The boxes that share each text, with their place in the chain.
     chains: HashMap<TextKey, Vec<(u16, [Twips; 2])>>,
+    /// Number of text boxes around the text that is read.
+    depth: usize,
 }
 
 impl<'a> Drawings<'a> {
@@ -131,6 +135,7 @@ impl<'a> Drawings<'a> {
             ],
             read_texts: HashMap::new(),
             chains,
+            depth: 0,
         }
     }
 }
@@ -140,6 +145,9 @@ impl<'a> Reader<'a> {
     /// `in_line` puts it into the line of text.
     pub fn floating(&mut self, position: u32, in_line: bool) -> Option<Drawing> {
         let anchor = *self.drawings.anchors.get(&position)?;
+        if self.drawings.painter.is_exhausted() {
+            return None;
+        }
         let shapes = &self.drawings.shapes[usize::from(anchor.is_header)];
         let Some((order, shape)) = shapes.get(&anchor.shape).cloned() else {
             self.ctx
@@ -179,6 +187,9 @@ impl<'a> Reader<'a> {
         /// Kinds of descriptions: a shape, and one after a file name.
         const SHAPE: u16 = 0x64;
         const NAMED_SHAPE: u16 = 0x66;
+        if self.drawings.painter.is_exhausted() {
+            return None;
+        }
         let file = self.file;
         let data = file.data.get(place as usize..)?;
         let size = u32_at(data, 0)? as usize;
@@ -294,12 +305,19 @@ impl<'a> Host<'a> for Reader<'a> {
             .cloned()?;
         let blocks = match self.drawings.read_texts.get(&key) {
             Some(blocks) => blocks.clone(),
+            None if self.drawings.depth == MAX_DEPTH => {
+                let message = "text boxes inside of too many others are empty";
+                self.ctx.unsupported("doc.shape", message);
+                return None;
+            }
             None => {
                 // A box inside of its own text stays empty.
                 self.drawings.read_texts.insert(key, Arc::new([]));
                 // The last mark only ends the text of the box.
                 let end = story.end.saturating_sub(1).max(story.start);
+                self.drawings.depth += 1;
                 let blocks: Arc<[Block]> = self.separate(story.start..end).into();
+                self.drawings.depth -= 1;
                 self.drawings.read_texts.insert(key, blocks.clone());
                 blocks
             }

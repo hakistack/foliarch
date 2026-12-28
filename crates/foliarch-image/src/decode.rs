@@ -1,6 +1,7 @@
 //! Pixels and sizes of PNG, JPEG and GIF files.
 
 use std::io::Cursor;
+use std::num::NonZeroU64;
 
 use png::{BitDepth, ColorType, Transformations, Unit};
 use zune_jpeg::JpegDecoder;
@@ -92,6 +93,9 @@ fn jpeg(data: &[u8], max_pixels: u64) -> Result<Raster, String> {
 fn gif(data: &[u8], max_pixels: u64) -> Result<Raster, String> {
     let mut options = gif::DecodeOptions::new();
     options.set_color_output(gif::ColorOutput::RGBA);
+    if let Some(bytes) = NonZeroU64::new(max_pixels.saturating_mul(4)) {
+        options.set_memory_limit(gif::MemoryLimit::Bytes(bytes));
+    }
     let mut decoder = options
         .read_info(Cursor::new(data))
         .map_err(|error| error.to_string())?;

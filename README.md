@@ -6,7 +6,7 @@
 
 **The native document engine: convert, make, read and search documents from Rust, .NET or the command line.**
 
-![Rust 1.94 or later](https://img.shields.io/badge/Rust-1.94%2B-0f766e)
+![Rust 1.95 or later](https://img.shields.io/badge/Rust-1.95%2B-0f766e)
 ![.NET 8 or later](https://img.shields.io/badge/.NET-8%2B-0f766e)
 ![Licence: MPL 2.0](https://img.shields.io/badge/licence-MPL--2.0-0f766e)
 
@@ -42,7 +42,7 @@ and what does not, and [ROADMAP.md](ROADMAP.md) says what comes next.
 ## Quick start
 
 ```sh
-cargo install --path crates/foliarch-cli    # needs Rust 1.94 or later
+cargo install --path crates/foliarch-cli    # needs Rust 1.95 or later
 
 foliarch convert docs/samples/proposal.docx -o proposal.pdf
 foliarch convert documents/ -r --to pdf --outdir out/

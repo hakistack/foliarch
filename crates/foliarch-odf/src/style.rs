@@ -200,6 +200,14 @@ impl<'d, 'x: 'd> Styles<'d, 'x> {
         self.named.get(&(family, name)).copied()
     }
 
+    /// Takes the formats of numbers that only others have. LibreOffice writes some that cells use
+    /// next to those of headers.
+    pub fn add_formats(&mut self, other: &Self) {
+        for (name, n) in &other.data {
+            self.data.entry(name).or_insert(*n);
+        }
+    }
+
     pub fn data(&self, name: &str) -> Option<Node<'d, 'x>> {
         self.data.get(name).copied()
     }

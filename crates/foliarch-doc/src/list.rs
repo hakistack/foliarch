@@ -15,6 +15,8 @@ use crate::format::{Context, ParagraphMarks, RunMarks};
 pub(crate) fn lists(definitions: &[u8], instances: &[u8], ctx: &mut Context) -> HashMap<u32, List> {
     const DEFINITION: usize = 28;
     const INSTANCE: usize = 16;
+    /// The highest number of an instance that paragraphs can refer to.
+    const MAX_INSTANCES: usize = 0x7FE;
     let count = usize::from(u16_at(definitions, 0).unwrap_or(0));
     // The levels of all lists follow the list of definitions.
     let mut at = 2 + count * DEFINITION;
@@ -43,7 +45,7 @@ pub(crate) fn lists(definitions: &[u8], instances: &[u8], ctx: &mut Context) -> 
     let mut out = HashMap::new();
     let count = u32_at(instances, 0).unwrap_or(0) as usize;
     let mut at = count.saturating_mul(INSTANCE).saturating_add(4);
-    for i in 0..count {
+    for i in 0..count.min(MAX_INSTANCES) {
         let start = 4 + i * INSTANCE;
         let (Some(id), Some(changes)) = (i32_at(instances, start), u8_at(instances, start + 12))
         else {
@@ -91,6 +93,8 @@ pub(crate) fn lists(definitions: &[u8], instances: &[u8], ctx: &mut Context) -> 
 
 /// Reads the level at a place, and its size (`LVL` in MS-DOC 2.9.149).
 fn level(bytes: &[u8], start: usize, ctx: &mut Context) -> Option<(ListLevel, usize)> {
+    /// Longest text of a label.
+    const MAX_LABEL: usize = 255;
     let mut at = start.checked_add(28)?;
     let header = bytes.get(start..at)?;
     let flags = header[5];
@@ -105,7 +109,7 @@ fn level(bytes: &[u8], start: usize, ctx: &mut Context) -> Option<(ListLevel, us
     at += 2 + 2 * len;
 
     let mut text = Vec::new();
-    for (i, unit) in units.as_chunks::<2>().0.iter().enumerate() {
+    for (i, unit) in units.as_chunks::<2>().0.iter().enumerate().take(MAX_LABEL) {
         let unit = u16::from_le_bytes([unit[0], unit[1]]);
         // Places of numbers count from one.
         match unit {

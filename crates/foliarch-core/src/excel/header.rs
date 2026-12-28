@@ -29,6 +29,16 @@ pub struct HeaderFacts<'a> {
     pub theme: &'a dyn Fn(&str) -> Option<Rgb>,
 }
 
+impl std::fmt::Debug for HeaderFacts<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeaderFacts")
+            .field("sheet", &self.sheet)
+            .field("font", &self.font)
+            .field("around", &self.around)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One of the three parts of a header while it is read.
 #[derive(Default)]
 struct Part {

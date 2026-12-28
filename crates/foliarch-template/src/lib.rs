@@ -35,9 +35,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use foliarch_core::calendar::Moment;
-use foliarch_core::{Error, Result, TemplateProblem};
+use foliarch_core::{Error, Limits, Result, TemplateProblem};
 use scribra::syntax::diagnostics::Severity;
-use scribra::{Capabilities, HtmlOptions, Limits, Options};
+use scribra::{Capabilities, HtmlOptions, Options};
 
 use compose::{Composed, MARKS, STYLE, STYLE_FUNCTION, compose};
 pub use foliarch_html::{Html, Sources};
@@ -75,6 +75,7 @@ pub struct Templates {
     allows_raw_html: bool,
     now: Option<Moment>,
     timeout: Option<Duration>,
+    limits: Limits,
     setup: Option<Arc<Setup>>,
     engine: OnceLock<scribra::Engine>,
     word_engine: OnceLock<scribra::Engine>,
@@ -137,6 +138,12 @@ impl Templates {
         self.changed(|own| own.timeout = Some(timeout))
     }
 
+    /// Sets the limits for Word documents that are templates.
+    #[must_use]
+    pub fn limits(self, limits: Limits) -> Self {
+        self.changed(|own| own.limits = limits)
+    }
+
     /// Changes the engine that fills the templates, such as to add functions.
     ///
     /// ```
@@ -159,6 +166,11 @@ impl Templates {
     }
 
     /// Reads and compiles a file by its name in the sources.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file is missing or the template is wrong. The error has all problems with their
+    /// places.
     pub fn load(&self, name: &str) -> Result<Template> {
         let text = self
             .read(name)
@@ -167,11 +179,19 @@ impl Templates {
     }
 
     /// Compiles a template that is given as text.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the template is wrong. The error has all problems with their places.
     pub fn compile(&self, text: &str) -> Result<Template> {
         self.compile_named(UNNAMED, text)
     }
 
     /// Compiles a template that is given as text, with a name for messages.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the template is wrong. The error has all problems with their places.
     pub fn compile_named(&self, name: &str, text: &str) -> Result<Template> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let read = |name: &str| self.read(name);
@@ -244,14 +264,14 @@ impl Templates {
 
     /// An engine with the limits and functions that all kinds of templates have.
     fn builder(&self, capabilities: Capabilities) -> scribra::EngineBuilder {
-        let limits = Limits {
+        let limits = scribra::Limits {
             loop_limit: 1_000_000,
             limit_to_string: MAX_OUTPUT,
             output_limit: Some(MAX_OUTPUT),
             max_instructions: Some(100_000_000),
             timeout: Some(self.timeout.unwrap_or(Duration::from_secs(10))),
             max_collection_size: Some(1_000_000),
-            ..Limits::strict()
+            ..scribra::Limits::strict()
         };
         let mut builder = scribra::Engine::builder()
             .options(self.options())
@@ -282,6 +302,10 @@ struct Compiled {
 
 impl Template {
     /// Fills the template and returns HTML.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the data does not fit the template.
     pub fn render(&self, data: &Model) -> Result<String> {
         with_clock(data, || self.fill(data))
     }
@@ -318,16 +342,21 @@ impl Template {
         let mut rest = &*html;
         while let Some((before, after)) = rest.split_once(MARKS[0]) {
             out.push_str(before);
-            let Some((number, after)) = after.split_once(MARKS[1]) else {
-                rest = after;
-                break;
+            let found = after.split_once(MARKS[1]).and_then(|(number, after)| {
+                let text = texts.get(number.parse::<usize>().ok()?)?;
+                Some((text, after))
+            });
+            rest = match found {
+                Some((text, after)) => {
+                    out.push_str(text);
+                    after
+                }
+                // The data can have this sign, too.
+                None => {
+                    out.push(MARKS[0]);
+                    after
+                }
             };
-            let text = number
-                .parse::<usize>()
-                .ok()
-                .and_then(|number| texts.get(number));
-            out.push_str(text.map_or("", String::as_str));
-            rest = after;
         }
         out.push_str(rest);
         Ok(out)
@@ -335,6 +364,10 @@ impl Template {
 
     /// Fills the template and returns a document that can be laid out. It finds its images,
     /// fonts and style sheets in the sources of the template.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the data does not fit the template.
     pub fn html(&self, data: &Model) -> Result<Html> {
         Ok(Html::new(self.render(data)?).sources(self.0.sources.clone()))
     }
@@ -354,11 +387,12 @@ fn style_value(text: String) -> std::result::Result<String, String> {
                 ' ' | '#' | '.' | ',' | '%' | '+' | '-' | '_' | '(' | ')' | '/' | '*'
             )
     };
-    match text.chars().all(is_harmless) && !text.contains("/*") {
+    let loads = text.to_ascii_lowercase().contains("url(");
+    match text.chars().all(is_harmless) && !text.contains("/*") && !loads {
         true => Ok(text),
         false => Err(format!(
             "a value in a style can only have letters, digits, blanks and the signs # . , % + - _ ( ) / *, \
-             but this one is `{}`",
+             and no `url(…)`, but this one is `{}`",
             text.chars().take(80).collect::<String>()
         )),
     }

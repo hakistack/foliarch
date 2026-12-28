@@ -1,8 +1,9 @@
 //! Reads style sheets: rules, conditions, kinds of pages and fonts.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use cssparser::{Delimiter, ParseError, Parser, Token, UnicodeRange};
+use cssparser::{Delimiter, Delimiters, ParseError, Parser, Token, UnicodeRange};
 use foliarch_core::{DiagnosticKind, Diagnostics};
 use html5ever::LocalName;
 use selectors::parser::{Selector, SelectorList};
@@ -11,6 +12,7 @@ use super::property::{self, Problem};
 use super::selector::{self, Key, Kinds};
 use super::style::Style;
 use super::value::{self, Parsed, Units, wrong};
+use crate::watch::Watch;
 
 /// A property with its value as it is in the source. Only an element gives most values a
 /// meaning: its font size, its variables and its parent.
@@ -19,6 +21,8 @@ pub(crate) struct Declaration {
     pub name: String,
     pub value: String,
     pub important: bool,
+    /// Whether the value is known to have a meaning, unless it refers to variables.
+    pub is_checked: bool,
 }
 
 impl Declaration {
@@ -112,11 +116,58 @@ pub(crate) struct Sheets {
     pub rules: Vec<Rule>,
     pub pages: Vec<PageRule>,
     pub fonts: Vec<FontFace>,
-    by_id: std::collections::HashMap<LocalName, Vec<usize>>,
-    by_class: std::collections::HashMap<LocalName, Vec<usize>>,
-    by_element: std::collections::HashMap<LocalName, Vec<usize>>,
+    by_id: HashMap<LocalName, Vec<usize>>,
+    by_class: HashMap<LocalName, Vec<usize>>,
+    by_element: HashMap<LocalName, Vec<usize>>,
     others: Vec<usize>,
-    layers: Vec<String>,
+    layers: Layers,
+}
+
+/// Layers, which can be inside of others. Each has a number from its first mention.
+#[derive(Default)]
+struct Layers {
+    known: HashMap<(Option<u32>, String), u32>,
+    outermost: Vec<u32>,
+    /// Those inside of each one.
+    inner: Vec<Vec<u32>>,
+}
+
+impl Layers {
+    /// The layer with a name such as `base.tables` inside of another one. Each layer without a
+    /// name is one of its own.
+    fn find(&mut self, outer: Option<u32>, name: &str) -> Option<u32> {
+        let mut own = outer;
+        for part in name.split('.').map(str::trim) {
+            let key = (own, part.to_owned());
+            let known = self.known.get(&key).filter(|_| !part.is_empty()).copied();
+            let index = known.unwrap_or_else(|| {
+                let index = self.inner.len() as u32;
+                self.inner.push(Vec::new());
+                match own {
+                    Some(outer) => self.inner[outer as usize].push(index),
+                    None => self.outermost.push(index),
+                }
+                self.known.insert(key, index);
+                index
+            });
+            own = Some(index);
+        }
+        own
+    }
+
+    /// Place of each layer in the order of their strength. Later ones are stronger, and what is
+    /// in a layer itself is stronger than the layers inside of it.
+    fn ranks(&self) -> Vec<u32> {
+        let mut ranks = vec![0; self.inner.len()];
+        let mut open = self.outermost.clone();
+        let mut rank = self.inner.len() as u32;
+        while let Some(own) = open.pop() {
+            rank -= 1;
+            ranks[own as usize] = rank;
+            open.extend(&self.inner[own as usize]);
+        }
+        ranks
+    }
 }
 
 /// Depth of style sheets inside of others and of rules inside of conditions.
@@ -127,6 +178,9 @@ const MAX_NESTED: usize = 2000;
 
 /// Most rules of a document.
 const MAX_RULES: usize = 200_000;
+
+/// Most style sheets that others import. They can do so again and again.
+const MAX_IMPORTS: usize = 1000;
 
 impl Sheets {
     /// Rules that can match an element.
@@ -166,14 +220,13 @@ impl Sheets {
         self.rules.push(rule);
     }
 
-    /// Number of a layer, which counts from its first mention.
-    fn layer(&mut self, name: &str) -> u32 {
-        let known = self.layers.iter().position(|own| own == name);
-        let index = known.unwrap_or_else(|| {
-            self.layers.push(name.to_owned());
-            self.layers.len() - 1
-        });
-        u32::try_from(index).unwrap_or(u32::MAX - 1)
+    /// Orders the layers, once all style sheets are read.
+    pub fn finish(&mut self) {
+        let ranks = std::mem::take(&mut self.layers).ranks();
+        for rule in &mut self.rules {
+            let layer = &mut rule.strength.layer;
+            *layer = ranks.get(*layer as usize).copied().unwrap_or(*layer);
+        }
     }
 }
 
@@ -185,13 +238,18 @@ pub(crate) struct SheetReader<'a> {
     /// Size of the area inside the margins, which conditions ask for.
     pub viewport: [f32; 2],
     pub is_author: bool,
+    pub watch: &'a Watch,
+    /// Addresses of the style sheets that are being read, each imported by the one before.
+    pub open: Vec<String>,
+    /// Number of style sheets that others imported.
+    pub imports: usize,
 }
 
 /// Where a rule is.
 #[derive(Clone)]
 struct Place {
     depth: usize,
-    layer: Option<String>,
+    layer: Option<u32>,
     /// Line of the document at which the style sheet starts.
     line: u32,
     /// Selectors of the rule around this one.
@@ -217,7 +275,7 @@ impl SheetReader<'_> {
     }
 
     fn rules(&mut self, input: &mut Parser, place: &Place) {
-        loop {
+        while !self.watch.is_over() {
             let start = input.state();
             let token = match input.next_including_whitespace_and_comments() {
                 Ok(token) => token.clone(),
@@ -276,12 +334,13 @@ impl SheetReader<'_> {
     fn body(&mut self, input: &mut Parser, place: &Place) {
         let mut all = Vec::new();
         while let Some((line, item)) = next_declaration(input) {
+            if self.watch.is_over() {
+                return;
+            }
             let line = place.line + line;
             let text = match item {
                 Item::Declaration(own) => {
-                    if self.is_usable(&own, line) {
-                        all.push(own);
-                    }
+                    all.extend(self.checked(own, line));
                     continue;
                 }
                 Item::Other(text) => text,
@@ -312,10 +371,7 @@ impl SheetReader<'_> {
             );
             return;
         }
-        let layer = match &place.layer {
-            Some(name) => self.sheets.layer(name),
-            None => u32::MAX,
-        };
+        let layer = place.layer.unwrap_or(u32::MAX);
         for selector in parent.selectors.slice() {
             let order = u32::try_from(self.sheets.rules.len()).unwrap_or(u32::MAX);
             self.sheets.add(Rule {
@@ -337,11 +393,7 @@ impl SheetReader<'_> {
         while let Some((line, item)) = next_declaration(input) {
             let line = place.line + line;
             match item {
-                Item::Declaration(own) => {
-                    if self.is_usable(&own, line) {
-                        all.push(own);
-                    }
-                }
+                Item::Declaration(own) => all.extend(self.checked(own, line)),
                 Item::Other(text) => {
                     self.report(line, &format!("`{}` inside of a rule", short(&text)));
                 }
@@ -350,22 +402,25 @@ impl SheetReader<'_> {
         all
     }
 
-    /// Whether a declaration has a meaning. It is reported if not.
-    fn is_usable(&mut self, own: &Declaration, line: u32) -> bool {
+    /// The declaration if it has a meaning. It is reported if not.
+    fn checked(&mut self, own: Declaration, line: u32) -> Option<Declaration> {
         // What variables make of it is only known at an element.
         if own.is_variable() || own.has_variables() {
-            return true;
+            return Some(own);
         }
         let style = Style::initial();
         let units = Units::new(16.0, 16.0, self.viewport);
         let mut target = style.clone();
         match property::apply(&own.name, &own.value, &mut target, &style, &units) {
-            Ok(()) => true,
+            Ok(()) => Some(Declaration {
+                is_checked: true,
+                ..own
+            }),
             // Authors name features of single browsers beside the standard ones.
-            Err(_) if own.name.starts_with('-') || own.value.trim().starts_with("-") => false,
+            Err(_) if own.name.starts_with('-') || own.value.trim().starts_with("-") => None,
             Err(problem) => {
-                report_problem(self.diagnostics, problem, own, Some(line));
-                false
+                report_problem(self.diagnostics, problem, &own, Some(line));
+                None
             }
         }
     }
@@ -392,11 +447,13 @@ impl SheetReader<'_> {
         let has_block = matches!(input.next(), Ok(Token::CurlyBracketBlock));
         if !has_block {
             match name {
-                "import" => self.import(&prelude, place),
-                "layer" => prelude.split(',').for_each(|own| {
-                    let name = layer_name(place, own);
-                    self.sheets.layer(&name);
-                }),
+                "import" => self.import(&prelude, place, line),
+                "layer" => {
+                    let names = prelude.split(',').filter(|own| !own.trim().is_empty());
+                    names.for_each(|own| {
+                        self.sheets.layers.find(place.layer, own);
+                    });
+                }
                 "charset" | "namespace" => {}
                 _ => self.report(line, &format!("`@{name}`")),
             }
@@ -415,7 +472,7 @@ impl SheetReader<'_> {
                 "supports" if supports(&prelude) => self.conditional(input, &inner),
                 "media" | "supports" => {}
                 "layer" => {
-                    inner.layer = Some(layer_name(place, &prelude));
+                    inner.layer = self.sheets.layers.find(place.layer, &prelude);
                     self.conditional(input, &inner);
                 }
                 "page" => self.page(&prelude, input, &inner, line),
@@ -436,7 +493,7 @@ impl SheetReader<'_> {
         }
     }
 
-    fn import(&mut self, prelude: &str, place: &Place) {
+    fn import(&mut self, prelude: &str, place: &Place, line: u32) {
         let mut input = Parser::new(prelude);
         let Ok(address) = input.expect_url_or_string() else {
             return;
@@ -448,12 +505,16 @@ impl SheetReader<'_> {
         };
         let layer = input.try_parse(|input| -> Parsed<String> {
             input.expect_function_matching("layer")?;
-            input.parse_nested_block(|input| Ok(input.expect_ident()?.to_string()))
+            input.parse_nested_block(|input| {
+                let start = input.position();
+                while input.next().is_ok() {}
+                Ok(input.slice_from(start).to_owned())
+            })
         });
         if let Ok(name) = layer {
-            inner.layer = Some(layer_name(place, &name));
+            inner.layer = self.sheets.layers.find(place.layer, &name);
         } else if value::word(&mut input, "layer") {
-            inner.layer = Some(layer_name(place, ""));
+            inner.layer = self.sheets.layers.find(place.layer, "");
         }
         let start = input.position();
         while input.next().is_ok() {}
@@ -461,8 +522,19 @@ impl SheetReader<'_> {
         if inner.depth > MAX_DEPTH || !self.matches_media(&media) {
             return;
         }
+        // Browsers do not follow one that imports itself, either.
+        let address = address.to_string();
+        if self.open.contains(&address) {
+            return;
+        }
+        if self.imports >= MAX_IMPORTS {
+            return self.report(line, "a style sheet after so many others");
+        }
+        self.imports += 1;
         if let Some(text) = self.import.load(&address) {
+            self.open.push(address);
             self.rules(&mut Parser::new(&text), &inner);
+            self.open.pop();
         }
     }
 
@@ -611,13 +683,6 @@ fn short(text: &str) -> String {
     }
 }
 
-fn layer_name(place: &Place, own: &str) -> String {
-    match &place.layer {
-        Some(outer) => format!("{outer}.{}", own.trim()),
-        None => own.trim().to_owned(),
-    }
-}
-
 enum Item {
     Declaration(Declaration),
     /// A rule inside of the block, or something that is none.
@@ -637,18 +702,21 @@ fn next_declaration(input: &mut Parser) -> Option<(u32, Item)> {
                     return Some((line, other(input, &start)));
                 }
                 let from = input.position();
-                let mut nests = false;
-                let _ = input.parse_until_before(Delimiter::Semicolon, |input| {
-                    while let Ok(token) = input.next() {
-                        nests |= matches!(token, Token::CurlyBracketBlock);
-                    }
+                // Only variables can have blocks. What else has one is a rule, such as `a:hover {}`.
+                let ends: Delimiters = match name.starts_with("--") {
+                    true => Delimiter::Semicolon,
+                    false => Delimiter::Semicolon | Delimiter::CurlyBracketBlock,
+                };
+                let _ = input.parse_until_before(ends, |input| {
+                    while input.next().is_ok() {}
                     Parsed::Ok(())
                 });
-                if nests && !name.starts_with("--") {
-                    input.reset(&start);
+                let value = input.slice_from(from).trim();
+                let end = input.state();
+                if matches!(input.next(), Ok(Token::CurlyBracketBlock)) {
                     return Some((line, other(input, &start)));
                 }
-                let value = input.slice_from(from).trim();
+                input.reset(&end);
                 let (value, important) = without_important(value);
                 let name = match name.starts_with("--") {
                     true => name.to_string(),
@@ -658,6 +726,7 @@ fn next_declaration(input: &mut Parser) -> Option<(u32, Item)> {
                     name,
                     value: value.to_owned(),
                     important,
+                    is_checked: false,
                 };
                 return Some((line, Item::Declaration(own)));
             }

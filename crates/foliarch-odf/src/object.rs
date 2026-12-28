@@ -1265,8 +1265,13 @@ fn line_outline([from, to]: [[f32; 2]; 2], stroke: Option<Stroke>) -> ShapeOutli
 /// The same point with a distance that is not longer than its cell.
 fn settled(mut point: CellPoint, sheet: &Sheet) -> CellPoint {
     for _ in 0..MAX_STEPS {
-        let mut spans = sheet.columns.iter();
-        let span = spans.find(|span| (span.first..=span.last).contains(&point.column));
+        let next = sheet
+            .columns
+            .partition_point(|span| span.last < point.column);
+        let span = sheet
+            .columns
+            .get(next)
+            .filter(|span| span.first <= point.column);
         let width = match span
             .and_then(|span| span.width)
             .unwrap_or(sheet.default_width)

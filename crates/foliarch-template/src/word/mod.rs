@@ -75,6 +75,10 @@ struct Compiled {
     fixed: BTreeMap<String, Vec<u8>>,
     types: String,
     is_strict: bool,
+    limits: Limits,
+    /// Start of the names of what is added, which nothing in the file has. A document that was
+    /// filled before has some already.
+    prefix: String,
 }
 
 /// A part with tags.
@@ -138,8 +142,12 @@ fn relations(package: &mut Package, part: &str) -> Result<(String, Option<String
 
 impl Templates {
     /// Reads and compiles a Word document by its name in the sources.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the document is missing or damaged, or one of its tags is wrong.
     pub fn load_word(&self, name: &str) -> Result<WordTemplate> {
-        let max = Limits::default().max_input_bytes;
+        let max = self.limits.max_input_bytes;
         let file = self
             .sources
             .read(name, max)
@@ -148,9 +156,13 @@ impl Templates {
     }
 
     /// Compiles a Word document (DOCX or DOTX), with a name for messages.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the document is damaged or one of its tags is wrong.
     pub fn compile_word(&self, name: &str, file: &[u8]) -> Result<WordTemplate> {
-        let limits = Limits::default();
-        let mut package = Package::open(file, &limits)?;
+        let limits = &self.limits;
+        let mut package = Package::open(file, limits)?;
         let (_, _, root) = relations(&mut package, "")?;
         let of_kind = |all: &[Relation], kind: &str| -> Vec<String> {
             let own = all
@@ -176,6 +188,8 @@ impl Templates {
             fixed: BTreeMap::new(),
             types,
             is_strict: false,
+            limits: limits.clone(),
+            prefix: String::new(),
         };
         let mut found = Vec::new();
         let (_, _, own) = relations(&mut package, &main)?;
@@ -188,7 +202,7 @@ impl Templates {
             let Some(xml) = package.read_xml(&part)? else {
                 continue;
             };
-            let parsed = parse_xml(&part, &xml, &limits)?;
+            let parsed = parse_xml(&part, &xml, limits)?;
             let is_strict = parsed.root_element().tag_name().namespace() == Some(WORD[1]);
             out.is_strict |= index == 0 && is_strict;
             self.part(
@@ -208,7 +222,7 @@ impl Templates {
         ] {
             for part in of_kind(&own, kind) {
                 if let Some(xml) = package.read_xml(&part)? {
-                    let parsed = parse_xml(&part, &xml, &limits)?;
+                    let parsed = parse_xml(&part, &xml, limits)?;
                     let root = parsed.root_element();
                     let start = root
                         .first_child()
@@ -223,6 +237,12 @@ impl Templates {
                 }
             }
         }
+        let relations = out.parts.iter().filter_map(|own| own.relations.as_ref());
+        let relations: Vec<_> = relations.map(|own| &*own.xml).collect();
+        let is_free = |own: &String| !relations.iter().any(|xml| xml.contains(&**own));
+        let more = (2..).map(|number| format!("folio{number}x"));
+        let mut prefixes = std::iter::once("folio".to_owned()).chain(more);
+        out.prefix = prefixes.find(is_free).unwrap_or_default();
         match found.is_empty() {
             true => Ok(WordTemplate(Arc::new(out))),
             false => Err(Error::Template(found)),
@@ -309,6 +329,10 @@ impl Templates {
 
 impl WordTemplate {
     /// Fills the template and returns a Word document (DOCX).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the data does not fit the template.
     pub fn render(&self, data: &Model) -> Result<Vec<u8>> {
         with_clock(data, || self.fill(data))
     }
@@ -317,7 +341,7 @@ impl WordTemplate {
         let own = &*self.0;
         let mut out = own.fixed.clone();
         let mut numbers = Numbers::default();
-        let mut pictures = Pictures::new(&own.sources);
+        let mut pictures = Pictures::new(&own.sources, &own.prefix);
         let mut length = 0;
         for part in &own.parts {
             let filled = part.template.render_value(&data.value).map_err(|error| {
@@ -334,7 +358,11 @@ impl WordTemplate {
                     max: MAX_OUTPUT as u64,
                 });
             }
-            let mut added = Added::default();
+            let mut added = Added {
+                prefix: &own.prefix,
+                all: Vec::new(),
+                numbers: HashMap::new(),
+            };
             let mut resolve = |mark: &str| added.resolve(mark, &mut pictures);
             let xml = finish(&filled, &part.prefix, &mut numbers, &mut resolve);
             let xml = xml.map_err(|message| {
@@ -356,7 +384,7 @@ impl WordTemplate {
         for (name, data) in pictures.into_files() {
             out.insert(name, data);
         }
-        rewrite(&own.file, &out, &Limits::default())
+        rewrite(&own.file, &out, &own.limits)
     }
 
     /// The name that the template was compiled with.
@@ -366,14 +394,15 @@ impl WordTemplate {
 }
 
 /// What a part refers to besides what it did in the template.
-#[derive(Default)]
-struct Added {
+struct Added<'t> {
+    /// Start of the identifiers.
+    prefix: &'t str,
     /// Identifiers by what they stand for: the name of a picture, or the address of a link.
     all: Vec<(String, bool)>,
     numbers: HashMap<(String, bool), usize>,
 }
 
-impl Added {
+impl Added<'_> {
     fn id(&mut self, target: String, is_link: bool) -> String {
         let all = &mut self.all;
         let number = self
@@ -383,7 +412,7 @@ impl Added {
                 all.push((target, is_link));
                 all.len()
             });
-        format!("folio{number}")
+        format!("{}{number}", self.prefix)
     }
 
     /// The value of an attribute that a mark stands for.
@@ -421,7 +450,8 @@ impl Added {
             };
             let _ = write!(
                 own,
-                "<Relationship Id=\"folio{}\" Type=\"{}/{kind}\" Target=\"{up}{}\"{mode}/>",
+                "<Relationship Id=\"{}{}\" Type=\"{}/{kind}\" Target=\"{up}{}\"{mode}/>",
+                self.prefix,
                 index + 1,
                 RELATIONS[usize::from(is_strict)],
                 picture::attribute(target),

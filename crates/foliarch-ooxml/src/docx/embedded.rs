@@ -12,12 +12,13 @@ use foliarch_core::word::{
     Block, BreakKind, Change, FieldKind, Inline, Paragraph, ParagraphProps, Run, SectionStart,
     WordDocument,
 };
-use foliarch_core::{Error, Result};
+use foliarch_core::{Error, Limits, Result};
 use roxmltree::Node;
 
 use super::body::BodyReader;
 use super::xml::qualified_attr;
 use super::{damaged_part, read_document};
+use crate::package::Package;
 
 /// Most documents inside a document, counting those inside of them.
 pub(super) const MAX_EMBEDDED: usize = 32;
@@ -78,15 +79,34 @@ impl BodyReader<'_, '_, '_> {
                 return Ok(());
             }
             self.embedded_left -= 1;
+            // It gets what this document leaves, as both are one in the end.
+            let own = self.limits;
+            let left = Limits {
+                max_expanded_bytes: self.package.remaining(),
+                max_xml_depth: own.max_xml_depth.saturating_sub(node.ancestors().count()),
+                ..own.clone()
+            };
             let accept = self.ctx.accept_changes;
-            let result = read_document(&data, self.limits, accept, &mut self.embedded_left);
+            let result = Package::open(&data, &left).and_then(|mut package| {
+                let result = read_document(&mut package, accept, &mut self.embedded_left);
+                self.package
+                    .spend(left.max_expanded_bytes - package.remaining());
+                result
+            });
             match result {
                 Ok((document, diagnostics)) => {
                     self.ctx.diagnostics.extend(diagnostics);
                     self.join(document, out);
                 }
                 Err(error @ Error::InvalidDocument { .. }) => damaged_part(error, &mut self.ctx)?,
-                Err(error @ Error::LimitExceeded { .. }) => return Err(error),
+                Err(Error::LimitExceeded { limit, max }) => {
+                    let max = match limit {
+                        "max_expanded_bytes" => own.max_expanded_bytes,
+                        "max_xml_depth" => own.max_xml_depth as u64,
+                        _ => max,
+                    };
+                    return Err(Error::LimitExceeded { limit, max });
+                }
                 Err(error) => self.ctx.unsupported(
                     "docx.alt-chunk",
                     format!("an embedded document was dropped: {error}"),

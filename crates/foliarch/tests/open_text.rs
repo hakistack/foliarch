@@ -159,6 +159,19 @@ fn lists_go_on_where_they_are_told_to() {
     assert_eq!(texts(&words), expected);
     assert!(close(words[0].x, LEFT + 360.0) && close(words[1].x, LEFT + 720.0));
     assert!(close(words[2].x, LEFT + 1440.0));
+
+    // Paragraphs with a number of their own are a list if they name the same one.
+    let own = |list: &str| {
+        format!(
+            r#"<text:numbered-paragraph text:list-id="{list}" text:style-name="L" text:level="1"><text:p>x</text:p></text:numbered-paragraph>"#
+        )
+    };
+    let words = Document {
+        styles: ["", LIST],
+        ..Document::text(own("a") + &own("a") + &own("b"))
+    }
+    .words();
+    assert_eq!(texts(&words), ["1.", "x", "2.", "x", "1.", "x"]);
 }
 
 #[test]

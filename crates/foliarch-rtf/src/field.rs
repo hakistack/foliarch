@@ -13,11 +13,14 @@ use crate::text::plain;
 
 impl Reader<'_> {
     pub fn start_field(&mut self) {
-        self.story.fields.0.push(Field::default());
+        if !self.story.fields.begin(Field::default()) {
+            let message = "fields inside of too many others show all of their text";
+            crate::unsupported(&mut self.diagnostics, "rtf.field", message);
+        }
     }
 
     pub fn start_result(&mut self) {
-        if let Some(field) = self.story.fields.0.last_mut().filter(|f| !f.in_result) {
+        if let Some(field) = self.story.fields.innermost().filter(|f| !f.in_result) {
             field.start_result(|name| {
                 let message = format!("field format {name} is written as decimal");
                 crate::approximated(&mut self.diagnostics, "rtf.field-format", message);
@@ -28,7 +31,7 @@ impl Reader<'_> {
     /// Ends a field, whose formatting is `look`.
     pub fn end_field(&mut self, look: &RunState) {
         self.start_result();
-        let Some(field) = self.story.fields.0.pop() else {
+        let Some(field) = self.story.fields.end() else {
             return;
         };
         let choice = self.story.choice.take();
@@ -109,7 +112,7 @@ impl Reader<'_> {
         }
         // The stored result is an older one.
         if self.story.choice.is_some()
-            && let Some(field) = self.story.fields.0.last_mut()
+            && let Some(field) = self.story.fields.innermost()
         {
             field.is_hidden = true;
         }

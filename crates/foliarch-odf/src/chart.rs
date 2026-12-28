@@ -59,6 +59,8 @@ struct Reader<'a, 'f, 'd, 'x> {
     size: [f64; 2],
     /// Whether hidden cells do not count.
     visible_only: bool,
+    /// How many more points can have a colour of their own.
+    points_left: usize,
 }
 
 /// Reads the chart in a document with the root `content`. `styles` is the root
@@ -97,6 +99,7 @@ pub(crate) fn read<'d, 'x: 'd>(
             side("svg:height").unwrap_or(255.1),
         ],
         visible_only: own.get(PROPERTIES, "chart:include-hidden-cells") == Some("false"),
+        points_left: series::MAX_POINTS,
         plot: own,
         styles: &styles,
     };

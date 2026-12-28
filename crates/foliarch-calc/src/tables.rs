@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::matrix::{MAX_VALUES, Matrix};
+use crate::matrix::{MAX_TEXTS, MAX_VALUES, Matrix};
 use crate::parser::{Expr, Index, Reference};
 use crate::regression::{self, Fit};
 use crate::statistics::known;
@@ -126,7 +126,11 @@ fn order(a: &Value, b: &Value, is_falling: bool) -> Ordering {
     };
     let own = rank(a).cmp(&rank(b));
     let is_last = rank(a).max(rank(b)) == 2;
-    let own = own.then_with(|| a.compare(b).unwrap_or(Ordering::Equal));
+    let own = own.then_with(|| match (a, b) {
+        // Numbers that only differ by noise would have no order among three.
+        (Value::Number(a), Value::Number(b)) => (a + 0.0).total_cmp(&(b + 0.0)),
+        _ => a.compare(b).unwrap_or(Ordering::Equal),
+    });
     if is_falling && !is_last {
         own.reverse()
     } else {
@@ -351,8 +355,19 @@ impl Calculator<'_> {
             ("VSTACK" | "HSTACK", [_, ..]) => {
                 let is_turned = name == "HSTACK";
                 let mut lines = Vec::new();
+                let (mut count, mut bytes) = (0, 0);
                 for own in arguments {
-                    lines.extend(self.matrix(own, place)?.turned(is_turned).lines());
+                    let own = self.matrix(own, place)?.turned(is_turned);
+                    count += own.values.len();
+                    let texts = own.values.iter().filter_map(|value| match value {
+                        Value::Text(text) => Some(text.len()),
+                        _ => None,
+                    });
+                    bytes += texts.sum::<usize>();
+                    if bytes > MAX_TEXTS || count as u64 > MAX_VALUES {
+                        return Err(Unsupported("a very large table".into()));
+                    }
+                    lines.extend(own.lines());
                 }
                 let columns = lines.iter().map(Vec::len).max().unwrap_or(1);
                 self.sized((lines.len() * columns) as f64)?;

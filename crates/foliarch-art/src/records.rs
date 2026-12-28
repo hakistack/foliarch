@@ -419,6 +419,7 @@ pub struct Page<'a> {
 }
 
 /// What all drawings of a document share.
+#[derive(Debug)]
 pub struct Store<'a> {
     /// Entries for the pictures of the document.
     pub pictures: Vec<&'a [u8]>,
@@ -555,6 +556,10 @@ pub fn stored_picture<'a>(entry: &'a [u8], outside: &'a [u8]) -> Option<&'a [u8]
 
 /// Reads the file in a picture's record (MS-ODRAW 2.2.23). `budget` is what
 /// all pictures together can take when they are unpacked.
+///
+/// # Errors
+///
+/// Fails with an explanation if the record is damaged or the budget is not enough.
 pub fn picture_file(bytes: &[u8], budget: &mut u64) -> Result<Vec<u8>, String> {
     const BITMAP: u16 = 0xF01F;
     let (record, _) = record(bytes).ok_or("it is missing")?;

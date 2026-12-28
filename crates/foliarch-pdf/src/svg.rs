@@ -44,6 +44,8 @@ pub struct Page {
     pub file: Arc<[u8]>,
     /// Width and height in pixels.
     pub size: [f32; 2],
+    /// Whether the image says its size, and not only its coordinates in `viewBox`.
+    pub is_sized: bool,
 }
 
 /// Whether data is an SVG file.
@@ -58,6 +60,10 @@ pub fn is_svg(data: &[u8]) -> bool {
 
 /// Reads an SVG image. It never opens other files or addresses. The error says in words
 /// why the image cannot be read. `keeps_svg` is for PDF files that follow a standard.
+///
+/// # Errors
+///
+/// Fails with an explanation if the image is damaged or asks for too much work.
 pub fn read(
     data: &[u8],
     fonts: &FontLibrary,
@@ -107,10 +113,15 @@ pub fn read(
     }
     diagnostics.extend(font.chosen().diagnostics.clone());
     let size = [tree.size().width(), tree.size().height()];
+    let is_sized = cost::is_sized(data);
     if keeps_svg {
         let file = tree.to_string(&WriteOptions::default());
         let file = file.into_bytes().into();
-        return Ok(Page { file, size });
+        return Ok(Page {
+            file,
+            size,
+            is_sized,
+        });
     }
     // A file can claim any size. The page is as large as its shape allows.
     let scale = (MAX_SIDE / size[0].max(size[1])).min(1.0);
@@ -133,8 +144,11 @@ pub fn read(
     surface.finish();
     page.finish();
     let file = document.finish().map_err(|error| error.to_string())?;
-    let file = file.into();
-    Ok(Page { file, size })
+    Ok(Page {
+        file: file.into(),
+        size,
+        is_sized,
+    })
 }
 
 /// Reads an image that [`read`] prepared.
@@ -507,7 +521,10 @@ fn add_steps(path: &usvg::Path, own: &Transform, out: &mut PathBuilder) {
     let (sx, ky, kx, sy, tx, ty) = (own.sx(), own.ky(), own.kx(), own.sy(), own.tx(), own.ty());
     let map = |point: usvg::tiny_skia_path::Point| {
         let (x, y) = (point.x, point.y);
-        (sx * x + kx * y + tx, ky * x + sy * y + ty)
+        (
+            crate::coordinate(sx * x + kx * y + tx),
+            crate::coordinate(ky * x + sy * y + ty),
+        )
     };
     for step in path.data().segments() {
         match step {

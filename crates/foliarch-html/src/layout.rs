@@ -11,8 +11,9 @@ use taffy::{
     AvailableSpace, AxisStaticEdge, AxisStaticPosition, Baselines, BlockContext, Cache, CacheTree,
     CalcHandle, DetailedLayoutInfo, Dimension, Layout, LayoutBlockContainer, LayoutContainingBlock,
     LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
-    LengthPercentage, LengthPercentageAuto, Line as Range, NodeId as Id, OofCandidate, Overflow,
-    Point, Rect, RequestedAxis, RunMode, ScrollableOverflow, SizingMode, TraversePartialTree,
+    LengthPercentage, LengthPercentageAuto, Line as Range, NodeId as Id, OofCandidate,
+    OofCandidates, Overflow, Point, Rect, RequestedAxis, RunMode, ScrollableOverflow, SizingMode,
+    TraversePartialTree,
 };
 
 use crate::assets::Assets;
@@ -165,7 +166,7 @@ impl Converter {
         };
         let mut position = match own.position {
             Position::Static => taffy::Position::Static,
-            Position::Relative => taffy::Position::Relative,
+            Position::Relative | Position::Sticky => taffy::Position::Relative,
             Position::Absolute | Position::Fixed => taffy::Position::Absolute,
         };
         let mut inset = Rect::auto();
@@ -177,7 +178,7 @@ impl Converter {
                 top,
                 bottom,
             };
-        } else if !own.transform.is_empty() {
+        } else if own.is_transformed() {
             // Boxes inside of it are placed by it.
             position = taffy::Position::Relative;
         }
@@ -362,7 +363,7 @@ impl<'a, 'l> Tree<'a, 'l> {
                 let mut shared = None;
                 if this.style.text.border_collapse {
                     let styles = |cell: BoxId| boxes.all[cell].style.clone();
-                    shared = Some(Rc::new(Shared::new(table, &this.style, styles)));
+                    shared = Some(Rc::new(Shared::new(table, &this.style, styles)?));
                 }
                 own.fit_cells(&table.cells, shared.as_deref());
                 own.nodes[index].shared = shared;
@@ -703,7 +704,8 @@ impl<'a, 'l> Tree<'a, 'l> {
         let fonts = self.fonts;
         let mut placer = Placer {
             tree: self,
-            candidates: taffy::OofCandidates::new(),
+            candidates: OofCandidates::new(),
+            inside: HashMap::new(),
             offset: [sides.left, sides.top],
             is_final,
             basis: match available {
@@ -799,7 +801,14 @@ impl<'a, 'l> Tree<'a, 'l> {
             ([None, None], Some(ratio)) => match natural {
                 [Some(width), _] => [width, width / ratio],
                 [None, Some(height)] => [height * ratio, height],
-                [None, None] => [fallback[0], fallback[0] / ratio],
+                // It takes the width that there is, as in browsers.
+                [None, None] => {
+                    let width = match inputs.available_space.width {
+                        AvailableSpace::Definite(width) => (width - around[0]).max(0.0),
+                        _ => fallback[0],
+                    };
+                    [width, width / ratio]
+                }
             },
             ([None, None], None) => fallback,
         };
@@ -831,7 +840,9 @@ impl<'a, 'l> Tree<'a, 'l> {
 /// Places the boxes in lines.
 struct Placer<'t, 'a, 'l> {
     tree: &'t mut Tree<'a, 'l>,
-    candidates: taffy::OofCandidates,
+    candidates: OofCandidates,
+    /// Those from inside of boxes in the lines that have no place yet.
+    inside: HashMap<BoxId, OofCandidates>,
     offset: [f32; 2],
     is_final: bool,
     /// Width that percentages refer to.
@@ -873,8 +884,12 @@ impl Inner for Placer<'_, '_, '_> {
             },
             vertical_margins_are_collapsible: Range::FALSE,
         };
-        let output = self.tree.compute(id, inputs, None);
+        let mut output = self.tree.compute(id, inputs, None);
         if self.is_final {
+            let inside = output.oof_candidates.take();
+            if !inside.is_empty() {
+                self.inside.insert(id, inside);
+            }
             self.tree.keep(id, &output, basis);
             self.tree.nodes[id].layout.margin = Rect {
                 left,
@@ -919,6 +934,10 @@ impl Inner for Placer<'_, '_, '_> {
             at[1] += shift(top, bottom, 0.0);
         }
         self.tree.put(id, at[0], at[1]);
+        if let Some(mut inside) = self.inside.remove(&id) {
+            inside.translate(Point { x: at[0], y: at[1] });
+            self.candidates.append(&mut inside);
+        }
     }
 
     fn put_absolute(&mut self, id: BoxId, x: f32, y: f32) {

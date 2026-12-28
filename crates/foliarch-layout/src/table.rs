@@ -403,6 +403,11 @@ impl Row {
                     return None;
                 }
                 cut.lines = (first + 1).min(text.len());
+                // The line that ends a table stays with its last row.
+                let is_row = text.get(first).is_some_and(|line| line.row.is_some());
+                let next = text.get(first + 1).filter(|_| is_row);
+                let ends = next.is_some_and(|next| next.row.is_none() && next.starts.is_none());
+                cut.lines += usize::from(ends);
             }
         }
         Some(cut)
@@ -447,8 +452,8 @@ impl Row {
 
     /// Divides the row, and gives both parts with their heights. It moves the
     /// lines, as a row can go on over many pages. The second part goes to a page
-    /// with this much `room`.
-    pub fn divide(self, cuts: Vec<Cut>, room: i32) -> ((Self, i32), (Self, i32)) {
+    /// with this much `room`, and the first one has `available`.
+    pub fn divide(self, cuts: Vec<Cut>, [available, room]: [i32; 2]) -> ((Self, i32), (Self, i32)) {
         let mut tail = self;
         let mut head = Self {
             cells: Vec::with_capacity(tail.cells.len()),
@@ -494,7 +499,11 @@ impl Row {
             }
             head.cells.push(upper);
         }
-        let head_height = head.content_height();
+        let mut head_height = head.content_height();
+        if head.cells.iter().all(|cell| cell.lines.is_empty()) && tail.minimum > available {
+            // An empty part of a tall row fills the page.
+            head_height = head_height.max(available);
+        }
         tail.minimum = (tail.minimum - head_height).max(0);
         let tail_height = tail.content_height().max(tail.minimum);
         head.align(head_height);
@@ -839,6 +848,8 @@ pub(crate) struct OpenTable<'t> {
     geometry: Geometry,
     /// Column of a cell, as far as it is the same for all.
     inner: Column,
+    /// Whether pages divide it, and not only what it is in.
+    is_on_page: bool,
     /// Width of the widest line that can end the table.
     ends: i32,
     /// The next row, and the one after the last that is not repeated.
@@ -1032,6 +1043,7 @@ impl Flow<'_, '_> {
             edges,
             geometry,
             inner,
+            is_on_page: column.allows_breaks,
             ends,
             next: 0,
             end: table.rows.len(),
@@ -1166,7 +1178,7 @@ impl Flow<'_, '_> {
             row.shift = open.right;
             let joined = row.joined;
             row.avoids_widows = column.floating || self.doc.settings.compatibility_mode >= 15;
-            let strip = Strip {
+            let mut strip = Strip {
                 before: if r == 0 { before } else { 0 },
                 top_before: 0,
                 cell_before: 0,
@@ -1180,7 +1192,7 @@ impl Flow<'_, '_> {
                 notes: Vec::new(),
                 baseline: None,
                 based: None,
-                floats: std::mem::take(&mut floats),
+                floats: Vec::new(),
                 can_break: !open.keep_with_next && !joined && (r == 0 || r > header_rows),
                 force_break: match r {
                     0 => page_break,
@@ -1198,6 +1210,8 @@ impl Flow<'_, '_> {
             if r < header_rows {
                 header.push(strip.repeated());
             }
+            strip.floats = std::mem::take(&mut floats);
+            strip.take_references();
             if r + 1 == header_rows {
                 open.header = Some(Rc::new(std::mem::take(&mut header)));
             }
@@ -1338,6 +1352,7 @@ impl Flow<'_, '_> {
             props,
             regions,
             inner,
+            is_on_page,
             ends,
             ..
         } = open;
@@ -1627,24 +1642,35 @@ impl Flow<'_, '_> {
             let top = rows[r].cells[c].top;
             let margins = top + rows[last].cells[at].bottom;
             let mut length = heights[r..=last].iter().sum::<i32>() - margins;
+            let mut measured = None;
             if length <= 0 && !is_exact(last) {
                 // Nothing else gives the row a height, so the text gets one line.
                 let counters = self.counters.clone();
+                let measures = std::mem::replace(&mut self.measures, true);
                 let mut column = Column {
                     width: MAX_TURNED_LINE,
                     ..cell.column.clone()
                 };
-                self.stack(blocks, &mut column)?;
+                let own = self.stack(blocks, &mut column);
+                self.measures = measures;
+                measured = measures.then_some(own?);
                 self.counters = counters;
                 heights[last] += column.extent + 1 - length;
                 length = column.extent + 1;
             }
-            let length = length.max(20);
+            let all = length.max(20);
+            // Of rows on several pages, the text only gets what one of them shows.
+            let room = inner.room.filter(|_| last > r && *is_on_page);
+            let length = room.map_or(all, |room| all.min((room - margins).max(20)));
             let mut column = Column {
                 width: length,
                 ..cell.column
             };
-            let (mut lines, needed) = self.stack(blocks, &mut column)?;
+            // Turned cells in turned cells would take twice as long at each level.
+            let (mut lines, needed) = match measured {
+                Some(own) => own,
+                None => self.stack(blocks, &mut column)?,
+            };
             // Lines beside the cell do not show.
             let fitting = lines.partition_point(|line| line.y + line.height <= cell.width);
             lines.truncate(fitting.max(1));
@@ -1661,18 +1687,27 @@ impl Flow<'_, '_> {
             let notes = lines.iter().flat_map(|line| line.notes.clone()).collect();
             let marks = lines.iter().flat_map(|line| line.clone().draw().1);
             let marks = marks.collect();
-            // The last row covers the others, so it gets the text.
-            let y = top - heights[r..last].iter().sum::<i32>();
+            // The last row covers the others, so it gets the text. On a page, text that reads
+            // downwards starts in the first row, which can be on an earlier one.
+            let starts = *is_on_page && last > r && cell.direction != TextDirection::Up;
+            let target = if starts { r } else { last };
+            let above = heights[r..target].iter().sum::<i32>();
+            let y = if starts {
+                top
+            } else {
+                top - above + all - length
+            };
             let area = [cell.from, 0, cell.width, length].map(|v| v as f32);
             let text = sideways(lines, offset, cell.direction, area);
-            rows[last].cant_split = true;
+            rows[target].cant_split = true;
             let from = geometry[r][c].0;
-            let Some(target) = rows[last].cells.iter_mut().find(|cell| cell.from == from) else {
+            let shown = if starts { heights[r] - top } else { length };
+            let Some(target) = rows[target].cells.iter_mut().find(|cell| cell.from == from) else {
                 continue;
             };
             target.lines.push(Placed {
                 y,
-                height: length,
+                height: shown.clamp(0, length),
                 starts: Some(0),
                 can_break: true,
                 beside: false,

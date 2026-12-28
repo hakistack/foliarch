@@ -25,6 +25,12 @@ const COLUMN_SPACE: f32 = 0.5;
 const CELL_WORDS: usize = 2;
 /// Largest gap between a column of short texts and any other one.
 const CODE_GAP: f32 = 1.5;
+/// Most lines of a page that are put in order. Text of a PDF file can have any number.
+const MAX_LINES: usize = 10_000;
+/// Most blocks that the rules order; more are read from top to bottom.
+const MAX_RULED: usize = 500;
+/// How often a page is divided into bands and columns.
+const MAX_DIVISIONS: usize = 100;
 /// How far above and below a cell its column is examined.
 const COLUMN_REACH: f32 = 4.5;
 
@@ -77,6 +83,9 @@ struct Row {
 
 /// Puts lines in the order of reading and says how they follow each other.
 pub fn arrange(lines: &mut Vec<TextLine>) {
+    if lines.len() > MAX_LINES {
+        return;
+    }
     split_at_columns(lines);
     let frames = straight_frames(lines);
     let rows = rows(&frames, &cells(&frames, lines));
@@ -84,7 +93,7 @@ pub fn arrange(lines: &mut Vec<TextLine>) {
     let mut blocks = blocks(rows);
     let mut order = Vec::new();
     let mut all: Vec<_> = (0..blocks.len()).collect();
-    divide(&blocks, &mut all, unit, &mut order);
+    divide(&blocks, &mut all, unit, 0, &mut order);
 
     let mut source: Vec<_> = std::mem::take(lines).into_iter().map(Some).collect();
     for index in order {
@@ -357,7 +366,10 @@ fn blocks(rows: Vec<Row>) -> Vec<Block> {
 }
 
 /// Divides blocks at gaps, first into bands, then into columns.
-fn divide(blocks: &[Block], part: &mut [usize], unit: f32, out: &mut Vec<usize>) {
+fn divide(blocks: &[Block], part: &mut [usize], unit: f32, depth: usize, out: &mut Vec<usize>) {
+    if depth == MAX_DIVISIONS {
+        return follow_rules(blocks, part, out);
+    }
     for (axis, gap) in [(Y, BAND_GAP * unit), (X, COLUMN_GAP * unit)] {
         part.sort_by(|a, b| blocks[*a].frame.low[axis].total_cmp(&blocks[*b].frame.low[axis]));
         let mut end = f32::MAX;
@@ -376,7 +388,7 @@ fn divide(blocks: &[Block], part: &mut [usize], unit: f32, out: &mut Vec<usize>)
             starts.push(part.len());
             for ends in starts.windows(2) {
                 if let Some(part) = part.get_mut(ends[0]..ends[1]) {
-                    divide(blocks, part, unit, out);
+                    divide(blocks, part, unit, depth + 1, out);
                 }
             }
             return;
@@ -387,6 +399,10 @@ fn divide(blocks: &[Block], part: &mut [usize], unit: f32, out: &mut Vec<usize>)
 
 /// Orders blocks by the rules of Breuel.
 fn follow_rules(blocks: &[Block], part: &mut [usize], out: &mut Vec<usize>) {
+    if part.len() > MAX_RULED {
+        part.sort_by(|a, b| blocks[*a].frame.low[Y].total_cmp(&blocks[*b].frame.low[Y]));
+        return out.extend_from_slice(part);
+    }
     let shares_column = |a: &Frame, b: &Frame| a.overlap(b, X) > 0.05;
     let comes_before = |a: usize, b: usize| {
         let (own, other) = (&blocks[a].frame, &blocks[b].frame);

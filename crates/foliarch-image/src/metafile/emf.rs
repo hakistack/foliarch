@@ -757,6 +757,9 @@ impl Reader {
             _ => 1,
         };
         for _ in 0..count {
+            if scene.is_full() {
+                break;
+            }
             let at = point(bytes)?;
             let (length, offset) = (bytes.size()?, bytes.size()?);
             let options = bytes.u32()?;
@@ -774,6 +777,10 @@ impl Reader {
                     let mut text = Bytes::new(bytes.whole());
                     text.skip(offset)?;
                     let text = Bytes::new(text.take(size)?);
+                    // Many strings can be the same place of the file.
+                    if kind >= 96 && !scene.charge(length) {
+                        break;
+                    }
                     let mut steps = Bytes::new(bytes.whole());
                     let steps = steps.skip(widths).filter(|()| widths != 0).map(|()| steps);
                     self.characters(text, is_wide, steps, options & ETO_PDY != 0)

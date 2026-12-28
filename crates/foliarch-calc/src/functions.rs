@@ -13,7 +13,7 @@ use crate::matrix::{Matrix, has_constant};
 use crate::parser::Expr;
 use crate::statistics::exclusive;
 use crate::technical::technical;
-use crate::text::{Pattern, date_of_year, read_moment, read_number, text};
+use crate::text::{Pattern, date_of_year, read_moment, text};
 use crate::value_format::{format_number, needs_translation, show_text};
 use crate::{Area, Calculator, Place, Unsupported, Value, number};
 
@@ -67,10 +67,14 @@ fn boolean(result: Result<bool, Value>) -> Value {
     result.map_or_else(|error| error, Value::Bool)
 }
 
+/// The last day of the year 9999.
+const LAST_DAY: i64 = 2_958_465;
+
 /// Takes away the noise of a calculation whose result should be whole.
 pub(crate) fn whole(value: f64) -> f64 {
     let near = value.round();
-    match (value - near).abs() < 5e-15 * value.abs() {
+    // The digits after the point of large numbers are no noise.
+    match (value - near).abs() < (5e-15 * value.abs()).min(0.01) {
         true => near,
         false => value,
     }
@@ -467,7 +471,8 @@ impl Calculator<'_> {
                 .iter()
                 .any(|part| name.contains(part)) =>
             {
-                1_000.0
+                // Sums get longer with the numbers.
+                1_000.0 + 3.0 * (0..values.len()).map(size).fold(0.0, f64::max).sqrt()
             }
             _ => 0.0,
         };
@@ -486,6 +491,12 @@ impl Calculator<'_> {
             }
             _ => name,
         };
+        if name == "SEARCH"
+            && let [Value::Text(own), Value::Text(all), ..] = &values[..]
+            && let Some(pattern) = Pattern::read(own)
+        {
+            self.read(pattern.at_start().search_cost(all))?;
+        }
         let result = simple(name, &values, self.book.date_1904);
         let result = result.or_else(|| technical(name, &values));
         let result = result.or_else(|| distribution(name, &values));
@@ -784,11 +795,13 @@ impl Calculator<'_> {
                 let is_filtered = |own: &CellRange| (own.top..=own.bottom).contains(&row);
                 own.hidden && (skips_hidden || sheet.filters.iter().any(is_filtered))
             };
+            let mut length = 0;
             self.visit(area, |row, column, value| {
                 let formula = sheet.cells.get(&(row, column));
                 let formula = formula.and_then(|cell| cell.formula.as_deref());
                 let is_total = skips_totals
                     && formula.is_some_and(|formula| {
+                        length += formula.len() as u64;
                         let formula = formula.to_ascii_uppercase();
                         formula.contains("SUBTOTAL(") || formula.contains("AGGREGATE(")
                     });
@@ -806,6 +819,7 @@ impl Calculator<'_> {
                     _ => {}
                 }
             })?;
+            self.read(length / 64)?;
         }
         Ok(failure.map_or(Ok(numbers), Err))
     }
@@ -942,7 +956,7 @@ pub(crate) fn quantile(numbers: &[f64], part: f64) -> f64 {
 /// arguments.
 fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value, Value>> {
     let string = |i: usize| values[i].text();
-    let digits = |i: usize| values[i].number();
+    let digits = |i: usize| values[i].number_in(date_1904);
     // A number of characters or a position, which counts from one.
     let length = |i: usize, usual: f64| -> Result<usize, Value> {
         let value = values.get(i).map_or(Ok(usual), Value::number)?;
@@ -1018,6 +1032,9 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
         ("ROUND" | "ROUNDUP" | "ROUNDDOWN", 2) => digits(0).and_then(|value| {
             let places = digits(1)?.clamp(-300.0, 300.0) as i32;
             let unit = 10f64.powi(places);
+            if !(value * unit * 2.0).is_finite() {
+                return Ok(Value::Number(value));
+            }
             // Halves are as much subject to noise as whole numbers.
             let scaled = whole(value.abs() * unit * 2.0) / 2.0;
             let rounded = match name {
@@ -1036,7 +1053,7 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
                 _ => Ok(number(Ok(whole(value / step).floor() * step))),
             }
         }),
-        ("LEN", 1) => string(0).map(|text| Value::Number(text.encode_utf16().count() as f64)),
+        ("LEN", 1) => string(0).map(|text| Value::Number(text.chars().count() as f64)),
         ("TRIM", 1) => string(0).map(|text| {
             let words: Vec<_> = text.split(' ').filter(|word| !word.is_empty()).collect();
             Value::Text(words.join(" ").into())
@@ -1060,7 +1077,11 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
                 let fold = |text: String| -> Vec<char> {
                     match is_exact {
                         true => text.chars().collect(),
-                        false => text.chars().flat_map(char::to_lowercase).collect(),
+                        // One for one, as places are counted.
+                        false => {
+                            let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+                            text.chars().map(lower).collect()
+                        }
                     }
                 };
                 let (own, all) = (fold(own), fold(string(1)?));
@@ -1070,7 +1091,8 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
                 let rest = rest.ok_or_else(missing)?;
                 if !is_exact && let Some(pattern) = Pattern::read(&own.iter().collect::<String>()) {
                     let pattern = pattern.at_start();
-                    let found = (0..=rest.len()).find(|at| pattern.fits(&rest[*at..]));
+                    let last = if pattern.starts_free() { 0 } else { rest.len() };
+                    let found = (0..=last).find(|at| pattern.fits(&rest[*at..]));
                     return Ok(Value::Number((from + found.ok_or_else(missing)?) as f64));
                 }
                 let found = match own.is_empty() {
@@ -1103,11 +1125,7 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
                 return Err(Value::error("#NUM!"));
             }
             let months = year as i64 * 12 + month as i64 - 1;
-            let day = first_day(months) + day as i64 - 1 - shift;
-            match day < 0 {
-                true => Err(Value::error("#NUM!")),
-                false => Ok(Value::Number(day as f64)),
-            }
+            dated(first_day(months) + day as i64 - 1 - shift, shift)
         }),
         ("EDATE" | "EOMONTH", 2) => calendar(0).and_then(|(year, month, day)| {
             let count = digits(1)?;
@@ -1120,10 +1138,7 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
                 "EDATE" => (first_day(months) + i64::from(day) - 1).min(end),
                 _ => end,
             };
-            match day < shift {
-                true => Err(Value::error("#NUM!")),
-                false => Ok(Value::Number((day - shift) as f64)),
-            }
+            dated(day - shift, shift)
         }),
         ("DAYS", 2) => day(0).and_then(|to| Ok(Value::Number((to - day(1)?) as f64))),
         ("WEEKNUM", 1..=2) => day(0).and_then(|own| {
@@ -1214,6 +1229,9 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
         })),
         ("LOG", 1..=2) => digits(0).and_then(|value| {
             let base = values.get(1).map_or(Ok(10.0), Value::number)?;
+            if base <= 0.0 {
+                return Err(Value::error("#NUM!"));
+            }
             match base == 1.0 && value > 0.0 {
                 true => Err(Value::error("#DIV/0!")),
                 false if base == 10.0 && value > 0.0 => Ok(Value::Number(value.log10())),
@@ -1241,8 +1259,10 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
         }),
         ("RADIANS", 1) => result(digits(0).map(f64::to_radians)),
         ("DEGREES", 1) => result(digits(0).map(f64::to_degrees)),
-        ("POWER", 2) => digits(0)
-            .and_then(|_| crate::binary(crate::parser::Operator::Power, &values[0], &values[1])),
+        ("POWER", 2) => digits(0).and_then(|_| {
+            let power = crate::parser::Operator::Power;
+            crate::binary(power, &values[0], &values[1], date_1904)
+        }),
         ("QUOTIENT", 2) => digits(0).and_then(|a| match digits(1)? {
             0.0 => Err(Value::error("#DIV/0!")),
             b => Ok(number(Ok((a / b).trunc()))),
@@ -1350,6 +1370,9 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
         ("TRUNC", 1..=2) => digits(0).and_then(|value| {
             let places = values.get(1).map_or(Ok(0.0), Value::number)?;
             let unit = 10f64.powi(places.clamp(-300.0, 300.0) as i32);
+            if !(value * unit).is_finite() {
+                return Ok(Value::Number(value));
+            }
             Ok(number(Ok(whole(value * unit).trunc() / unit)))
         }),
         ("CONCATENATE", 1..) => {
@@ -1425,18 +1448,15 @@ fn simple(name: &str, values: &[Value], date_1904: bool) -> Option<Result<Value,
         },
         ("VALUE" | "DATEVALUE" | "TIMEVALUE", 1) => {
             let own = match &values[0] {
-                Value::Text(own) if name == "VALUE" => read_number(own),
+                own @ Value::Text(_) if name == "VALUE" => own.number_in(date_1904),
                 Value::Text(own) => read_moment(own),
                 own if name != "VALUE" => Err(own.text().err().unwrap_or(Value::error("#VALUE!"))),
                 Value::Bool(_) => Err(Value::error("#VALUE!")),
                 own => own.number(),
             };
-            let is_date = matches!(&values[0], Value::Text(own)
-                if own.contains(['/', '-']) || own.contains(char::is_alphabetic));
             own.map(|own| match name {
                 "DATEVALUE" => Value::Number(own.floor() - shift as f64),
                 "TIMEVALUE" => Value::Number(own.fract()),
-                _ if is_date && own >= 1.0 => Value::Number(own - shift as f64),
                 _ => Value::Number(own),
             })
         }
@@ -1536,7 +1556,7 @@ fn workdays(
 ) -> Result<Value, Value> {
     let shift = if date_1904 { EPOCH_1904 } else { 0 };
     let day = |value: &Value| {
-        let value = value.number()?;
+        let value = value.number_in(date_1904)?;
         match (0.0..2_958_466.0).contains(&value) {
             true => Ok(value.floor() as i64),
             false => Err(Value::error("#NUM!")),
@@ -1574,8 +1594,13 @@ fn workdays(
             left -= 1;
         }
     }
-    match day < 0 {
-        true => Err(Value::error("#NUM!")),
-        false => Ok(Value::Number(day as f64)),
+    dated(day, shift)
+}
+
+/// A day as a value, unless it is before the first or after the last one, in 9999.
+fn dated(day: i64, shift: i64) -> Result<Value, Value> {
+    match (0..=LAST_DAY - shift).contains(&day) {
+        true => Ok(Value::Number(day as f64)),
+        false => Err(Value::error("#NUM!")),
     }
 }

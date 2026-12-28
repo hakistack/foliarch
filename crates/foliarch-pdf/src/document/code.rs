@@ -164,6 +164,10 @@ impl Code {
 
     /// The code as a drawing in points, no larger than the room. It fails if the content
     /// cannot be encoded or would be too small to read.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the content cannot be encoded or would be too small to read.
     pub fn canvas(&self, room: [f32; 2]) -> Result<Canvas> {
         self.draw(room, &RunProps::default())
     }
@@ -238,6 +242,10 @@ impl Code {
 
     /// Rows of squares, of which the dark ones are true, with the empty edge that readers need.
     /// Barcodes have a single row, without their text.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the content cannot be encoded.
     pub fn squares(&self) -> Result<Vec<Vec<bool>>> {
         let bars = match self.bars()? {
             Some(bars) => bars,

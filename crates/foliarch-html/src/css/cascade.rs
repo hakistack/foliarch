@@ -9,7 +9,7 @@ use foliarch_core::Diagnostics;
 use super::property::{self, Problem};
 use super::selector::{Matcher, PseudoElement};
 use super::sheet::{Declaration, Rule, Sheets, inline_declarations, report_problem};
-use super::style::{Decoration, Display, Family, LineStyle, Style, Text, TextAlign};
+use super::style::{Decoration, Display, Family, LineStyle, Position, Style, Text, TextAlign};
 use super::value::{Color, Parsed, Units, has_font_units};
 use crate::assets::Assets;
 use crate::dom::{Document, NodeId};
@@ -18,10 +18,14 @@ use crate::watch::Watch;
 
 /// Usual size of letters that all have one width, compared with that of others.
 const MONO_SIZE: f32 = 13.0 / 16.0;
+/// Largest letters in pixels, as in browsers.
+const MAX_SIZE: f32 = 10_000.0;
 /// Variables inside of others.
 const MAX_DEPTH: usize = 32;
 /// Most bytes that variables can make of a value.
 const MAX_VALUE: usize = 1 << 16;
+/// Most bytes that are read for a value. Variables without text can double at each level.
+const MAX_WORK: usize = 1 << 20;
 
 /// Styles for boxes that a rule adds: before, after and the sign of a list.
 pub(crate) type Added = [Option<Rc<Style>>; 3];
@@ -38,7 +42,8 @@ pub(crate) struct Cascade<'a> {
     matcher: Matcher<'a>,
     viewport: [f32; 2],
     watch: &'a Watch,
-    root_size: f32,
+    /// Font size of the element `html`, once it is known.
+    root_size: Option<f32>,
     /// Styles by that of the parent and the rules that match, which rows of tables share.
     known: HashMap<(*const Style, Vec<u32>), Vec<Known>>,
     /// Number of styles at which [`Self::trim`] looks for unused ones.
@@ -67,7 +72,7 @@ impl<'a> Cascade<'a> {
             matcher: Matcher::new(document),
             viewport,
             watch,
-            root_size: 16.0,
+            root_size: None,
             known: HashMap::new(),
             trim_at: LEAST_KNOWN,
             measure: None,
@@ -125,11 +130,16 @@ impl<'a> Cascade<'a> {
                 name: "--foliarch-language".into(),
                 value: language.to_owned(),
                 important: false,
+                is_checked: false,
             });
         }
+        let is_root = self.document.root_element() == Some(id);
+        if is_root {
+            self.root_size = None;
+        }
         let style = self.style(&own, &attributes, &inline, parent, assets, diagnostics);
-        if self.document.root_element() == Some(id) {
-            self.root_size = style.text.size;
+        if is_root {
+            self.root_size = Some(style.text.size);
         }
         let added = added.map(|rules| {
             let has_rules = !rules.is_empty();
@@ -182,7 +192,8 @@ impl<'a> Cascade<'a> {
             .chain(reversed.iter().filter(important))
             .chain(inline.iter().filter(important))
             .collect();
-        let style = Rc::new(self.apply(&order, parent, Some(assets), diagnostics));
+        let own = self.apply(&order, usual.len(), parent, Some(assets), diagnostics);
+        let style = Rc::new(own);
         if can_share {
             self.known.entry(key).or_default().push(Known {
                 parent: parent.clone(),
@@ -192,9 +203,11 @@ impl<'a> Cascade<'a> {
         style
     }
 
+    /// Applies declarations in their order. The first ones are those of this engine.
     fn apply(
         &self,
         order: &[&Declaration],
+        usual: usize,
         parent: &Style,
         mut assets: Option<&mut Assets>,
         diagnostics: &mut Diagnostics,
@@ -208,7 +221,15 @@ impl<'a> Cascade<'a> {
                     "--foliarch-language" => {
                         style.text.language = Some(Rc::from(own.value.as_str()));
                     }
-                    _ if own.value.eq_ignore_ascii_case("inherit") => {}
+                    _ if ["inherit", "unset", "revert", "revert-layer"]
+                        .iter()
+                        .any(|word| own.value.eq_ignore_ascii_case(word)) =>
+                    {
+                        match parent.text.variables.get(&own.name) {
+                            Some(value) => raw.insert(own.name.clone(), value.clone()),
+                            None => raw.remove(&own.name),
+                        };
+                    }
                     _ if own.value.eq_ignore_ascii_case("initial") => {
                         raw.remove(&own.name);
                     }
@@ -220,25 +241,40 @@ impl<'a> Cascade<'a> {
             let names: Vec<_> = raw.keys().cloned().collect();
             let mut done = HashMap::new();
             for name in names {
+                if self.watch.is_over() {
+                    break;
+                }
                 let mut value = String::new();
-                if substitute(&raw[&name], &raw, 0, &mut value) {
+                if substitute(&raw[&name], &raw, &mut value) {
                     done.insert(name, value);
                 }
             }
             style.text.variables = Rc::new(done);
         }
-        let mut units = Units::new(style.text.size, self.root_size, self.viewport);
+        let root_size = self.root_size.unwrap_or(16.0);
+        let mut units = Units::new(style.text.size, root_size, self.viewport);
+        let mut last_font = None;
         for is_font in [true, false] {
             let mut is_measured = false;
-            for own in order {
-                if own.is_variable() || property::is_font(&own.name) != is_font {
+            for (index, own) in order.iter().enumerate() {
+                let name = match &*own.name {
+                    // Its part for the font comes before the others.
+                    "all" if is_font => "font",
+                    name => name,
+                };
+                if own.is_variable() || property::is_font(name) != is_font {
                     continue;
                 }
+                let is_reset = last_font.is_some_and(|last| index < last);
+                if is_reset && property::is_reset_by_font(name) {
+                    continue;
+                }
+                let has_variables = own.has_variables();
                 let mut value = String::new();
-                let value = match own.has_variables() {
+                let value = match has_variables {
                     false => &own.value,
                     // As if nobody had set it.
-                    true if !substitute(&own.value, &style.text.variables, 0, &mut value) => {
+                    true if !substitute(&own.value, &style.text.variables, &mut value) => {
                         value.clear();
                         value.push_str("unset");
                         report_problem(diagnostics, Problem::Invalid, own, None);
@@ -255,11 +291,28 @@ impl<'a> Cascade<'a> {
                     [units.zero, units.x] = measure.zero_and_x(text, assets);
                     is_measured = true;
                 }
-                let result = property::apply(&own.name, value, &mut style, parent, &units);
-                if let Err(problem) = result
-                    && !own.name.starts_with('-')
-                {
-                    report_problem(diagnostics, problem, own, None);
+                if name != own.name && !property::is_keyword(value) {
+                    continue;
+                }
+                let result = if property::goes_back(value) {
+                    let size = (!is_font).then_some(style.text.size);
+                    let from = self.reverted(&order[..usual], size, parent);
+                    property::take(name, &mut style, &from)
+                } else {
+                    // What is wrong can show after a part has changed the style.
+                    let before = (has_variables || !own.is_checked).then(|| style.clone());
+                    let result = property::apply(name, value, &mut style, parent, &units);
+                    if let (Err(_), Some(before)) = (&result, before) {
+                        style = before;
+                    }
+                    result
+                };
+                match result {
+                    Ok(()) if name == "font" => last_font = Some(index),
+                    Err(problem) if !own.name.starts_with('-') => {
+                        report_problem(diagnostics, problem, own, None);
+                    }
+                    _ => {}
                 }
             }
             if is_font && !style.text.is_absolute_size {
@@ -272,14 +325,33 @@ impl<'a> Cascade<'a> {
                     _ => {}
                 }
             }
+            style.text.size = style.text.size.min(MAX_SIZE);
             units.em = style.text.size;
+            units.rem = self.root_size.unwrap_or(style.text.size);
         }
         Self::finish(&mut style);
         style
     }
 
+    /// The style that the declarations of this engine make alone, for `revert`. Its font can
+    /// have a size that is known by then.
+    fn reverted(&self, usual: &[&Declaration], size: Option<f32>, parent: &Style) -> Style {
+        let size = size.map(|size| Declaration {
+            name: "font-size".to_owned(),
+            value: format!("{size}px"),
+            important: false,
+            is_checked: true,
+        });
+        let order: Vec<_> = usual.iter().copied().chain(&size).collect();
+        self.apply(&order, 0, parent, None, &mut Diagnostics::default())
+    }
+
     /// Values that follow from several properties.
     fn finish(style: &mut Style) {
+        // Nothing scrolls on paper, so it stays where it is.
+        if style.position == Position::Sticky {
+            (style.position, style.inset) = (Position::Relative, [None; 4]);
+        }
         if style.is_out_of_flow() || style.float.is_floated() {
             style.display = match style.display {
                 Display::None | Display::Contents => style.display,
@@ -327,35 +399,47 @@ pub(crate) fn page_style(
     let sheets = Sheets::default();
     let watch = Watch::default();
     let mut cascade = Cascade::new(&document, &sheets, viewport, &watch);
-    cascade.root_size = parent.text.size;
+    cascade.root_size = Some(parent.text.size);
     let order: Vec<_> = declarations.iter().collect();
-    cascade.apply(&order, parent, None, diagnostics)
+    cascade.apply(&order, 0, parent, None, diagnostics)
 }
 
 /// Replaces `var()` by the values of variables. Fails if one is missing or refers to
 /// itself.
-pub(crate) fn substitute(
+fn substitute(value: &str, variables: &HashMap<String, String>, out: &mut String) -> bool {
+    let mut left = MAX_WORK.max(value.len() + 1);
+    substitute_in(value, variables, 0, &mut left, out)
+}
+
+/// Does so inside of others, while there are bytes left that can be read.
+fn substitute_in(
     value: &str,
     variables: &HashMap<String, String>,
     depth: usize,
+    left: &mut usize,
     out: &mut String,
 ) -> bool {
-    if depth > MAX_DEPTH {
-        return false;
+    match left.checked_sub(value.len() + 1) {
+        Some(rest) if depth <= MAX_DEPTH => *left = rest,
+        _ => return false,
     }
     if !value.to_ascii_lowercase().contains("var(") {
         out.push_str(value);
         return out.len() <= MAX_VALUE;
     }
-    tokens(&mut Parser::new(value), variables, depth, out)
+    tokens(&mut Parser::new(value), variables, depth, left, out)
 }
 
 fn tokens(
     input: &mut Parser,
     variables: &HashMap<String, String>,
     depth: usize,
+    left: &mut usize,
     out: &mut String,
 ) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
     loop {
         let start = input.position();
         let token = match input.next_including_whitespace_and_comments() {
@@ -378,10 +462,10 @@ fn tokens(
                 let before = out.len();
                 let known = variables.get(&name);
                 let is_done = known
-                    .is_some_and(|value| substitute(value, variables, depth + 1, out))
+                    .is_some_and(|value| substitute_in(value, variables, depth + 1, left, out))
                     || fallback.is_some_and(|value| {
                         out.truncate(before);
-                        substitute(&value, variables, depth + 1, out)
+                        substitute_in(&value, variables, depth + 1, left, out)
                     });
                 if !is_done || out.len() > MAX_VALUE {
                     return false;
@@ -401,8 +485,8 @@ fn tokens(
             }
         };
         out.push_str(input.slice_from(start));
-        let inner =
-            input.parse_nested_block(|input| Parsed::Ok(tokens(input, variables, depth, out)));
+        let inner = input
+            .parse_nested_block(|input| Parsed::Ok(tokens(input, variables, depth + 1, left, out)));
         if !inner.unwrap_or(false) {
             return false;
         }

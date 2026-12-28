@@ -410,26 +410,36 @@ fn tiff_images_with_a_palette_become_png_files() {
         out.extend(value.to_le_bytes());
         out
     };
-    // Header, 9 entries, end, palette of two colours, pixels.
-    let palette = 8 + 2 + 9 * 12 + 4;
-    let mut tiff = b"II\x2A\0\x08\0\0\0\x09\0".to_vec();
-    for (tag, kind, count, value) in [
-        (256, 3, 1, 2),
-        (257, 3, 1, 1),
-        (258, 3, 1, 1),
-        (259, 3, 1, 1),
-        (262, 3, 1, 3),
-        (273, 4, 1, palette + 12),
-        (277, 3, 1, 1),
-        (279, 4, 1, 1),
-        (320, 3, 6, palette),
-    ] {
-        tiff.extend(entry(tag, kind, count, value));
+    // Header, two pages of 9 entries with a link, palette of two colours, pixels.
+    let page = 2 + 9 * 12 + 4;
+    let palette = 8 + 2 * page;
+    let mut tiff = b"II\x2A\0\x08\0\0\0".to_vec();
+    // The first page shows its numbers as shades of gray.
+    for (meaning, next) in [(1, 8 + page), (3, 0)] {
+        tiff.extend([9, 0]);
+        for (tag, kind, count, value) in [
+            (256, 3, 1, 2),
+            (257, 3, 1, 1),
+            (258, 3, 1, 1),
+            (259, 3, 1, 1),
+            (262, 3, 1, meaning),
+            (273, 4, 1, palette + 12),
+            (277, 3, 1, 1),
+            (279, 4, 1, 1),
+            (320, 3, 6, palette),
+        ] {
+            tiff.extend(entry(tag, kind, count, value));
+        }
+        tiff.extend(next.to_le_bytes());
     }
-    tiff.extend([0; 4]);
     tiff.extend(shorts(&[0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x6000]));
     tiff.push(0b0100_0000);
     let expected = [0x10, 0x30, 0x50, 0x20, 0x40, 0x60];
+    let last = foliarch_image::page(&tiff, 1, 100).unwrap().unwrap();
+    assert_eq!(pixels(Ok(Some(Image::File(last.file)))), expected);
+    assert_eq!(pixels(convert(&tiff).0), [0, 255]);
+    // The file starts with the second page.
+    tiff[4..8].copy_from_slice(&(8 + page).to_le_bytes());
     assert_eq!(pixels(convert(&tiff).0), expected);
 }
 

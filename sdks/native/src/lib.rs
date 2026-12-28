@@ -38,7 +38,8 @@
 //! `max_input_bytes`, `max_expanded_bytes`, `max_pages`, `max_milliseconds`.
 //!
 //! A request needs `to`, a file extension. Optional are `from`, `strict`, `overwrite`,
-//! `accept_changes`, `file_name`, `folder`, `assets` and `now`. With `input_path` and
+//! `accept_changes`, `file_name`, `folder`, `assets`, `now`, `standards`, `title` and
+//! `language`. With `input_path` and
 //! `output_path` it converts a file, and `input` and `output` stay empty.
 //!
 //! A document for `foliarch_write_document` is described in `document.rs`. A request to
@@ -65,6 +66,7 @@ use crate::template::Template;
 
 /// Bytes that this library allocated and [`foliarch_buffer_free`] frees.
 #[repr(C)]
+#[derive(Debug)]
 pub struct Buffer {
     data: *mut u8,
     len: usize,
@@ -110,7 +112,7 @@ fn guarded<T: Send>(work: impl FnOnce() -> Result<T, Value> + Send) -> Result<T,
 /// # Safety
 ///
 /// Unless `data` is null, `len` bytes from it on have to be readable and stay unchanged
-/// for `'a`.
+/// for `'a`, and `len` must not be larger than `isize::MAX`.
 unsafe fn bytes<'a>(data: *const u8, len: usize) -> &'a [u8] {
     if data.is_null() {
         return &[];

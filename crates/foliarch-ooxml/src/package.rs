@@ -106,6 +106,10 @@ impl<'a> Package<'a> {
 
 /// The MIME type a ZIP-based document declares: the content type of the main
 /// part in OOXML, or the `mimetype` entry in OpenDocument.
+///
+/// # Errors
+///
+/// Fails if the container is damaged or exceeds one of the limits.
 pub fn declared_type(bytes: &[u8], limits: &Limits) -> Result<Option<String>> {
     let mut package = Package::open(bytes, limits)?;
     if let Some(mime) = package.read("mimetype")? {

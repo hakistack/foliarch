@@ -1,7 +1,7 @@
 # Command line
 
 ```sh
-cargo install --path crates/foliarch-cli    # needs Rust 1.94 or later
+cargo install --path crates/foliarch-cli    # needs Rust 1.95 or later
 
 foliarch convert report.docx --to pdf
 foliarch convert documents/ -r --to pdf --outdir out/ --json

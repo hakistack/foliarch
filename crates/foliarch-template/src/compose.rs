@@ -210,7 +210,13 @@ impl Composer<'_> {
                         };
                         for code in codes.into_iter().filter(is_whole) {
                             // `{{ x }}` becomes `{{ (x) | folio_css }}`.
-                            let inner = code.start + 2..code.end - 2;
+                            let mut inner = code.start + 2..code.end - 2;
+                            // Signs that take the blanks around away stay outside.
+                            let is_trim = |at: usize| matches!(text.as_bytes()[at], b'-' | b'~');
+                            inner.start += usize::from(is_trim(inner.start));
+                            if inner.len() > 1 && is_trim(inner.end - 1) {
+                                inner.end -= 1;
+                            }
                             self.copy(file, done..inner.start)?;
                             self.out.text.push_str(" (");
                             self.copy(file, inner.clone())?;

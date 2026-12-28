@@ -33,7 +33,8 @@ pub(crate) fn text(
         viewport,
         &mut assets,
         &mut diagnostics,
-    );
+        watch,
+    )?;
     let mut cascade = Cascade::new(&document, &sheets, viewport, watch);
     let mut out = String::new();
     let mut open: Vec<_> = document

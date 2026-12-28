@@ -9,8 +9,8 @@ mod picture;
 pub use pdf::{draw_page, import_pdf};
 pub use picture::import_picture;
 
-use std::sync::mpsc::sync_channel;
-use std::sync::{Mutex, PoisonError};
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use foliarch_core::scan::{Scan, TextLine};
@@ -30,12 +30,13 @@ fn read_pages(
     let started = Instant::now();
     let workers = reader.threads().min(pages.len()).max(1);
     let (sender, receiver) = sync_channel::<(usize, Raster, f32)>(1);
-    let receiver = Mutex::new(receiver);
-    let next = || {
-        let receiver = receiver.lock().unwrap_or_else(PoisonError::into_inner);
-        receiver.recv().ok()
-    };
-    let work = || {
+    let receiver = Arc::new(Mutex::new(receiver));
+    // Each worker has a share of the receiver, so that sending fails when all are gone.
+    let work = |receiver: Arc<Mutex<Receiver<_>>>| {
+        let next = || {
+            let receiver = receiver.lock().unwrap_or_else(PoisonError::into_inner);
+            receiver.recv().ok()
+        };
         let mut out = Ok(Vec::new());
         // After an error the others still have to be taken, or the sender
         // would wait forever.
@@ -50,17 +51,13 @@ fn read_pages(
         out
     };
     let read = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
-        let mut send = || {
+        let shares = std::iter::repeat_n(receiver, workers);
+        let workers: Vec<_> = shares
+            .map(|receiver| scope.spawn(move || work(receiver)))
+            .collect();
+        let mut send = || -> Result<()> {
             for &page in pages {
-                if let Some(max) = limits.max_duration
-                    && started.elapsed() > max
-                {
-                    return Err(Error::LimitExceeded {
-                        limit: "max_duration (milliseconds)",
-                        max: max.as_millis() as u64,
-                    });
-                }
+                check_time(started, limits)?;
                 let (picture, twips) = picture(scan, page)?;
                 if sender.send((page, picture, twips)).is_err() {
                     break;
@@ -83,6 +80,16 @@ fn read_pages(
         }
     }
     Ok(())
+}
+
+fn check_time(started: Instant, limits: &Limits) -> Result<()> {
+    match limits.max_duration {
+        Some(max) if started.elapsed() > max => Err(Error::LimitExceeded {
+            limit: "max_duration (milliseconds)",
+            max: max.as_millis() as u64,
+        }),
+        _ => Ok(()),
+    }
 }
 
 fn scaled(mut lines: Vec<TextLine>, factor: f32) -> Vec<TextLine> {

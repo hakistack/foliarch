@@ -144,16 +144,53 @@ pub(crate) struct Painter<'s, 'a, 'd, 'l, 'p> {
     /// Elements besides those with a name whose place counts.
     noted: HashSet<NodeId>,
     pass: Pass,
+    /// Whether a box has a place in front of or behind others.
+    has_raised: bool,
+    /// Boxes that are drawn with layers further outside than the box around them.
+    hoisted: HashSet<BoxId>,
+    /// Boxes that cut off what [`Raised`] ones show, each with the next one outside of it.
+    cuts: Vec<(BoxId, Option<usize>)>,
 }
 
 /// What a box holds in the order in which it is drawn.
 #[derive(Default)]
 struct Layers {
+    takes: Takes,
     /// Boxes with a place in front or behind.
-    raised: Vec<(i32, BoxId)>,
+    raised: Vec<Raised>,
     blocks: Vec<Step>,
     floats: Vec<BoxId>,
     lines: Vec<Step>,
+}
+
+/// A box in front of or behind usual ones.
+struct Raised {
+    z: i32,
+    id: BoxId,
+    /// The innermost of the boxes between it and the layers that cut it off.
+    cut: Option<usize>,
+}
+
+/// A box in which [`Painter::hoist`] looks for raised ones.
+struct Inside {
+    id: BoxId,
+    has_order: bool,
+    /// Whether a box around it keeps those on its level.
+    is_kept: bool,
+    /// What cuts it off, and what does so if it is positioned absolutely: only boxes around
+    /// the one that its place depends on.
+    cuts: [Option<usize>; 2],
+}
+
+/// Which boxes in front or behind the layers of a box take from inside of the boxes in them.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Takes {
+    /// The layers around the box have them.
+    #[default]
+    Nothing,
+    /// Those with a place but no number for it.
+    Usual,
+    All,
 }
 
 #[derive(Clone, Copy)]
@@ -161,6 +198,7 @@ enum Step {
     Box(BoxId),
     /// A box with all that is inside of it.
     Whole(BoxId),
+    Outline(BoxId),
     Lines(BoxId),
     Marker(BoxId),
     /// Lines that cells share.
@@ -193,6 +231,9 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
             stack: vec![Items::new()],
             noted,
             pass: Pass::All,
+            has_raised: boxes.all.iter().any(|own| is_raised(&own.style, true)),
+            hoisted: HashSet::new(),
+            cuts: Vec::new(),
         }
     }
 
@@ -459,7 +500,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
     fn paint(&mut self, id: BoxId) {
         let style = self.style(id);
         let Some(frame) = self.frame(id) else { return };
-        let has_group = style.opacity < 1.0 || !style.transform.is_empty();
+        let has_group = style.opacity < 1.0 || style.is_transformed();
         if style.opacity <= 0.0 {
             return;
         }
@@ -467,9 +508,14 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
             return self.layers(id);
         }
         let before = self.whole;
-        if !style.transform.is_empty() && self.fixed.is_none() && self.whole.is_none() {
-            let spot = self.repeat.map(|(spot, _)| spot);
-            self.whole = spot.or_else(|| self.slices(frame.y, frame.y).first().map(|s| s.spot));
+        if style.is_transformed() && self.fixed.is_none() && self.whole.is_none() {
+            let slices = self.slices(frame.y, frame.y + f64::from(frame.height));
+            if slices.len() <= 1 {
+                self.whole = slices.first().map(|slice| slice.spot);
+            } else if style.transforms().any(Transform::changes_shape) {
+                let message = "a box on several pages is turned or scaled on each of them apart";
+                self.report("html.transform", message);
+            }
         }
         let items = self.collect(|this| this.layers(id));
         let slices = self.slices(frame.y, frame.y + f64::from(frame.height));
@@ -499,37 +545,68 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         self.decorate(id);
         let style = self.style(id);
         let clips = style.clips[0] || style.clips[1];
-        let mut layers = Layers::default();
+        let mut layers = Layers {
+            takes: match self.has_raised {
+                true if id == self.boxes.root || is_context(style, true) => Takes::All,
+                true if self.is_raised(id, true) => Takes::Usual,
+                _ => Takes::Nothing,
+            },
+            ..Layers::default()
+        };
         self.gather(id, &mut layers);
-        layers.raised.sort_by_key(|(z, _)| *z);
-        let in_front = layers.raised.partition_point(|(z, _)| *z < 0);
+        layers.raised.sort_by_key(|own| own.z);
+        let in_front = layers.raised.partition_point(|own| own.z < 0);
         let content = |this: &mut Self| {
-            for (_, id) in &layers.raised[..in_front] {
-                this.paint(*id);
+            for own in &layers.raised[..in_front] {
+                this.raised(own);
             }
             layers.blocks.iter().for_each(|step| this.step(*step));
             layers.floats.iter().for_each(|id| this.paint(*id));
             layers.lines.iter().for_each(|step| this.step(*step));
-            for (_, id) in &layers.raised[in_front..] {
-                this.paint(*id);
+            for own in &layers.raised[in_front..] {
+                this.raised(own);
             }
         };
-        if !clips {
-            content(self);
-        } else if let Some(frame) = self.frame(id) {
-            let items = self.collect(content);
-            let mut inner = frame.inset(style.border_widths());
-            let radii = inner_radii(radii(style, frame), style.border_widths());
-            // What is only cut off in one direction goes on in the other one.
-            if !style.clips[0] {
-                (inner.x, inner.width) = (-10_000.0, 20_000.0);
+        match clips {
+            true => {
+                let items = self.collect(content);
+                self.cut_off(id, items);
             }
-            if !style.clips[1] {
-                (inner.y, inner.height) = (inner.y - 1e5, inner.height + 2e5);
-            }
-            self.clipped(items, inner, radii);
+            false => content(self),
         }
         self.outline(id);
+    }
+
+    /// Draws a raised box, cut off by those around it that do so.
+    fn raised(&mut self, own: &Raised) {
+        let Some(mut cut) = own.cut else {
+            return self.paint(own.id);
+        };
+        let mut items = self.collect(|this| this.paint(own.id));
+        loop {
+            let (around, outer) = self.cuts[cut];
+            let Some(outer) = outer else {
+                return self.cut_off(around, items);
+            };
+            items = self.collect(|this| this.cut_off(around, items));
+            cut = outer;
+        }
+    }
+
+    /// Adds what a box shows of its content.
+    fn cut_off(&mut self, id: BoxId, items: Items) {
+        let Some(frame) = self.frame(id) else { return };
+        let style = self.style(id);
+        let mut inner = frame.inset(style.border_widths());
+        let radii = inner_radii(radii(style, frame), style.border_widths());
+        // What is only cut off in one direction goes on in the other one.
+        if !style.clips[0] {
+            (inner.x, inner.width) = (-10_000.0, 20_000.0);
+        }
+        if !style.clips[1] {
+            (inner.y, inner.height) = (inner.y - 1e5, inner.height + 2e5);
+        }
+        self.clipped(items, inner, radii);
     }
 
     /// Adds items by page, cut off outside of a frame.
@@ -557,6 +634,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         match step {
             Step::Box(id) => self.decorate(id),
             Step::Whole(id) => self.paint(id),
+            Step::Outline(id) => self.outline(id),
             Step::Lines(id) => self.lines(id),
             Step::Marker(id) => self.marker(id),
             Step::Borders(id) => self.shared_borders(id),
@@ -580,6 +658,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
                         Piece::Box(id, _) if self.is_raised(*id, false) => {
                             self.sort(*id, layers);
                         }
+                        Piece::Box(id, _) => self.hoist(*id, false, layers),
                         _ => {}
                     }
                 }
@@ -594,12 +673,10 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
         }
         let has_order = matches!(own.kind, Kind::Flex | Kind::Grid);
         for child in &own.children {
-            if self.is_raised(*child, has_order) {
-                let z = self.style(*child).z_index.unwrap_or(0);
-                layers.raised.push((z, *child));
-                continue;
+            match self.is_raised(*child, has_order) {
+                true => self.raise(*child, has_order, layers),
+                false => self.sort(*child, layers),
             }
-            self.sort(*child, layers);
         }
         if let Kind::Table(_) = own.kind {
             if self.trees[self.paged.places[id].tree][id].shared.is_some() {
@@ -613,23 +690,117 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
 
     /// Whether a box is drawn in front of or behind usual ones.
     fn is_raised(&self, id: BoxId, has_order: bool) -> bool {
-        let style = self.style(id);
-        style.is_own_layer()
-            || style.position != Position::Static
-            || has_order && style.z_index.is_some()
+        is_raised(self.style(id), has_order)
+    }
+
+    fn raise(&mut self, id: BoxId, has_order: bool, layers: &mut Layers) {
+        if !self.hoisted.contains(&id) {
+            let z = level(self.style(id), has_order).unwrap_or(0);
+            layers.raised.push(Raised { z, id, cut: None });
+            self.hoist(id, has_order, layers);
+        }
+    }
+
+    /// Adds boxes in front or behind that are inside of one that is drawn as a whole, but does
+    /// not keep them for itself.
+    fn hoist(&mut self, id: BoxId, has_order: bool, layers: &mut Layers) {
+        let is_raised = self.is_raised(id, has_order);
+        let takes = match layers.takes {
+            Takes::Nothing => return,
+            Takes::Usual => !is_raised,
+            Takes::All => true,
+        };
+        if !takes || is_context(self.style(id), has_order) {
+            return;
+        }
+        let mut open = Vec::new();
+        self.look_inside(id, is_raised, [None; 2], &mut open);
+        while let Some(inside) = open.pop() {
+            let Inside {
+                id,
+                has_order,
+                mut is_kept,
+                cuts,
+            } = inside;
+            let style = self.style(id);
+            if self.is_raised(id, has_order) {
+                let z = level(style, has_order).unwrap_or(0);
+                let is_taken = match z {
+                    0 => !is_kept,
+                    _ => layers.takes == Takes::All,
+                };
+                if is_taken && self.hoisted.insert(id) {
+                    let cut = cuts[usize::from(style.position == Position::Absolute)];
+                    layers.raised.push(Raised { z, id, cut });
+                }
+                if z != 0 || layers.takes != Takes::All {
+                    continue;
+                }
+                is_kept = true;
+            }
+            if !is_context(style, has_order) {
+                self.look_inside(id, is_kept, cuts, &mut open);
+            }
+        }
+    }
+
+    /// Adds the boxes inside of one, the first one on top. `cuts` are those of the box itself.
+    fn look_inside(
+        &mut self,
+        id: BoxId,
+        is_kept: bool,
+        cuts: [Option<usize>; 2],
+        open: &mut Vec<Inside>,
+    ) {
+        let own = &self.boxes.all[id];
+        let style = &own.style;
+        let mut cut = cuts[usize::from(style.position == Position::Absolute)];
+        if style.clips[0] || style.clips[1] {
+            self.cuts.push((id, cut));
+            cut = Some(self.cuts.len() - 1);
+        }
+        let cuts = match style.position {
+            Position::Static => [cut, cuts[1]],
+            _ => [cut; 2],
+        };
+        let has_order = matches!(own.kind, Kind::Flex | Kind::Grid);
+        let mut add = |id: &BoxId| {
+            open.push(Inside {
+                id: *id,
+                has_order,
+                is_kept,
+                cuts,
+            });
+        };
+        match &own.kind {
+            Kind::Inline(inline) => {
+                for (_, piece) in inline.pieces.iter().rev() {
+                    if let Piece::Float(id) | Piece::Absolute(id) | Piece::Box(id, _) = piece {
+                        add(id);
+                    }
+                }
+            }
+            Kind::Columns(_) => {}
+            _ => own.children.iter().rev().for_each(add),
+        }
     }
 
     fn sort(&mut self, id: BoxId, layers: &mut Layers) {
         let style = self.style(id);
         if self.is_raised(id, false) {
-            layers.raised.push((style.z_index.unwrap_or(0), id));
+            self.raise(id, false, layers);
         } else if style.float.is_floated() {
             layers.floats.push(id);
+            self.hoist(id, false, layers);
         } else if style.clips[0] || style.clips[1] {
             layers.blocks.push(Step::Whole(id));
+            self.hoist(id, false, layers);
         } else {
             layers.blocks.push(Step::Box(id));
             self.gather(id, layers);
+            if style.outline.used() > 0.0 {
+                layers.lines.push(Step::Outline(id));
+            }
         }
     }
 
@@ -1900,6 +2071,8 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
                 continue;
             }
             self.repeat = Some((slice.spot, own.shift));
+            // Each repetition draws all of its boxes itself.
+            let hoisted = std::mem::take(&mut self.hoisted);
             let [start, end] = own.rows;
             for row in start..end {
                 let style = &table.rows[row].style;
@@ -1915,6 +2088,7 @@ impl<'s, 'a, 'd, 'l, 'p> Painter<'s, 'a, 'd, 'l, 'p> {
             }
             self.row_borders(id, own.rows);
             self.repeat = None;
+            self.hoisted = hoisted;
         }
     }
 
@@ -2782,6 +2956,24 @@ fn stops(style: &Style, own: &Gradient, length: f32, part: f32) -> Vec<GradientS
     stops.collect()
 }
 
+/// Whether a box is drawn in front of or behind usual ones.
+fn is_raised(style: &Style, has_order: bool) -> bool {
+    style.is_own_layer()
+        || style.position != Position::Static
+        || has_order && style.z_index.is_some()
+}
+
+/// The number that says how far in front or behind a box is.
+fn level(style: &Style, has_order: bool) -> Option<i32> {
+    let counts = has_order || style.position != Position::Static;
+    style.z_index.filter(|_| counts)
+}
+
+/// Whether the layers inside of a box do not mix with those around it.
+fn is_context(style: &Style, has_order: bool) -> bool {
+    style.is_own_layer() || has_order && style.z_index.is_some()
+}
+
 /// What `transform` does with a box, in twips on its page.
 fn matrix(style: &Style, at: [f32; 2], size: [f32; 2]) -> [f32; 6] {
     let origin = [0, 1].map(|axis| at[axis] + style.transform_origin[axis].at(size[axis]));
@@ -2797,7 +2989,7 @@ fn matrix(style: &Style, at: [f32; 2], size: [f32; 2]) -> [f32; 6] {
             b1 * e + d1 * f + f1,
         ];
     };
-    for step in &style.transform {
+    for step in style.transforms() {
         match step {
             Transform::Move([x, y]) => {
                 times([1.0, 0.0, 0.0, 1.0, x.at(size[0]), y.at(size[1])]);

@@ -44,6 +44,14 @@ impl Decoder {
         self.skip > 0
     }
 
+    /// Counts one more character as repeating another one, if one is to come. Returns whether it
+    /// was.
+    pub fn skips_one(&mut self) -> bool {
+        let skips = self.skip > 0;
+        self.skip = self.skip.saturating_sub(1);
+        skips
+    }
+
     /// Ends the characters that repeat another one.
     pub fn stop_skipping(&mut self) {
         self.skip = 0;
@@ -127,7 +135,9 @@ fn collect(nodes: &[Node], coding: Coding, uc: &mut u32, out: &mut Decoder, text
                     Token::Symbol(own) => symbol(*own),
                     _ => None,
                 };
-                if let Some(own) = own {
+                if let Some(own) = own
+                    && !out.skips_one()
+                {
                     text.push_str(&out.take(coding));
                     text.push_str(own);
                 }

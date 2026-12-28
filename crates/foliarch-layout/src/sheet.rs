@@ -45,7 +45,7 @@ use cell::{Composer, SQUARE, meet, plain_text};
 use grid::{Axis, Grid};
 pub use insert::{SheetPart, SheetRow, SheetView};
 use look::Bar;
-use paging::{Box, Frame, HEADINGS, MarginBox, Paging, Part};
+use paging::{Box, Frame, MarginBox, Paging, Part, headings};
 use reading::{SheetReader, Shown, named};
 
 /// Width of the lines between cells in twips.
@@ -62,6 +62,10 @@ const WHITE: Rgb = Rgb(255, 255, 255);
 /// The diagnostics describe content that is drawn differently from the
 /// source, such as text in a substituted font. With `is_read`, the layout says what the
 /// content means: each printed area is a table, followed by the objects on it.
+///
+/// # Errors
+///
+/// Fails if the document exceeds one of the limits or no font can be used.
 pub fn layout_workbook<'l>(
     book: &Workbook,
     library: &'l FontLibrary,
@@ -88,7 +92,8 @@ pub fn layout_workbook<'l>(
     let mut reader = is_read.then(|| Reader::new(&doc));
     let mut structure = Structure::default();
     let fonts = FontSet::new(library, book.fonts.clone());
-    let mut composer = Composer::new(Flow::for_objects(&doc, fonts));
+    let time = limits.max_duration.map(|max| (started, max));
+    let mut composer = Composer::new(Flow::for_objects(&doc, fonts, time));
     let mut sheets = Vec::new();
     let mut page_count = 0;
     let is_printed = |sheet: &&Sheet| !sheet.hidden && !sheet.print.is_off;
@@ -240,15 +245,20 @@ fn settings(book: &Workbook) -> WordDocument {
 }
 
 /// The cells of all visible sheets, with tabs between columns.
-pub fn workbook_text(book: &Workbook) -> String {
+///
+/// # Errors
+///
+/// Cells far from each other need many tabs, so the text can be longer than
+/// [`Limits::max_expanded_bytes`].
+pub fn workbook_text(book: &Workbook, limits: &Limits) -> Result<String> {
     let mut out = String::new();
     for sheet in book.sheets.iter().filter(|sheet| !sheet.hidden) {
-        sheet_text(book, sheet, &mut out);
+        sheet_text(book, sheet, limits, &mut out)?;
     }
-    out
+    Ok(out)
 }
 
-fn sheet_text(book: &Workbook, sheet: &Sheet, out: &mut String) {
+fn sheet_text(book: &Workbook, sheet: &Sheet, limits: &Limits, out: &mut String) -> Result<()> {
     let cells = sheet
         .cells
         .iter()
@@ -266,10 +276,17 @@ fn sheet_text(book: &Workbook, sheet: &Sheet, out: &mut String) {
         let text = plain_text(book, cell);
         out.push_str(&text.replace(['\n', '\t'], " "));
         last = Some((*row, *column));
+        if out.len() as u64 > limits.max_expanded_bytes {
+            return Err(Error::LimitExceeded {
+                limit: "max_expanded_bytes",
+                max: limits.max_expanded_bytes,
+            });
+        }
     }
     if last.is_some() {
         out.push('\n');
     }
+    Ok(())
 }
 
 /// Where the objects of a sheet are, and the same with what turned ones need around.
@@ -503,7 +520,7 @@ impl Painter<'_, '_, '_, '_, '_> {
         };
         let repeated_columns = repeated(print.repeated_columns, &mut area.left);
         let repeated_rows = repeated(print.repeated_rows, &mut area.top);
-        let headings = if print.headings { HEADINGS } else { [0; 2] };
+        let headings = headings(print, part.whole.bottom);
 
         let [left, top, right, bottom] = part.frame.body.map(|v| v as f32);
         let length = |axis: &Axis, own: Option<(u32, u32)>, first: u32, last: u32| {
@@ -548,10 +565,21 @@ impl Painter<'_, '_, '_, '_, '_> {
         let columns = [repeated_columns, Some((area.left, area.right))];
         let rows = [repeated_rows, Some((area.top, area.bottom))];
         let is_shown = |(first, last): &(u32, u32)| first <= last;
+        // What repeats can go on far below the paper, on every page.
+        let visible = |axis: &Axis, first: u32, last: u32, room: f32| {
+            let end = axis.offset(first) + (room.max(0.0) + bottom - top) as i64;
+            last.min(axis.at(end, last + 1)).max(first)
+        };
         let mut parts = Vec::new();
         for (i, own) in columns.iter().enumerate() {
             if let Some((first, last)) = own.filter(is_shown) {
                 let (x, width) = across(i + 1);
+                let room = if rtl { x + width - left } else { right - x };
+                let last = if i == 0 {
+                    visible(&grid.columns, first, last, room)
+                } else {
+                    last
+                };
                 let mirror = rtl.then_some(x + width);
                 let slots = slots(&grid.columns, first, last, x, mirror);
                 parts.push((x, width, slots));
@@ -563,6 +591,11 @@ impl Painter<'_, '_, '_, '_, '_> {
                 continue;
             };
             let (y, height) = down(i + 1);
+            let last = if i == 0 {
+                visible(&grid.rows, first, last, bottom - y)
+            } else {
+                last
+            };
             let rows = slots(&grid.rows, first, last, y, None);
             for (x, width, columns) in &parts {
                 let area = Area {
@@ -740,7 +773,7 @@ impl Painter<'_, '_, '_, '_, '_> {
             bottom: rows.1,
         };
         let grid = self.grid;
-        for own in &grid.sheet.sparklines {
+        for own in grid.sparklines(rows) {
             let cells = grid.cells(own.row, own.column);
             if cells.intersects(&shown) {
                 let mut items = sparkline::draw(own, self.area(block, &cells));

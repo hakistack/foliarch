@@ -229,6 +229,9 @@ pub(crate) struct OldList {
     font: Option<i32>,
 }
 
+/// Longest text before or after a number. Word allows 32 characters.
+const MAX_AFFIX: usize = 256;
+
 impl OldList {
     pub fn read(nodes: &[Node], tables: &Tables) -> Option<Self> {
         let font = words(nodes).find(|(name, _)| *name == "pnf");
@@ -236,7 +239,9 @@ impl OldList {
         let coding = font.map_or(tables.coding, |font| tables.coding_of(font));
         let text = |name| {
             let nodes = nodes.iter().find_map(|node| node.part(name));
-            nodes.map_or_else(String::new, |nodes| plain(nodes, coding))
+            let text = nodes.map_or_else(String::new, |nodes| plain(nodes, coding));
+            // Every paragraph has a copy.
+            text.chars().take(MAX_AFFIX).collect()
         };
         let mut out = Self {
             format: Some(NumberFormat::Decimal),

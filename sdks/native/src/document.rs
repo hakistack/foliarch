@@ -482,13 +482,16 @@ struct Contents {
     levels: Option<u8>,
 }
 
+/// What was read of files, by their number and the format that was asked for.
+type Known<T> = HashMap<(usize, Option<String>), Arc<T>>;
+
 /// Files that every place with the same number shares.
 pub(crate) struct Files<'e> {
     engine: &'e Engine,
     now: Option<Moment>,
     all: Vec<Arc<[u8]>>,
-    books: RefCell<HashMap<usize, Arc<out::Workbook>>>,
-    presentations: RefCell<HashMap<usize, Arc<out::Presentation>>>,
+    books: RefCell<Known<out::Workbook>>,
+    presentations: RefCell<Known<out::Presentation>>,
     found: RefCell<Diagnostics>,
 }
 
@@ -525,10 +528,11 @@ impl<'e> Files<'e> {
     fn read<T>(
         &self,
         own: &Source,
-        known: &RefCell<HashMap<usize, Arc<T>>>,
+        known: &RefCell<Known<T>>,
         read: impl FnOnce(&Engine, &[u8], &ConvertOptions) -> foliarch::Result<(T, Diagnostics)>,
     ) -> Result<Arc<T>, Value> {
-        if let Some(known) = known.borrow().get(&own.file) {
+        let key = (own.file, own.format.clone());
+        if let Some(known) = known.borrow().get(&key) {
             return Ok(known.clone());
         }
         let mut options = ConvertOptions::new(Format::Pdf);
@@ -541,7 +545,7 @@ impl<'e> Files<'e> {
         let (read, found) = read(self.engine, file, &options).map_err(|error| failed(&error))?;
         self.found.borrow_mut().extend(found);
         let read = Arc::new(read);
-        known.borrow_mut().insert(own.file, read.clone());
+        known.borrow_mut().insert(key, read.clone());
         Ok(read)
     }
 }

@@ -31,11 +31,13 @@ public sealed record PdfResult(
     TimeSpan Duration,
     IReadOnlyList<Diagnostic> Diagnostics)
 {
-    /// <summary>Writes the file, and replaces one that is there.</summary>
+    /// <summary>
+    /// Writes the file, and replaces one that is there. An old file stays whole if this fails.
+    /// </summary>
     public void Save(string path)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        File.WriteAllBytes(path, Output);
+        OutputFile.Write(path, Output);
     }
 }
 

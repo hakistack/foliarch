@@ -27,12 +27,20 @@ pub(crate) fn body(formula: &str) -> &str {
     own.strip_prefix("of:").unwrap_or(own)
 }
 
+/// Errors with a sign that means something else outside of them.
+const ERRORS: [&str; 5] = ["#DIV/0!", "#REF!", "#VALUE!", "#NUM!", "#NULL!"];
+
 /// Translates a formula. `None` stands for one that Excel cannot express.
 pub(crate) fn translate(formula: &str) -> Option<String> {
     let mut out = String::new();
     let mut rest = body(formula);
     let mut depth = 0;
     while let Some(c) = rest.chars().next() {
+        if let Some(error) = ERRORS.iter().find(|error| rest.starts_with(**error)) {
+            out += error;
+            rest = &rest[error.len()..];
+            continue;
+        }
         let mut length = c.len_utf8();
         match c {
             '"' => {

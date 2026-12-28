@@ -320,7 +320,7 @@ impl Calculator<'_> {
         if search == Search::Equal {
             return Ok(self.first_equal(wanted, source, &list)?.ok_or(missing));
         }
-        self.read(list.len() as u64 / 8)?;
+        self.read(compare_cost(&list, wanted))?;
         // Only values of the same type count.
         let own = list.iter().filter(|(_, value)| is_alike(value, wanted));
         let limit = match search {
@@ -381,7 +381,7 @@ impl Calculator<'_> {
             });
             return Ok(index.get(&text.to_lowercase()).copied());
         }
-        self.read(list.len() as u64 / 8)?;
+        self.read(compare_cost(list, wanted))?;
         let mut list = list.iter();
         let found = list.find(|(_, value)| {
             is_alike(value, wanted) && value.compare(wanted).is_ok_and(Ordering::is_eq)
@@ -416,7 +416,7 @@ impl Calculator<'_> {
         if comparing == 2.0 {
             return Err(Unsupported("XLOOKUP in this form".into()));
         }
-        self.read(list.len() as u64 / 8)?;
+        self.read(compare_cost(&list, wanted))?;
         let mut best: Option<&(u64, Value)> = None;
         for own in list.iter().filter(|(_, value)| is_alike(value, wanted)) {
             let Ok(order) = own.1.compare(wanted) else {
@@ -569,6 +569,7 @@ impl Calculator<'_> {
                     origin: place.at,
                     at: place.at,
                 };
+                self.read(text.len() as u64)?;
                 match parser::parse(&text) {
                     Ok(own @ (Expr::Reference(_) | Expr::Table(_) | Expr::Name(_))) => {
                         match self.nested(|calculator| calculator.target(&own, place))? {
@@ -603,6 +604,19 @@ fn is_area(expr: &Expr) -> bool {
 
 fn is_alike(a: &Value, b: &Value) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
+/// What comparing a value with all of a list costs, in cells.
+fn compare_cost(list: &[(u64, Value)], wanted: &Value) -> u64 {
+    let length = |(_, value): &(u64, Value)| match value {
+        Value::Text(text) => text.len() as u64,
+        _ => 0,
+    };
+    let letters = match wanted {
+        Value::Text(_) => list.iter().map(length).sum(),
+        _ => 0,
+    };
+    list.len() as u64 / 8 + letters / 256
 }
 
 /// One row or column of a table.

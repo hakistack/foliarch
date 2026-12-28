@@ -29,6 +29,16 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
     /// A section without content in the format of a master page, or of the usual
     /// one.
     pub fn page_format(&mut self, name: Option<&'d str>) -> Result<Section> {
+        if let Some((known, rtl)) = self.page_formats.get(&name) {
+            self.page_rtl = *rtl;
+            return Ok(known.clone());
+        }
+        let own = self.read_format(name)?;
+        self.page_formats.insert(name, (own.clone(), self.page_rtl));
+        Ok(own)
+    }
+
+    fn read_format(&mut self, name: Option<&'d str>) -> Result<Section> {
         let Some(master) = self.master(name) else {
             return Ok(Section {
                 page: PageGeometry {
@@ -59,7 +69,9 @@ impl<'a, 'd: 'a, 'x: 'd> Reader<'a, '_, 'd, 'x> {
                 let message = "only the first two formats of a sequence of pages are used";
                 self.approximated("odt.page-sequence", message);
             }
+            let rtl = self.page_rtl;
             out.following = Some(Box::new(self.format(following)?));
+            self.page_rtl = rtl;
         }
         Ok(out)
     }

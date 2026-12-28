@@ -69,6 +69,10 @@ struct Stretch {
 impl Inserts<'_> {
     /// Adds a sheet by its position in the workbook, even if it is hidden. Returns nothing if
     /// there is nothing to show.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the workbook has no such sheet, or it exceeds one of the limits.
     pub fn sheet(
         &mut self,
         book: &Arc<Workbook>,
@@ -83,7 +87,7 @@ impl Inserts<'_> {
         let language = &mut doc.metadata.language;
         *language = language.take().or_else(|| self.language.clone());
         let fonts = self.start(book.clone(), &book.fonts);
-        let mut composer = Composer::new(Flow::for_objects(&doc, fonts));
+        let mut composer = Composer::new(Flow::for_objects(&doc, fonts, self.time()));
         let mut reader = self.reader(&doc);
         let grid = Grid::new(&mut composer, book, sheet)?;
         let mut own = reader.as_mut().map(SheetReader::new);
@@ -164,9 +168,22 @@ impl Inserts<'_> {
             (None, true) => vec![whole],
             (None, false) => printed.clone(),
         };
+        let limit = Err(Error::LimitExceeded {
+            limit: "max_pages",
+            max: self.limits.max_pages as u64,
+        });
+        let [across, down] = view.room.map(|side| f64::from(side.0.max(1)));
         let mut stretches = Vec::new();
+        let mut filled = 0.0;
         for area in asked {
             if let Some(area) = paging.printed_area(composer, area)? {
+                // Pages that it fills if it is not made smaller, as all of its cells are drawn.
+                let width = grid.columns.length(area.left, area.right) as f64;
+                let height = grid.rows.length(area.top, area.bottom) as f64;
+                filled += (width / across).max(1.0) * height / down;
+                if filled > self.limits.max_pages as f64 {
+                    return limit;
+                }
                 let joins = joins(grid, &bounds, &area);
                 stretches.extend(divide(grid, area, view.header_rows, &joins));
             }
@@ -192,10 +209,7 @@ impl Inserts<'_> {
         }
         let total: f32 = stretches.iter().map(|own| height(&own.body)).sum();
         if total * scale / room > self.limits.max_pages as f32 {
-            return Err(Error::LimitExceeded {
-                limit: "max_pages",
-                max: self.limits.max_pages as u64,
-            });
+            return limit;
         }
 
         if scale < SMALL && view.width.is_none() {
@@ -331,7 +345,9 @@ fn divide(grid: &Grid, area: CellRange, asked: Option<u32>, joins: &[Rows]) -> V
             let last = last.unwrap_or(area.bottom);
             vec![((area.top, last), area.bottom)]
         }
-        (None, Some(titles)) if titles.0 <= area.bottom => vec![(titles, area.bottom)],
+        (None, Some((first, last))) if first <= area.bottom => {
+            vec![((first, last.min(area.bottom)), area.bottom)]
+        }
         (None, Some(_)) => Vec::new(),
         (None, None) => {
             let crosses = |row: u32| joins.iter().any(|(top, end)| *top <= row && *end > row);

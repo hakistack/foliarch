@@ -9,7 +9,7 @@ use std::rc::Rc;
 use foliarch_core::{Error, Limits, Result};
 
 use crate::boxes::{BoxId, Boxes, Kind, Marker, Piece};
-use crate::css::style::{BreakAround, Size, Style};
+use crate::css::style::{BreakAround, Position, Size, Style};
 use crate::layout::Node;
 use crate::rows::{Form, Loaded, Loads};
 use crate::sheets::{PageForm, PageForms};
@@ -153,6 +153,10 @@ pub(crate) struct Paginator<'p, 'a, 'd> {
     flow: Option<Box<columns::Flow>>,
     /// Numbers of the boxes with columns.
     regions: HashMap<BoxId, usize>,
+    /// Where the origin of the box around the next one would be without pages.
+    flat: f64,
+    /// How far what is at such places and below them moved, in the order in which that happened.
+    moves: Vec<(f64, f64)>,
 }
 
 /// Boxes with their layout, for questions that change nothing.
@@ -206,7 +210,7 @@ impl<'a> Laid<'a> {
         matches!(own.kind, Kind::Image(_) | Kind::Code(_))
             || style.break_inside_avoid
             || clips
-            || !style.transform.is_empty()
+            || style.is_transformed()
     }
 
     /// Height from the top of a box to the end of its first part that is not divided.
@@ -352,9 +356,6 @@ impl<'a> Laid<'a> {
     }
 }
 
-/// How far the content of a box moved, by its distance from the top before.
-type Moves = Vec<(f32, f64)>;
-
 impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
     pub fn new(
         boxes: &'a Boxes,
@@ -388,6 +389,8 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
             done: HashSet::new(),
             flow: None,
             regions: HashMap::new(),
+            flat: 0.0,
+            moves: Vec::new(),
         }
     }
 
@@ -738,15 +741,24 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
         if own.style.clips[1] && matches!(own.style.height, Size::Length(_)) {
             self.clip = clip.min(y + f64::from(old));
         }
-        let mut moves = Moves::new();
+        let around = self.flat;
+        let flat = around + f64::from(node.layout.location.y);
+        let (down, count) = (f64::from(node.shift), self.moves.len());
+        self.moved(flat, y);
+        self.flat = flat + down;
         let mut height = match &own.kind {
             Kind::Image(_) | Kind::Code(_) => old,
-            Kind::Inline(inline) => self.lines(id, inline, x, y, &mut moves)?,
+            Kind::Inline(inline) => self.lines(id, inline, x, y)?,
             Kind::Table(table) => self.table(id, table, x, y)?,
-            Kind::Block => self.block(id, x, y, &mut moves)?,
-            Kind::Flex | Kind::Grid => self.bands_of(id, x, y, &mut moves)?,
+            Kind::Block => self.block(id, x, y)?,
+            Kind::Flex | Kind::Grid => self.bands_of(id, x, y)?,
             Kind::Columns(style) => self.columns(id, style, x, y)?,
         };
+        self.flat = flat;
+        if matches!(own.kind, Kind::Columns(_)) {
+            // Places in columns say nothing about what is around them.
+            self.moves.truncate(count);
+        }
         // A height that the author gives does not grow.
         if matches!(own.style.height, Size::Length(_))
             && !matches!(own.kind, Kind::Table(_) | Kind::Inline(_))
@@ -775,37 +787,53 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
             let is_leaf = own.children.is_empty() && !matches!(own.kind, Kind::Inline(_));
             self.reach(y, height, is_leaf)?;
         }
+        // What refers to the first page stays there when the document grows.
+        let is_page = id == self.boxes.root && own.style.position == Position::Static;
+        let grown = if is_page { 0.0 } else { height - old };
         for hoisted in &node.hoisted {
             let own = tree[*hoisted].layout;
             let style = self.style(*hoisted);
             let shift = match (style.inset[0], style.inset[2]) {
                 (Some(_), _) => 0.0,
-                (None, Some(_)) => f64::from(height - old),
+                (None, Some(_)) => f64::from(grown),
                 (None, None) => {
-                    let mut before = moves.iter().rev();
-                    let found = before.find(|(top, _)| *top <= own.location.y + 0.01);
-                    found.map_or(0.0, |(_, shift)| *shift)
+                    // It is where it would be in the text.
+                    let at = flat + down + f64::from(own.location.y);
+                    let mut before = self.moves.iter().rev();
+                    let found = before.find(|(top, _)| *top <= at + 0.01);
+                    down + found.map_or(0.0, |(_, shift)| shift - (y - flat))
                 }
             };
             let top = y + f64::from(own.location.y) + shift;
             let page = self.page_at(top.max(0.0))?;
             let is_whole = f64::from(own.size.height) <= self.room(page);
             self.solid += usize::from(is_whole);
+            let count = self.moves.len();
             self.place(*hoisted, x + own.location.x, top)?;
+            self.moves.truncate(count);
             self.solid -= usize::from(is_whole);
             if style.inset[0].is_some() && style.inset[2].is_some() && style.height == Size::Auto {
-                self.paged.places[*hoisted].height += height - old;
+                self.paged.places[*hoisted].height += grown;
             }
         }
         self.solid -= usize::from(is_solid);
         self.clip = clip;
         self.beside -= is_beside;
         self.inherited = outer;
+        self.flat = around;
         Ok(height)
     }
 
+    /// Remembers how far something moved, for what is below it.
+    fn moved(&mut self, flat: f64, y: f64) {
+        let last = self.moves.last().map_or(0.0, |(_, shift)| *shift);
+        if (y - flat - last).abs() > 0.001 {
+            self.moves.push((flat, y - flat));
+        }
+    }
+
     /// Blocks one below the other.
-    fn block(&mut self, id: BoxId, x: f32, y: f64, moves: &mut Moves) -> Result<f32> {
+    fn block(&mut self, id: BoxId, x: f32, y: f64) -> Result<f32> {
         let node = &self.trees[self.tree][id];
         let (old, down) = (node.layout.size.height, node.shift);
         let mut shift = 0.0;
@@ -854,7 +882,6 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
             if style.float.is_floated() {
                 continue;
             }
-            moves.push((top, at - y - f64::from(top)));
             shift = at + f64::from(height) - y - f64::from(top + own.size.height);
             before = Some((child, end));
         }
@@ -966,7 +993,7 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
     }
 
     /// Rows of boxes side by side.
-    fn bands_of(&mut self, id: BoxId, x: f32, y: f64, moves: &mut Moves) -> Result<f32> {
+    fn bands_of(&mut self, id: BoxId, x: f32, y: f64) -> Result<f32> {
         let nodes = &self.trees[self.tree];
         let old = nodes[id].layout.size.height;
         let mut shift = 0.0;
@@ -989,7 +1016,6 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
                     at = self.fitted(at, lead)?;
                 }
             }
-            moves.push((top, at - y - f64::from(top)));
             // Boxes below others in the same row move with these.
             let mut done: Vec<(f32, f64)> = Vec::new();
             let mut ends = [0.0_f32; 2];
@@ -1029,14 +1055,7 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
         Ok((f64::from(old) + shift.max(0.0)) as f32)
     }
 
-    fn lines(
-        &mut self,
-        id: BoxId,
-        inline: &crate::boxes::Inline,
-        x: f32,
-        y: f64,
-        moves: &mut Moves,
-    ) -> Result<f32> {
+    fn lines(&mut self, id: BoxId, inline: &crate::boxes::Inline, x: f32, y: f64) -> Result<f32> {
         let node = &self.trees[self.tree][id];
         let lines = node.lines.clone();
         let style = &inline.spans[0].style.text;
@@ -1076,7 +1095,8 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
                     for (own, line) in tops[first..].iter_mut().zip(&lines[first..]) {
                         *own = y + f64::from(line.top + edge) + shift;
                     }
-                    moves.push((lines[first].top, shift));
+                    let own = f64::from(lines[first].top + edge);
+                    self.moved(self.flat + own, y + own + shift);
                     at = y + f64::from(line.top + edge) + shift;
                     start = first;
                 }
@@ -1148,13 +1168,18 @@ impl<'p, 'a, 'd> Paginator<'p, 'a, 'd> {
                 .map_or(grid.rows[end - 1][0] + grid.rows[end - 1][1], |row| row[0]);
             next - grid.rows[start][0]
         };
+        let outer = self.reserved;
+        // Tables around this one repeat theirs on the same pages.
+        let mut used = outer[0] + outer[1];
         let repeated = table.repeated().map(|rows| {
             let rows = rows.filter(|[start, end]| end - start < count)?;
             let height = height_of(rows);
-            (height <= page_height * MAX_REPEATED && self.solid == 0).then_some((rows, height))
+            let most = page_height * MAX_REPEATED;
+            let fits = height <= most && used + height <= 2.0 * most && self.solid == 0;
+            used += if fits { height } else { 0.0 };
+            fits.then_some((rows, height))
         });
         let earlier = self.paged.repeats.len();
-        let outer = self.reserved;
         let [mut head, mut foot] = repeated.map(|own| own.map_or(0.0, |(_, height)| height));
         // Halves of shared borders are above the head and below the foot on every page.
         let outside = nodes[id].shared.as_ref().map(|shared| shared.outside());

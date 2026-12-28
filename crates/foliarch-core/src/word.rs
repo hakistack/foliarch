@@ -125,6 +125,7 @@ impl Rgb {
     }
 
     /// Changes hue, saturation and lightness, each from 0 to 1.
+    #[must_use]
     pub fn map_hsl(self, change: impl Fn([f32; 3]) -> [f32; 3]) -> Self {
         let Self(r, g, b) = self;
         let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.0);
@@ -444,11 +445,14 @@ pub struct TabStop {
 pub struct TabStops(Vec<TabStop>);
 
 impl TabStops {
-    /// Adds a stop, replacing one at the same position.
+    /// Adds a stop, replacing one at the same position. Word allows 64 in a paragraph;
+    /// after four times as many, new ones are ignored.
     pub fn set(&mut self, stop: TabStop) {
+        const MAX: usize = 256;
         match self.0.binary_search_by_key(&stop.position, |s| s.position) {
             Ok(i) => self.0[i] = stop,
-            Err(i) => self.0.insert(i, stop),
+            Err(i) if self.0.len() < MAX => self.0.insert(i, stop),
+            Err(_) => {}
         }
     }
 
@@ -1664,18 +1668,22 @@ pub struct Styles {
     pub by_id: HashMap<String, Style>,
 }
 
+/// Most styles that are based on each other in a row.
+const MAX_STYLES: usize = 256;
+
 impl Styles {
     /// The style and its ancestors, base first. Cycles and references to
-    /// missing or different-kind styles end the chain.
+    /// missing or different-kind styles end the chain, and so do 256 styles.
     pub fn chain(&self, id: Option<&str>, kind: StyleKind) -> Vec<&Style> {
-        let mut seen = Vec::new();
-        let mut chain = Vec::new();
+        let mut chain: Vec<&Style> = Vec::new();
         let mut next = id;
-        while let Some(id) = next.filter(|id| !seen.contains(id)) {
+        while let Some(id) = next.filter(|_| chain.len() < MAX_STYLES) {
             let Some(style) = self.by_id.get(id).filter(|s| s.kind == kind) else {
                 break;
             };
-            seen.push(id);
+            if chain.iter().any(|own| std::ptr::eq(*own, style)) {
+                break;
+            }
             chain.push(style);
             next = style.based_on.as_deref();
         }

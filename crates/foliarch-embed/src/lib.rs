@@ -9,6 +9,7 @@ mod file;
 mod network;
 mod tokens;
 
+use std::fmt;
 use std::path::Path;
 
 use foliarch_core::Result;
@@ -26,6 +27,15 @@ pub struct Embedder {
     model: Model,
     /// Works on all texts that are read at the same time.
     pool: ThreadPool,
+}
+
+impl fmt::Debug for Embedder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Embedder")
+            .field("name", &self.name())
+            .field("dimensions", &self.dimensions())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Embedder {

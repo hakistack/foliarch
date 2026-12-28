@@ -195,7 +195,8 @@ impl Calculator<'_> {
         for (operator, b) in rest.into_iter().rev() {
             let b = self.nested(|own| own.matrix(b, place))?;
             out = self.combined(&[out, b], |_, values| {
-                let out = binary(operator, &values[0], &values[1]).unwrap_or_else(|error| error);
+                let out = binary(operator, &values[0], &values[1], self.book.date_1904)
+                    .unwrap_or_else(|error| error);
                 out.check()?;
                 Ok(out)
             })?;

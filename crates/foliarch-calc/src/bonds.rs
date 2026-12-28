@@ -208,7 +208,7 @@ pub(crate) fn bonds(name: &str, values: &[Value], date_1904: bool) -> Option<Res
             Value::Bool(own) if name == "ACCRINT" && values.len() == 8 => f64::from(u8::from(*own)),
             // A truth value is no number here.
             Value::Bool(_) => return Some(Err(Value::error("#VALUE!"))),
-            value => match value.number() {
+            value => match value.number_in(date_1904) {
                 Ok(own) => own,
                 Err(error) => return Some(Err(error)),
             },

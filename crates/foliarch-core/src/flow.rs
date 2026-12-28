@@ -43,6 +43,7 @@ pub struct FrameProps {
 
 impl FrameProps {
     /// Completes the properties with those of the paragraph's style.
+    #[must_use]
     pub fn or(self, style: Self) -> Self {
         Self {
             x: self.x.or(style.x),
@@ -106,7 +107,7 @@ pub struct RowPlan {
 }
 
 /// A row with its content.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Row {
     /// What it looks like.
     pub plan: RowPlan,
@@ -117,7 +118,7 @@ pub struct Row {
 }
 
 /// A table whose end has not been reached.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct OpenTable {
     rows: Vec<Row>,
     /// Cells of the last row, and the content of the last cell.
@@ -128,7 +129,7 @@ struct OpenTable {
 }
 
 /// Collects blocks in the order of the text.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Flow {
     /// Blocks outside of open tables with the frames around them.
     blocks: Vec<(FrameProps, Block)>,

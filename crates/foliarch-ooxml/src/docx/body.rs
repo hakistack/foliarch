@@ -21,6 +21,7 @@ use roxmltree::{Node, NodeId};
 use super::changes::{Changes, change_kind, drop_own_formatting, row_change};
 use super::chart::Charts;
 use super::damaged_part;
+use super::drawing::known_form;
 use super::drawing::{horizontal_anchor, vertical_anchor};
 use super::embedded::Definitions;
 use super::linked::{PartAddress, Places};
@@ -197,13 +198,7 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 self.start_note_section(ends.next().flatten());
             }
         }
-        if !self.unfinished.is_empty() {
-            let runs = std::mem::take(&mut self.unfinished);
-            blocks.push(Block::Paragraph(Paragraph {
-                runs,
-                ..Default::default()
-            }));
-        }
+        self.finish(&mut blocks);
         if !blocks.is_empty() || sections.is_empty() {
             sections.push(Section {
                 blocks,
@@ -245,7 +240,27 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 self.push_block(node, &mut blocks)?;
             }
         }
+        self.finish(&mut blocks);
         Ok(blocks)
+    }
+
+    /// Adds what waits for a next paragraph where there is none.
+    fn finish(&mut self, out: &mut Vec<Block>) {
+        self.finish_paragraph(out);
+        if let Some(Block::Paragraph(last)) = out.last_mut() {
+            last.bookmarks.append(&mut self.pending_bookmarks);
+        }
+    }
+
+    /// Adds the text of paragraphs whose mark was deleted.
+    fn finish_paragraph(&mut self, out: &mut Vec<Block>) {
+        if !self.unfinished.is_empty() {
+            out.push(Block::Paragraph(Paragraph {
+                runs: std::mem::take(&mut self.unfinished),
+                bookmarks: std::mem::take(&mut self.pending_bookmarks),
+                ..Default::default()
+            }));
+        }
     }
 
     /// Lists paragraphs, tables and section properties, looking through the
@@ -270,11 +285,11 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 }
                 "customXml" | "ins" | "moveTo" => self.collect_blocks(n, out),
                 "AlternateContent" => {
-                    if let Some(choice) = n.children().find(Node::is_element) {
-                        self.collect_blocks(choice, out);
+                    if let Some(form) = known_form(n) {
+                        self.collect_blocks(form, out);
                     }
                 }
-                "bookmarkStart" => self.pending_bookmarks.extend(bookmark(n)),
+                "bookmarkStart" => out.push(n),
                 "altChunk" if is_word(&n) => out.push(n),
                 _ => {}
             }
@@ -287,10 +302,18 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 self.pending_break = true;
                 return Ok(());
             }
-            "altChunk" => return self.embedded_document(node, out),
+            "bookmarkStart" => {
+                self.pending_bookmarks.extend(bookmark(node));
+                return Ok(());
+            }
+            "altChunk" => {
+                self.finish_paragraph(out);
+                return self.embedded_document(node, out);
+            }
             _ => {}
         }
         if node.tag_name().name() == "tbl" {
+            self.finish_paragraph(out);
             self.join_next = false;
             self.open_frame = None;
             let table = self.table(node)?;
@@ -441,13 +464,18 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                     self.changes.open.pop();
                 }
                 "smartTag" | "customXml" | "dir" | "bdo" => self.inlines(n, link, out)?,
+                "AlternateContent" => {
+                    if let Some(form) = known_form(n) {
+                        self.inlines(form, link, out)?;
+                    }
+                }
                 "sdt" => {
                     if let Some(content) = child(n, "sdtContent") {
                         self.inlines(content, link, out)?;
                     }
                 }
                 "fldSimple" => {
-                    self.fields.0.push(Field {
+                    self.begin_field(Field {
                         instruction: vec![(
                             attr(n, "instr").unwrap_or_default().to_owned(),
                             RunProps::default(),
@@ -478,7 +506,14 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
             .and_then(|id| self.relationships.get(id))
             .filter(|r| r.external);
         match external {
-            Some(relationship) => Some(LinkTarget::Uri(relationship.target.clone())),
+            Some(relationship) => {
+                let target = &relationship.target;
+                let place = attr(n, "anchor").filter(|_| !target.contains('#'));
+                Some(LinkTarget::Uri(match place {
+                    Some(place) => format!("{target}#{place}"),
+                    None => target.clone(),
+                }))
+            }
             None => attr(n, "anchor").map(|a| LinkTarget::Bookmark(a.to_owned())),
         }
     }
@@ -565,8 +600,8 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                 "drawing" => items.extend(self.drawing(n)?),
                 "pict" | "object" => items.extend(self.vml(n)?),
                 "AlternateContent" => {
-                    if let Some(choice) = n.children().find(Node::is_element) {
-                        self.run_items(choice, props, link, out)?;
+                    if let Some(form) = known_form(n) {
+                        self.run_items(form, props, link, out)?;
                         open = false;
                     }
                 }
@@ -580,14 +615,14 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
                     .ctx
                     .unsupported("docx.comment", "a comment was dropped"),
                 "instrText" | "delInstrText" => {
-                    if let Some(field) = self.fields.0.last_mut().filter(|f| !f.in_result) {
+                    if let Some(field) = self.fields.innermost().filter(|f| !f.in_result) {
                         let text = n.text().unwrap_or_default().to_owned();
                         field.instruction.push((text, props.clone()));
                     }
                 }
                 "fldChar" => {
                     match attr(n, "fldCharType") {
-                        Some("begin") => self.fields.0.push(Field {
+                        Some("begin") => self.begin_field(Field {
                             check_box: find(n, "checkBox").map(is_checked),
                             ..Default::default()
                         }),
@@ -633,8 +668,15 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
         self.fields.keep_content()
     }
 
+    fn begin_field(&mut self, field: Field) {
+        if !self.fields.begin(field) {
+            let message = "fields inside of too many others show all of their text";
+            self.ctx.unsupported("docx.field", message);
+        }
+    }
+
     fn start_result(&mut self) {
-        let Some(field) = self.fields.0.last_mut() else {
+        let Some(field) = self.fields.innermost() else {
             return;
         };
         field.start_result(|name| {
@@ -647,11 +689,11 @@ impl<'p, 'a> BodyReader<'p, 'a, '_> {
     }
 
     fn end_field(&mut self, props: &RunProps, link: Option<&Arc<LinkTarget>>, out: &mut Vec<Run>) {
-        let without_result = self.fields.0.last().is_some_and(|f| !f.in_result);
+        let without_result = self.fields.innermost().is_some_and(|f| !f.in_result);
         if without_result {
             self.start_result();
         }
-        let Some(field) = self.fields.0.pop() else {
+        let Some(field) = self.fields.end() else {
             return;
         };
         if let Some(checked) = field.check_box

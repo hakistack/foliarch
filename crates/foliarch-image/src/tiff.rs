@@ -40,9 +40,7 @@ pub fn read_page(data: &[u8], index: usize, max_pixels: u64) -> Result<Option<Pa
     let mut limits = Limits::default();
     let max_bytes = max_pixels.saturating_mul(MAX_PIXEL_BYTES);
     limits.decoding_buffer_size = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-    let gray_data = palette_as_gray(data);
-    let has_palette = gray_data.is_some();
-    let data = gray_data.map_or(Cow::Borrowed(data), Cow::Owned);
+    let (data, has_palette) = palettes_as_gray(data, index);
     let decoder = Decoder::new(Cursor::new(&*data)).map_err(text)?;
     let mut decoder = decoder.with_limits(limits);
     for _ in 0..index {
@@ -155,9 +153,10 @@ pub fn read_page(data: &[u8], index: usize, max_pixels: u64) -> Result<Option<Pa
     done(raster)
 }
 
-/// A copy of a file with a palette that says that its numbers are shades of
-/// gray, because the decoder refuses palettes.
-fn palette_as_gray(data: &[u8]) -> Option<Vec<u8>> {
+/// The file with pages up to `index` that say that their numbers are shades of gray
+/// instead of places in a palette, which the decoder refuses. Tells whether the last of
+/// these pages has a palette.
+fn palettes_as_gray(data: &[u8], index: usize) -> (Cow<'_, [u8]>, bool) {
     const INTERPRETATION: usize = 262;
     const BLACK_IS_ZERO: u8 = 1;
     const PALETTE: usize = 3;
@@ -171,16 +170,27 @@ fn palette_as_gray(data: &[u8]) -> Option<Vec<u8>> {
             false => digits.iter().rev().fold(0, join),
         }
     };
-    let start = number(4, 4);
-    let entries = (0..number(start, 2)).map(|i| start.saturating_add(2 + i * ENTRY));
-    let value = entries
-        .filter(|entry| number(*entry, 2) == INTERPRETATION)
-        .map(|entry| entry.saturating_add(8))
-        .find(|value| number(*value, 2) == PALETTE)?;
-    let mut out = data.to_vec();
-    let last = if is_big { value + 1 } else { value };
-    *out.get_mut(last)? = BLACK_IS_ZERO;
-    Some(out)
+    let mut out = Cow::Borrowed(data);
+    let mut has_palette = false;
+    let mut start = number(4, 4);
+    for _ in 0..=index {
+        let count = number(start, 2);
+        let value = (0..count)
+            .map(|i| start.saturating_add(2 + i * ENTRY))
+            .filter(|entry| number(*entry, 2) == INTERPRETATION)
+            .map(|entry| entry.saturating_add(8))
+            .find(|value| number(*value, 2) == PALETTE);
+        has_palette = value.is_some();
+        let last = value.map(|value| if is_big { value + 1 } else { value });
+        if let Some(last) = last.filter(|last| *last < data.len()) {
+            out.to_mut()[last] = BLACK_IS_ZERO;
+        }
+        start = number(start.saturating_add(2 + count * ENTRY), 4);
+        if start == 0 {
+            break;
+        }
+    }
+    (out, has_palette)
 }
 
 /// A colour of a palette, which lists all red values first, then green, then

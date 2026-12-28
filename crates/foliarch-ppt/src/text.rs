@@ -26,6 +26,8 @@ use crate::style::{LEVELS, Letters, Lines, OTHER, Ruler, addition_list, language
 const LINK_COLOR: usize = 6;
 /// Paragraphs and runs of a presentation.
 const MAX_ITEMS: usize = 1_000_000;
+/// Characters of a presentation. Many shapes can show the same text of an outline.
+const MAX_UNITS: usize = 5_000_000;
 
 /// Names of the schemes for numbers (MS-PPT 2.13.32), as OOXML has them.
 const NUMBER_KINDS: [&str; 41] = [
@@ -173,6 +175,9 @@ struct Source {
 impl<'a> Reader<'a> {
     /// The paragraphs of a shape from the text and the data that it has.
     pub fn paragraphs(&mut self, text: &'a [u8], data: &'a [u8]) -> Vec<Paragraph> {
+        if self.units > MAX_UNITS {
+            return Vec::new();
+        }
         let mut source = Source {
             kind: OTHER,
             ..Default::default()
@@ -199,6 +204,11 @@ impl<'a> Reader<'a> {
         let mut additions = crate::file::additions(&data).into_iter().flatten();
         if let Some(numbers) = additions.find(|part| part.kind == kind::NUMBERS) {
             source.additions = addition_list(numbers.body);
+        }
+        self.units += source.units.len();
+        if self.units > MAX_UNITS {
+            self.too_much_text();
+            return Vec::new();
         }
         self.divided(&source)
     }
@@ -274,14 +284,18 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn too_much_text(&mut self) {
+        self.painter.diagnostics.report(
+            DiagnosticKind::Unsupported,
+            "ppt.text",
+            "a presentation has too much text; the rest was left out",
+        );
+    }
+
     /// Counts paragraphs and runs, of which a small file can have many.
     fn take_item(&mut self) -> bool {
         if self.items == MAX_ITEMS {
-            self.painter.diagnostics.report(
-                DiagnosticKind::Unsupported,
-                "ppt.text",
-                "a presentation has too much text; the rest was left out",
-            );
+            self.too_much_text();
             return false;
         }
         self.items += 1;

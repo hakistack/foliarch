@@ -191,6 +191,11 @@ struct AbstractList {
     num_style_link: Option<String>,
 }
 
+/// Levels that a list has at most.
+const MAX_LEVELS: usize = 9;
+/// Longest label that is read. Every list has a copy of it.
+const MAX_LABEL: usize = 1024;
+
 /// Reads the list table. A paragraph style that belongs to a list gets the
 /// level that names it, which `styles` cannot know on its own.
 pub(super) fn numbering(root: Node, styles: &mut Styles, ctx: &mut Context) -> HashMap<u32, List> {
@@ -205,10 +210,21 @@ pub(super) fn numbering(root: Node, styles: &mut Styles, ctx: &mut Context) -> H
             num_style_link: text("numStyleLink"),
             ..Default::default()
         };
-        for level in children(n).filter(|n| n.tag_name().name() == "lvl").take(9) {
-            let style = child(level, "pStyle").and_then(val).map(Into::into);
-            list.levels.push(list_level(level, ctx));
-            list.level_styles.push(style);
+        for level in children(n).filter(|n| n.tag_name().name() == "lvl") {
+            let index = number(attr(level, "ilvl")).map_or(list.levels.len(), |i| i as usize);
+            if index >= MAX_LEVELS {
+                continue;
+            }
+            while list.levels.len() <= index {
+                // One that the file leaves out shows nothing.
+                list.levels.push(ListLevel {
+                    suffix: LabelSuffix::Nothing,
+                    ..empty_level()
+                });
+                list.level_styles.push(None);
+            }
+            list.levels[index] = list_level(level, ctx);
+            list.level_styles[index] = child(level, "pStyle").and_then(val).map(Into::into);
         }
         definitions.insert(id, list);
     }
@@ -270,8 +286,8 @@ pub(super) fn numbering(root: Node, styles: &mut Styles, ctx: &mut Context) -> H
     lists
 }
 
-fn list_level(node: Node, ctx: &mut Context) -> ListLevel {
-    let mut out = ListLevel {
+fn empty_level() -> ListLevel {
+    ListLevel {
         start: 0,
         format: NumberFormat::Decimal,
         text: String::new(),
@@ -287,12 +303,19 @@ fn list_level(node: Node, ctx: &mut Context) -> ListLevel {
         },
         run: RunProps::default(),
         picture: None,
-    };
+    }
+}
+
+fn list_level(node: Node, ctx: &mut Context) -> ListLevel {
+    let mut out = empty_level();
     for n in children(node) {
         match n.tag_name().name() {
             "start" => out.start = number(val(n)).unwrap_or(0),
             "numFmt" => out.format = number_format(val(n).unwrap_or("decimal"), ctx),
-            "lvlText" => out.text = val(n).unwrap_or_default().to_owned(),
+            "lvlText" => {
+                let text = val(n).unwrap_or_default().chars();
+                out.text = text.take(MAX_LABEL).collect();
+            }
             "suff" => {
                 out.suffix = match val(n) {
                     Some("space") => LabelSuffix::Space,

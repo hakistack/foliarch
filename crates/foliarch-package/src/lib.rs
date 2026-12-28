@@ -18,8 +18,21 @@ pub struct Package<'a> {
     limits: &'a Limits,
 }
 
+impl std::fmt::Debug for Package<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Package")
+            .field("entries", &self.entries.len())
+            .field("remaining", &self.remaining)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> Package<'a> {
     /// Opens a container.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file is no ZIP container, is encrypted or has more entries than the limit.
     pub fn open(bytes: &'a [u8], limits: &'a Limits) -> Result<Self> {
         if bytes.len() as u64 > limits.max_input_bytes {
             return Err(Error::LimitExceeded {
@@ -58,9 +71,25 @@ impl<'a> Package<'a> {
         self.limits
     }
 
-    /// Reads a part, or returns `None` when the package does not contain it.
+    /// Bytes that may still be decompressed.
+    pub fn remaining(&self) -> u64 {
+        self.remaining
+    }
+
+    /// Counts bytes that a container inside of this one had.
+    pub fn spend(&mut self, bytes: u64) {
+        self.remaining = self.remaining.saturating_sub(bytes);
+    }
+
+    /// Reads a part, or returns `None` when the package does not contain it. Its name may be
+    /// written as in an address, with `%20` for a blank.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the part is damaged or all parts together become larger than the limit.
     pub fn read(&mut self, part: &str) -> Result<Option<Vec<u8>>> {
-        let Some(&index) = self.entries.get(&part.to_ascii_lowercase()) else {
+        let find = |name: &str| self.entries.get(&name.to_ascii_lowercase()).copied();
+        let Some(index) = find(part).or_else(|| find(&percent_decoded(part)?)) else {
             return Ok(None);
         };
         let entry = self
@@ -85,6 +114,10 @@ impl<'a> Package<'a> {
     }
 
     /// Reads a part as XML text.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`read`](Self::read) does, and if the part is not text.
     pub fn read_xml(&mut self, part: &str) -> Result<Option<String>> {
         self.read(part)?.map(|b| decode_xml(part, b)).transpose()
     }
@@ -92,6 +125,10 @@ impl<'a> Package<'a> {
 
 /// Writes a container again with other content for some of its parts, by their names. Parts that it
 /// does not have come at its end, and all others stay as they are.
+///
+/// # Errors
+///
+/// Fails if the container is damaged or exceeds one of the limits.
 pub fn rewrite(
     bytes: &[u8],
     parts: &BTreeMap<String, Vec<u8>>,
@@ -129,6 +166,26 @@ pub fn rewrite(
     Ok(writer.finish().map_err(failed)?.into_inner())
 }
 
+/// Replaces `%20` and the like, if there are any and the result is text.
+fn percent_decoded(name: &str) -> Option<String> {
+    let (first, rest) = name.split_once('%')?;
+    let mut out = first.as_bytes().to_vec();
+    for part in rest.split('%') {
+        let code = part.get(..2).filter(|code| !code.starts_with('+'));
+        match code.and_then(|code| u8::from_str_radix(code, 16).ok()) {
+            Some(byte) => {
+                out.push(byte);
+                out.extend(&part.as_bytes()[2..]);
+            }
+            None => {
+                out.push(b'%');
+                out.extend(part.as_bytes());
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// Resolves `.` and `..`. Names only index the archive, so a target that
 /// climbs above the root cannot reach the filesystem.
 pub fn normalize(name: &str) -> String {
@@ -146,6 +203,10 @@ pub fn normalize(name: &str) -> String {
 }
 
 /// Decodes the text of an XML part.
+///
+/// # Errors
+///
+/// Fails if the text does not have the encoding that it names.
 pub fn decode_xml(part: &str, bytes: Vec<u8>) -> Result<String> {
     let utf16 = |decode: fn([u8; 2]) -> u16| {
         let units = bytes[2..].as_chunks().0.iter().map(|unit| decode(*unit));
@@ -163,6 +224,10 @@ pub fn decode_xml(part: &str, bytes: Vec<u8>) -> Result<String> {
 /// Parses XML that defines no entities, which rules out their expansion, and
 /// checks the depth so that recursive importers cannot exhaust the stack. Old
 /// programs name a DTD in another file, which is never read.
+///
+/// # Errors
+///
+/// Fails if the XML is damaged, defines entities, or has more nodes or depth than the limits.
 pub fn parse_xml<'x>(part: &str, xml: &'x str, limits: &Limits) -> Result<Document<'x>> {
     let options = ParsingOptions {
         allow_dtd: !xml.contains("<!ENTITY"),

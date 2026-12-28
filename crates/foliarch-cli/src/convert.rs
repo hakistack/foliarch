@@ -8,7 +8,10 @@ use clap::Args;
 use foliarch::{ConvertOptions, Engine, Error, Format, Moment, Report, Result, Standards};
 use serde_json::json;
 
-use crate::{EngineArgs, diagnostics_json, folder_of, local_time, print_diagnostics, processors};
+use crate::{
+    EngineArgs, complain, diagnostics_json, folder_of, local_time, print_diagnostics, processors,
+    say,
+};
 
 #[derive(Args)]
 pub(crate) struct Convert {
@@ -94,7 +97,7 @@ impl Convert {
         let (jobs, to) = match self.plan() {
             Ok(plan) => plan,
             Err(message) => {
-                eprintln!("error: {message}");
+                complain(format!("error: {message}"));
                 return ExitCode::from(2);
             }
         };
@@ -140,6 +143,13 @@ impl Convert {
             .to
             .or_else(|| Format::from_path(self.output.as_ref()?))
             .ok_or("no output format; use --to")?;
+        let for_pdf =
+            self.pdf_standard.is_some() || self.title.is_some() || self.language.is_some();
+        if to != Format::Pdf && for_pdf {
+            return Err(format!(
+                "--pdf-standard, --title and --language are for PDF files, not for {to}"
+            ));
+        }
         let mut jobs = Vec::new();
         for input in &self.inputs {
             if !input.is_dir() {
@@ -215,8 +225,8 @@ impl Convert {
         if self.json {
             let value = match result {
                 Ok(report) => json!({
-                    "input": job.input,
-                    "output": job.output,
+                    "input": job.input.to_string_lossy(),
+                    "output": job.output.to_string_lossy(),
                     "ok": true,
                     "engine": "native",
                     "from": report.from.extension(),
@@ -228,7 +238,7 @@ impl Convert {
                     "diagnostics": diagnostics_json(&report.diagnostics),
                 }),
                 Err(error) => json!({
-                    "input": job.input,
+                    "input": job.input.to_string_lossy(),
                     "ok": false,
                     "error": error.to_string(),
                     "diagnostics": match error {
@@ -237,7 +247,7 @@ impl Convert {
                     },
                 }),
             };
-            println!("{value}");
+            say(value);
             return;
         }
         match result {
@@ -247,7 +257,7 @@ impl Convert {
                     text += &format!(" ({pages} pages)");
                 }
                 print_diagnostics(&report.diagnostics, |line| text += &format!("\n{line}"));
-                println!("{text}");
+                say(text);
             }
             Ok(_) => {}
             Err(error) => {
@@ -255,7 +265,7 @@ impl Convert {
                 if let Error::Strict(found) = error {
                     print_diagnostics(found, |line| text += &format!("\n{line}"));
                 }
-                eprintln!("{text}");
+                complain(text);
             }
         }
     }

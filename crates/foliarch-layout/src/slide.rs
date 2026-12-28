@@ -20,6 +20,10 @@ use crate::structure::{Part, Role, Structure};
 /// The diagnostics describe content that is drawn differently from the
 /// source, such as text in a substituted font. With `is_read`, the layout says what the
 /// content means; what slides have in common is decoration.
+///
+/// # Errors
+///
+/// Fails if the document exceeds one of the limits or no font can be used.
 pub fn layout_presentation<'l>(
     presentation: &Presentation,
     library: &'l FontLibrary,
@@ -31,7 +35,7 @@ pub fn layout_presentation<'l>(
     let mut reader = is_read.then(|| Reader::new(&doc));
     let mut structure = Structure::default();
     let fonts = FontSet::new(library, presentation.fonts.clone());
-    let mut flow = Flow::for_objects(&doc, fonts);
+    let mut flow = Flow::for_objects(&doc, fonts, limits.max_duration.map(|max| (started, max)));
     let visible = presentation.slides.iter().enumerate();
     let visible: Vec<_> = visible.filter(|(_, slide)| !slide.hidden).collect();
     if visible.len() > limits.max_pages {

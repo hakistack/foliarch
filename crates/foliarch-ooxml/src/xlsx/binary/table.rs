@@ -1,5 +1,7 @@
 //! Tables and pivot tables.
 
+use foliarch_core::{Limits, Result};
+
 use super::write::Xml;
 use super::{Bytes, Facts, Records, area_name};
 
@@ -92,7 +94,12 @@ fn style(mut bytes: Bytes, name: &'static str, xml: &mut Xml) -> Option<()> {
 }
 
 impl Facts {
-    pub(super) fn table(&mut self, records: &mut Records, xml: &mut Xml) {
+    pub(super) fn table(
+        &mut self,
+        records: &mut Records,
+        xml: &mut Xml,
+        limits: &Limits,
+    ) -> Result<()> {
         let mut own = Xml::default();
         let mut columns = Xml::default();
         let mut head = None;
@@ -112,6 +119,8 @@ impl Facts {
                 _ => Some(()),
             };
             self.known(result, "a part of a table");
+            columns.check(limits)?;
+            own.check(limits)?;
         }
         if let Some(head) = head {
             let tag = xml.tag("table").attr("displayName", head.name);
@@ -125,9 +134,15 @@ impl Facts {
         xml.0.push_str(&own.0);
         xml.wrap("tableColumns", &columns);
         xml.close("table");
+        Ok(())
     }
 
-    pub(super) fn pivot(&mut self, records: &mut Records, xml: &mut Xml) {
+    pub(super) fn pivot(
+        &mut self,
+        records: &mut Records,
+        xml: &mut Xml,
+        limits: &Limits,
+    ) -> Result<()> {
         let mut own = Xml::default();
         let mut pages = Xml::default();
         let mut items = Xml::default();
@@ -194,11 +209,14 @@ impl Facts {
                 _ => Some(()),
             };
             self.known(result, "a part of a pivot table");
+            items.check(limits)?;
+            own.check(limits)?;
         }
         let tag = xml.tag("pivotTableDefinition");
         tag.flag("pageOverThenDown", is_across).open();
         xml.0.push_str(&own.0);
         xml.wrap("pageFields", &pages);
         xml.close("pivotTableDefinition");
+        Ok(())
     }
 }

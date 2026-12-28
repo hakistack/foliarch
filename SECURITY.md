@@ -57,6 +57,12 @@ private to the maintainers, not in a public issue.
 
 The defaults suit a desktop. A service should lower them.
 
+A small file can also name the same content many times. Some fixed numbers keep that in bounds,
+and what is left out is reported: 128 MiB for the formulas of a binary workbook, whose stored
+results stay; 256 MiB of formatting and 16 text boxes inside of each other in a DOC file;
+400,000 shapes in a DOC, XLS or PPT file, fewer if they are complicated; 5 million characters in
+a PPT file; 256 styles that follow each other; and 64 fields inside of each other.
+
 ## What the limits do not cover
 
 - Formulas without a stored result can read 100 million cells per workbook, those
@@ -132,3 +138,12 @@ corrected. On the same day `template_word` ran for ten minutes in five processes
 all, and found nothing. It also checks that a document that could be read before can be read after
 it was filled. When sheets and slides could be put into reports, `sheet_xml` and `slide_xml` ran for
 ten minutes each in four processes, with 120,860 and 106,580 inputs, and found nothing.
+
+On 2026-12-28 the whole project was reviewed, and what was found is corrected. About 32,000
+conversions of real and damaged files then ran in a build that checks for overflow. They found
+lengths and shares without limit in OpenDocument files, and a coordinate in SVG that stopped such
+builds. Both are corrected, and the last 10,116 of them found nothing. Nine targets then ran for
+four or five minutes each in five or six processes: `word_binary` with 31,128 inputs,
+`workbook_binary` with 34,153, `slide_binary` with 40,326, `metafile` with 371,122, `convert`
+with 24,233, `document_xml` with 144,939, `html_text` with 13,674, `sheet_xml` with 63,107 and
+`slide_xml` with 54,238. None found a crash, time-out or memory error.

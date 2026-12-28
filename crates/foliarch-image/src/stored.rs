@@ -19,6 +19,10 @@ pub enum StoredImage {
 impl StoredImage {
     /// Converts formats that backends do not know. Fails with an explanation
     /// if the image is damaged.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an explanation if the image is damaged or larger than the limits.
     pub fn new(
         data: Vec<u8>,
         limits: &Limits,

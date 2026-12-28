@@ -33,6 +33,7 @@ pub struct EngineBuilder {
 
 impl EngineBuilder {
     /// Resource limits for every document.
+    #[must_use]
     pub fn limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
         self
@@ -40,12 +41,14 @@ impl EngineBuilder {
 
     /// Whether to use the fonts of the operating system; on by default. Turn
     /// it off and add directories for the same result on every machine.
+    #[must_use]
     pub fn system_fonts(mut self, enabled: bool) -> Self {
         self.system_fonts = enabled;
         self
     }
 
     /// Adds a directory with fonts, which is searched recursively.
+    #[must_use]
     pub fn font_directory(mut self, path: impl Into<PathBuf>) -> Self {
         self.font_directories.push(path.into());
         self
@@ -54,6 +57,7 @@ impl EngineBuilder {
     /// Directory with the models that read text in pictures, as
     /// `tools/ocr_models.py` writes them. Without it, the text of pictures and of
     /// scanned pages stays unread, which is reported.
+    #[must_use]
     pub fn reading_models(mut self, path: impl Into<PathBuf>) -> Self {
         self.reading_models = Some(path.into());
         self
@@ -61,6 +65,7 @@ impl EngineBuilder {
 
     /// Threads that read pictures, for all conversions together; by default as
     /// many as there are processors.
+    #[must_use]
     pub fn reading_threads(mut self, threads: NonZeroUsize) -> Self {
         self.reading_threads = Some(threads);
         self
@@ -75,6 +80,14 @@ impl EngineBuilder {
             reader: OnceLock::new(),
             loading: Mutex::new(()),
         }
+    }
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
     }
 }
 
@@ -152,66 +165,77 @@ impl ConvertOptions {
     }
 
     /// Sets [`from`](Self::from).
+    #[must_use]
     pub fn from(mut self, format: Format) -> Self {
         self.from = Some(format);
         self
     }
 
     /// Sets [`strict`](Self::strict).
+    #[must_use]
     pub fn strict(mut self, strict: bool) -> Self {
         self.strict = strict;
         self
     }
 
     /// Sets [`overwrite`](Self::overwrite).
+    #[must_use]
     pub fn overwrite(mut self, overwrite: bool) -> Self {
         self.overwrite = overwrite;
         self
     }
 
     /// Sets [`accept_changes`](Self::accept_changes).
+    #[must_use]
     pub fn accept_changes(mut self, accept: bool) -> Self {
         self.accept_changes = accept;
         self
     }
 
     /// Sets [`file_name`](Self::file_name).
+    #[must_use]
     pub fn file_name(mut self, name: impl Into<String>) -> Self {
         self.file_name = Some(name.into());
         self
     }
 
     /// Sets [`folder`](Self::folder).
+    #[must_use]
     pub fn folder(mut self, folder: impl Into<String>) -> Self {
         self.folder = Some(folder.into());
         self
     }
 
     /// Sets [`now`](Self::now).
+    #[must_use]
     pub fn now(mut self, now: Moment) -> Self {
         self.now = Some(now);
         self
     }
 
     /// Sets [`assets`](Self::assets).
+    #[must_use]
     pub fn assets(mut self, folder: impl Into<PathBuf>) -> Self {
         self.assets = Some(folder.into());
         self
     }
 
     /// Sets [`standards`](Self::standards).
+    #[must_use]
     pub fn standards(mut self, standards: Standards) -> Self {
         self.standards = standards;
         self
     }
 
     /// Sets [`title`](Self::title).
+    #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
         self
     }
 
     /// Sets [`language`](Self::language).
+    #[must_use]
     pub fn language(mut self, tag: impl Into<String>) -> Self {
         self.language = Some(tag.into());
         self
@@ -327,6 +351,11 @@ impl Engine {
     }
 
     /// Converts a document in memory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the format is not known or cannot become the other one, the document is damaged, is
+    /// encrypted or exceeds one of the limits, or strict mode refuses what would be lost.
     pub fn convert(&self, input: &[u8], options: &ConvertOptions) -> Result<(Vec<u8>, Report)> {
         let started = Instant::now();
         let from = Format::detect_or(input, options.from, self.limits())?;
@@ -357,6 +386,13 @@ impl Engine {
                         format: "pdf",
                         message,
                     });
+                }
+                if options.title.is_some() || options.language.is_some() {
+                    diagnostics.report(
+                        DiagnosticKind::Unsupported,
+                        "pdf.properties",
+                        "a finished PDF file keeps its title and language",
+                    );
                 }
                 (input.to_vec(), Some(pages))
             }
@@ -407,6 +443,10 @@ impl Engine {
 
     /// Converts a file. The output appears only when it is complete, so a
     /// failed conversion leaves an existing file as it was.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Engine::convert`] does, and if a file cannot be read or written.
     pub fn convert_file(
         &self,
         input: impl AsRef<Path>,
@@ -430,6 +470,10 @@ impl Engine {
     }
 
     /// Reads a file, up to the input size limit.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be read or is larger than the limit.
     pub fn read(&self, path: impl AsRef<Path>) -> Result<Vec<u8>> {
         let max = self.limits().max_input_bytes;
         let file = std::fs::File::open(path)?;
@@ -445,6 +489,10 @@ impl Engine {
     }
 
     /// Reads a document into its model, with its tracked changes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the input is no text document, is damaged or encrypted, or exceeds one of the limits.
     pub fn read_word(&self, input: &[u8]) -> Result<(WordDocument, Diagnostics)> {
         let from = Format::detect(input, self.limits())?;
         if from.is_word_ooxml() {
@@ -467,6 +515,11 @@ impl Engine {
 
     /// Reads a workbook or a table into the model of workbooks. Of the options,
     /// those about the input count.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the input is no workbook or table, is damaged or encrypted, or exceeds one of the
+    /// limits.
     pub fn read_workbook(
         &self,
         input: &[u8],
@@ -484,6 +537,10 @@ impl Engine {
 
     /// Reads a presentation into its model. Of the options, those about the
     /// input count.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the input is no presentation, is damaged or encrypted, or exceeds one of the limits.
     pub fn read_presentation(
         &self,
         input: &[u8],
@@ -501,6 +558,11 @@ impl Engine {
 
     /// Reads the pages of a picture or a PDF file with the places of all words. Of
     /// the options, those about the input count.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the input is no picture or PDF file, is damaged, exceeds one of the limits, or its
+    /// text cannot be read.
     pub fn read_scan(&self, input: &[u8], options: &ConvertOptions) -> Result<(Scan, Diagnostics)> {
         let from = Format::detect_or(input, options.from, self.limits())?;
         match self.import(input, from, false, options)? {
@@ -513,6 +575,10 @@ impl Engine {
     }
 
     /// Writes a document as PDF, whether it was read or built in code.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the document exceeds one of the limits or no font can be used.
     pub fn write_pdf(&self, doc: &WordDocument) -> Result<(Vec<u8>, Diagnostics)> {
         let pdf = self.write_pages(doc, Standards::new(), None)?;
         Ok((pdf.bytes, pdf.diagnostics))
@@ -545,12 +611,20 @@ impl Engine {
 
     /// Makes a PDF file of a document that is described in code, with the fonts and
     /// limits of the engine.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the document is wrong, exceeds one of the limits or cannot follow the standards.
     pub fn write_document(&self, document: &foliarch_pdf::document::Document) -> Result<Pdf> {
         document.pdf(self.fonts()?, self.limits())
     }
 
     /// Makes a PDF file of a document in HTML, which can be one that a template filled, with
     /// the fonts and limits of the engine.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the document exceeds one of the limits or cannot follow the standards.
     #[cfg(feature = "html")]
     pub fn write_html(&self, html: &foliarch_html::Html) -> Result<Pdf> {
         html.pdf(self.fonts()?, self.limits())
@@ -558,12 +632,21 @@ impl Engine {
 
     /// Draws a page of a PDF file, counted from 0, and returns a PNG file. Large pages
     /// get fewer dots per inch if they would exceed `max_image_pixels`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file is damaged or does not have the page.
     pub fn draw_page(&self, pdf: &[u8], page: usize, dots_per_inch: f32) -> Result<Vec<u8>> {
         foliarch_scan::draw_page(pdf, page, dots_per_inch, self.limits())
     }
 
     /// Reports format, metadata and page count of a document, and what a
     /// conversion to PDF with these options would lose.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the format is not known, or the document is damaged, is encrypted or exceeds one of the
+    /// limits.
     pub fn inspect(&self, input: &[u8], options: &ConvertOptions) -> Result<Inspection> {
         let format = Format::detect_or(input, options.from, self.limits())?;
         let accept_changes = options.accept_changes;
@@ -685,7 +768,7 @@ impl Engine {
     fn text(&self, doc: &Document) -> Result<(String, Diagnostics)> {
         let text = match doc {
             Document::Word(doc) => word_text(doc),
-            Document::Workbook(book) => workbook_text(book),
+            Document::Workbook(book) => workbook_text(book, self.limits())?,
             Document::Presentation(slides) => presentation_text(slides),
             Document::Scan(scan) => scan_text(scan),
             #[cfg(feature = "html")]
@@ -744,8 +827,15 @@ fn already_exists(path: &Path) -> Error {
 }
 
 /// Writes a file that appears only when it is complete. Without `overwrite`, an
-/// existing one stays and this fails.
+/// existing one stays and this fails. With it, the new content is where a symbolic link leads
+/// to, and on Unix the file keeps its permissions.
+///
+/// # Errors
+///
+/// Fails if the file cannot be written, or if it exists and `overwrite` is not set.
 pub fn write_atomically(path: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
+    let old = overwrite.then(|| path.canonicalize().ok()).flatten();
+    let path = old.as_deref().unwrap_or(path);
     let directory = match path.parent() {
         Some(parent) if parent != Path::new("") => parent,
         _ => Path::new("."),
@@ -759,6 +849,11 @@ pub fn write_atomically(path: &Path, bytes: &[u8], overwrite: bool) -> Result<()
     }
     let mut file = builder.prefix(".foliarch-").tempfile_in(directory)?;
     file.write_all(bytes)?;
+    #[cfg(unix)]
+    if let Some(old) = &old {
+        file.as_file()
+            .set_permissions(std::fs::metadata(old)?.permissions())?;
+    }
     file.as_file().sync_all()?;
     let persisted = match overwrite {
         true => file.persist(path),

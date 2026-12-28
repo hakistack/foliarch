@@ -17,6 +17,10 @@ const BASELINE: f32 = 0.3;
 
 /// Puts the text of pages where it is in their pictures, invisible, so that it
 /// can be found and copied.
+///
+/// # Errors
+///
+/// Fails if no font can be used.
 pub fn layout_scan<'l>(scan: &Scan, library: &'l FontLibrary) -> Result<(Layout<'l>, Diagnostics)> {
     let mut diagnostics = Diagnostics::default();
     if scan.has_extras {

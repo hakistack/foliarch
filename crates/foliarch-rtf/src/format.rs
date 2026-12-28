@@ -13,6 +13,8 @@ use crate::list::OldList;
 
 /// Longest length: that of a side of the largest page in Word.
 const MAX_LENGTH: i32 = 31_680;
+/// Most tab stops of a paragraph, as in Word.
+const MAX_TABS: usize = 64;
 
 pub(crate) fn length(value: i32) -> Twips {
     Twips(value.clamp(-MAX_LENGTH, MAX_LENGTH))
@@ -557,11 +559,16 @@ impl ParagraphState {
             "tleq" => self.leader = Some('='),
             // A bar has no text at it.
             "tb" => (self.tab, self.leader) = (None, None),
-            "tx" => props.tabs.set(TabStop {
-                position: length(number),
-                align: self.tab.take().unwrap_or(TabAlign::Start),
-                leader: self.leader.take(),
-            }),
+            "tx" => {
+                let stop = TabStop {
+                    position: length(number),
+                    align: self.tab.take().unwrap_or(TabAlign::Start),
+                    leader: self.leader.take(),
+                };
+                if props.tabs.active().count() < MAX_TABS {
+                    props.tabs.set(stop);
+                }
+            }
             "prauth" => self.formatted = Some(number),
             "shading" => self.shade.share = Some(number),
             _ => return self.shade.word(name, number) || self.frame_word(name, number),

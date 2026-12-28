@@ -5,13 +5,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 cfb.workspace = true
 foliarch-art.workspace = true
 foliarch-calc.workspace = true
 foliarch-core.workspace = true
-foliarch-image.workspace = true
 
 [lints]
 workspace = true

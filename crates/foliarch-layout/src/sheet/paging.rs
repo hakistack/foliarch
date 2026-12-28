@@ -19,8 +19,16 @@ const MIN_ZOOM: i32 = 10;
 /// Empty rows below the data that a print area may have before the area ends
 /// with the data.
 const EMPTY_ROWS: u32 = 23 * 42;
-/// Width of the numbers of rows and height of the letters of columns.
-pub(super) const HEADINGS: [i32; 2] = [567, 256];
+
+/// Width of the numbers of rows and height of the letters of columns, if a
+/// printed area up to this row has them.
+pub(super) fn headings(print: &PrintSetup, last: u32) -> [i32; 2] {
+    match print.headings {
+        // Numbers with up to five digits have the usual width.
+        true => [567.max(113 * ((last + 1).ilog10() as i32 + 1)), 256],
+        false => [0; 2],
+    }
+}
 
 /// A header or footer.
 #[derive(Clone, Copy, Debug, Default)]
@@ -408,7 +416,7 @@ impl Paging<'_, '_> {
     fn pages(&self, frame: &Frame, area: CellRange) -> [Vec<(u32, u32)>; 2] {
         let print = &self.grid.sheet.print;
         let [left, top, right, bottom] = frame.body;
-        let headings = if print.headings { HEADINGS } else { [0; 2] };
+        let headings = headings(print, area.bottom);
         let is_fit = |down: bool| match print.scale {
             PrintScale::Fit { across, .. } if !down => across > 0,
             PrintScale::Fit { down, .. } => down > 0,

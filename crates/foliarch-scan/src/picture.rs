@@ -15,6 +15,10 @@ const PAGE_SIDE: f32 = 16838.0;
 
 /// Reads a PNG, JPEG, GIF, BMP or TIFF file, which can have several pages, and
 /// its text if something reads.
+///
+/// # Errors
+///
+/// Fails if the picture is damaged or exceeds one of the limits, or its text cannot be read.
 pub fn import_picture(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Result<Scan> {
     let invalid = |message| Error::invalid("picture", message);
     let mut scan = Scan::default();

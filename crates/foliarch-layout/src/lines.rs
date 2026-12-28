@@ -1070,7 +1070,7 @@ impl LineFormat<'_> {
         }
         match self.spacing {
             LineSpacing::Leading(_) => (height, ascent, 0),
-            LineSpacing::Exact(exact) => (exact.0, exact.0 * 4 / 5, 0),
+            LineSpacing::Exact(exact) => (exact.0, exact.0 / 5 * 4 + exact.0 % 5 * 4 / 5, 0),
             LineSpacing::AtLeast(least) => {
                 let extra = (least.0 - height).max(0);
                 (height + extra, ascent + extra, 0)
@@ -1131,7 +1131,10 @@ impl LineFormat<'_> {
                 height
             }
         };
-        (height, ascent + height - natural)
+        (
+            height,
+            height.saturating_sub(natural).saturating_add(ascent),
+        )
     }
 
     /// Height of a line in a document grid, which centres the text in as many

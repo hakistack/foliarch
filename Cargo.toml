@@ -5,8 +5,9 @@ members = ["crates/*", "sdks/native"]
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MPL-2.0"
+repository = "https://github.com/hakistack/foliarch"
 
 [workspace.dependencies]
 cfb = "0.17.0"
@@ -75,7 +76,10 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate-flate
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
 panic = "warn"
+missing_errors_doc = "warn"
+return_self_not_must_use = "warn"

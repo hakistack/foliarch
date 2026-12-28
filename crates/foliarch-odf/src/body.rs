@@ -12,7 +12,7 @@ use foliarch_core::word::{
     ParagraphProps, ParagraphSpace, RowHeight, Ruby, RubyAlign, Run, RunProps, Section,
     SectionStart, TextColumn, TextDirection,
 };
-use foliarch_core::{DiagnosticKind, Diagnostics, Result, Twips};
+use foliarch_core::{DiagnosticKind, Diagnostics, Error, Result, Twips};
 use roxmltree::{Node, NodeId};
 
 use crate::document::Rules;
@@ -57,6 +57,11 @@ pub(crate) struct Open<'d> {
 }
 
 /// A tracked change.
+/// Most changes that text can be part of; it has a copy of each.
+const MAX_ACTIVE: usize = 64;
+/// Most deletions inside of each other.
+const MAX_DELETIONS: usize = 16;
+
 struct Region<'d, 'x> {
     change: Change,
     /// Text that it removed.
@@ -98,8 +103,13 @@ pub(crate) struct Reader<'a, 'f, 'd, 'x> {
     pub around: &'a Surroundings<'a>,
     pub title: Option<&'a str>,
     pub diagnostics: &'a mut Diagnostics,
-    looks: HashMap<(bool, Option<&'d str>), Rc<ParagraphLook<'d>>>,
-    lists: Lists<'d>,
+    /// By whether they are in margins and read from right to left, and the name.
+    looks: HashMap<(bool, bool, Option<&'d str>), Rc<ParagraphLook<'d>>>,
+    /// Formats of master pages that were read, and whether they read from right to left.
+    pub page_formats: HashMap<Option<&'d str>, (Section, bool)>,
+    /// Bytes that content takes of which there are several copies.
+    memory: u64,
+    lists: Lists<'d, 'x>,
     pub bullets: HashMap<u32, Arc<Drawing>>,
     note_rules: [NoteRule<'d>; 2],
     note_counts: [u32; 2],
@@ -154,6 +164,8 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
             title,
             diagnostics,
             looks: HashMap::new(),
+            page_formats: HashMap::new(),
+            memory: 0,
             lists: Lists::new(),
             bullets: HashMap::new(),
             note_rules: note_rules(masters),
@@ -263,10 +275,32 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
         Ok(())
     }
 
+    /// Whether the text is in a header or footer, whose styles have names of their own.
+    fn in_margin(&self) -> bool {
+        std::ptr::eq(self.styles, self.all_styles[1])
+    }
+
+    /// Counts what more copies of an element take.
+    pub fn charge(&mut self, n: Node, copies: usize) -> Result<()> {
+        let sizes = n.descendants().map(|n| match n.is_text() {
+            true => n.text().map_or(0, str::len) as u64,
+            false => 256,
+        });
+        let size = sizes.sum::<u64>().saturating_mul(copies as u64);
+        self.memory = self.memory.saturating_add(size);
+        let max = self.files.limits.max_expanded_bytes;
+        match self.memory > max {
+            true => Err(Error::LimitExceeded {
+                limit: "max_expanded_bytes",
+                max,
+            }),
+            false => Ok(()),
+        }
+    }
+
     pub fn look(&mut self, name: Option<&'d str>) -> Rc<ParagraphLook<'d>> {
-        let in_margin = std::ptr::eq(self.styles, self.all_styles[1]);
         let (styles, base, rtl) = (self.styles, &self.base, self.page_rtl);
-        let known = self.looks.entry((in_margin, name));
+        let known = self.looks.entry((self.in_margin(), rtl, name));
         known
             .or_insert_with(|| Rc::new(look(styles, base, name, rtl)))
             .clone()
@@ -298,7 +332,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
                 "p" | "h" => self.paragraph(n, list.as_deref_mut(), out)?,
                 "list" => self.list(n, list.as_deref(), out)?,
                 "numbered-paragraph" => {
-                    let mut place = self.lists.enter(self.styles, n, None);
+                    let mut place = self.lists.enter(self.styles, self.in_margin(), n, None);
                     let level: usize = number(n, "text:level").unwrap_or(1);
                     place.level = level.clamp(1, MAX_LEVELS) - 1;
                     place.start = number(n, "text:start-value");
@@ -323,7 +357,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
     }
 
     fn list(&mut self, n: Node<'d, 'x>, outer: Option<&Place<'d>>, out: &mut Out) -> Result<()> {
-        let mut place = self.lists.enter(self.styles, n, outer);
+        let mut place = self.lists.enter(self.styles, self.in_margin(), n, outer);
         for n in n.children() {
             match local(n, "text") {
                 "list-item" => {
@@ -448,8 +482,10 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
             props.outline_level = Some(outline.unwrap_or(1).clamp(1, 9) - 1);
         }
         if let Some(place) = list {
+            let in_margin = self.in_margin();
             let name = Lists::style(place, look.common_list, look.own_list);
-            let levels = name.and_then(|name| Some((name, self.lists.levels(styles, name, size)?)));
+            let levels = name
+                .and_then(|name| Some((name, self.lists.levels(styles, in_margin, name, size)?)));
             let levels = levels.map(|(name, levels)| (name, levels.clone()));
             if let Some((name, levels)) = levels
                 && let Some(level) = levels.get(place.level)
@@ -457,7 +493,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
                 let is_own = look.own_list.is_some() || name != look.common_list.unwrap_or("");
                 let id = place
                     .is_item
-                    .then(|| self.lists.instance(place, name, &levels));
+                    .then(|| self.lists.instance(place, (in_margin, name, size), &levels));
                 found = Some((id, place.level, level.clone(), is_own, place.is_item));
             }
             place.is_item = false;
@@ -515,8 +551,8 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
             if let Some(id) = id {
                 props.numbering.num_id = Some(id);
                 props.numbering.level = Some(index as u8);
-                if let Some(href) = level.picture {
-                    self.bullet(id, index, href);
+                if let Some(picture) = level.picture {
+                    self.bullet(id, index, picture);
                 }
             }
         }
@@ -529,7 +565,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
     }
 
     /// Replaces the label of a level with a picture.
-    fn bullet(&mut self, id: u32, level: usize, href: &'d str) {
+    fn bullet(&mut self, id: u32, level: usize, picture: Node<'d, 'x>) {
         let list = self.lists.model.get(&id);
         let is_known = list
             .and_then(|list| list.levels.get(level)?.picture)
@@ -537,7 +573,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
         if is_known {
             return;
         }
-        let picture = self.list_picture(href);
+        let picture = self.list_picture(picture);
         let key = self.bullets.len() as u32 + 1;
         if let Some(picture) = picture
             && let Some(list) = self.lists.model.get_mut(&id)
@@ -548,13 +584,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
         }
     }
 
-    fn list_picture(&mut self, href: &'d str) -> Option<Arc<Drawing>> {
-        let styles = self.styles;
-        let mut all = styles.lists.values().flat_map(|n| n.children());
-        let n = all.find(|n| {
-            is(*n, "text:list-level-style-image")
-                && get(*n, "xlink:href").unwrap_or_default() == href
-        })?;
+    fn list_picture(&mut self, n: Node<'d, 'x>) -> Option<Arc<Drawing>> {
         let own = child(n, "style:list-level-properties");
         let size = |name| {
             let size = own.and_then(|n| get(n, name)).and_then(crate::xml::length);
@@ -644,13 +674,15 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
         if n.children().any(is_hidden) {
             return Ok(());
         }
-        let look = self.look(get(n, "text:style-name"));
+        let mut look = self.look(get(n, "text:style-name"));
         if out.is_body
             && let Some(master) = look.master
         {
             // A section with columns on it has started that page already.
             if self.started.take() != Some(n.id()) {
                 self.start_page(master, look.page_number, out)?;
+                // The page can read in the other direction.
+                look = self.look(get(n, "text:style-name"));
             }
         }
         let props = self.props(n, &look, list);
@@ -855,6 +887,16 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
                 "change-end" => self.end_change(n),
                 "change" => self.deleted_text(n, span, open, out)?,
                 "page-number" => {
+                    let is_other = matches!(get(n, "text:select-page"), Some("previous" | "next"))
+                        || number::<i32>(n, "text:page-adjust").is_some_and(|by| by != 0);
+                    if is_other {
+                        let message = "a number of another page is not brought up to date";
+                        self.approximated("odt.page-number", message);
+                        if !self.in_margin() {
+                            self.field(n, kind, span, open);
+                            continue;
+                        }
+                    }
                     let own = get(n, "style:num-format").map(format);
                     self.push(span, open, Inline::Field(FieldKind::Page(own)));
                     open.after_space = false;
@@ -865,7 +907,8 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
                     self.push(span, open, Inline::Field(FieldKind::PageCount(own)));
                     open.after_space = false;
                 }
-                "bookmark-end" | "reference-mark-end" | "soft-page-break" | "number" => {}
+                "bookmark-end" | "reference-mark-end" | "soft-page-break" | "number" | "script" => {
+                }
                 _ => self.field(n, kind, span, open),
             }
         }
@@ -1145,6 +1188,8 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
     fn start_change(&mut self, n: Node<'d, 'x>) {
         if let Some(id) = get(n, "text:change-id")
             && let Some(region) = self.changes.get(id)
+            && self.active.len() < MAX_ACTIVE
+            && self.active.iter().all(|(own, _)| *own != id)
         {
             self.active.push((id, region.change));
         }
@@ -1156,16 +1201,31 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
     }
 
     /// The region of a deletion with its text.
-    fn deletion(&self, n: Node<'d, 'x>) -> Option<(&'d str, Change, Node<'d, 'x>)> {
-        let id = get(n, "text:change-id")?;
-        let region = self.changes.get(id)?;
-        let is_inside = self.active.iter().any(|(own, _)| *own == id);
-        (!is_inside).then_some((id, region.change, region.content?))
+    fn deletion(&mut self, n: Node<'d, 'x>) -> Result<Option<(&'d str, Change, Node<'d, 'x>)>> {
+        let region = get(n, "text:change-id").and_then(|id| Some((id, self.changes.get(id)?)));
+        let Some((id, region)) = region else {
+            return Ok(None);
+        };
+        let (change, content) = (region.change, region.content);
+        let around = self.active.iter();
+        let around = around.filter(|(_, own)| own.kind == ChangeKind::Deleted);
+        let Some(content) = content.filter(|_| around.clone().all(|(own, _)| *own != id)) else {
+            return Ok(None);
+        };
+        if around.count() >= MAX_DELETIONS {
+            self.dropped(
+                "odt.change",
+                "deleted text in too many other deletions was dropped",
+            );
+            return Ok(None);
+        }
+        self.charge(content, 1)?;
+        Ok(Some((id, change, content)))
     }
 
     /// Blocks that were deleted between others.
     fn deleted_blocks(&mut self, n: Node<'d, 'x>, out: &mut Out) -> Result<()> {
-        let Some((id, change, content)) = self.deletion(n) else {
+        let Some((id, change, content)) = self.deletion(n)? else {
             return Ok(());
         };
         self.active.push((id, change));
@@ -1182,7 +1242,7 @@ impl<'a, 'f, 'd: 'a, 'x: 'd> Reader<'a, 'f, 'd, 'x> {
         open: &mut Open<'d>,
         out: &mut Out,
     ) -> Result<()> {
-        let Some((id, change, content)) = self.deletion(n) else {
+        let Some((id, change, content)) = self.deletion(n)? else {
             return Ok(());
         };
         self.active.push((id, change));

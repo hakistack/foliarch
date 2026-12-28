@@ -12,6 +12,7 @@ use foliarch_core::drawing::{Placement, Wrap};
 use foliarch_core::word::{Block, Inline, Section};
 
 use super::{DividedTable, OpenPage, Paginator};
+use crate::display::Destination;
 use crate::flow::{Column, Placed};
 use crate::lines::Obstacle;
 use crate::numbering::Counters;
@@ -30,6 +31,8 @@ pub(super) struct Checkpoint {
     endnotes: usize,
     pages: usize,
     headings: usize,
+    /// Bookmarks in the finished regions of the open page.
+    bookmarks: Vec<(String, Destination)>,
     next_number: u32,
     page_notes: (usize, u32),
     carried: Vec<Placed>,
@@ -121,6 +124,8 @@ impl Replay {
 
 impl Paginator<'_, '_, '_> {
     pub(super) fn checkpoint(&self, block: usize, column: &Column) -> Checkpoint {
+        let own = self.bookmarks.iter();
+        let bookmarks = own.filter(|(_, target)| target.page == self.pages.count);
         Checkpoint {
             block,
             column: column.clone(),
@@ -131,6 +136,7 @@ impl Paginator<'_, '_, '_> {
             endnotes: self.flow.endnotes.len(),
             pages: self.pages.count,
             headings: self.headings.len(),
+            bookmarks: bookmarks.map(|(name, own)| (name.clone(), *own)).collect(),
             next_number: self.next_number,
             page_notes: self.page_notes,
             carried: self.carried.clone(),
@@ -149,6 +155,7 @@ impl Paginator<'_, '_, '_> {
         self.pages.kept.truncate(from.pages);
         self.headings.truncate(from.headings);
         self.bookmarks.retain(|_, target| target.page < from.pages);
+        self.bookmarks.extend(from.bookmarks.iter().cloned());
         self.next_number = from.next_number;
         self.page_notes = from.page_notes;
         self.carried = from.carried.clone();

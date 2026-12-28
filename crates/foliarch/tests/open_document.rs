@@ -188,6 +188,9 @@ fn values_follow_the_styles_of_their_language() {
 <number:percentage-style style:name="n4"><number:number number:decimal-places="1" number:min-decimal-places="1" number:min-integer-digits="1"/><number:text>%</number:text></number:percentage-style>
 <number:number-style style:name="n5p0" style:volatile="true"><number:number number:decimal-places="0" number:min-integer-digits="1"/></number:number-style>
 <number:number-style style:name="n5"><number:text>(</number:text><number:number number:decimal-places="0" number:min-integer-digits="1"/><number:text>)</number:text><style:map style:condition="value()&gt;=0" style:apply-style-name="n5p0"/></number:number-style>
+<number:number-style style:name="n6"><number:scientific-number number:decimal-places="0" number:min-integer-digits="1" number:min-exponent-digits="2" number:exponent-interval="3" number:forced-exponent-sign="true"/></number:number-style>
+<number:number-style style:name="n7"><number:fraction number:min-integer-digits="2" number:min-numerator-digits="1" number:min-denominator-digits="1"/></number:number-style>
+<style:style style:name="s6" style:family="table-cell" style:data-style-name="n6"/><style:style style:name="s7" style:family="table-cell" style:data-style-name="n7"/>
 <style:style style:name="s1" style:family="table-cell" style:data-style-name="n1"/><style:style style:name="s2" style:family="table-cell" style:data-style-name="n2"/><style:style style:name="s3" style:family="table-cell" style:data-style-name="n3"/><style:style style:name="s4" style:family="table-cell" style:data-style-name="n4"/><style:style style:name="s5" style:family="table-cell" style:data-style-name="n5"/>"#;
     let styled = |style: u32| format!(r#"table:style-name="s{style}""#);
     let cells = [
@@ -201,6 +204,8 @@ fn values_follow_the_styles_of_their_language() {
         number(&styled(4), "0.125"),
         number(&styled(5), "7"),
         number(&styled(5), "-7"),
+        number(&styled(6), "12000"),
+        number(&styled(7), "1.25"),
         r#"<table:table-cell office:value-type="boolean" office:boolean-value="true"/>"#.into(),
     ];
     let book = Ods {
@@ -210,7 +215,7 @@ fn values_follow_the_styles_of_their_language() {
     // Decimals that are not needed go with their sign.
     assert_eq!(
         book.text(),
-        "1.234,50\t3\t3.25\t4. März 2026\t12.5%\t7\t(7)\tTRUE"
+        "1.234,50\t3\t3.25\t4. März 2026\t12.5%\t7\t(7)\t12E+03\t01 1/4\tTRUE"
     );
 }
 
@@ -323,9 +328,10 @@ fn formulas_without_a_result_are_calculated() {
         formula("of:=[$S.A1]*2", ""),
         // A stored result counts.
         formula("of:=1+1", r#"office:value-type="float" office:value="5""#),
+        formula("of:=IFERROR(#DIV/0!;7)", ""),
     ];
     let book = Ods::new(r#"table:name="S""#, &row("", &cells.concat()));
-    assert_eq!(book.text(), "2\t3\t9\t4\t5");
+    assert_eq!(book.text(), "2\t3\t9\t4\t5\t7");
 }
 
 #[test]

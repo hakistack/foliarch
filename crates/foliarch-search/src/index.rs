@@ -1,6 +1,7 @@
 //! The documents and where their words are.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -58,6 +59,15 @@ pub struct Index {
     /// Documents that were removed or replaced.
     pub(crate) removed: Vec<u32>,
     removed_text: usize,
+}
+
+impl fmt::Debug for Index {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Index")
+            .field("fields", &self.fields)
+            .field("documents", &self.ids.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// A document that has a word, and the lowest weight of a field or page where it is.

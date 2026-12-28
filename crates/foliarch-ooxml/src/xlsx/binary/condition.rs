@@ -65,6 +65,7 @@ struct Content {
     /// bars.
     is_addition: bool,
     is_icons: bool,
+    is_closed: bool,
 }
 
 /// The identifier of a data bar that has a newer version.
@@ -211,7 +212,10 @@ impl Facts {
             out.0.push_str(change.map_or("", String::as_str));
             out.close("dxf");
         }
-        out.0.push_str(&content.drawing.0);
+        // It can end in the middle of one.
+        if content.is_closed {
+            out.0.push_str(&content.drawing.0);
+        }
         if let Some(id) = newer {
             out.tag("extLst").open();
             out.tag("id").text(id);
@@ -287,6 +291,7 @@ impl Facts {
                 own.drawing.0.push_str(&own.limits.0);
                 own.drawing.0.push_str(&own.colors.0);
                 own.drawing.close(name);
+                own.is_closed = true;
             }
             471 | 1050 => self.limit(bytes, base, id == 1050, own)?,
             564 => color(&mut bytes, "color", &mut own.colors)?,

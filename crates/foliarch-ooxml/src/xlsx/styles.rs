@@ -100,10 +100,10 @@ impl Styles {
         let borders: Vec<_> = list("borders", "border")
             .map(|n| lines(n, colors))
             .collect();
-        let codes: HashMap<i32, &str> = list("numFmts", "numFmt")
+        let codes: HashMap<i32, Arc<str>> = list("numFmts", "numFmt")
             .filter_map(|n| {
                 let id = n.attribute("numFmtId").and_then(integer)?;
-                Some((id, n.attribute("formatCode")?))
+                Some((id, n.attribute("formatCode")?.into()))
             })
             .collect();
         let format = |n: Node| {
@@ -117,8 +117,8 @@ impl Styles {
                     .cloned()
                     .unwrap_or_default(),
                 number: match codes.get(&number) {
-                    Some(code) => (*code).to_owned(),
-                    None => built_in(number).to_owned(),
+                    Some(code) => code.clone(),
+                    None => built_in(number).into(),
                 },
                 fill: fills.get(index("fillId")).copied().flatten(),
                 borders,
@@ -173,7 +173,7 @@ impl Styles {
             font: child(node, "font")
                 .map(|n| font(n, colors))
                 .unwrap_or_default(),
-            number: number.map(str::to_owned),
+            number: number.map(Into::into),
             fill: child(node, "fill").and_then(|n| {
                 // Here the second colour is that of the whole cell, unless
                 // there is a pattern.

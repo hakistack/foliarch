@@ -3,7 +3,7 @@
 use foliarch_core::drawing::{Fill, LineCap, Stroke, Table, TableCell, TableLine, TableRow};
 use foliarch_core::geometry::WHOLE;
 use foliarch_core::word::{Border, BorderStyle};
-use foliarch_core::{Result, Twips};
+use foliarch_core::{DiagnosticKind, Result, Twips};
 use roxmltree::Node;
 
 use crate::graphic::{GRAPHIC, Look};
@@ -16,6 +16,8 @@ use crate::xml::{child, color, get, is, is_true, length, local};
 const CELL: &str = "style:table-cell-properties";
 /// Most columns and rows, whatever a document repeats.
 const MOST: u32 = 1000;
+/// Most cells. PowerPoint has at most 75 rows and columns.
+const MAX_CELLS: usize = 50_000;
 
 /// What a table says about the cells at its edges.
 struct Design<'d, 'x> {
@@ -105,8 +107,9 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
             usual.extend(std::iter::repeat_n(name, count));
         }
         let missing = columns.iter().filter(|width| width.is_none()).count();
-        let known: i32 = columns.iter().flatten().map(|width| width.0).sum();
-        let share = (twips(area[2]).0 - known).max(0) / missing.max(1) as i32;
+        let known = columns.iter().flatten().map(|width| width.0);
+        let known = known.fold(0, i32::saturating_add);
+        let share = twips(area[2]).0.saturating_sub(known).max(0) / missing.max(1) as i32;
         let columns: Vec<_> = columns
             .into_iter()
             .map(|width| width.unwrap_or(Twips(share)))
@@ -114,6 +117,15 @@ impl<'a, 'd: 'a, 'x: 'd> Objects<'a, '_, 'd, 'x> {
 
         let mut all = Vec::new();
         rows(n, &mut all);
+        let most = MAX_CELLS / columns.len().max(1);
+        if all.len() > most {
+            all.truncate(most);
+            self.diagnostics.report(
+                DiagnosticKind::Unsupported,
+                "odp.table",
+                format!("the rows of a table after the first {most} were dropped"),
+            );
+        }
         let size = [all.len(), columns.len()];
         let [first_row, _, first_column, ..] = design.uses;
         let mut out = Table {

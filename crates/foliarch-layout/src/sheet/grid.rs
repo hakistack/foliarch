@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use foliarch_core::Result;
 use foliarch_core::sheet::{
     Cell, CellFormat, CellRange, CellValue, ColumnWidth, HorizontalAlign, MAX_COLUMNS, MAX_ROWS,
-    Sheet, Workbook,
+    Sheet, Sparkline, Workbook,
 };
 
 use crate::shape::mixes_scripts;
@@ -188,6 +188,8 @@ pub(super) struct Grid<'b> {
     pub rows: Axis,
     merges: Merges<'b>,
     pub looks: Looks<'b>,
+    /// By the first row of their cells, and how many rows the cells of one have at most.
+    sparklines: (BTreeMap<u32, Vec<&'b Sparkline>>, u32),
 }
 
 impl<'b> Grid<'b> {
@@ -225,9 +227,22 @@ impl<'b> Grid<'b> {
             rows: Axis::new(0, []),
             merges: Merges::new(&sheet.merges),
             looks: Looks::new(book, sheet),
+            sparklines: Default::default(),
         };
         out.rows = out.row_sizes(composer)?;
+        for own in &sheet.sparklines {
+            let cells = out.cells(own.row, own.column);
+            out.sparklines.0.entry(cells.top).or_default().push(own);
+            out.sparklines.1 = out.sparklines.1.max(cells.bottom - cells.top);
+        }
         Ok(out)
+    }
+
+    /// The sparklines that can be in these rows.
+    pub fn sparklines(&self, (first, last): (u32, u32)) -> impl Iterator<Item = &'b Sparkline> {
+        let (all, tallest) = &self.sparklines;
+        let shown = all.range(first.saturating_sub(*tallest)..=last);
+        shown.flat_map(|(_, own)| own.iter().copied())
     }
 
     pub fn cell(&self, row: u32, column: u32) -> Option<&'b Cell> {
@@ -307,10 +322,19 @@ impl<'b> Grid<'b> {
         };
 
         // What columns ask for in rows without cells there.
-        let mut spans: Vec<_> = sheet.columns.iter().collect();
-        spans.retain(|span| usual(span.format) > least);
-        spans.sort_by_key(|span| std::cmp::Reverse(usual(span.format)));
-        let empty = spans.first().map_or(least, |span| usual(span.format));
+        let mut spans: Vec<(u32, u32, i32)> = Vec::new();
+        for span in &sheet.columns {
+            let height = usual(span.format);
+            match spans.last_mut() {
+                Some((_, last, same)) if *last + 1 == span.first && *same == height => {
+                    *last = span.last;
+                }
+                _ if height > least => spans.push((span.first, span.last, height)),
+                _ => {}
+            }
+        }
+        spans.sort_by_key(|(.., height)| std::cmp::Reverse(*height));
+        let empty = spans.first().map_or(least, |(.., height)| *height);
 
         let mut needed: BTreeMap<u32, i32> = BTreeMap::new();
         let mut cells = sheet.cells.iter().peekable();
@@ -318,6 +342,7 @@ impl<'b> Grid<'b> {
             if row.hidden || row.is_fixed {
                 continue;
             }
+            composer.flow.check_time()?;
             let mut height = least;
             let mut counts = vec![0; spans.len()];
             let conditions = sheet.conditions.iter().filter(|_| sheet.keeps_heights);
@@ -328,8 +353,8 @@ impl<'b> Grid<'b> {
                 if own != index {
                     continue;
                 }
-                for (span, count) in spans.iter().zip(&mut counts) {
-                    *count += u32::from((span.first..=span.last).contains(column));
+                for ((first, last, _), count) in spans.iter().zip(&mut counts) {
+                    *count += u32::from((*first..=*last).contains(column));
                 }
                 let merge = self.merge(*index, *column);
                 if merge.is_some_and(|m| m.bottom > m.top || m.left != *column || m.top != *index) {
@@ -348,8 +373,8 @@ impl<'b> Grid<'b> {
                 None => {
                     let mut spans = spans.iter().zip(&counts);
                     // The rest of a column format is behind the cells.
-                    let open = spans.find(|(span, count)| span.last - span.first + 1 > **count);
-                    height = height.max(open.map_or(0, |(span, _)| usual(span.format)));
+                    let open = spans.find(|((first, last, _), count)| last - first + 1 > **count);
+                    height = height.max(open.map_or(0, |((.., own), _)| *own));
                 }
             }
             needed.insert(*index, height.min(MAX_HEIGHT));
@@ -459,21 +484,14 @@ impl<'b> Grid<'b> {
     pub fn used_part(&self, area: &CellRange) -> Option<CellRange> {
         let sheet = self.sheet;
         // Formats that look the same get the same number, and invisible ones 0.
-        let mut looks: Vec<&CellFormat> = Vec::new();
+        let mut looks = HashMap::new();
         let look = |format: &'b CellFormat| {
             if !format.is_visible() {
                 return 0;
             }
-            let same = |other: &&CellFormat| {
-                other.fill == format.fill
-                    && other.borders == format.borders
-                    && other.diagonals == format.diagonals
-            };
-            let found = looks.iter().position(same);
-            1 + found.unwrap_or_else(|| {
-                looks.push(format);
-                looks.len() - 1
-            })
+            let next = looks.len() + 1;
+            let own = (format.fill, format.borders, format.diagonals);
+            *looks.entry(own).or_insert(next)
         };
         let looks: Vec<usize> = self.book.formats.iter().map(look).collect();
 

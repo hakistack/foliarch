@@ -154,6 +154,11 @@ impl Html {
     /// Divides the document into pages.
     ///
     /// The diagnostics tell what looks different from what the document asks for.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the document exceeds one of the limits, no font can be used, or somebody stopped the
+    /// work.
     pub fn layout<'l>(
         &self,
         fonts: &'l FontLibrary,
@@ -179,6 +184,10 @@ impl Html {
     }
 
     /// Writes the document as a PDF file. See [`Html::layout`].
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Html::layout`] does, and if the document cannot follow the standards.
     pub fn pdf(&self, fonts: &FontLibrary, limits: &Limits) -> Result<Pdf> {
         with_stack(|| {
             foliarch_pdf::write_pdf(self.standards, limits, |sink| {
@@ -189,6 +198,10 @@ impl Html {
 
     /// Returns the text of the document, with one line for each block and tabs between cells.
     /// Text that style sheets hide is absent.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the document exceeds one of the limits or somebody stopped the work.
     pub fn text(&self, fonts: &FontLibrary, limits: &Limits) -> Result<(String, Diagnostics)> {
         with_stack(|| {
             let watch = Watch::new(limits, &self.stop);

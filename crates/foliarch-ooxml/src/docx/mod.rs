@@ -39,13 +39,18 @@ use crate::package::{Package, Relationships, main_part, parse_xml, part_of_kind}
 ///
 /// Content that the model or the importer cannot represent is listed in the
 /// returned diagnostics.
+///
+/// # Errors
+///
+/// Fails if the file is damaged, is encrypted or exceeds one of the limits.
 pub fn import_docx(
     bytes: &[u8],
     limits: &Limits,
     accept_changes: bool,
 ) -> Result<(WordDocument, Diagnostics)> {
     let mut embedded_left = embedded::MAX_EMBEDDED;
-    read_document(bytes, limits, accept_changes, &mut embedded_left)
+    let mut package = Package::open(bytes, limits)?;
+    read_document(&mut package, accept_changes, &mut embedded_left)
 }
 
 /// Reads an equation that is not in a package: an `oMath` or `oMathPara` element
@@ -67,12 +72,11 @@ pub fn equation(markup: &str, limits: &Limits) -> Result<(Vec<Run>, Diagnostics)
 
 /// Reads a document, and up to `embedded_left` documents inside it.
 fn read_document(
-    bytes: &[u8],
-    limits: &Limits,
+    package: &mut Package,
     accept_changes: bool,
     embedded_left: &mut usize,
 ) -> Result<(WordDocument, Diagnostics)> {
-    let mut package = Package::open(bytes, limits)?;
+    let limits = package.limits();
     let root = package.relationships("")?;
     let main = main_part(&root).ok_or_else(|| Error::invalid("_rels/.rels", "no main document"))?;
     let xml = package
@@ -94,7 +98,7 @@ fn read_document(
     let mut note_rules = NoteRules::default();
     let mut shows_background = false;
     let mut part = |rels: &Relationships, kind, ctx: &mut Context, read: Reader| {
-        read_optional(&mut package, limits, rels, kind, ctx, read)
+        read_optional(package, limits, rels, kind, ctx, read)
     };
     part(&root, "core-properties", &mut ctx, &mut |n, _| {
         out.metadata = metadata(n);
@@ -150,7 +154,7 @@ fn read_document(
     let mut note_xml = [None, None];
     let kinds = ["footnotes", "endnotes"];
     for (xml, kind) in note_xml.iter_mut().zip(kinds) {
-        *xml = notes::read_part(&mut package, &relationships, kind, &mut ctx)?;
+        *xml = notes::read_part(package, &relationships, kind, &mut ctx)?;
     }
     let mut note_docs = [None, None];
     for (doc, xml) in note_docs.iter_mut().zip(&note_xml) {
@@ -162,16 +166,13 @@ fn read_document(
         }
     }
 
-    let mut reader = BodyReader::new(&mut package, limits, ctx);
+    let mut reader = BodyReader::new(package, limits, ctx);
     reader.relationships = relationships.clone();
     reader.note_rules = note_rules;
     reader.embedded_left = *embedded_left;
     reader.note_parts = note_docs.each_ref().map(|doc| {
         let (doc, relationships) = doc.as_ref()?;
-        Some(NotePart {
-            root: doc.root_element(),
-            relationships,
-        })
+        Some(NotePart::new(doc.root_element(), relationships))
     });
     if shows_background && let Some(n) = xml::child(doc.root_element(), "background") {
         out.background = reader.page_background(n)?;

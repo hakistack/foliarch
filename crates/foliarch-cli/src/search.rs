@@ -16,7 +16,7 @@ use jiff::tz::TimeZone;
 use serde_json::json;
 
 use crate::convert::{find_documents, parse_format};
-use crate::{EngineArgs, folder_of, processors};
+use crate::{EngineArgs, complain, folder_of, processors, say, shown};
 
 /// Fields of a document, the most important first.
 const NAME: &str = "name";
@@ -122,7 +122,7 @@ impl AddToIndex {
                     .and_then(|reading| add(&shared, embedder.as_ref(), file, &reading));
                 if let Err(error) = result {
                     failed.store(true, Ordering::Relaxed);
-                    eprintln!("{}: {error}", file.display());
+                    complain(format!("{}: {error}", file.display()));
                 }
             }
         };
@@ -133,7 +133,11 @@ impl AddToIndex {
             work();
         });
         foliarch::write_atomically(&self.index, &index.save(), true)?;
-        println!("{} documents in {}", index.len(), self.index.display());
+        say(format!(
+            "{} documents in {}",
+            index.len(),
+            self.index.display()
+        ));
         Ok(match failed.into_inner() {
             true => ExitCode::FAILURE,
             false => ExitCode::SUCCESS,
@@ -287,20 +291,6 @@ impl Search {
     }
 }
 
-/// Text for one line, without the codes that control a terminal, which documents of
-/// strangers can hold.
-fn shown(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        match c.is_whitespace() || c.is_control() {
-            true if out.ends_with(' ') => {}
-            true => out.push(' '),
-            false => out.push(c),
-        }
-    }
-    out
-}
-
 /// Pages are counted from one, as people do. Areas are in points.
 fn print_json(results: &Results) {
     let hits = results.hits.iter().map(|hit| {
@@ -325,7 +315,7 @@ fn print_json(results: &Results) {
         "complete": results.complete,
         "hits": hits.collect::<Vec<_>>(),
     });
-    println!("{value:#}");
+    say(format!("{value:#}"));
 }
 
 fn print_answers_json(answers: &[Answer]) {
@@ -347,7 +337,8 @@ fn print_answers_json(answers: &[Answer]) {
             "areas": areas.collect::<Vec<_>>(),
         })
     });
-    println!("{:#}", json!({ "answers": answers.collect::<Vec<_>>() }));
+    let value = json!({ "answers": answers.collect::<Vec<_>>() });
+    say(format!("{value:#}"));
 }
 
 fn print_answers(answers: &[Answer], offset: usize) {
@@ -381,8 +372,8 @@ fn print_text(number: usize, id: &str, source: &Source, text: &str, words: &[Ran
         at = range.end;
     }
     out += &shown(&text[at..]);
-    println!("{number}. {id}{place}");
-    println!("   {}", out.trim());
+    say(format!("{number}. {}{place}", shown(id)));
+    say(format!("   {}", out.trim()));
 }
 
 fn print(results: &Results, offset: usize) {
@@ -390,8 +381,8 @@ fn print(results: &Results, offset: usize) {
         let number = offset + number + 1;
         print_text(number, &hit.id, &hit.source, &hit.snippet, &hit.highlights);
     }
-    println!(
+    say(format!(
         "{} documents, {} with all words",
         results.total, results.complete
-    );
+    ));
 }

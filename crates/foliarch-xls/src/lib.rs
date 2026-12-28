@@ -226,6 +226,13 @@ pub fn import_xls(
         .map(|(sheet, rest)| artist.sheet(rest, sheet))
         .collect();
     diagnostics.extend(artist.painter.diagnostics);
+    if book.links.is_exhausted() {
+        diagnostics.report(
+            DiagnosticKind::Unsupported,
+            "xls.formula",
+            "the formulas of a workbook are too long; the rest only has its stored results",
+        );
+    }
     drop(source);
     out.sheets = Rc::unwrap_or_clone(sheets);
     for (sheet, objects) in out.sheets.iter_mut().zip(objects) {

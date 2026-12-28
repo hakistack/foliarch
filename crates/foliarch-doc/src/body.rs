@@ -39,6 +39,9 @@ const FIELD_RESULT: u16 = 0x14;
 const FIELD_END: u16 = 0x15;
 const FIXED_HYPHEN: u16 = 0x1E;
 const SOFT_HYPHEN: u16 = 0x1F;
+/// Bytes of formatting that a document can apply. Many paragraphs and runs can share a
+/// long list of it.
+const MAX_FORMATTING: usize = 256 << 20;
 /// Separators of notes before the headers of the sections.
 const SEPARATORS: usize = 6;
 
@@ -68,6 +71,8 @@ pub(crate) struct Reader<'a> {
     pub ctx: Context,
     pub sheet: StyleSheet,
     pub drawings: Drawings<'a>,
+    /// Bytes of formatting that may still be applied.
+    formatting: usize,
     accept_changes: bool,
     around: Surroundings,
     /// Kind and number of the notes by the position that refers to them.
@@ -137,6 +142,7 @@ impl<'a> Reader<'a> {
             ctx,
             sheet,
             drawings: Drawings::new(file),
+            formatting: MAX_FORMATTING,
             accept_changes,
             around: Surroundings::default(),
             references,
@@ -264,6 +270,7 @@ impl<'a> Reader<'a> {
     /// Reads the paragraph with its mark at a position, or the end of a row.
     fn paragraph(&mut self, content: Range<u32>, mark: u32, flow: &mut Flow) {
         let (style, lists) = self.file.paragraph(mark);
+        let lists = self.affordable(lists);
         let mut props = ParagraphProps::default();
         let mut marks = ParagraphMarks::default();
         for list in lists {
@@ -357,6 +364,18 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The formatting itself, or none when the document has applied too much.
+    fn affordable<'l>(&mut self, lists: [&'l [u8]; 2]) -> [&'l [u8]; 2] {
+        let size = lists[0].len() + lists[1].len();
+        if let Some(left) = self.formatting.checked_sub(size) {
+            self.formatting = left;
+            return lists;
+        }
+        let message = "a document has too much formatting; the rest only has that of styles";
+        self.ctx.unsupported("doc.property", message);
+        [&[]; 2]
+    }
+
     /// Frame that the style of a paragraph and its parents describe.
     fn frame_of_style(&self, style: u16) -> FrameProps {
         let mut out = FrameProps::default();
@@ -397,6 +416,7 @@ impl<'a> Reader<'a> {
     /// the paragraph gives.
     fn look(&mut self, position: u32, base: &RunProps) -> Look {
         let lists = self.file.characters(position).lists;
+        let lists = self.affordable(lists);
         let mut props = RunProps::default();
         let mut marks = RunMarks::default();
         let styles = &self.sheet.styles;
@@ -490,7 +510,10 @@ impl<'a> Reader<'a> {
                         name,
                         ..Field::default()
                     };
-                    self.around.fields.0.push(field);
+                    if !self.around.fields.begin(field) {
+                        let message = "fields inside of too many others show all of their text";
+                        self.ctx.unsupported("doc.field", message);
+                    }
                     continue;
                 }
                 FIELD_RESULT => {
@@ -557,7 +580,7 @@ impl<'a> Reader<'a> {
         }
         let plain = String::from_utf16_lossy(text);
         text.clear();
-        if let Some(field) = self.around.fields.0.last_mut().filter(|f| !f.in_result) {
+        if let Some(field) = self.around.fields.innermost().filter(|f| !f.in_result) {
             field.instruction.push((plain, look.props.clone()));
             return;
         }
@@ -596,7 +619,7 @@ impl<'a> Reader<'a> {
     }
 
     fn start_result(&mut self) {
-        if let Some(field) = self.around.fields.0.last_mut() {
+        if let Some(field) = self.around.fields.innermost() {
             field.start_result(|name| {
                 let message = format!("field format {name} is written as decimal");
                 self.ctx.approximated("doc.field-format", message);
@@ -605,11 +628,11 @@ impl<'a> Reader<'a> {
     }
 
     fn end_field(&mut self, look: &Look, out: &mut Vec<Run>) {
-        let without_result = self.around.fields.0.last().is_some_and(|f| !f.in_result);
+        let without_result = self.around.fields.innermost().is_some_and(|f| !f.in_result);
         if without_result {
             self.start_result();
         }
-        let Some(field) = self.around.fields.0.pop() else {
+        let Some(field) = self.around.fields.end() else {
             return;
         };
         let new_run = |item| self.new_run(&look.props, &look.changes, item);
@@ -652,13 +675,13 @@ impl<'a> Reader<'a> {
             let data = self.file.data.get(place as usize..).unwrap_or_default();
             match form_field(data) {
                 Some(FormField::CheckBox(checked)) => {
-                    if let Some(field) = self.around.fields.0.last_mut() {
+                    if let Some(field) = self.around.fields.innermost() {
                         field.check_box = Some(checked);
                     }
                 }
                 Some(FormField::Choice(text)) => {
                     let mut around = self.around.fields.clone();
-                    around.0.pop();
+                    around.end();
                     if around.keep_content() {
                         let item = Inline::Text(text);
                         out.push(self.new_run(&look.props, &look.changes, item));
@@ -684,7 +707,7 @@ impl<'a> Reader<'a> {
 
     /// Whether the text is in a field that puts a shape into the line.
     fn in_shape_field(&self) -> bool {
-        self.around.fields.0.iter().any(|field| {
+        self.around.fields.iter().any(|field| {
             let start = field.instruction.first();
             field.name == Some("SHAPE")
                 || start.is_some_and(|(text, _)| text.trim_start().starts_with("SHAPE "))

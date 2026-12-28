@@ -598,19 +598,22 @@ impl<'b> Tested<'_, 'b> {
         let (Some(low), Some(high)) = (numbers.first(), numbers.last()) else {
             return Ok(None);
         };
-        Ok(Some(match limit {
+        // The difference of two numbers can be too large for a number.
+        let between = |low: f64, high: f64, share: f64| low * (1.0 - share) + high * share;
+        let out = match limit {
             Limit::Lowest(true) => low.min(0.0),
             Limit::Highest(true) => high.max(0.0),
             Limit::Highest(false) => *high,
-            Limit::Percent(share) => low + (high - low) * share / 100.0,
+            Limit::Percent(share) => between(*low, *high, share / 100.0),
             Limit::Percentile(share) => {
                 let place = (share / 100.0).clamp(0.0, 1.0) * (numbers.len() - 1) as f64;
                 let index = place.floor() as usize;
                 let next = numbers.get(index + 1).unwrap_or(high);
-                numbers[index] + (next - numbers[index]) * place.fract()
+                between(numbers[index], *next, place.fract())
             }
             _ => *low,
-        }))
+        };
+        Ok(Some(out).filter(|out| out.is_finite()))
     }
 
     fn color(
@@ -651,6 +654,8 @@ impl<'b> Tested<'_, 'b> {
     fn bar(&self, state: &mut State<'b>, bar: &'b DataBar, value: f64) -> Result<Bar, Unsupported> {
         let low = self.limit(state, &bar.limits[0])?.unwrap_or(0.0);
         let high = self.limit(state, &bar.limits[1])?.unwrap_or(0.0);
+        // Differences of a quarter of them are never too large.
+        let [low, high, value] = [low, high, value].map(|own| own / 4.0);
         let [least, most] = bar.lengths.map(|length| length / 100.0);
         let share = |part: f64, all: f64| if all == 0.0 { 1.0 } else { part / all };
         let (zero, length) = match bar.axis {

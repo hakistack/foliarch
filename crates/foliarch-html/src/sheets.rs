@@ -210,6 +210,9 @@ impl<'a> PageForms<'a> {
             }
             let own = style.border[side].used() + style.padding[side].at(page.size[0]);
             page.margins[side] += own;
+            if !page.margins[side].is_finite() {
+                page.margins[side] = self.usual.margins[side];
+            }
         }
         let width = page.area()[0];
         let bands = self.bands.iter().find(|(own, _)| *own == width);

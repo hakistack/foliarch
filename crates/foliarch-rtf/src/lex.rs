@@ -225,7 +225,7 @@ impl Arena {
         for (i, _) in input.iter().enumerate().filter(|(_, c)| **c == b'\\') {
             let rest = &input[i + 1..];
             let has = |name: &[u8]| rest.starts_with(name);
-            if has(b"pict") || has(b"sv") || has(b"dppolycount") {
+            if has(b"pict") || has(b"sn") || has(b"dppoly") {
                 count += 1;
             }
         }

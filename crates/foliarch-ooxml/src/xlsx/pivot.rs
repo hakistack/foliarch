@@ -293,7 +293,11 @@ pub(super) fn read(root: Node, styles: &Styles) -> Result<Option<PivotTable>, St
                         left: column,
                         right: column,
                         top: header(level),
-                        bottom: if is_total { top - 1 } else { header(level) },
+                        bottom: if is_total {
+                            top.saturating_sub(1)
+                        } else {
+                            header(level)
+                        },
                     }),
                     _ => {}
                 }

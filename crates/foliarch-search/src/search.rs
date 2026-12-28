@@ -19,6 +19,7 @@ const MAX_PLACES: usize = 100;
 
 /// What a query found.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct Results {
     /// Documents with at least one of the words.
     pub total: usize,
@@ -30,6 +31,7 @@ pub struct Results {
 
 /// A document that was found.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Hit {
     /// Its id.
     pub id: String,
@@ -59,6 +61,7 @@ pub enum Source {
 
 /// Where the words of a query are on a page.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PageHit {
     /// Which page, counted from zero.
     pub page: usize,

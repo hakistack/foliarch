@@ -127,7 +127,7 @@ impl Facts {
                 1..=18 | 62 if in_cells => match &mut place {
                     Some(place) => {
                         let start = xml.0.len();
-                        let result = self.cell((id, bytes), records, place, xml);
+                        let result = self.cell((id, bytes), records, place, xml, limits);
                         if result.is_none() {
                             xml.0.truncate(start);
                         }
@@ -194,6 +194,7 @@ impl Facts {
         records: &Records<'a>,
         place: &mut Place<'a>,
         xml: &mut Xml,
+        limits: &Limits,
     ) -> Option<()> {
         // Cells without a column are after the one before.
         let next = place.column.wrapping_add(1);
@@ -248,7 +249,7 @@ impl Facts {
             7 | 18 => Some(set("s", &bytes.u32()?.to_string())),
             62 => {
                 content.tag("is").open();
-                self.rich_text(bytes, &mut content)?;
+                self.rich_text(bytes, &mut content, limits)?;
                 content.close("is");
                 Some("inlineStr")
             }

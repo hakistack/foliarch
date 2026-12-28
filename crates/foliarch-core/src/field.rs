@@ -64,20 +64,59 @@ pub enum Gate {
     Replace(FieldKind),
 }
 
-/// The fields around a place, outermost first.
+/// Most fields around a place that count.
+const MAX_OPEN: usize = 64;
+
+/// The fields around a place.
 #[derive(Clone, Debug, Default)]
-pub struct Fields(pub Vec<Field>);
+pub struct Fields {
+    /// The outermost first.
+    open: Vec<Field>,
+    /// How many more are inside of these.
+    extra: usize,
+}
 
 impl Fields {
+    /// Starts a field. Returns `false` if too many are around it: then it only has its
+    /// end, and what it contains is shown.
+    #[must_use]
+    pub fn begin(&mut self, field: Field) -> bool {
+        let fits = self.open.len() < MAX_OPEN;
+        match fits {
+            true => self.open.push(field),
+            false => self.extra += 1,
+        }
+        fits
+    }
+
+    /// The innermost field, unless it is one too many.
+    pub fn innermost(&mut self) -> Option<&mut Field> {
+        self.open.last_mut().filter(|_| self.extra == 0)
+    }
+
+    /// Ends the innermost field and returns it, unless it is one too many.
+    pub fn end(&mut self) -> Option<Field> {
+        if self.extra > 0 {
+            self.extra -= 1;
+            return None;
+        }
+        self.open.pop()
+    }
+
+    /// The fields, outermost first.
+    pub fn iter(&self) -> std::slice::Iter<'_, Field> {
+        self.open.iter()
+    }
+
     /// Whether content here is shown, and not hidden or replaced.
     pub fn keep_content(&self) -> bool {
-        !self.0.iter().any(Field::blocks)
+        !self.open.iter().any(Field::blocks)
     }
 
     /// Decides about the next content. Its value replaces the first content of
     /// a computed field.
     pub fn gate(&mut self) -> Gate {
-        match self.0.iter_mut().find(|field| field.blocks()) {
+        match self.open.iter_mut().find(|field| field.blocks()) {
             None => Gate::Keep,
             Some(field) => match field.computed {
                 Some(kind) if field.in_result && !field.emitted => {
@@ -91,12 +130,14 @@ impl Fields {
 
     /// Whether the content belongs to the entries of an index.
     pub fn in_index(&self) -> bool {
-        self.0.iter().any(|field| field.is_index && field.in_result)
+        self.open
+            .iter()
+            .any(|field| field.is_index && field.in_result)
     }
 
     /// The link of the innermost field that has one.
     pub fn link(&self) -> Option<&Arc<LinkTarget>> {
-        self.0.iter().rev().find_map(|field| field.link.as_ref())
+        self.open.iter().rev().find_map(|field| field.link.as_ref())
     }
 }
 

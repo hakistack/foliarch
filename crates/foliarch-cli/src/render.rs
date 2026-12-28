@@ -1,7 +1,7 @@
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use clap::{Args, Subcommand};
 use foliarch::html::{self, Page};
@@ -12,7 +12,9 @@ use foliarch::{
 use serde_json::{Value, json};
 
 use crate::convert::{parse_format, parse_moment};
-use crate::{EngineArgs, diagnostics_json, folder_of, local_time, print_diagnostics};
+use crate::{
+    EngineArgs, complain, diagnostics_json, folder_of, local_time, print_diagnostics, put, say,
+};
 
 /// Millimetres in points.
 const MILLIMETRE: f32 = 72.0 / 25.4;
@@ -41,7 +43,7 @@ pub(crate) struct Render {
     #[arg(long, value_name = "SIZE", value_parser = parse_page)]
     page_size: Option<Page>,
     /// Margins of the pages in millimetres, unless a style sheet says them [default: 10].
-    #[arg(long, value_name = "MM")]
+    #[arg(long, value_name = "MM", value_parser = parse_margin)]
     margin: Option<f32>,
     #[command(flatten)]
     templates: TemplateArgs,
@@ -108,6 +110,12 @@ fn parse_page(text: &str) -> Result<Page, String> {
     html::page(text).ok_or_else(|| message.into())
 }
 
+fn parse_margin(text: &str) -> Result<f32, String> {
+    let margin = text.parse().ok();
+    let margin = margin.filter(|own: &f32| (0.0..=5000.0).contains(own));
+    margin.ok_or_else(|| "expected millimetres, such as 12.5".into())
+}
+
 /// A compiled template.
 enum Source {
     Html(Template),
@@ -121,23 +129,24 @@ fn is_word(template: &Path) -> bool {
 }
 
 impl TemplateArgs {
-    fn load(&self, template: &Path, timeout: Option<u32>) -> Result<Source> {
+    fn load(&self, template: &Path, engine: &Engine) -> Result<Source> {
         let folder = self
             .assets
             .as_deref()
             .unwrap_or_else(|| folder_of(template));
         let mut templates = Templates::new()
             .sources(Sources::new().folder(folder))
+            .limits(engine.limits().clone())
             .allow_missing(self.allow_missing)
             .allow_raw_html(self.allow_raw_html);
         if let Some(now) = self.now.or_else(local_time) {
             templates = templates.now(now);
         }
-        if let Some(seconds) = timeout {
-            templates = templates.timeout(Duration::from_secs(seconds.into()));
+        if let Some(max) = engine.limits().max_duration {
+            templates = templates.timeout(max);
         }
         // The template itself can be anywhere, as whoever types the command names it.
-        let text = std::fs::read(template)?;
+        let text = engine.read(template)?;
         let name = template.to_string_lossy();
         if is_word(template) {
             return templates.compile_word(&name, &text).map(Source::Word);
@@ -198,12 +207,12 @@ impl Render {
         let (to, jobs) = match self.plan() {
             Ok(plan) => plan,
             Err(message) => {
-                eprintln!("error: {message}");
+                complain(format!("error: {message}"));
                 return ExitCode::from(2);
             }
         };
         let engine = self.engine.build();
-        let template = match self.templates.load(&self.template, self.engine.timeout) {
+        let template = match self.templates.load(&self.template, &engine) {
             Ok(template) => template,
             Err(error) => {
                 self.print(None, None, to, &Err(error));
@@ -222,7 +231,7 @@ impl Render {
                             }
                             write_atomically(output, &done.bytes, self.overwrite)?;
                         }
-                        None => std::io::stdout().write_all(&done.bytes)?,
+                        None => put(&done.bytes)?,
                     }
                     Ok(done)
                 });
@@ -246,6 +255,13 @@ impl Render {
         if to != Format::Pdf && to != other {
             return Err(format!(
                 "this template cannot become {to}, only pdf or {other}"
+            ));
+        }
+        if to != Format::Pdf
+            && (self.pdf_standard.is_some() || self.page_size.is_some() || self.margin.is_some())
+        {
+            return Err(format!(
+                "--pdf-standard, --page-size and --margin are for PDF files, not for {to}"
             ));
         }
         if is_word && (self.page_size.is_some() || self.margin.is_some()) {
@@ -357,9 +373,9 @@ impl Render {
         if self.json {
             let value = match result {
                 Ok(done) => json!({
-                    "input": self.template,
-                    "data": data,
-                    "output": output,
+                    "input": self.template.to_string_lossy(),
+                    "data": data.map(Path::to_string_lossy),
+                    "output": output.map(Path::to_string_lossy),
                     "ok": true,
                     "to": to.extension(),
                     "pages": done.pages,
@@ -369,7 +385,7 @@ impl Render {
                 }),
                 Err(error) => failure(&self.template, data, error),
             };
-            println!("{value}");
+            say(value);
             return;
         }
         match (result, output) {
@@ -377,17 +393,18 @@ impl Render {
                 let pages = done
                     .pages
                     .map_or(String::new(), |pages| format!(" ({pages} pages)"));
-                println!("{} -> {}{pages}", self.template.display(), output.display());
-                print_diagnostics(&done.diagnostics, |line| println!("{line}"));
+                let template = self.template.display();
+                say(format!("{template} -> {}{pages}", output.display()));
+                print_diagnostics(&done.diagnostics, say);
             }
             (Ok(_), _) => {}
             (Err(error), _) => {
                 match data {
-                    Some(data) => eprintln!("{}: {error}", data.display()),
-                    None => eprintln!("error: {error}"),
+                    Some(data) => complain(format!("{}: {error}", data.display())),
+                    None => complain(format!("error: {error}")),
                 }
                 if let Error::Strict(found) = error {
-                    print_diagnostics(found, |line| eprintln!("{line}"));
+                    print_diagnostics(found, complain);
                 }
             }
         }
@@ -411,8 +428,8 @@ fn failure(template: &Path, data: Option<&Path>, error: &Error) -> Value {
         _ => Vec::new(),
     };
     json!({
-        "input": template,
-        "data": data,
+        "input": template.to_string_lossy(),
+        "data": data.map(Path::to_string_lossy),
         "ok": false,
         "error": error.to_string(),
         "problems": problems,
@@ -435,7 +452,7 @@ impl TemplateCommand {
         let data = data.as_ref().map(|data| model(data, &engine)).transpose()?;
         let mut code = ExitCode::SUCCESS;
         for path in templates {
-            let result = args.load(path, None).and_then(|template| {
+            let result = args.load(path, &engine).and_then(|template| {
                 match (&template, &data) {
                     (Source::Html(template), Some(data)) => drop(template.render(data)?),
                     (Source::Word(template), Some(data)) => drop(template.render(data)?),
@@ -449,17 +466,18 @@ impl TemplateCommand {
                         Source::Html(template) => template.files().collect(),
                         Source::Word(template) => vec![template.name()],
                     };
-                    println!("{}", json!({ "input": path, "ok": true, "files": files }));
+                    let path = path.to_string_lossy();
+                    say(json!({ "input": path, "ok": true, "files": files }));
                 }
-                Ok(_) => println!("{}: no mistakes", path.display()),
+                Ok(_) => say(format!("{}: no mistakes", path.display())),
                 Err(error) => {
                     code = ExitCode::FAILURE;
                     match json {
-                        true => println!("{}", failure(path, None, error)),
+                        true => say(failure(path, None, error)),
                         false => match error {
                             // Every problem says its file.
-                            Error::Template(_) => eprintln!("{error}"),
-                            _ => eprintln!("{}: {error}", path.display()),
+                            Error::Template(_) => complain(error),
+                            _ => complain(format!("{}: {error}", path.display())),
                         },
                     }
                 }

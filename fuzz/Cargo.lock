@@ -594,10 +594,8 @@ name = "foliarch-doc"
 version = "0.3.0"
 dependencies = [
  "cfb",
- "encoding_rs",
  "foliarch-art",
  "foliarch-core",
- "foliarch-image",
 ]
 
 [[package]]
@@ -628,7 +626,6 @@ dependencies = [
  "cssparser",
  "encoding_rs",
  "foliarch-core",
- "foliarch-image",
  "foliarch-layout",
  "foliarch-pdf",
  "html5ever",
@@ -728,6 +725,7 @@ name = "foliarch-pdf"
 version = "0.3.0"
 dependencies = [
  "foliarch-core",
+ "foliarch-image",
  "foliarch-layout",
  "imagesize 0.14.0",
  "krilla",
@@ -743,7 +741,6 @@ dependencies = [
  "foliarch-art",
  "foliarch-calc",
  "foliarch-core",
- "foliarch-image",
 ]
 
 [[package]]
@@ -797,7 +794,6 @@ dependencies = [
  "foliarch-art",
  "foliarch-calc",
  "foliarch-core",
- "foliarch-image",
 ]
 
 [[package]]

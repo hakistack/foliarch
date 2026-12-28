@@ -217,7 +217,7 @@ impl<'d, 'x: 'd> ShapeText<'_, 'd, 'x> {
 
     /// The format of a level in the style that a list names, or else in that of
     /// the shape.
-    fn level(&self, member: Member<'d>, size: Twips) -> Option<(Level<'d>, Node<'d, 'x>)> {
+    fn level(&self, member: Member<'d>, size: Twips) -> Option<(Level<'d, 'x>, Node<'d, 'x>)> {
         let named = member.style.and_then(|name| self.styles.lists.get(name));
         let style = named.copied().or_else(|| {
             let mut own = self.chain.properties(GRAPHIC);

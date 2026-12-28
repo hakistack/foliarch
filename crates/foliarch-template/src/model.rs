@@ -30,12 +30,20 @@ pub struct Model {
 
 impl Model {
     /// Takes the data from a Rust value.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the value has no form in JSON.
     pub fn new(data: &(impl serde::Serialize + ?Sized)) -> Result<Self> {
         let value = scribra::to_value(data).map_err(|error| wrong(error.message()))?;
         Self::from_value(&value)
     }
 
     /// Reads the data from a text in JSON.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the text is no JSON or no object.
     pub fn from_json(text: &str) -> Result<Self> {
         let value: Json = serde_json::from_str(text).map_err(wrong)?;
         Self::from_value(&value.0)

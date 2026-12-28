@@ -329,6 +329,7 @@ pub fn preset(name: &str, size: [i32; 2], adjustments: Vec<(&str, &str)>) -> Opt
 }
 
 /// Named values that formulas compute from the size of a shape.
+#[derive(Debug)]
 pub struct Guides<'a> {
     size: [f64; 2],
     values: HashMap<&'a str, f64>,
@@ -442,6 +443,7 @@ impl<'a> Guides<'a> {
 }
 
 /// Draws a path in units of its own.
+#[derive(Debug)]
 pub struct Pen {
     size: [f64; 2],
     at: [f64; 2],
@@ -524,6 +526,7 @@ impl Pen {
 }
 
 /// Draws an outline with the commands of VML, which the binary formats have too.
+#[derive(Debug)]
 pub struct VmlPen {
     size: [f64; 2],
     origin: [f64; 2],

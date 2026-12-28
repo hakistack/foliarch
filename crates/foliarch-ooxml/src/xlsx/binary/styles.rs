@@ -1,6 +1,7 @@
 //! Fonts, fills, borders and the formats of cells.
 
 use foliarch_core::excel::{LINES, PATTERNS};
+use foliarch_core::{Limits, Result};
 
 use super::write::Xml;
 use super::{Bytes, Facts, Header, Records};
@@ -297,7 +298,12 @@ const NAMES: [&str; 9] = [
 ];
 
 impl Facts {
-    pub(super) fn styles(&mut self, records: &mut Records, xml: &mut Xml) {
+    pub(super) fn styles(
+        &mut self,
+        records: &mut Records,
+        xml: &mut Xml,
+        limits: &Limits,
+    ) -> Result<()> {
         let mut lists = [const { Xml(String::new()) }; NAMES.len()];
         let [
             numbers,
@@ -421,6 +427,10 @@ impl Facts {
                 _ => Some(()),
             };
             self.known(result, "a part of the styles");
+            let lists = [
+                &*numbers, fonts, fills, borders, parents, formats, names, changes, tables,
+            ];
+            lists.into_iter().try_for_each(|own| own.check(limits))?;
         }
         if has_table {
             tables.close("tableStyle");
@@ -435,5 +445,6 @@ impl Facts {
             xml.close("colors");
         }
         xml.close("styleSheet");
+        Ok(())
     }
 }

@@ -485,7 +485,7 @@ impl<'a> ChartReader<'a, '_> {
         }
         let code = link.filter(|link| link.node.word(2) & 1 != 0);
         if let Some(link) = code {
-            out.format = self.styles.code(link.node.word(4));
+            out.format = self.styles.code(link.node.word(4)).to_string();
         } else if out.percent && !out.value {
             out.format = "0%".to_owned();
         }
@@ -611,7 +611,9 @@ impl<'a> ChartReader<'a, '_> {
             Equation {
                 formula,
                 fit,
-                format: code.map_or_else(String::new, |link| self.styles.code(link.node.word(4))),
+                format: code.map_or_else(String::new, |link| {
+                    self.styles.code(link.node.word(4)).to_string()
+                }),
                 position: label.and_then(|node| self.moved(node)),
                 props: self.letters(&[label, parts.text]),
                 frame: self.framed(frame, Part::Text),

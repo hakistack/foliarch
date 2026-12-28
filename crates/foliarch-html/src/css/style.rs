@@ -258,6 +258,8 @@ pub(crate) enum Position {
     Relative,
     Absolute,
     Fixed,
+    /// Only while the style is made, because nothing scrolls on paper.
+    Sticky,
 }
 
 /// A width or height.
@@ -413,6 +415,13 @@ pub(crate) enum Transform {
     Matrix([f32; 6]),
 }
 
+impl Transform {
+    /// Whether it does more than to move something.
+    pub fn changes_shape(&self) -> bool {
+        matches!(self, Self::Matrix(own) if own[..4] != [1.0, 0.0, 0.0, 1.0])
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BreakAround {
     Auto,
@@ -485,6 +494,8 @@ pub(crate) struct Style {
     pub outline_offset: f32,
     pub opacity: f32,
     pub transform: Vec<Transform>,
+    /// What `translate`, `rotate` and `scale` do before it.
+    pub moves: [Option<Transform>; 3],
     pub transform_origin: [Length; 2],
     pub vertical_align: VerticalAlign,
     /// Places of the lines that the element adds to its text.
@@ -624,6 +635,7 @@ impl Style {
             outline_offset: 0.0,
             opacity: 1.0,
             transform: Vec::new(),
+            moves: [None; 3],
             transform_origin: middle,
             vertical_align: VerticalAlign::Baseline,
             decoration_places: Vec::new(),
@@ -679,11 +691,20 @@ impl Style {
         self.border.map(Border::used)
     }
 
+    /// The steps that turn, move or resize it.
+    pub fn transforms(&self) -> impl Iterator<Item = &Transform> {
+        self.moves.iter().flatten().chain(&self.transform)
+    }
+
+    pub fn is_transformed(&self) -> bool {
+        self.transforms().next().is_some()
+    }
+
     /// Whether it is painted apart from what is around it, so that its content does not
     /// mix with other layers.
     pub fn is_own_layer(&self) -> bool {
         self.opacity < 1.0
-            || !self.transform.is_empty()
+            || self.is_transformed()
             || self.position == Position::Fixed
             || self.z_index.is_some() && self.position != Position::Static
     }

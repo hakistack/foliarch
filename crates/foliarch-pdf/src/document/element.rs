@@ -13,6 +13,7 @@ use super::text::Text;
 
 /// A piece of a document. Every type here becomes one by `into()`.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Element {
     /// A paragraph or heading.
     Text(Text),

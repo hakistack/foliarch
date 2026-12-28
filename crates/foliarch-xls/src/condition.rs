@@ -99,8 +99,12 @@ fn change(reader: &mut Reader, styles: &Styles) -> Option<FormatChange> {
                 let width = 1 + usize::from(take(1)?[0] & 1);
                 let bytes = take(usize::from(count) * width)?;
                 match width {
-                    1 => bytes.iter().map(|byte| char::from(*byte)).collect(),
-                    _ => foliarch_art::bytes::utf16(&bytes),
+                    1 => bytes
+                        .iter()
+                        .map(|byte| char::from(*byte))
+                        .collect::<String>()
+                        .into(),
+                    _ => foliarch_art::bytes::utf16(&bytes).into(),
                 }
             }
             false => styles.code(u16::from(take(2)?[1])),

@@ -12,8 +12,8 @@ mod read;
 mod view;
 
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
-use std::fs;
 use std::path::Path;
+use std::{fmt, fs};
 
 use foliarch_core::Error;
 use foliarch_core::scan::TextLine;
@@ -40,6 +40,14 @@ pub struct Reader {
     hand: Option<Recognizer>,
     /// Works on all pictures that are read at the same time.
     pool: ThreadPool,
+}
+
+impl fmt::Debug for Reader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reader")
+            .field("threads", &self.threads())
+            .finish_non_exhaustive()
+    }
 }
 
 /// A network that reads lines.

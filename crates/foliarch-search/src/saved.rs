@@ -122,6 +122,10 @@ impl Index {
         let mut index = Self::default();
         index.meaning.model = input.text()?.into();
         index.meaning.dimensions = input.number()? as usize;
+        // More would not fit into the sums of the products.
+        if index.meaning.dimensions > 1 << 16 {
+            return Err(invalid("its vectors are too long"));
+        }
         for _ in 0..input.number()? {
             index.fields.push(input.text()?.into());
         }

@@ -12,6 +12,7 @@ use super::reference::{list, range};
 pub type Cells = dyn Fn(&str, bool) -> Option<CellData>;
 
 /// Content of the cells that a chart refers to.
+#[derive(Debug)]
 pub struct CellData {
     /// Cells row by row.
     pub points: Vec<Point>,
@@ -48,13 +49,16 @@ impl Point {
 
 /// Cells that are read for one reference.
 const MAX_CELLS: usize = 100_000;
+/// Most areas that the names of a source stand for.
+const MAX_AREAS: usize = 10_000;
 
 /// The sheets of a workbook with what references to them need.
+#[derive(Debug)]
 pub struct Source {
     /// The sheets.
     pub sheets: Rc<Vec<Sheet>>,
     /// Number formats by the format of a cell.
-    pub numbers: Vec<String>,
+    pub numbers: Vec<std::sync::Arc<str>>,
     /// Text of names in lower case, by the sheet that they belong to.
     pub names: HashMap<(Option<usize>, String), String>,
 }
@@ -121,7 +125,7 @@ impl Source {
                     if let Some(cell) = cell.filter(|cell| !cell.value.is_empty())
                         && out.format.is_none()
                     {
-                        out.format = self.numbers.get(cell.format).cloned();
+                        out.format = self.numbers.get(cell.format).map(|own| own.to_string());
                     }
                 }
             }
@@ -163,6 +167,10 @@ impl Source {
             let text = self.names.get(&(index, name.clone()));
             let text = text.or_else(|| self.names.get(&(None, name)))?;
             out.extend(self.areas(text, depth + 1)?);
+            // Names that list each other multiply.
+            if out.len() > MAX_AREAS {
+                return None;
+            }
         }
         Some(out)
     }

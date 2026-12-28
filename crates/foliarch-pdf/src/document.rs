@@ -411,6 +411,11 @@ impl Document {
     /// Content without room, a row of a table with the wrong number of cells
     /// and a link without its anchor are errors. The diagnostics tell what
     /// looks different from what was asked for, such as text in another font.
+    ///
+    /// # Errors
+    ///
+    /// Fails if content has no room, a row of a table has the wrong number of cells, a link has no
+    /// anchor, or the document exceeds one of the limits.
     pub fn layout<'l>(
         &self,
         fonts: &'l FontLibrary,
@@ -513,6 +518,10 @@ impl Document {
     }
 
     /// Writes the document as a PDF file. See [`Document::layout`].
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Document::layout`] does, and if the document cannot follow the standards.
     pub fn pdf(&self, fonts: &FontLibrary, limits: &Limits) -> Result<Pdf> {
         crate::write_pdf(self.standards, limits, |sink| {
             let (layout, diagnostics) = self.layout_to(fonts, limits, sink)?;

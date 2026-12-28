@@ -173,8 +173,12 @@ fn literal(text: &str) -> String {
         "-" | " " | ":" | "/" | "(" | ")" => text.to_owned(),
         _ => {
             // Quotes cannot stand in quotes.
-            let parts: Vec<_> = text.split('"').map(|part| format!("\"{part}\"")).collect();
-            parts.join("\\\"").replace("\"\"", "")
+            let quoted = |part: &str| match part {
+                "" => String::new(),
+                _ => format!("\"{part}\""),
+            };
+            let parts: Vec<_> = text.split('"').map(quoted).collect();
+            parts.join("\\\"")
         }
     }
 }
@@ -292,41 +296,57 @@ fn places(n: Node, name: &str, usual: usize) -> usize {
     number(n, name).unwrap_or(usual).min(MAX_PLACES)
 }
 
+/// The places of a number before the point, with texts at positions from the right.
+fn whole(n: Node, mut texts: Vec<(usize, &str)>) -> String {
+    let groups = is_true(get(n, "number:grouping"));
+    // Blanks count among the least digits, and stand before the zeros.
+    let blanks = places(n, "loext:max-blank-integer-digits", 0);
+    let least = places(n, "number:min-integer-digits", 0).max(blanks);
+    let zeros = least - blanks;
+    texts.sort_by_key(|(position, _)| std::cmp::Reverse(*position));
+    let count = match groups {
+        true => least.max(4),
+        false => least.max(1),
+    };
+    let count = match is(n, "number:scientific-number") {
+        // A sign without need for a digit would still show one there.
+        true if least == 0 && !groups && texts.is_empty() => 0,
+        true => count.max(places(n, "number:exponent-interval", 1)),
+        false => count,
+    };
+    let widest = texts.iter().map(|(position, _)| position + 1).max();
+    let count = count.max(widest.unwrap_or(0).min(MAX_PLACES));
+    let mut out = String::new();
+    let mut texts = texts.into_iter().peekable();
+    for position in (0..count).rev() {
+        out.push(match position {
+            p if p < zeros => '0',
+            p if p < least => '?',
+            _ => '#',
+        });
+        if groups && position > 0 && position % 3 == 0 {
+            out.push(',');
+        }
+        while let Some((_, text)) = texts.next_if(|(p, _)| *p >= position) {
+            out += &literal(text);
+        }
+    }
+    out
+}
+
 /// The places of a number with its decimals.
 fn digits(n: Node) -> String {
     let groups = is_true(get(n, "number:grouping"));
     let least = places(n, "number:min-integer-digits", 0);
     let decimals: Option<usize> = number(n, "number:decimal-places");
     let is_general = decimals.is_none() && !groups && least <= 1 && is(n, "number:number");
-    let mut texts: Vec<(usize, &str)> = children(Some(n), "number:embedded-text")
+    let texts: Vec<(usize, &str)> = children(Some(n), "number:embedded-text")
         .filter_map(|n| Some((number(n, "number:position")?, n.text()?)))
         .collect();
     if is_general && texts.is_empty() {
         return "General".to_owned();
     }
-    texts.sort_by_key(|(position, _)| std::cmp::Reverse(*position));
-    let count = match groups {
-        true => least.max(4),
-        false => least.max(1),
-    };
-    let widest = texts.iter().map(|(position, _)| position + 1).max();
-    let count = count.max(widest.unwrap_or(0).min(MAX_PLACES));
-    let blanks = places(n, "loext:max-blank-integer-digits", 0);
-    let mut out = String::new();
-    let mut texts = texts.into_iter().peekable();
-    for position in (0..count).rev() {
-        out.push(match position {
-            p if p < least => '0',
-            p if p < blanks => '?',
-            _ => '#',
-        });
-        if groups && position > 0 && position % 3 == 0 {
-            out.push(',');
-        }
-        while let Some((_, text)) = texts.next_if(|(p, _)| *p >= position && position > 0) {
-            out += &literal(text);
-        }
-    }
+    let mut out = whole(n, texts);
     let decimals = decimals.unwrap_or(0).min(MAX_PLACES);
     if decimals > 0 {
         let least =
@@ -362,9 +382,7 @@ fn digits(n: Node) -> String {
 fn fraction(n: Node) -> String {
     let mut out = String::new();
     if get(n, "number:min-integer-digits").is_some() {
-        let least = places(n, "number:min-integer-digits", 0);
-        out += if least == 0 { "#" } else { "" };
-        out += &"0".repeat(least);
+        out += &whole(n, Vec::new());
         let between = get(n, "loext:integer-fraction-delimiter").unwrap_or(" ");
         out += &literal(between);
     }

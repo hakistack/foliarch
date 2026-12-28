@@ -13,6 +13,7 @@ const MOST_PROBLEMS: usize = 8;
 
 /// A level of PDF/A-2, for files that have to look the same in many years.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Archive {
     /// PDF/A-2b: the pages always look the same.
     A2b,
@@ -120,11 +121,23 @@ impl fmt::Display for Standards {
     }
 }
 
+/// Why text does not name standards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseStandardsError(String);
+
+impl fmt::Display for ParseStandardsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ParseStandardsError {}
+
 impl FromStr for Standards {
-    type Err = String;
+    type Err = ParseStandardsError;
 
     /// Reads names such as `a-2b`, `PDF/A-2b` or `a-2a,ua-1`.
-    fn from_str(text: &str) -> Result<Self, String> {
+    fn from_str(text: &str) -> Result<Self, ParseStandardsError> {
         let mut out = Self::new();
         for name in text.split(',') {
             let name = name.trim().to_ascii_lowercase();
@@ -137,13 +150,14 @@ impl FromStr for Standards {
                     continue;
                 }
                 _ => {
-                    return Err(format!(
+                    return Err(ParseStandardsError(format!(
                         "unknown PDF standard {name:?}; there are a-2b, a-2u, a-2a and ua-1"
-                    ));
+                    )));
                 }
             };
             if out.archive.is_some_and(|other| other != level) {
-                return Err("a file can only follow one level of PDF/A".into());
+                let message = "a file can only follow one level of PDF/A";
+                return Err(ParseStandardsError(message.into()));
             }
             out.archive = Some(level);
         }

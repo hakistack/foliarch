@@ -961,7 +961,7 @@ impl<'a, 'r> ChartReader<'a, 'r> {
         let formats = data.formats.iter().map(Some).chain(std::iter::repeat(None));
         let texts = data.points.iter().zip(formats).map(|(point, format)| {
             let format = format.and_then(|format| self.source.numbers.get(*format));
-            let format = format.map_or("General", String::as_str);
+            let format = format.map_or("General", |own| own);
             match point {
                 Point::Empty => String::new(),
                 Point::Number(value) => format_number(format, *value, self.date_1904),
