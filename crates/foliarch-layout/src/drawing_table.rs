@@ -71,6 +71,7 @@ impl Flow<'_, '_> {
             object.items.push(filled(whole, fill));
         }
         let mut lines = Vec::new();
+        let mut borders = Vec::new();
         for (index, row) in table.rows.iter().enumerate() {
             for cell in &row.cells {
                 let (left, top) = (across[cell.column.min(last)], down[index]);
@@ -104,7 +105,7 @@ impl Flow<'_, '_> {
                     [left, bottom, right, bottom],
                 ];
                 for (edge, stroke) in edges.into_iter().zip(cell.borders) {
-                    lines.extend(stroke.into_iter().flat_map(|line| border(area(edge), line)));
+                    borders.extend(stroke.map(|line| (area(edge), line)));
                 }
                 for (rises, stroke) in [false, true].into_iter().zip(cell.diagonals) {
                     let whole = area([left, top, right, bottom]);
@@ -112,7 +113,14 @@ impl Flow<'_, '_> {
                 }
             }
         }
+        // Of the borders that two cells give to one edge, the wider one shows, or else the later one
+        // (`TableLayouter::HasPriority` in LibreOffice's `svx/source/table/tablelayouter.cxx`).
+        borders.sort_by(|(_, a), (_, b)| a.stroke.width.total_cmp(&b.stroke.width));
         // Text and fills of other cells never cover a line.
+        let borders = borders.into_iter();
+        object
+            .items
+            .extend(borders.flat_map(|(area, line)| border(area, line)));
         object.items.append(&mut lines);
         Ok(())
     }

@@ -3,13 +3,19 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use common::{Word, close, find_words, flatten_pages, outline, word, zip};
-use foliarch::layout::{FontLibrary, Item, Layout, layout_workbook};
+use foliarch::layout::{
+    Destination, FontLibrary, FontSet, Item, Layout, Page, PageSink, layout_workbook,
+    layout_workbook_to,
+};
 use foliarch::{ConvertOptions, Engine, Error, Format, Moment};
 use foliarch_core::sheet::CellRange;
 use foliarch_core::word::{LinkTarget, Rgb};
+use foliarch_core::{Diagnostics, Limits};
+use foliarch_pdf::{Standards, export_pdf};
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -1124,5 +1130,53 @@ fn cells_are_read_once_and_as_a_whole() {
         "Section(Table[Sheet1](Head(TR(THColumn(Item)THColumn(Sum)THColumn(Note)))\
          Rows(TR(TD1x2(tall)TD1x1(goes on over the edge of the page)TD1x1())\
          TR(TD1x1(123456789.00)TD1x1(seen))TR(TD1x1(Link(last))TD2x1()))))"
+    );
+}
+
+#[test]
+fn pages_written_one_by_one_are_the_same_as_all_at_once() {
+    #[derive(Default)]
+    struct Count(usize);
+
+    impl PageSink for Count {
+        fn page(&mut self, _: Page, _: &FontSet, _: &HashMap<String, Destination>) {
+            self.0 += 1;
+        }
+
+        fn restart(&mut self) {
+            self.0 = 0;
+        }
+    }
+
+    let after =
+        format!("{SETUP}<headerFooter><oddFooter>&amp;P of &amp;N</oddFooter></headerFooter>");
+    let rows: String = (0..60)
+        .map(|i| row("", &number(0, &i.to_string())))
+        .collect();
+    let mut book = Xlsx::new("", &rows, &after);
+    book.sheets.push(book.sheets[0].clone());
+    let file = book.build();
+
+    let engine = Engine::builder().build();
+    let options = ConvertOptions::new(Format::Pdf);
+    let (book, _) = engine.read_workbook(&file, &options).unwrap();
+    let library = FontLibrary::new(true, &[""; 0]).unwrap();
+    let limits = Limits::default();
+    let (layout, _) = layout_workbook(&book, &library, &limits, false).unwrap();
+    assert!(layout.pages.len() > 4);
+    let mut found = Diagnostics::default();
+    let standards = Standards::new();
+    let expected = export_pdf(&layout, &book.metadata, standards, &limits, &mut found).unwrap();
+    let (pdf, report) = engine.convert(&file, &options).unwrap();
+    assert!(pdf == expected);
+    assert_eq!(report.pages, Some(layout.pages.len()));
+
+    // None of them stays in memory.
+    let mut count = Count::default();
+    let (rest, _) = layout_workbook_to(&book, &library, &limits, false, Some(&mut count)).unwrap();
+    assert_eq!((count.0, rest.pages.len()), (layout.pages.len(), 0));
+    assert_eq!(
+        rest.headings.last().unwrap().target,
+        layout.headings.last().unwrap().target
     );
 }

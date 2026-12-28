@@ -421,8 +421,8 @@ Known differences without a diagnostic:
 - Workbooks and presentations use the readers for themes, shapes and charts in
   `foliarch-ooxml::docx`, which should move to a module of their own. Their
   diagnostics start with `docx.` for every format.
-- The importer keeps a whole document in memory. So does the layout of workbooks and
-  presentations, and of texts with objects beside the text, notes or links to their own places.
+- The importer keeps a whole document in memory. So does the layout of presentations, and of
+  texts with objects beside the text, notes or links to their own places.
   HTML keeps its elements, and its boxes except those of rows in most long tables, but not its
   pages.
 - The time limit covers page layout only, and only HTML can be cancelled.

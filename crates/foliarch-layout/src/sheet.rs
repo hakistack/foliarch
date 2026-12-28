@@ -31,7 +31,9 @@ use foliarch_core::word::{Alignment, Border, NumberFormat, Paragraph, Rgb, WordD
 use foliarch_core::{Diagnostics, Error, Limits, Result, Twips};
 
 use crate::borders::{border_items, stroked};
-use crate::display::{Area, Destination, Group, Heading, Item, Layout, Outline, Page, is_tagged};
+use crate::display::{
+    Area, Destination, Group, Heading, Item, Layout, Outline, Page, PageSink, is_tagged,
+};
 use crate::drawing::flatten;
 use crate::flow::{Column, Flow, visible};
 use crate::fonts::{FontLibrary, FontSet};
@@ -71,6 +73,22 @@ pub fn layout_workbook<'l>(
     library: &'l FontLibrary,
     limits: &Limits,
     is_read: bool,
+) -> Result<(Layout<'l>, Diagnostics)> {
+    layout_workbook_to(book, library, limits, is_read, None)
+}
+
+/// Lays out the visible sheets of a workbook as [`layout_workbook`] does, and gives each page to
+/// the sink, if there is one, as soon as it is complete.
+///
+/// # Errors
+///
+/// Fails if the document exceeds one of the limits or no font can be used.
+pub fn layout_workbook_to<'l>(
+    book: &Workbook,
+    library: &'l FontLibrary,
+    limits: &Limits,
+    is_read: bool,
+    mut sink: Option<&mut dyn PageSink>,
 ) -> Result<(Layout<'l>, Diagnostics)> {
     let started = Instant::now();
     let check = |pages: usize| {
@@ -130,6 +148,8 @@ pub fn layout_workbook<'l>(
     }
 
     let mut pages = Vec::new();
+    // Pages so far, with those that the sink took.
+    let mut done = 0;
     let mut headings = Vec::new();
     let mut number = 1;
     // Pages since the last sheet that starts to count anew.
@@ -143,16 +163,13 @@ pub fn layout_workbook<'l>(
             headings.push(Heading {
                 level: 0,
                 text: grid.sheet.name.clone(),
-                target: Destination {
-                    page: pages.len(),
-                    y: 0.0,
-                },
+                target: Destination { page: done, y: 0.0 },
             });
         }
         let mut reader = reader.as_mut().map(SheetReader::new);
         let objects = draw_objects(&mut composer, grid, boxes, reader.as_mut())?;
         for part in parts {
-            check(pages.len())?;
+            check(done)?;
             if let Some(reader) = &mut reader {
                 reader.page(grid, part.whole);
             }
@@ -195,12 +212,17 @@ pub fn layout_workbook<'l>(
                     items,
                 })];
             }
-            pages.push(Page {
+            let page = Page {
                 width: print.paper[0],
                 height: print.paper[1],
                 number,
                 items,
-            });
+            };
+            match &mut sink {
+                Some(sink) => sink.page(page, &composer.flow.fonts, &HashMap::new()),
+                None => pages.push(page),
+            }
+            done += 1;
             number += 1;
             position += 1;
         }
@@ -210,7 +232,7 @@ pub fn layout_workbook<'l>(
         let found = grid.looks.take_diagnostics();
         composer.flow.diagnostics.extend(found);
     }
-    if pages.is_empty() {
+    if done == 0 {
         let print = book.sheets.first().map(|sheet| sheet.print.clone());
         let [width, height] = print.unwrap_or_default().paper;
         pages.push(Page {

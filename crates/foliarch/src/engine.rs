@@ -13,8 +13,8 @@ use foliarch_core::word::{Metadata, WordDocument};
 use foliarch_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use foliarch_layout::{
     FontLibrary, Layout, layout_presentation, layout_scan, layout_word, layout_word_to,
-    layout_workbook, presentation_text, read_structure, scan_text, slides_language,
-    structure::Structure, word_text, workbook_text,
+    layout_workbook, layout_workbook_to, presentation_text, read_structure, scan_text,
+    slides_language, structure::Structure, word_text, workbook_text,
 };
 use foliarch_ocr::Reader;
 use foliarch_pdf::{Standards, document::Pdf};
@@ -399,6 +399,17 @@ impl Engine {
             _ if let Document::Word(doc) = &mut doc => {
                 options.describe(&mut doc.metadata);
                 let pdf = self.write_word(doc, standards)?;
+                diagnostics.extend(pdf.diagnostics);
+                (pdf.bytes, Some(pdf.pages))
+            }
+            _ if let Document::Workbook(book) = &mut doc => {
+                options.describe(&mut book.metadata);
+                let is_read = standards.needs_structure();
+                let (fonts, limits) = (self.fonts()?, self.limits());
+                let pdf = foliarch_pdf::write_pdf(standards, limits, |sink| {
+                    let (layout, found) = layout_workbook_to(book, fonts, limits, is_read, sink)?;
+                    Ok((layout, book.metadata.clone(), found))
+                })?;
                 diagnostics.extend(pdf.diagnostics);
                 (pdf.bytes, Some(pdf.pages))
             }
