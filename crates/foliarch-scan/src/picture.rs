@@ -42,6 +42,8 @@ pub fn import_picture(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) ->
             size: size.map(|v| Twips((v * factor).round().max(20.0) as i32)),
             picture: PagePicture::File(file.into(), orientation),
             lines: Vec::new(),
+            header: 0,
+            footer: 0,
             tables: Vec::new(),
             is_unread: reader.is_none(),
         });

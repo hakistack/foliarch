@@ -187,20 +187,24 @@ hayro and read. Several pages are read at once, and all share the threads of the
 `foliarch-ocr` works in four steps, and spends time only where a page needs it:
 
 1. `detect.rs` leaves out the empty edges of the page, lets a network mark the pixels of
-   lines and puts a rectangle around each group of them, in any direction. A line that makes no sense and is unusually
-   high, such as one with a signature over it, is divided at the surest pixels.
+   lines and puts a rectangle around each group of them, in any direction. A line that makes
+   no sense and is unusually high, such as one with a signature over it, is divided at the
+   surest pixels.
 2. `read.rs` cuts the lines out and lets a small network read them. A larger one reads
    words with a doubtful letter again, together with their neighbours. A letter is as sure as
    the network is at its surest place, not at its edge, where it wavers. Words that
    are still doubtful go to a third one that has learned from handwriting, whose reading
    stays unless it is clearly less sure. Lines that make little sense are also tried upside down.
-3. `tables.rs` lets a network say where tables are. `table.rs` finds their columns as the
+3. A network says where tables, headers and footers are. `margins.rs` takes the lines of
+   headers and footers out if they are at the edge of the page and apart from the text.
+   `table.rs` finds the columns of tables as the
    cheapest cuts through the gaps between phrases, and their cells from drawn lines and
    from how the text goes on. Ink that no line of text has is read once more, because the
    first network passes over single digits. Columns of prose that look like a table are
    given back.
 4. `order.rs` finds the order of reading from the rectangles alone: rows of tables,
-   blocks, bands and columns. The text of PDF files goes through the same step.
+   blocks, bands and columns. The header comes first and the footer last. The text
+   of PDF files goes through the same step.
 
 ## Questions compare vectors
 

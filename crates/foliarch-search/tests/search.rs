@@ -351,6 +351,8 @@ fn a_hit_shows_where_the_words_are_on_a_scan() {
         size: [Twips(12_000), Twips(16_000)],
         picture: PagePicture::File([].into(), Default::default()),
         lines,
+        header: 0,
+        footer: 0,
         tables: Vec::new(),
         is_unread: false,
     };

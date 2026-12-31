@@ -206,8 +206,8 @@ foliarch search archive.idx 'contrato arendamiento'
 ```
 
 A scan becomes a PDF file that looks the same and can be searched, or an HTML file with its
-tables, in which doubtful words are marked. The index finds words in spite
-of typing errors, missing accents and letters that a scan mixes up. With a second model, `--ask`
+tables, in which headers and footers are apart from the text and doubtful words are marked. The
+index finds words in spite of typing errors, missing accents and letters that a scan mixes up. With a second model, `--ask`
 finds the passages that fit a question, also in another language.
 
 The models are separate files, and Foliarch never downloads anything on its own. They read print

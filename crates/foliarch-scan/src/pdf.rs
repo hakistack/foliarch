@@ -88,6 +88,8 @@ pub fn import_pdf(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Res
                 has_text,
             },
             lines: scaled(content.lines(), unit),
+            header: 0,
+            footer: 0,
             tables: Vec::new(),
             is_unread: !has_text && reader.is_none(),
         });

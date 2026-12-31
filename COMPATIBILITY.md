@@ -99,7 +99,7 @@ Recognised but not readable: txt.
 |---|---|---|
 | validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, Word documents with PDF files that Word wrote, and HTML with Chrome | 90 |
 | supported | Implemented and compared with LibreOffice on the reference corpus, or HTML with Chrome; no test of its own | 6 |
-| partial | Works with the listed limitations | 28 |
+| partial | Works with the listed limitations | 29 |
 | experimental | Implemented, but not compared with a reference | 1 |
 | missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 10 |
 
@@ -226,6 +226,7 @@ Recognised but not readable: txt.
 | Scans | Text of PDF files | validated | In the order of reading, with tabs between the cells of a row and a form feed between pages. Hebrew and Arabic lines are turned around, but not their letters with special forms. Vertical text is not joined |
 | Scans | Text in scanned pages and pictures | partial | With the models that tools/ocr_models.py downloads; without them it is reported as unread. Latin letters, Chinese and Japanese; Cyrillic, Greek, Korean and Arabic are not read. Handwriting is read only in part, ¡ is mostly missing, and marks in boxes can come out as letters |
 | Scans | Tables in scanned pages and pictures | partial | As HTML with joined cells, and as plain text with tabs. Not in PDF files that have text of their own. Lists in several columns and letterheads can come out as a table, and tables that are turned against the rest of the page are not found |
+| Scans | Headers, footers and page numbers of scanned pages | partial | In elements of their own in HTML, and before and after the text otherwise. Not in PDF files that have text of their own. Those that are close to the text, on its side or in the middle of a page stay in it, and a footnote or a title can count as one |
 | Scans | Searchable PDF files | validated | Pages keep their appearance. Links, comments, forms, bookmarks and the protection of a PDF file that gets text are left out and reported |
 | Scans | PNG, JPEG, TIFF, BMP and GIF as pages | validated | All pages of a TIFF file, the first picture of a GIF file. Photos are turned as their Exif data say |
 | PDF | Subset fonts, text extraction, links, outline, metadata | experimental |  |

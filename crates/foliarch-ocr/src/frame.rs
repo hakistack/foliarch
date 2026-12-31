@@ -39,12 +39,20 @@ impl Frame {
 
     /// How much two frames share of the area of the smaller one.
     pub fn shares(&self, other: &Self) -> f32 {
-        let area = |frame: &Self| frame.width().max(0.0) * frame.height().max(0.0);
+        self.common(other) / self.area().min(other.area()).max(1.0)
+    }
+
+    pub fn area(&self) -> f32 {
+        self.width().max(0.0) * self.height().max(0.0)
+    }
+
+    /// The area that two frames share.
+    pub fn common(&self, other: &Self) -> f32 {
         let both = Self {
             low: [X, Y].map(|axis| self.low[axis].max(other.low[axis])),
             high: [X, Y].map(|axis| self.high[axis].min(other.high[axis])),
         };
-        area(&both) / area(self).min(area(other)).max(1.0)
+        both.area()
     }
 
     pub fn is_above(&self, other: &Self) -> bool {

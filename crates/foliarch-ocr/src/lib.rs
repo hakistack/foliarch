@@ -3,7 +3,7 @@
 //! turns and cuts out the lines, decodes what the networks say and finds the
 //! order of reading.
 //!
-//! Another small network says where tables are. Foliarch finds their rows, columns and
+//! Another small network says where tables, headers and footers are. Foliarch finds their rows, columns and
 //! joined cells in the drawn lines and in the gaps between words, and looks once more for
 //! text where a cell seems empty but has ink.
 //!
@@ -13,6 +13,7 @@
 mod areas;
 mod detect;
 mod frame;
+mod margins;
 mod order;
 mod read;
 mod rules;
@@ -32,9 +33,10 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 
 pub use order::arrange;
 
-use crate::areas::Areas;
+use crate::areas::{Areas, Kind};
 use crate::detect::Region;
 use crate::frame::Straight;
+use crate::margins::take_margins;
 use crate::order::arrange_around;
 use crate::view::View;
 
@@ -50,7 +52,7 @@ pub struct Reader {
     recognizers: Vec<Recognizer>,
     /// Knows Latin letters and has learned from handwriting.
     hand: Option<Recognizer>,
-    /// Finds tables, if its file is there.
+    /// Finds tables, headers and footers, if its file is there.
     areas: Option<Areas>,
     /// Works on all pictures that are read at the same time.
     pool: ThreadPool,
@@ -69,6 +71,10 @@ impl fmt::Debug for Reader {
 pub struct Reading {
     /// Lines in the order of reading.
     pub lines: Vec<TextLine>,
+    /// Number of lines at the start that are the header of the page.
+    pub header: usize,
+    /// Number of lines at the end that are its footer.
+    pub footer: usize,
     /// Tables, whose cells say which lines are theirs.
     pub tables: Vec<ScanTable>,
 }
@@ -84,7 +90,7 @@ impl Reader {
     /// Loads the models from a directory: `detect.onnx`, `read.onnx` with
     /// `characters.txt`, and, if they are there, `quick.onnx` with `quick.txt`
     /// `hand.onnx` with `hand.txt`, and `layout.onnx`, without which tables are only rows
-    /// of text. All pictures share the threads.
+    /// of text, and headers and footers are not told from it. All pictures share the threads.
     ///
     /// # Errors
     ///
@@ -151,14 +157,28 @@ impl Reader {
         lines.extend(self.read_upright(&view, steep)?);
         lines.retain(|line| !line.words.is_empty() && line.confidence >= MIN_CONFIDENCE);
         let straight = Straight::new(&lines);
-        let found = match &self.areas {
+        let ([header, footer], found) = match &self.areas {
             Some(areas) if !lines.is_empty() => {
-                self.find_tables(areas, &view, &straight, &mut lines)?
+                let seen = areas.look(&view, &straight)?;
+                let margins = [Kind::Header, Kind::Footer, Kind::PageNumber];
+                let margins = margins.iter().flat_map(|kind| seen.find(*kind));
+                let margins: Vec<_> = margins.map(|(_, area)| area).collect();
+                let margins = take_margins(&mut lines, seen.page(), &margins, &straight);
+                (
+                    margins,
+                    self.find_tables(&seen, &view, &straight, &mut lines)?,
+                )
             }
-            _ => Vec::new(),
+            _ => Default::default(),
         };
-        let tables = arrange_around(&mut lines, found, &straight);
-        Ok(Reading { lines, tables })
+        let mut out = Reading::default();
+        arrange_around(header, Vec::new(), &straight, &mut out.lines);
+        out.header = out.lines.len();
+        out.tables = arrange_around(lines, found, &straight, &mut out.lines);
+        let end = out.lines.len();
+        arrange_around(footer, Vec::new(), &straight, &mut out.lines);
+        out.footer = out.lines.len() - end;
+        Ok(out)
     }
 
     /// Reads lines, and once more upside down if they make little sense.

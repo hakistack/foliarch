@@ -44,8 +44,9 @@ public enum OutputFormat
     Text,
 
     /// <summary>
-    /// HTML in UTF-8, for pictures and PDF files only. Tables of pictures keep their cells, and
-    /// words that the reader doubts are in <c>mark</c> elements.
+    /// HTML in UTF-8, for pictures and PDF files only. Tables of pictures keep their cells,
+    /// words that the reader doubts are in <c>mark</c> elements, and the header and footer of
+    /// each page in <c>header</c> and <c>footer</c>.
     /// </summary>
     Html,
 }

@@ -71,6 +71,10 @@ Tables keep their cells. In plain text, tabs separate them; HTML has the rows, c
 joined cells, and marks each word that the reader doubts, with how sure it is in percent. Only
 tables in pictures are found, not yet those of PDF files that have text of their own.
 
+Headers, footers and page numbers of pictures come before and after the text of their page. HTML
+has them in `<header>` and `<footer>`, so that whoever wants only the text can leave these out.
+Now and then a caption at the edge of the page or the headline of a single article is among them.
+
 `convert` also says how many words it read and about how many of them may be wrong, and `--json`
 has both numbers under `reading`. A batch can so send only its doubtful documents to a person.
 The estimate was made for print; of handwriting, up to twice as many words are wrong as it says.

@@ -151,7 +151,7 @@ as `sheet.scale`; its columns never continue on another page.
 |---|---|
 | Handwriting | Read only in part, slanted notes and signatures hardly at all. More transcribed lines like those in forms would help most |
 | Tables of PDF files with text, and tables turned against the rest of the page | Only tables in pictures that lie like the other text are found |
-| Headers and footers of pages | They stay in the text. The network that finds tables also knows them |
+| Headers and footers of PDF files with text | Only those of pictures are told from the text |
 | Links, forms and bookmarks of PDF files that get text | Left out and reported as `pdf.extras`; an update of the file instead of a copy of its pages would keep them |
 | HEIC and WebP | The formats of many phones |
 | The Spanish `¡` | Only the reader for handwriting knows it, and it sees only doubtful words |

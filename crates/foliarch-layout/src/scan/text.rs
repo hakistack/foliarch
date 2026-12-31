@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use foliarch_core::scan::{LineGap, Scan, ScanCell, ScanPage, ScanTable, TextLine, TextWord};
 
@@ -20,7 +21,7 @@ pub fn scan_text(scan: &Scan) -> String {
             out.push('\u{C}');
         }
         let start = out.len();
-        for part in parts(page) {
+        for part in parts(page, 0..page.lines.len()) {
             match part {
                 Part::Lines(lines) => {
                     for (index, line) in lines.iter().enumerate() {
@@ -84,7 +85,7 @@ fn write_words(words: &[TextWord], out: &mut String) {
 
 /// An HTML file with the text of the pages in reading order. It has the tables with their
 /// joined cells, and marks words that the reader doubts; their title says how sure it is, in
-/// percent.
+/// percent. The header and footer of each page have elements of their own.
 pub fn scan_html(scan: &Scan) -> String {
     let words = Hyphens::new(scan);
     let mut out = String::from("<!DOCTYPE html>\n<html");
@@ -95,65 +96,22 @@ pub fn scan_html(scan: &Scan) -> String {
     }
     out.push_str(">\n<head>\n<meta charset=\"utf-8\">\n<title>");
     escape(scan.metadata.title.as_deref().unwrap_or_default(), &mut out);
-    out.push_str("</title>\n<style>table { border-collapse: collapse } td { border: 1px solid; padding: 0.2em 0.4em }</style>\n</head>\n<body>\n");
+    out.push_str("</title>\n<style>table { border-collapse: collapse } td { border: 1px solid; padding: 0.2em 0.4em } header, footer { color: #666 }</style>\n</head>\n<body>\n");
     for page in &scan.pages {
         out.push_str("<section>\n");
-        for part in parts(page) {
-            match part {
-                Part::Lines(lines) => {
-                    let paragraphs = lines.chunk_by(|_, next| next.gap != LineGap::Block);
-                    for paragraph in paragraphs {
-                        out.push_str("<p>");
-                        for (index, line) in paragraph.iter().enumerate() {
-                            let before = index.checked_sub(1).map(|index| &paragraph[index]);
-                            let is_joined =
-                                before.is_some_and(|line_before| words.joins(line_before, line));
-                            out.push_str(match line.gap {
-                                _ if index == 0 || is_joined => "",
-                                LineGap::Row => "&emsp;",
-                                _ => "<br>\n",
-                            });
-                            let next = paragraph.get(index + 1);
-                            let is_divided = next.is_some_and(|next| words.joins(line, next));
-                            write_html(&line.words, is_divided, &mut out);
-                        }
-                        out.push_str("</p>\n");
-                    }
-                }
-                Part::Table(table) => {
-                    out.push_str("<table>\n");
-                    for row in 0..table.rows {
-                        out.push_str("<tr>");
-                        for column in 0..table.columns {
-                            let covers = |cell: &&ScanCell| {
-                                cell.rows.contains(&row) && cell.columns.contains(&column)
-                            };
-                            let Some(cell) = table.cells.iter().find(covers) else {
-                                out.push_str("<td></td>");
-                                continue;
-                            };
-                            if (cell.rows.start, cell.columns.start) != (row, column) {
-                                continue;
-                            }
-                            out.push_str("<td");
-                            for (name, count) in [
-                                ("rowspan", cell.rows.len()),
-                                ("colspan", cell.columns.len()),
-                            ] {
-                                if count > 1 {
-                                    let _ = write!(out, " {name}=\"{count}\"");
-                                }
-                            }
-                            out.push('>');
-                            words.write_cell(page, cell, &mut out, |word, out| {
-                                write_word(word, &word.text, out);
-                            });
-                            out.push_str("</td>");
-                        }
-                        out.push_str("</tr>\n");
-                    }
-                    out.push_str("</table>\n");
-                }
+        let end = page.lines.len() - page.footer;
+        for (name, lines) in [
+            ("header", 0..page.header),
+            ("", page.header..end),
+            ("footer", end..page.lines.len()),
+        ] {
+            let is_named = !name.is_empty() && !lines.is_empty();
+            if is_named {
+                let _ = writeln!(out, "<{name}>");
+            }
+            words.write_html(page, lines, &mut out);
+            if is_named {
+                let _ = writeln!(out, "</{name}>");
             }
         }
         out.push_str("</section>\n");
@@ -162,7 +120,7 @@ pub fn scan_html(scan: &Scan) -> String {
     out
 }
 
-fn write_html(words: &[TextWord], is_divided: bool, out: &mut String) {
+fn write_line(words: &[TextWord], is_divided: bool, out: &mut String) {
     for (index, word) in words.iter().enumerate() {
         if index > 0 {
             out.push(' ');
@@ -203,15 +161,17 @@ enum Part<'a> {
     Table(&'a ScanTable),
 }
 
-fn parts(page: &ScanPage) -> Vec<Part<'_>> {
+/// What is in some lines of a page. No table goes on outside of them.
+fn parts(page: &ScanPage, lines: Range<usize>) -> Vec<Part<'_>> {
     let mut out = Vec::new();
-    let mut start = 0;
-    for table in &page.tables {
+    let mut start = lines.start;
+    let is_here = |table: &&ScanTable| lines.contains(&table.lines.start);
+    for table in page.tables.iter().filter(is_here) {
         out.push(Part::Lines(&page.lines[start..table.lines.start]));
         out.push(Part::Table(table));
         start = table.lines.end;
     }
-    out.push(Part::Lines(&page.lines[start..]));
+    out.push(Part::Lines(&page.lines[start..lines.end]));
     out.retain(|part| !matches!(part, Part::Lines([])));
     out
 }
@@ -248,6 +208,68 @@ impl Hyphens {
             && start.ends_with(char::is_alphabetic)
             && first.text.starts_with(char::is_lowercase)
             && !self.0.contains(&whole())
+    }
+
+    /// Writes some lines of a page as paragraphs and tables.
+    fn write_html(&self, page: &ScanPage, lines: Range<usize>, out: &mut String) {
+        for part in parts(page, lines) {
+            match part {
+                Part::Lines(lines) => {
+                    let paragraphs = lines.chunk_by(|_, next| next.gap != LineGap::Block);
+                    for paragraph in paragraphs {
+                        out.push_str("<p>");
+                        for (index, line) in paragraph.iter().enumerate() {
+                            let before = index.checked_sub(1).map(|index| &paragraph[index]);
+                            let is_joined =
+                                before.is_some_and(|line_before| self.joins(line_before, line));
+                            out.push_str(match line.gap {
+                                _ if index == 0 || is_joined => "",
+                                LineGap::Row => "&emsp;",
+                                _ => "<br>\n",
+                            });
+                            let next = paragraph.get(index + 1);
+                            let is_divided = next.is_some_and(|next| self.joins(line, next));
+                            write_line(&line.words, is_divided, out);
+                        }
+                        out.push_str("</p>\n");
+                    }
+                }
+                Part::Table(table) => {
+                    out.push_str("<table>\n");
+                    for row in 0..table.rows {
+                        out.push_str("<tr>");
+                        for column in 0..table.columns {
+                            let covers = |cell: &&ScanCell| {
+                                cell.rows.contains(&row) && cell.columns.contains(&column)
+                            };
+                            let Some(cell) = table.cells.iter().find(covers) else {
+                                out.push_str("<td></td>");
+                                continue;
+                            };
+                            if (cell.rows.start, cell.columns.start) != (row, column) {
+                                continue;
+                            }
+                            out.push_str("<td");
+                            for (name, count) in [
+                                ("rowspan", cell.rows.len()),
+                                ("colspan", cell.columns.len()),
+                            ] {
+                                if count > 1 {
+                                    let _ = write!(out, " {name}=\"{count}\"");
+                                }
+                            }
+                            out.push('>');
+                            self.write_cell(page, cell, out, |word, out| {
+                                write_word(word, &word.text, out);
+                            });
+                            out.push_str("</td>");
+                        }
+                        out.push_str("</tr>\n");
+                    }
+                    out.push_str("</table>\n");
+                }
+            }
+        }
     }
 
     /// Writes the lines of a cell as one.

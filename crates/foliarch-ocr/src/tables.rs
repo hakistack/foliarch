@@ -4,7 +4,7 @@ use foliarch_core::Error;
 use foliarch_core::scan::{LineGap, ScanCell, ScanTable, TextLine, TextWord};
 
 use crate::Reader;
-use crate::areas::Areas;
+use crate::areas::{Kind, Seen};
 use crate::detect::Region;
 use crate::frame::{Frame, Straight, X, Y};
 use crate::order::{TableLines, frames, split_off};
@@ -26,13 +26,13 @@ impl Reader {
     /// Finds the tables of a page and takes their lines out of the others.
     pub(crate) fn find_tables(
         &self,
-        areas: &Areas,
+        seen: &Seen,
         view: &View,
         straight: &Straight,
         lines: &mut Vec<TextLine>,
     ) -> Result<Vec<TableLines>, Error> {
         let mut found = Vec::new();
-        for (sure, area) in areas.tables(view, straight)? {
+        for (sure, area) in seen.find(Kind::Table) {
             let before = lines.clone();
             let mut inside = take_lines(lines, &area, straight);
             // Every cut makes two lines of one. The edge of a table cuts hardly any.

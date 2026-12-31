@@ -9,7 +9,7 @@ The script takes fixed revisions, checks them and writes what Foliarch looks for
     detect.onnx                   finds the lines
     quick.onnx, quick.txt         reads them
     read.onnx, characters.txt     reads those again that were doubtful
-    layout.onnx                   finds tables
+    layout.onnx                   finds tables, headers and footers
     hand.onnx, hand.txt           reads what is still doubtful, such as handwriting
 
 Foliarch trained the last one further and keeps it in a release. GitHub limits requests

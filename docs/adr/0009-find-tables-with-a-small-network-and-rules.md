@@ -27,6 +27,12 @@ of the area cuts more than a tenth of the lines, or the network is less than 0.5
 lines go on in the next one or stand at other heights than their neighbours. If 30% of the
 lines are numbers, length and height do not count.
 
+The same network knows headers, footers and page numbers, so these cost no time. It is seldom sure
+of them, and takes lines of the text for them, too. They count from a confidence of 0.2 on, but
+only in the upper and lower 15% of the page and with a gap to the text. Of lines that are close
+together, a third is enough for all. They are kept apart and not
+left out, because a letterhead can be the most important part of a page.
+
 ## Consequences
 
 - Results are in [BENCHMARKS.md](../../BENCHMARKS.md), for pages that were used to

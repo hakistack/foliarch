@@ -153,6 +153,8 @@ fn words_that_were_read_lie_over_their_picture() {
     };
     let scan = Scan {
         pages: vec![ScanPage {
+            header: 0,
+            footer: 0,
             lines: vec![
                 line(
                     [1000.0, 2000.0],
@@ -223,7 +225,7 @@ fn pages_of_a_pdf_2_file_get_text_too() {
 }
 
 #[test]
-fn tables_and_doubts_are_kept_as_html() {
+fn tables_doubts_and_headers_are_kept_as_html() {
     let line = |gap, words: &[(&str, f32)]| TextLine {
         start: [0.0; 2],
         length: 1000.0,
@@ -248,7 +250,10 @@ fn tables_and_doubts_are_kept_as_html() {
     let page = ScanPage {
         size: [Twips(12_000), Twips(16_000)],
         picture: PagePicture::File([].into(), Default::default()),
+        header: 1,
+        footer: 1,
         lines: vec![
+            line(LineGap::Block, &[("Report", 1.0)]),
             line(LineGap::Block, &[("R&D", 1.0), ("inter-", 1.0)]),
             line(LineGap::Line, &[("national", 1.0), ("well-", 1.0)]),
             line(
@@ -259,15 +264,16 @@ fn tables_and_doubts_are_kept_as_html() {
             line(LineGap::Line, &[("2025", 1.0)]),
             line(LineGap::Row, &[("1<2", 0.625)]),
             line(LineGap::Block, &[("End", 1.0)]),
+            line(LineGap::Block, &[("7", 1.0)]),
         ],
         tables: vec![ScanTable {
-            lines: 3..6,
+            lines: 4..7,
             rows: 2,
             columns: 3,
             cells: vec![
-                cell(0..1, 0..3, 3),
-                cell(1..2, 0..1, 4),
-                cell(1..2, 2..3, 5),
+                cell(0..1, 0..3, 4),
+                cell(1..2, 0..1, 5),
+                cell(1..2, 2..3, 6),
             ],
         }],
         is_unread: false,
@@ -277,16 +283,16 @@ fn tables_and_doubts_are_kept_as_html() {
         ..Scan::default()
     };
     // A word keeps its hyphen if it has one elsewhere, too.
-    let expected = "R&D international well-\nknown. A well-known\n\n\
-        Sales\t\t\n2025\t\t1<2\n\nEnd\n";
+    let expected = "Report\n\nR&D international well-\nknown. A well-known\n\n\
+        Sales\t\t\n2025\t\t1<2\n\nEnd\n\n7\n";
     assert_eq!(scan_text(&scan), expected);
     let html = scan_html(&scan);
     let (_, body) = html.split_once("<body>\n").unwrap();
-    let expected = "<section>\n\
+    let expected = "<section>\n<header>\n<p>Report</p>\n</header>\n\
         <p>R&amp;D international well-<br>\nknown. A well-known</p>\n\
         <table>\n<tr><td colspan=\"3\">Sales</td></tr>\n\
         <tr><td>2025</td><td></td><td><mark title=\"62%\">1&lt;2</mark></td></tr>\n</table>\n\
-        <p>End</p>\n</section>\n</body>\n</html>\n";
+        <p>End</p>\n<footer>\n<p>7</p>\n</footer>\n</section>\n</body>\n</html>\n";
     assert_eq!(body, expected);
 }
 

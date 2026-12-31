@@ -221,7 +221,8 @@ using var converter = new DocumentConverter(new ConverterSettings { ReadingModel
 // The same pages, with text that can be searched and copied
 converter.ConvertFile("scan.pdf", "searchable.pdf");
 
-// Tables with their cells, and doubtful words in <mark>
+// Tables with their cells, doubtful words in <mark>, and the header and footer of each page
+// in <header> and <footer>
 var report = converter.ConvertFile("invoice.png", "invoice.html");
 if (report.Reading is { ExpectedErrors: > 3 } reading)
     Console.WriteLine($"About {reading.ExpectedErrors:0} of {reading.Words} words may be wrong");

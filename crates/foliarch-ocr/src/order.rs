@@ -62,26 +62,29 @@ pub struct TableLines {
 /// Puts lines in the order of reading and says how they follow each other.
 pub fn arrange(lines: &mut Vec<TextLine>) {
     let straight = Straight::new(lines);
-    arrange_around(lines, Vec::new(), &straight);
+    let source = std::mem::take(lines);
+    arrange_around(source, Vec::new(), &straight, lines);
 }
 
-/// Puts lines and tables between them in the order of reading. The tables that it gives
-/// count the lines of the page.
+/// Adds lines and tables between them to those of a page, in the order of reading. The tables
+/// that it gives count the lines of the page.
 pub fn arrange_around(
-    lines: &mut Vec<TextLine>,
+    mut source: Vec<TextLine>,
     tables: Vec<TableLines>,
     straight: &Straight,
+    lines: &mut Vec<TextLine>,
 ) -> Vec<ScanTable> {
     let mut found = Vec::new();
-    if lines.len() > MAX_LINES {
+    if source.len() > MAX_LINES {
+        lines.append(&mut source);
         for table in tables {
             found.push(add_table(lines, table));
         }
         return found;
     }
-    split_at_columns(lines, straight);
-    let frames = frames(lines, straight);
-    let rows = rows(&frames, &cells(&frames, lines));
+    split_at_columns(&mut source, straight);
+    let frames = frames(&source, straight);
+    let rows = rows(&frames, &cells(&frames, &source));
     let unit = median(rows.iter().map(|row| row.frame.height()).collect());
     let mut blocks = blocks(rows);
     let first_table = blocks.len();
@@ -94,7 +97,7 @@ pub fn arrange_around(
     let mut all: Vec<_> = (0..blocks.len()).collect();
     divide(&blocks, &mut all, unit, 0, &mut order);
 
-    let mut source: Vec<_> = std::mem::take(lines).into_iter().map(Some).collect();
+    let mut source: Vec<_> = source.into_iter().map(Some).collect();
     for index in order {
         let table = index.checked_sub(first_table);
         if let Some(table) = table.and_then(|at| tables[at].take()) {

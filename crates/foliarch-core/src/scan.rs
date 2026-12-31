@@ -53,6 +53,10 @@ pub struct ScanPage {
     pub picture: PagePicture,
     /// Text in reading order.
     pub lines: Vec<TextLine>,
+    /// Number of lines at the start that are the header of the page, where that is known.
+    pub header: usize,
+    /// Number of lines at the end that are its footer.
+    pub footer: usize,
     /// Tables, whose cells say which lines are theirs.
     pub tables: Vec<ScanTable>,
     /// Whether its text is only in its picture and nobody read it.
@@ -175,6 +179,8 @@ mod tests {
             size: [Twips::default(); 2],
             picture: PagePicture::File(Arc::from([]), Orientation::default()),
             lines: vec![line],
+            header: 0,
+            footer: 0,
             tables: Vec::new(),
             is_unread: false,
         }

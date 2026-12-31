@@ -727,24 +727,34 @@ nobody looked at the other 88:
 | Tests passed | Foliarch, HTML | Foliarch 0.4.0, its rows taken as tables | Tesseract, best |
 |---|---|---|---|
 | Tables, 100 pages for the rules | 71.2% | 42.2% | |
-| Tables, 88 other pages | 65.6% | 40.0% | 0.0% |
+| Tables, 88 other pages | 65.8% | 40.0% | 0.0% |
 
 | Tests passed, all 845 pages | Foliarch, HTML | Tesseract, best |
 |---|---|---|
-| Tables | 67.5% | 0.2% |
-| Several columns | 77.3% | 67.1% |
+| Tables | 67.6% | 0.2% |
+| Several columns | 76.6% | 67.1% |
 | Long pages in small print | 72.2% | 65.8% |
-| Old scans | 21.9% | 20.3% |
-| Headers and footers are left out | 24.6% | 37.6% |
-| Mean | 52.7% | 38.2% |
+| Old scans | 23.2% | 20.3% |
+| Headers and footers are left out | 83.4% | 37.6% |
+| Mean | 64.6% | 38.2% |
 
 Words divided at the end of a line were joined for Tesseract, too; without that, its mean is 34.7%.
 Pages with several columns and small print served to tell prose from tables. Three old scans have more
-than 100 million pixels, which Foliarch refuses, and count as failed. Foliarch does not
-look for headers and footers, and leaves them in the text. Large models, most of which need a
+than 100 million pixels, which Foliarch refuses, and count as failed. Large models, most of which need a
 graphics card, are better: of those that
 [the benchmark lists](https://github.com/allenai/olmocr/tree/main/olmocr/bench), most pass between 73%
 and 88% of the tables and 33% to 50% of the old scans.
+
+Foliarch puts headers and footers in elements of their own, `<header>` and `<footer>`, which were
+left out of the text here. With their text, 25.9% of the tests of headers pass and the mean is 53.2%.
+The rule that finds them was made with half of the pages, divided by their names. On the other half
+it passes 82.7% of these tests, where it was 24.3% without the rule. It costs text now and then: on that
+half, 334 instead of 337 of 434 tests of columns pass when headers and footers are left out.
+
+Of 200 pages of print, letters, magazines and newspapers, 90 got a header or footer. In at least 11
+of them it holds text of the page: a caption or lines of a column in 7, and the headline of a
+newspaper article in 4. So whoever leaves headers and footers out should know that this can happen;
+Foliarch itself never drops them.
 
 ## A search takes less than a millisecond and finds the page in spite of the reader's errors
 
