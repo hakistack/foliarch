@@ -332,6 +332,7 @@ fn line(start: [f32; 2], angle: f32, words: &[(&str, [f32; 2])]) -> TextLine {
     let words = words.iter().map(|&(text, span)| TextWord {
         text: text.into(),
         span,
+        confidence: 1.0,
     });
     TextLine {
         start,
@@ -350,6 +351,7 @@ fn a_hit_shows_where_the_words_are_on_a_scan() {
         size: [Twips(12_000), Twips(16_000)],
         picture: PagePicture::File([].into(), Default::default()),
         lines,
+        tables: Vec::new(),
         is_unread: false,
     };
     let pages = [

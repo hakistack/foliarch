@@ -3,12 +3,21 @@
 //! turns and cuts out the lines, decodes what the networks say and finds the
 //! order of reading.
 //!
-//! The networks are those of PP-OCRv6. They are not part of Foliarch;
+//! Another small network says where tables are. Foliarch finds their rows, columns and
+//! joined cells in the drawn lines and in the gaps between words, and looks once more for
+//! text where a cell seems empty but has ink.
+//!
+//! The networks are those of PP-OCRv6 and PP-DocLayout. They are not part of Foliarch;
 //! `tools/ocr_models.py` downloads them.
 
+mod areas;
 mod detect;
+mod frame;
 mod order;
 mod read;
+mod rules;
+mod table;
+mod tables;
 mod view;
 
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
@@ -16,14 +25,17 @@ use std::path::Path;
 use std::{fmt, fs};
 
 use foliarch_core::Error;
-use foliarch_core::scan::TextLine;
+use foliarch_core::scan::{ScanTable, TextLine};
 use foliarch_image::Raster;
 use foliarch_net::Network;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 pub use order::arrange;
 
+use crate::areas::Areas;
 use crate::detect::Region;
+use crate::frame::Straight;
+use crate::order::arrange_around;
 use crate::view::View;
 
 /// Lines that are less sure are pictures, dirt or decoration.
@@ -38,6 +50,8 @@ pub struct Reader {
     recognizers: Vec<Recognizer>,
     /// Knows Latin letters and has learned from handwriting.
     hand: Option<Recognizer>,
+    /// Finds tables, if its file is there.
+    areas: Option<Areas>,
     /// Works on all pictures that are read at the same time.
     pool: ThreadPool,
 }
@@ -50,6 +64,15 @@ impl fmt::Debug for Reader {
     }
 }
 
+/// What was read on a page.
+#[derive(Clone, Debug, Default)]
+pub struct Reading {
+    /// Lines in the order of reading.
+    pub lines: Vec<TextLine>,
+    /// Tables, whose cells say which lines are theirs.
+    pub tables: Vec<ScanTable>,
+}
+
 /// A network that reads lines.
 struct Recognizer {
     network: Network,
@@ -60,7 +83,8 @@ struct Recognizer {
 impl Reader {
     /// Loads the models from a directory: `detect.onnx`, `read.onnx` with
     /// `characters.txt`, and, if they are there, `quick.onnx` with `quick.txt`
-    /// and `hand.onnx` with `hand.txt`. All pictures share the threads.
+    /// `hand.onnx` with `hand.txt`, and `layout.onnx`, without which tables are only rows
+    /// of text. All pictures share the threads.
     ///
     /// # Errors
     ///
@@ -90,11 +114,16 @@ impl Reader {
         recognizers.push(recognizer("read.onnx", "characters.txt")?);
         let has_hand = directory.join("hand.onnx").exists();
         let hand = has_hand.then(|| recognizer("hand.onnx", "hand.txt"));
+        let areas = directory.join("layout.onnx").exists().then(|| {
+            Areas::read(&file("layout.onnx")?)
+                .map_err(|error| failure(format!("layout.onnx: {error}")))
+        });
         let pool = ThreadPoolBuilder::new().num_threads(threads.max(1));
         Ok(Self {
             detector: network("detect.onnx")?,
             recognizers,
             hand: hand.transpose()?,
+            areas: areas.transpose()?,
             pool: pool.build().map_err(failure)?,
         })
     }
@@ -109,11 +138,11 @@ impl Reader {
     /// # Errors
     ///
     /// Fails when a model does not fit its purpose.
-    pub fn read(&self, picture: &Raster) -> Result<Vec<TextLine>, Error> {
+    pub fn read(&self, picture: &Raster) -> Result<Reading, Error> {
         self.pool.install(|| self.read_here(picture))
     }
 
-    fn read_here(&self, picture: &Raster) -> Result<Vec<TextLine>, Error> {
+    fn read_here(&self, picture: &Raster) -> Result<Reading, Error> {
         let view = View::new(picture);
         let regions = self.detect(&view)?;
         // Level lines and those along the page, each with its own direction.
@@ -121,8 +150,15 @@ impl Reader {
         let mut lines = self.read_upright(&view, level)?;
         lines.extend(self.read_upright(&view, steep)?);
         lines.retain(|line| !line.words.is_empty() && line.confidence >= MIN_CONFIDENCE);
-        arrange(&mut lines);
-        Ok(lines)
+        let straight = Straight::new(&lines);
+        let found = match &self.areas {
+            Some(areas) if !lines.is_empty() => {
+                self.find_tables(areas, &view, &straight, &mut lines)?
+            }
+            _ => Vec::new(),
+        };
+        let tables = arrange_around(&mut lines, found, &straight);
+        Ok(Reading { lines, tables })
     }
 
     /// Reads lines, and once more upside down if they make little sense.

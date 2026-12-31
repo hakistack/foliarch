@@ -234,7 +234,13 @@ impl Format {
                     || *format == Self::Pdf
                     || (*format == Self::Html && cfg!(feature = "html"))
             })
-            .flat_map(move |from| targets.map(|(to, fidelity)| Conversion { from, to, fidelity }))
+            .flat_map(move |from| {
+                // What was read on pages has places and tables that plain text has not.
+                let is_scan = from.is_picture() || from == Self::Pdf;
+                let html = is_scan.then_some((Self::Html, Fidelity::Text));
+                let targets = targets.into_iter().chain(html);
+                targets.map(move |(to, fidelity)| Conversion { from, to, fidelity })
+            })
     }
 
     pub(crate) fn is_word_ooxml(self) -> bool {

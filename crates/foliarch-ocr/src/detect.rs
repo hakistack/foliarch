@@ -1,5 +1,7 @@
 //! Finds lines of text.
 
+use std::ops::Range;
+
 use foliarch_core::Error;
 
 use crate::view::{Grid, View};
@@ -12,6 +14,8 @@ const STEP: usize = 32;
 /// Mean and spread of the colours that the network learned with.
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const SPREAD: [f32; 3] = [0.229, 0.224, 0.225];
+/// Difference of brightness within a column or a row up to which it is only paper.
+const PAPER: f32 = 16.0;
 /// How likely a pixel has to be part of a line, and a line to be one.
 const PIXEL: f32 = 0.2;
 const LINE: f32 = 0.45;
@@ -58,8 +62,17 @@ impl Reader {
             down: [0.0, square[1]],
             size,
         });
+        // The empty edges of a page are no work.
+        let Some([across, down]) = used(&pixels, columns) else {
+            return Ok(Vec::new());
+        };
+        let corner = [across.start as f32, down.start as f32];
+        let part = down
+            .clone()
+            .flat_map(|row| &pixels[row * columns..][across.clone()]);
+        let [columns, rows] = [across.len(), down.len()];
         // The network expects blue, green and red.
-        let input = pixels.iter().flat_map(|[r, g, b]| {
+        let input = part.flat_map(|[r, g, b]| {
             let colors = [*b, *g, *r];
             std::array::from_fn::<_, 3, _>(|i| (colors[i] / 255.0 - MEAN[i]) / SPREAD[i])
         });
@@ -77,7 +90,7 @@ impl Reader {
             let along = (cos * square[0]).hypot(sin * square[1]);
             let across = (sin * square[0]).hypot(cos * square[1]);
             Region {
-                center: [x * square[0], y * square[1]],
+                center: [(x + corner[0]) * square[0], (y + corner[1]) * square[1]],
                 width: region.width * along,
                 height: region.height * across,
                 angle: (sin * square[1]).atan2(cos * square[0]),
@@ -100,6 +113,33 @@ impl Reader {
         });
         Ok(regions.collect())
     }
+}
+
+/// The columns and rows that have more than paper, with some around them, or nothing on an
+/// empty page. Their numbers are multiples of what the network needs.
+fn used(pixels: &[[f32; 3]], columns: usize) -> Option<[Range<usize>; 2]> {
+    let rows = pixels.len() / columns;
+    let bright = |[r, g, b]: [f32; 3]| (r + 2.0 * g + b) / 4.0;
+    // The darkest and brightest pixel of each column and row.
+    let [mut across, mut down] = [columns, rows].map(|count| vec![[f32::MAX, f32::MIN]; count]);
+    for (y, row) in pixels.chunks_exact(columns).enumerate() {
+        for (x, pixel) in row.iter().enumerate() {
+            let value = bright(*pixel);
+            for [low, high] in [&mut across[x], &mut down[y]] {
+                *low = low.min(value);
+                *high = high.max(value);
+            }
+        }
+    }
+    let part = |spans: &[[f32; 2]]| {
+        let is_used = |[low, high]: &[f32; 2]| high - low > PAPER;
+        let first = spans.iter().position(is_used)?;
+        let last = spans.iter().rposition(is_used)?;
+        let from = first.saturating_sub(STEP) / STEP * STEP;
+        let to = (last + 1 + STEP).next_multiple_of(STEP).min(spans.len());
+        Some(from..to)
+    };
+    Some([part(&across)?, part(&down)?])
 }
 
 /// Pixels next to each other in one row.
@@ -325,6 +365,20 @@ mod tests {
         places
             .map(|(x, y)| if inside(x, y) { 0.9 } else { 0.0 })
             .collect()
+    }
+
+    #[test]
+    fn only_what_is_used_of_a_page_is_looked_at() {
+        let page = |ink: &[[usize; 2]]| {
+            let mut page = vec![[250.0; 3]; 320 * 640];
+            for [x, y] in ink {
+                page[y * 320 + x] = [20.0; 3];
+            }
+            used(&page, 320)
+        };
+        assert_eq!(page(&[]), None);
+        assert_eq!(page(&[[100, 200]]), Some([64..160, 160..256]));
+        assert_eq!(page(&[[0, 330], [319, 639]]), Some([0..320, 288..640]));
     }
 
     #[test]

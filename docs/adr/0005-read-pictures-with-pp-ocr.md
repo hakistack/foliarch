@@ -24,7 +24,7 @@ reading, which the models do not give.
 A fourth network reads handwriting. It is the small reader, trained further on openly
 licensed handwriting and on lines written with fonts, and reduced to 349 Latin letters
 and signs. It only sees words that are still doubtful after the small reader and whose
-letters it knows, and its reading counts only if it is surer. Used for every doubtful
+letters it knows, and its reading counts unless it is clearly less sure. Used for every doubtful
 word, it harmed print. It lies in a release of the repository, because it is ours; its
 card names the training material.
 

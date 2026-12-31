@@ -44,7 +44,7 @@ pub use insert::{Inserts, SheetPart, SheetRow, SheetView};
 pub use pages::{layout_word, layout_word_to};
 pub use plain::{FontMetrics, ShapeStyle};
 pub use reading::{read_structure, slides_language};
-pub use scan::{layout_scan, scan_text};
+pub use scan::{layout_scan, scan_html, scan_text};
 pub use sheet::{layout_workbook, layout_workbook_to, workbook_text};
 pub use slide::layout_presentation;
 pub use text::{presentation_text, word_text};

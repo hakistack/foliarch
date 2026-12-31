@@ -1,9 +1,9 @@
 # Foliarch for .NET
 
 Converts DOCX, DOC, XLSX, XLSB, XLS, PPTX, PPT, ODT, ODS, ODP, ODG, RTF and CSV to PDF and plain
-text, and makes PDF documents from [HTML and Word templates](#html-templates) and
-[from code](#pdf-documents-from-code). It runs inside your process,
-needs neither Microsoft Office nor LibreOffice nor a browser, and starts no other program.
+text, [reads scans](#scanned-pages-and-pictures), and makes PDF documents from
+[HTML and Word templates](#html-templates) and [from code](#pdf-documents-from-code). It runs
+inside your process, needs neither Microsoft Office nor LibreOffice nor a browser, and starts no other program.
 
 ```bash
 dotnet add package Foliarch
@@ -209,6 +209,26 @@ A document that cannot follow them throws a `FoliarchException` of the kind `Exp
 says what is missing. PDF/UA-1 needs a title, a language, descriptions of images, and headings that
 skip no level. `PdfA2a` and `PdfUA1` work with everything but scans. Excel files seldom say their
 language, so set `Language` for them.
+
+## Scanned pages and pictures
+
+Text in scans and photos is read on the processor, by models that
+[a script](https://github.com/hakistack/foliarch/blob/main/tools/ocr_models.py) downloads once:
+
+```csharp
+using var converter = new DocumentConverter(new ConverterSettings { ReadingModels = "models" });
+
+// The same pages, with text that can be searched and copied
+converter.ConvertFile("scan.pdf", "searchable.pdf");
+
+// Tables with their cells, and doubtful words in <mark>
+var report = converter.ConvertFile("invoice.png", "invoice.html");
+if (report.Reading is { ExpectedErrors: > 3 } reading)
+    Console.WriteLine($"About {reading.ExpectedErrors:0} of {reading.Words} words may be wrong");
+```
+
+`ExpectedErrors` was made for print. Of handwriting, up to twice as many words are wrong
+as it says.
 
 ## Requirements
 

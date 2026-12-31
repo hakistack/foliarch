@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use foliarch_core::calendar::Moment;
-use foliarch_core::scan::{PagePicture, Scan, ScanPage};
+use foliarch_core::scan::{PagePicture, Reading, Scan, ScanPage};
 use foliarch_core::sheet::{Surroundings, Workbook};
 use foliarch_core::slide::Presentation;
 use foliarch_core::word::{Metadata, WordDocument};
 use foliarch_core::{DiagnosticKind, Diagnostics, Error, Limits, Result};
 use foliarch_layout::{
     FontLibrary, Layout, layout_presentation, layout_scan, layout_word, layout_word_to,
-    layout_workbook, layout_workbook_to, presentation_text, read_structure, scan_text,
+    layout_workbook, layout_workbook_to, presentation_text, read_structure, scan_html, scan_text,
     slides_language, structure::Structure, word_text, workbook_text,
 };
 use foliarch_ocr::Reader;
@@ -289,6 +289,8 @@ pub struct Report {
     pub duration: Duration,
     /// Known differences between input and output.
     pub diagnostics: Diagnostics,
+    /// How well the text of pictures was read, if there was some to read.
+    pub reading: Option<Reading>,
 }
 
 /// Facts about a document.
@@ -368,16 +370,24 @@ impl Engine {
         }
         let accept_changes = options.accept_changes || to == Format::Txt;
         let (mut doc, mut diagnostics) = self.import(input, from, accept_changes, options)?;
+        let reading = match &doc {
+            Document::Scan(scan) => scan.reading(),
+            _ => None,
+        };
         let standards = options.dated_standards();
+        if to != Format::Pdf && doc.is_unread() {
+            let message = "the document is a picture, and there are no models to read it";
+            return Err(Error::Recognition(message.into()));
+        }
         let (output, pages) = match to {
             Format::Txt => {
-                if doc.is_unread() {
-                    let message = "the document is a picture, and there are no models to read it";
-                    return Err(Error::Recognition(message.into()));
-                }
                 let (text, found) = self.text(&doc)?;
                 diagnostics.extend(found);
                 (text.into_bytes(), None)
+            }
+            Format::Html if let Document::Scan(scan) = &mut doc => {
+                options.describe(&mut scan.metadata);
+                (scan_html(scan).into_bytes(), None)
             }
             _ if let Some(pages) = doc.finished_pages() => {
                 if !standards.is_empty() {
@@ -448,6 +458,7 @@ impl Engine {
             pages,
             duration: started.elapsed(),
             diagnostics,
+            reading,
         };
         Ok((output, report))
     }

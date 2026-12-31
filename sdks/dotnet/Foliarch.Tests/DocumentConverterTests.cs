@@ -55,6 +55,10 @@ public sealed class DocumentConverterTests : IDisposable
         Assert.Equal(OutputFormat.Text, report.To);
         Assert.Null(report.Pages);
         Assert.Equal(["Hola"], Lines(File.ReadAllText(text)));
+
+        var html = Path.Combine(folder, "salida.html");
+        Assert.Equal(OutputFormat.Html, converter.ConvertFile(pdf, html).To);
+        Assert.Contains("<p>Hola</p>", File.ReadAllText(html));
     }
 
     [Fact]

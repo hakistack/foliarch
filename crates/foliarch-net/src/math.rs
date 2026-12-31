@@ -104,15 +104,23 @@ pub fn exp(x: f32) -> f32 {
     power * series.iter().fold(1.0 / 720.0, |sum, k| sum * rest + k)
 }
 
-/// The error function, by the formula 7.1.26 of Abramowitz and Stegun. It is
-/// at most 1.5e-7 off.
+/// The error function, by the formula 7.1.28 of Abramowitz and Stegun. It is
+/// at most 3e-7 off, apart from rounding.
 #[inline(always)]
 pub fn erf(x: f32) -> f32 {
-    let size = x.abs();
-    let t = 1.0 / (1.0 + 0.327_591_1 * size);
-    let series = [-1.453_152_1, 1.421_413_8, -0.284_496_72, 0.254_829_6];
-    let sum = series.iter().fold(1.061_405_4, |sum, k| sum * t + k) * t;
-    (1.0 - sum * exp(-size * size)).copysign(x)
+    // Farther away it is 1.
+    let size = x.abs().min(6.0);
+    let series = [
+        2.765_672e-4,
+        1.520_143e-4,
+        9.270_527e-3,
+        4.228_201e-2,
+        7.052_308e-2,
+        1.0,
+    ];
+    let sum = series.iter().fold(4.306_38e-5, |sum, k| sum * size + k);
+    let square = |v: f32| v * v;
+    (1.0 - 1.0 / square(square(square(square(sum))))).copysign(x)
 }
 
 /// A number between 0 and 1 that grows with x.
@@ -127,6 +135,28 @@ pub fn gelu(x: f32) -> f32 {
     0.5 * x * (1.0 + erf(x * std::f32::consts::FRAC_1_SQRT_2))
 }
 
+/// Where the largest number is, the first one if there are several, and the number.
+#[inline(always)]
+pub fn largest(data: &[f32]) -> (usize, f32) {
+    // Sixteen at a time, which registers can do at once.
+    let (chunks, rest) = data.as_chunks::<16>();
+    let mut most = [f32::MIN; 16];
+    for chunk in chunks {
+        for (most, value) in most.iter_mut().zip(chunk) {
+            *most = if *value > *most { *value } else { *most };
+        }
+    }
+    let most = most.iter().chain(rest).copied().fold(f32::MIN, f32::max);
+    let has_it = |chunk: &[f32; 16]| {
+        chunk
+            .iter()
+            .fold(false, |has, value| has | (*value == most))
+    };
+    let start = 16 * chunks.iter().position(has_it).unwrap_or(chunks.len());
+    let place = data[start..].iter().position(|value| *value == most);
+    (start + place.unwrap_or(0), most)
+}
+
 struct Shares<'a>(&'a mut [f32]);
 
 impl WithSimd for Shares<'_> {
@@ -134,10 +164,7 @@ impl WithSimd for Shares<'_> {
 
     #[inline(always)]
     fn with_simd<S: Simd>(self, _: S) {
-        let most = self
-            .0
-            .iter()
-            .fold(f32::MIN, |a, b| if *b > a { *b } else { a });
+        let (_, most) = largest(self.0);
         for value in &mut *self.0 {
             *value = exp(*value - most);
         }
@@ -170,7 +197,7 @@ mod tests {
             assert!((exp(x) / expected - 1.0).abs() < 1e-6, "exp {x}");
         }
         for (x, expected) in [(0.0, 0.0), (0.5, 0.520_499_9), (-1.5, -0.966_105_1)] {
-            assert!((erf(x) - expected).abs() < 3e-7, "erf {x}");
+            assert!((erf(x) - expected).abs() < 1e-6, "erf {x}");
         }
         let mut row = [1000.0, 1000.0, 999.0, -1000.0];
         softmax(&mut row, 4);
@@ -178,5 +205,15 @@ mod tests {
             (row[0] - 0.422_318_8).abs() < 1e-6 && row[3] < 1e-30,
             "{row:?}"
         );
+    }
+
+    #[test]
+    fn the_first_of_the_largest_numbers_counts() {
+        let mut row = [-3.0; 40];
+        assert_eq!(largest(&row), (0, -3.0));
+        (row[21], row[23]) = (2.0, 2.0);
+        assert_eq!(largest(&row), (21, 2.0));
+        row[37] = 2.5;
+        assert_eq!(largest(&row), (37, 2.5));
     }
 }

@@ -644,57 +644,107 @@ calculated, and spaces and colons do not separate fields.
 
 ## Foliarch reads clean scans as well as Tesseract and poor photos much better
 
-Measured on 2026-12-24 with the models of `tools/ocr_models.py`, without the reader for
-handwriting, and Tesseract 5.5.0
-with its most accurate models (`tessdata_best`). The pages are scans with 300 dpi from
+Measured on 2026-12-31 with the models of `tools/ocr_models.py`, among them the reader for
+handwriting, and Tesseract 5.5.0 with its most accurate models (`tessdata_best`) and its fast
+ones. The pages are scans with 300 dpi from
 the tests of UNLV and ISRI: Spanish newspapers, and English letters, magazines and
 newspapers, whose text was typed by hand. What is outside of the zones with
 known text was made white. The pages cannot be published here, because their rights
 are reserved.
 
 A word is found when it is anywhere on the page, exactly as written apart from
-punctuation at its ends. "In order" is the longest common sequence of words.
+punctuation at its ends. "In order" is the longest common sequence of words. Words that are
+divided at the end of a line were joined for all.
 
-| Share of words | | Foliarch | Tesseract |
-|---|---|---|---|
-| 100 pages that were used to tune Foliarch | Found | 99.02% | 98.74% |
-| | Right, of those that were read | 98.51% | 98.26% |
-| | Found in order | 96.12% | 96.09% |
-| 100 other pages | Found | 98.95% | 98.25% |
-| | Right, of those that were read | 98.42% | 98.14% |
-| | Found in order | 96.31% | 96.18% |
-| 40 pages as poor photos | Found | 98.58% | 35.22% |
-| | Right, of those that were read | 98.01% | 94.04% |
-| | Found in order | 95.05% | 34.26% |
+| Share of words | | Foliarch | Tesseract, best | Tesseract, fast |
+|---|---|---|---|---|
+| 100 pages that were used to tune Foliarch | Found | 98.92% | 98.65% | 98.64% |
+| | Right, of those that were read | 98.40% | 98.13% | 98.15% |
+| | Found in order | 96.10% | 95.99% | 96.00% |
+| 100 other pages | Found | 98.91% | 98.10% | 97.97% |
+| | Right, of those that were read | 98.34% | 97.91% | 97.78% |
+| | Found in order | 96.02% | 96.05% | 95.91% |
+| 40 pages as poor photos | Found | 98.29% | 35.17% | 35.15% |
+| | Right, of those that were read | 97.69% | 93.27% | 93.40% |
+| | Found in order | 94.81% | 34.21% | 34.17% |
 
-The other 100 pages were unseen in the first version. Since then, a quarter of them
-and the poor photos served to choose which words are read twice.
+The other 100 pages were unseen in the first version. Since then, they and the poor photos
+served to choose which words are read twice and which areas are tables.
 
 The poor photos are 40 of the first 100 pages, turned by 1 to 3 degrees, with 130 dpi,
 uneven light, blur, noise and strong JPEG compression. They are simulated; no
 real photos were measured. Tesseract does far better when someone prepares them:
-enlarged 2.3 times and with `thresholding_method=2`, it finds 96.52%, of which
-96.43% are right, and 91.30% in order.
+enlarged 2.3 times and with `thresholding_method=2`, it found 96.52% in an earlier
+measurement, of which 96.43% were right, and 91.30% in order.
 
-Foliarch takes a little less time than the most accurate models of Tesseract, and more
-than twice that of its fast ones, which are as accurate on clean pages. Measured on 8
-virtual processors (4 cores, 2.6 GHz), with one process for each page for Tesseract.
-"Before" is Foliarch when `rten` still ran the networks:
+Foliarch takes about two thirds of the time of the most accurate models of Tesseract, and
+nearly twice that of its fast ones, which are as accurate on clean pages. Measured in one go on
+8 virtual processors (4 cores, 2.6 GHz), with 8 processes of one thread for Tesseract:
 
-| Time | Foliarch | Before | Tesseract, best models | Tesseract, fast models |
+| Time, and time of all processors together | Foliarch | Foliarch 0.4.0 | Tesseract, best | Tesseract, fast |
 |---|---|---|---|---|
-| 100 pages, tuned | 48 s | 62 s | 57 s | 21 s |
-| 100 pages, others | 46 s | 61 s | 60 s | 20 s |
-| 40 poor photos | 17 s | 25 s | 9 s | 3 s |
-| PDF file with 27 noisy pages | 13 s | 21 s | 14 s | 5 s |
-| One page alone | 0.9 s | 3.0 s | | |
+| 100 pages, tuned | 49 s, 241 s | 61 s, 323 s | 74 s, 468 s | 26 s, 160 s |
+| 100 pages, others | 51 s, 252 s | 61 s, 338 s | 78 s, 517 s | 26 s, 170 s |
+| 40 poor photos | 22 s, 108 s | 24 s, 135 s | 11 s, 51 s | 4 s, 21 s |
 
-Tesseract is quick with the photos because it overlooks most lines, and it was given
-the pages of the PDF file as pictures. Foliarch needs 345 MB for one page.
+Tesseract is quick with the photos because it overlooks most lines. One page alone takes
+Foliarch 0.7 s and 320 MB, against 0.9 s and 362 MB in 0.4.0. In an earlier measurement, Tesseract
+took 2.1 s with its best models and 1.3 s with its fast ones, but only 82 and 68 MB.
 
 Lines of print in Spanish, French, German, Portuguese, Polish, Chinese and Japanese
 were read with one wrong character or none, but that was one clean line each. Of Korean, Russian
 and Greek, little or nothing is read.
+
+## Foliarch says how many of its words are wrong
+
+Every word has a number that says how likely it is right. It comes from how sure the networks
+are of its letters, whether two of them read the same, and whether it has digits. The weights were
+fitted to the 100 tuned pages and the 40 poor photos of the section above, so only the other
+100 pages test them. Measured on 2026-12-31 with what `convert --json` says about each page:
+
+| Pages | Words | Wrong, as Foliarch expects | Really wrong | Correlation over the pages |
+|---|---|---|---|---|
+| 100 other pages | 44,086 | 479 | 407 | 0.94 |
+| 100 tuned pages | 40,349 | 434 | 421 | 0.92 |
+| 40 poor photos | 16,224 | 289 | 268 | 0.91 |
+
+On the other 100 pages, 2.0% of the words are less than 90% sure, and 51% of the wrong ones are
+among them. Whoever checks only these leaves 0.47% of the words wrong instead of 0.95%. HTML files
+mark them.
+
+This holds for print. Of 3,262 words of handwriting in the last table of the section on
+handwriting, Foliarch expected 1,140 to be wrong, but 1,979 were. A word that nobody saw is
+not counted.
+
+## Foliarch keeps the tables of scans, which Tesseract does not write
+
+Measured on 2026-12-31 with olmOCR-bench of the Allen Institute for AI and its own checker, on pictures
+of its pages, without the pages of formulas. A test passes when a cell has the right
+neighbours, a sentence is there, two sentences follow each other, or a header is gone. The
+188 pages with tables were divided by their names. The rules were made with 100 of them, and
+nobody looked at the other 88:
+
+| Tests passed | Foliarch, HTML | Foliarch 0.4.0, its rows taken as tables | Tesseract, best |
+|---|---|---|---|
+| Tables, 100 pages for the rules | 71.2% | 42.2% | |
+| Tables, 88 other pages | 65.6% | 40.0% | 0.0% |
+
+| Tests passed, all 845 pages | Foliarch, HTML | Tesseract, best |
+|---|---|---|
+| Tables | 67.5% | 0.2% |
+| Several columns | 77.3% | 67.1% |
+| Long pages in small print | 72.2% | 65.8% |
+| Old scans | 21.9% | 20.3% |
+| Headers and footers are left out | 24.6% | 37.6% |
+| Mean | 52.7% | 38.2% |
+
+Words divided at the end of a line were joined for Tesseract, too; without that, its mean is 34.7%.
+Pages with several columns and small print served to tell prose from tables. Three old scans have more
+than 100 million pixels, which Foliarch refuses, and count as failed. Foliarch does not
+look for headers and footers, and leaves them in the text. Large models, most of which need a
+graphics card, are better: of those that
+[the benchmark lists](https://github.com/allenai/olmocr/tree/main/olmocr/bench), most pass between 73%
+and 88% of the tables and 33% to 50% of the old scans.
 
 ## A search takes less than a millisecond and finds the page in spite of the reader's errors
 
@@ -792,6 +842,16 @@ at hand.
 Print stays as it was. With the reader for handwriting, Foliarch finds 98.55% of the words on
 25 of the 100 other pages above instead of 98.48%, and 98.54% on the 40 poor photos
 instead of 98.58%. The PDF file with 27 pages takes about 1 s longer.
+
+Since 2026-12-31 its reading also counts when it is slightly less sure than the one before. How much
+less was chosen with the first two of these sets, so only POPP tests it. IAM and RIMES were not
+measured again:
+
+| Lines | Characters wrong, before and after | Words wrong, before and after |
+|---|---|---|
+| 200 others of GNHK | 31.0%, 30.9% | 63.3%, 62.0% |
+| 200 of Belfort | 26.6%, 25.4% | 68.6%, 64.8% |
+| 200 of POPP | 78.7%, 78.3% | 96.8%, 96.4% |
 
 ## Documents from code take about 4 milliseconds a page
 

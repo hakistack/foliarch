@@ -16,7 +16,7 @@ use std::time::Instant;
 use foliarch_core::scan::{Scan, TextLine};
 use foliarch_core::{Error, Limits, Result};
 use foliarch_image::Raster;
-use foliarch_ocr::Reader;
+use foliarch_ocr::{Reader, Reading};
 
 /// Reads the text of pages. `picture` gives the picture of a page and how many
 /// twips are in one of its pixels.
@@ -43,7 +43,9 @@ fn read_pages(
         while let Some((page, picture, twips)) = next() {
             if let Ok(done) = &mut out {
                 match reader.read(&picture) {
-                    Ok(lines) => done.push((page, scaled(lines, twips))),
+                    Ok(Reading { lines, tables }) => {
+                        done.push((page, scaled(lines, twips), tables));
+                    }
                     Err(error) => out = Err(error),
                 }
             }
@@ -74,9 +76,10 @@ fn read_pages(
         }
         sent.map(|()| read)
     })?;
-    for (page, lines) in read {
+    for (page, lines, tables) in read {
         if let Some(page) = scan.pages.get_mut(page) {
             page.lines = lines;
+            page.tables = tables;
         }
     }
     Ok(())

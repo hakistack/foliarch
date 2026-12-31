@@ -239,6 +239,10 @@ pub(crate) fn success(report: &Report) -> Value {
         "pages": report.pages,
         "milliseconds": report.duration.as_secs_f64() * 1000.0,
         "diagnostics": list(&report.diagnostics),
+        "reading": report.reading.map(|reading| json!({
+            "words": reading.words,
+            "expected_errors": reading.expected_errors,
+        })),
     })
 }
 

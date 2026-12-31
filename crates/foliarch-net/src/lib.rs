@@ -29,14 +29,14 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// A network with one input, a batch of pictures, and one output.
+/// A network with one input, a batch of pictures.
 #[derive(Debug)]
 pub struct Network {
     steps: Vec<Step>,
     /// All values by number; only constants are filled.
     values: Vec<Option<Tensor>>,
     input: usize,
-    output: usize,
+    outputs: Vec<usize>,
 }
 
 /// Turns rows of numbers into rows of sums over them.
@@ -84,22 +84,51 @@ impl Network {
     ///
     /// Fails when the file is damaged or needs an operator that is not known.
     pub fn read(file: &[u8]) -> Result<Self, Error> {
-        onnx::read(file).and_then(plan::plan).map_err(Error)
+        let graph = onnx::read(file).map(|mut graph| {
+            graph.outputs.truncate(1);
+            graph
+        });
+        graph.and_then(plan::plan).map_err(Error)
+    }
+
+    /// Reads the part of an ONNX file that leads to some of its values, in place of the
+    /// results that the file names.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file is damaged, has no such values, or needs an operator that is
+    /// not known.
+    pub fn read_until(file: &[u8], values: &[&str]) -> Result<Self, Error> {
+        let graph = onnx::read(file).map(|mut graph| {
+            graph.outputs = values.iter().map(|&name| name.to_owned()).collect();
+            graph
+        });
+        graph.and_then(plan::plan).map_err(Error)
     }
 
     /// Runs the network for a number of pictures with a height, a width and
     /// colours. `pictures` has them row by row, with the colours of a pixel
     /// next to each other. Threads are those of the pool of Rayon in which
-    /// this is called.
+    /// this is called. Gives the first result.
     ///
     /// # Errors
     ///
     /// Fails when the size of the pictures does not fit the network.
-    pub fn run(
+    pub fn run(&self, pictures: Vec<f32>, size: [usize; 4]) -> Result<Output, Error> {
+        let first = self.run_all(pictures, size)?.into_iter().next();
+        first.ok_or_else(|| Error("the network has no result".into()))
+    }
+
+    /// Does the same as [`Network::run`] and gives all results.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the size of the pictures does not fit the network.
+    pub fn run_all(
         &self,
         pictures: Vec<f32>,
         [count, height, width, colors]: [usize; 4],
-    ) -> Result<Output, Error> {
+    ) -> Result<Vec<Output>, Error> {
         if pictures.len() != count * height * width * colors || pictures.is_empty() {
             return Err(Error("the pictures have not the size that is given".into()));
         }
@@ -125,12 +154,15 @@ impl Network {
                 }
             }
         }
-        let output = values[self.output].take();
-        let output = output.ok_or_else(|| Error("the network has no result".into()))?;
-        let output = output.into_plain();
-        Ok(Output {
-            shape: output.shape,
-            data: output.data,
-        })
+        let result = |output: &usize| {
+            let output = values[*output].take();
+            let output = output.ok_or_else(|| Error("the network has no result".into()))?;
+            let output = output.into_plain();
+            Ok(Output {
+                shape: output.shape,
+                data: output.data,
+            })
+        };
+        self.outputs.iter().map(result).collect()
     }
 }

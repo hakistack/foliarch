@@ -16,7 +16,18 @@ public sealed record ConversionReport(
     OutputFormat To,
     int? Pages,
     TimeSpan Duration,
-    IReadOnlyList<Diagnostic> Diagnostics);
+    IReadOnlyList<Diagnostic> Diagnostics)
+{
+    /// <summary>How well the text of pictures was read; null if there was none to read.</summary>
+    public ReadingQuality? Reading { get; init; }
+}
+
+/// <summary>How well the text of pictures was read.</summary>
+/// <param name="Words">Number of words that were read.</param>
+/// <param name="ExpectedErrors">
+/// How many of them are probably wrong. This was measured on print; of handwriting, more are.
+/// </param>
+public sealed record ReadingQuality(int Words, double ExpectedErrors);
 
 /// <summary>A PDF file of a <see cref="Documents.Document"/>, an <see cref="HtmlDocument"/> or a <see cref="Template"/>.</summary>
 /// <param name="Output">Content of the file.</param>

@@ -72,16 +72,22 @@ How close the pages come to those of LibreOffice is in
 | otg | txt | text |
 | pdf | pdf | visual |
 | pdf | txt | text |
+| pdf | html | text |
 | png | pdf | visual |
 | png | txt | text |
+| png | html | text |
 | jpg | pdf | visual |
 | jpg | txt | text |
+| jpg | html | text |
 | gif | pdf | visual |
 | gif | txt | text |
+| gif | html | text |
 | bmp | pdf | visual |
 | bmp | txt | text |
+| bmp | html | text |
 | tif | pdf | visual |
 | tif | txt | text |
+| tif | html | text |
 | html | pdf | visual |
 | html | txt | text |
 
@@ -93,7 +99,7 @@ Recognised but not readable: txt.
 |---|---|---|
 | validated | Covered by a test in this repository; what affects the page was also compared with LibreOffice on the reference corpus, Word documents with PDF files that Word wrote, and HTML with Chrome | 90 |
 | supported | Implemented and compared with LibreOffice on the reference corpus, or HTML with Chrome; no test of its own | 6 |
-| partial | Works with the listed limitations | 27 |
+| partial | Works with the listed limitations | 28 |
 | experimental | Implemented, but not compared with a reference | 1 |
 | missing | Not implemented; a conversion reports the content as dropped or approximated where it can detect it | 10 |
 
@@ -219,6 +225,7 @@ Recognised but not readable: txt.
 | Word templates | Mistakes with their paragraph and place | validated |  |
 | Scans | Text of PDF files | validated | In the order of reading, with tabs between the cells of a row and a form feed between pages. Hebrew and Arabic lines are turned around, but not their letters with special forms. Vertical text is not joined |
 | Scans | Text in scanned pages and pictures | partial | With the models that tools/ocr_models.py downloads; without them it is reported as unread. Latin letters, Chinese and Japanese; Cyrillic, Greek, Korean and Arabic are not read. Handwriting is read only in part, ¡ is mostly missing, and marks in boxes can come out as letters |
+| Scans | Tables in scanned pages and pictures | partial | As HTML with joined cells, and as plain text with tabs. Not in PDF files that have text of their own. Lists in several columns and letterheads can come out as a table, and tables that are turned against the rest of the page are not found |
 | Scans | Searchable PDF files | validated | Pages keep their appearance. Links, comments, forms, bookmarks and the protection of a PDF file that gets text are left out and reported |
 | Scans | PNG, JPEG, TIFF, BMP and GIF as pages | validated | All pages of a TIFF file, the first picture of a GIF file. Photos are turned as their Exif data say |
 | PDF | Subset fonts, text extraction, links, outline, metadata | experimental |  |

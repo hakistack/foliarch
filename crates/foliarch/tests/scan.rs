@@ -4,8 +4,10 @@
 mod common;
 
 use common::{Docx, close, codes, find_words, flatten_pages, p, word};
-use foliarch::layout::{FontLibrary, layout_scan};
-use foliarch::scan::{LineGap, PagePicture, Scan, ScanPage, TextLine, TextWord};
+use foliarch::layout::{FontLibrary, layout_scan, scan_html, scan_text};
+use foliarch::scan::{
+    LineGap, PagePicture, Scan, ScanCell, ScanPage, ScanTable, TextLine, TextWord,
+};
 use foliarch::{ConvertOptions, Engine, Error, Format, Limits, Twips};
 use foliarch_pdf::{Standards, export_pdf};
 
@@ -119,6 +121,8 @@ fn unread_pictures_are_reported() {
     assert_eq!(codes(report.diagnostics.iter()), ["scan.unread"]);
     let without_models = convert(&picture, Format::Txt);
     assert!(matches!(without_models, Err(Error::Recognition(_))));
+    let without_models = convert(&picture, Format::Html);
+    assert!(matches!(without_models, Err(Error::Recognition(_))));
     // The same goes for the picture on the page of the PDF file.
     let (again, report) = convert(&pdf, Format::Pdf).unwrap();
     assert!(again == pdf);
@@ -130,6 +134,7 @@ fn words_that_were_read_lie_over_their_picture() {
     let word_at = |text: &str, span| TextWord {
         text: text.into(),
         span,
+        confidence: 1.0,
     };
     let line = |start, angle, words| TextLine {
         start,
@@ -198,6 +203,7 @@ fn pages_of_a_pdf_2_file_get_text_too() {
         words: vec![TextWord {
             text: "found".into(),
             span: [0.0, 1500.0],
+            confidence: 1.0,
         }],
         confidence: 1.0,
         gap: LineGap::Block,
@@ -214,6 +220,74 @@ fn pages_of_a_pdf_2_file_get_text_too() {
     .unwrap();
     assert!(out.starts_with(b"%PDF-2.0"));
     assert_eq!(text(&out), "found\n");
+}
+
+#[test]
+fn tables_and_doubts_are_kept_as_html() {
+    let line = |gap, words: &[(&str, f32)]| TextLine {
+        start: [0.0; 2],
+        length: 1000.0,
+        height: 200.0,
+        angle: 0.0,
+        words: words
+            .iter()
+            .map(|&(text, confidence)| TextWord {
+                text: text.into(),
+                span: [0.0; 2],
+                confidence,
+            })
+            .collect(),
+        confidence: 1.0,
+        gap,
+    };
+    let cell = |rows, columns, line: usize| ScanCell {
+        rows,
+        columns,
+        lines: line..line + 1,
+    };
+    let page = ScanPage {
+        size: [Twips(12_000), Twips(16_000)],
+        picture: PagePicture::File([].into(), Default::default()),
+        lines: vec![
+            line(LineGap::Block, &[("R&D", 1.0), ("inter-", 1.0)]),
+            line(LineGap::Line, &[("national", 1.0), ("well-", 1.0)]),
+            line(
+                LineGap::Line,
+                &[("known.", 1.0), ("A", 1.0), ("well-known", 1.0)],
+            ),
+            line(LineGap::Block, &[("Sales", 1.0)]),
+            line(LineGap::Line, &[("2025", 1.0)]),
+            line(LineGap::Row, &[("1<2", 0.625)]),
+            line(LineGap::Block, &[("End", 1.0)]),
+        ],
+        tables: vec![ScanTable {
+            lines: 3..6,
+            rows: 2,
+            columns: 3,
+            cells: vec![
+                cell(0..1, 0..3, 3),
+                cell(1..2, 0..1, 4),
+                cell(1..2, 2..3, 5),
+            ],
+        }],
+        is_unread: false,
+    };
+    let scan = Scan {
+        pages: vec![page],
+        ..Scan::default()
+    };
+    // A word keeps its hyphen if it has one elsewhere, too.
+    let expected = "R&D international well-\nknown. A well-known\n\n\
+        Sales\t\t\n2025\t\t1<2\n\nEnd\n";
+    assert_eq!(scan_text(&scan), expected);
+    let html = scan_html(&scan);
+    let (_, body) = html.split_once("<body>\n").unwrap();
+    let expected = "<section>\n\
+        <p>R&amp;D international well-<br>\nknown. A well-known</p>\n\
+        <table>\n<tr><td colspan=\"3\">Sales</td></tr>\n\
+        <tr><td>2025</td><td></td><td><mark title=\"62%\">1&lt;2</mark></td></tr>\n</table>\n\
+        <p>End</p>\n</section>\n</body>\n</html>\n";
+    assert_eq!(body, expected);
 }
 
 /// Needs the models of `tools/ocr_models.py` in the directory that

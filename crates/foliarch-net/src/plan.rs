@@ -1,6 +1,6 @@
 //! The operators of a network and the order in which they run.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::Network;
 use crate::filter::{Filter, Size};
@@ -46,8 +46,8 @@ enum Operator {
     Repeat(usize),
     Softmax(i64),
     Multiply,
-    /// A product with a constant matrix.
-    Project(Filter),
+    /// A product with a constant matrix, or with a row of numbers, which takes the last axis away.
+    Project(Filter, bool),
     Reshape,
     Transpose(Vec<usize>),
     Squeeze(Vec<i64>),
@@ -76,7 +76,7 @@ enum Combination {
     Power,
 }
 
-/// Turns a graph into steps.
+/// Turns a graph into the steps that lead to its outputs.
 pub fn plan(graph: Graph) -> Result<Network> {
     Planner::new(graph)?.run()
 }
@@ -87,7 +87,7 @@ struct Planner {
     /// The nodes that take each value.
     takers: HashMap<String, Vec<usize>>,
     input: String,
-    output: String,
+    outputs: Vec<String>,
 }
 
 impl Planner {
@@ -122,19 +122,31 @@ impl Planner {
                 _ => nodes.push(Some(node)),
             }
         }
+        let outputs = graph.outputs.into_iter();
+        let outputs: Vec<_> = outputs
+            .map(|output| same.get(&output).cloned().unwrap_or(output))
+            .collect();
+        // What leads to none of the outputs does not have to be known.
+        let mut needed: HashSet<String> = outputs.iter().cloned().collect();
+        for place in nodes.iter_mut().rev() {
+            let Some(node) = place else { continue };
+            if node.outputs.iter().any(|output| needed.contains(output)) {
+                needed.extend(node.inputs.iter().cloned());
+            } else {
+                *place = None;
+            }
+        }
         let mut takers: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, node) in nodes.iter().enumerate() {
             for input in node.iter().flat_map(|node| &node.inputs) {
                 takers.entry(input.clone()).or_default().push(index);
             }
         }
-        let output = graph.outputs.into_iter().next().unwrap_or_default();
-        let output = same.get(&output).cloned().unwrap_or(output);
         let mut inputs = graph.inputs.into_iter();
         let input = inputs.find(|input| !constants.contains_key(input));
         Ok(Self {
             input: input.unwrap_or_default(),
-            output,
+            outputs,
             nodes,
             constants,
             takers,
@@ -169,13 +181,17 @@ impl Planner {
                 done: Vec::new(),
             });
         }
-        let output = *numbers
-            .get(&self.output)
+        let outputs = self.outputs.iter().map(|name| numbers.get(name).copied());
+        let outputs: Option<Vec<_>> = outputs.collect();
+        let outputs = outputs
+            .filter(|outputs| !outputs.is_empty())
             .ok_or("nothing gives the result of the network")?;
-        join_functions(&mut steps, output);
+        join_functions(&mut steps, &outputs);
         // The last step that takes a value frees it.
         let mut is_done = vec![false; values.len()];
-        is_done[output] = true;
+        for output in &outputs {
+            is_done[*output] = true;
+        }
         for step in steps.iter_mut().rev() {
             for input in &step.inputs {
                 if values[*input].is_none() && !std::mem::replace(&mut is_done[*input], true) {
@@ -187,7 +203,7 @@ impl Planner {
             steps,
             values,
             input: 0,
-            output,
+            outputs,
         })
     }
 
@@ -195,7 +211,7 @@ impl Planner {
     fn next(&self, node: &Node, operator: &str) -> Option<&Node> {
         let name = node.outputs.first()?;
         match self.takers.get(name).map(Vec::as_slice) {
-            Some([one]) if *name != self.output => self.nodes[*one].as_ref(),
+            Some([one]) if !self.outputs.contains(name) => self.nodes[*one].as_ref(),
             _ => None,
         }
         .filter(|next| next.operator == operator)
@@ -346,7 +362,11 @@ impl Planner {
             "MatMul" => match second.map(|array| (&array.shape[..], &array.data)) {
                 Some((&[_, columns], data)) if !data.is_empty() => {
                     inputs.truncate(1);
-                    Operator::Project(Filter::matrix(data, columns))
+                    Operator::Project(Filter::matrix(data, columns), false)
+                }
+                Some((&[_], data)) if !data.is_empty() => {
+                    inputs.truncate(1);
+                    Operator::Project(Filter::matrix(data, 1), true)
                 }
                 _ => Operator::Multiply,
             },
@@ -499,7 +519,7 @@ impl Planner {
 }
 
 /// Lets filters apply the function to which alone they give their result.
-fn join_functions(steps: &mut Vec<Step>, output: usize) {
+fn join_functions(steps: &mut Vec<Step>, outputs: &[usize]) {
     let mut takers = HashMap::new();
     for input in steps.iter().flat_map(|step| &step.inputs) {
         *takers.entry(*input).or_insert(0) += 1;
@@ -512,7 +532,7 @@ fn join_functions(steps: &mut Vec<Step>, output: usize) {
                 .find(|before| before.output == step.inputs[0])
             && let Operator::Filter(_, function @ None) = &mut before.operator
             && takers[&before.output] == 1
-            && before.output != output
+            && !outputs.contains(&before.output)
         {
             *function = Some(own);
             before.output = step.output;
@@ -699,7 +719,7 @@ impl Step {
                 Ok(out)
             }
             Operator::Multiply => multiplied(get(0)?, get(1)?, buffers),
-            Operator::Project(filter) => {
+            Operator::Project(filter, drops_axis) => {
                 let from = get(0)?;
                 if from.is_picture || from.shape.last() != Some(&filter.inputs) {
                     return Err("these matrices do not fit".into());
@@ -711,6 +731,9 @@ impl Step {
                 }
                 let mut out = buffers.take(pixels * filter.outputs);
                 filter.run_points(&from.data, &mut out, |_| {});
+                if *drops_axis {
+                    shape.pop();
+                }
                 Ok(Tensor::plain(shape, out))
             }
             Operator::Reshape => {
@@ -941,10 +964,11 @@ fn picture_mean(from: &Tensor) -> Result<Tensor> {
 }
 
 fn joined(parts: &[&Tensor], axis: i64, buffers: &mut Buffers) -> Result<Tensor> {
-    let first = parts.first().ok_or("nothing to join")?;
-    if first.shape.len() == 1 && axis == 0 {
-        let data: Vec<_> = parts.iter().flat_map(|part| &part.data).copied().collect();
-        return Ok(Tensor::plain(vec![data.len()], data));
+    if parts.is_empty() {
+        return Err("nothing to join".into());
+    }
+    if parts.iter().all(|part| !part.is_picture) {
+        return joined_plain(parts, axis);
     }
     let sizes = parts
         .iter()
@@ -975,6 +999,38 @@ fn joined(parts: &[&Tensor], axis: i64, buffers: &mut Buffers) -> Result<Tensor>
         }
     });
     Ok(Tensor::picture(size, out))
+}
+
+/// Joins numbers that are no pictures along any axis.
+fn joined_plain(parts: &[&Tensor], axis: i64) -> Result<Tensor> {
+    let mut shape = parts[0].shape.clone();
+    let rank = shape.len();
+    let axis = (0..rank).find(|at| has_axis(&[axis], *at, rank));
+    let axis = axis.ok_or("there is no such axis")?;
+    let is_alike = |part: &&Tensor| {
+        let mut other = part.shape.clone();
+        let is_long = other.len() == rank;
+        is_long && {
+            other[axis] = shape[axis];
+            other == shape
+        }
+    };
+    if !parts.iter().all(is_alike) {
+        return Err("these numbers cannot be joined".into());
+    }
+    let outer: usize = shape[..axis].iter().product();
+    let runs: Vec<_> = parts
+        .iter()
+        .map(|part| part.data.len() / outer.max(1))
+        .collect();
+    let mut data = Vec::with_capacity(parts.iter().map(|part| part.data.len()).sum());
+    for at in 0..outer {
+        for (part, run) in parts.iter().zip(&runs) {
+            data.extend_from_slice(&part.data[at * run..(at + 1) * run]);
+        }
+    }
+    shape[axis] = parts.iter().map(|part| part.shape[axis]).sum();
+    Ok(Tensor::plain(shape, data))
 }
 
 fn multiplied(a: &Tensor, b: &Tensor, buffers: &mut Buffers) -> Result<Tensor> {

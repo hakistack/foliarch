@@ -42,6 +42,12 @@ public enum OutputFormat
 
     /// <summary>Plain text in UTF-8.</summary>
     Text,
+
+    /// <summary>
+    /// HTML in UTF-8, for pictures and PDF files only. Tables of pictures keep their cells, and
+    /// words that the reader doubts are in <c>mark</c> elements.
+    /// </summary>
+    Html,
 }
 
 /// <summary>

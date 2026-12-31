@@ -94,7 +94,7 @@ public sealed class DocumentConverter : IDisposable
     /// <param name="output">Path of the new file.</param>
     /// <param name="options">
     /// How to convert it. Without <see cref="ConversionOptions.To"/>, a name that ends in
-    /// <c>.txt</c> gets text and any other a PDF.
+    /// <c>.txt</c> gets text, one that ends in <c>.html</c> HTML and any other a PDF.
     /// </param>
     /// <exception cref="FoliarchException">
     /// The document cannot be converted, or the output exists and
@@ -105,8 +105,12 @@ public sealed class DocumentConverter : IDisposable
         ArgumentException.ThrowIfNullOrEmpty(input);
         ArgumentException.ThrowIfNullOrEmpty(output);
         options ??= new ConversionOptions();
-        var isText = Path.GetExtension(output).Equals(".txt", StringComparison.OrdinalIgnoreCase);
-        var to = options.To ?? (isText ? OutputFormat.Text : OutputFormat.Pdf);
+        var to = options.To ?? Path.GetExtension(output).ToLowerInvariant() switch
+        {
+            ".txt" => OutputFormat.Text,
+            ".html" or ".htm" => OutputFormat.Html,
+            _ => OutputFormat.Pdf,
+        };
         return Run([], options, to, input, output).Report;
     }
 
@@ -281,7 +285,7 @@ public sealed class DocumentConverter : IDisposable
     {
         var request = JsonSerializer.SerializeToUtf8Bytes(
             new RequestMessage(
-                to == OutputFormat.Text ? "txt" : "pdf",
+                to switch { OutputFormat.Text => "txt", OutputFormat.Html => "html", _ => "pdf" },
                 options.From?.TrimStart('.'),
                 options.Strict,
                 options.Overwrite,
@@ -310,7 +314,10 @@ public sealed class DocumentConverter : IDisposable
             to,
             report.Pages,
             TimeSpan.FromMilliseconds(report.Milliseconds),
-            Diagnostics(report)));
+            Diagnostics(report))
+        {
+            Reading = report.Reading,
+        });
     }
 
     /// <summary>Takes over what a call returned, and throws if it failed.</summary>

@@ -3,13 +3,14 @@
 
     python3 tools/ocr_models.py DIRECTORY
 
-They are PP-OCRv6 models of PaddlePaddle, under the Apache License 2.0. The
-script takes fixed revisions, checks them and writes what Foliarch looks for:
+They are PP-OCRv6 and PP-DocLayout-S of PaddlePaddle, under the Apache License 2.0.
+The script takes fixed revisions, checks them and writes what Foliarch looks for:
 
     detect.onnx                   finds the lines
     quick.onnx, quick.txt         reads them
     read.onnx, characters.txt     reads those again that were doubtful
-    hand.onnx, hand.txt           reads what still is, such as handwriting
+    layout.onnx                   finds tables
+    hand.onnx, hand.txt           reads what is still doubtful, such as handwriting
 
 Foliarch trained the last one further and keeps it in a release. GitHub limits requests
 without an account; GITHUB_TOKEN, for example from `gh auth token`, raises that limit.
@@ -50,6 +51,12 @@ MODELS = [
         ],
     ),
 ]
+# PP-DocLayout-S as somebody else exported it. Its weights are those of PaddlePaddle.
+LAYOUT = (
+    "https://huggingface.co/stefanj0/PP-DocLayout-S-ONNX/resolve/"
+    "7e851b9e5ad66613d7318a3213ab3336ebe0a514/pp_doclayout_s.onnx"
+)
+LAYOUT_CHECKSUM = "33688dbee1c23e34b81777e97cb428eb40f24b242c02b5f623484959e830aec8"
 # The release with the reader for handwriting, and the SHA-256 of its files.
 HAND = "https://api.github.com/repos/hakistack/foliarch/releases/tags/ocr-hand-1"
 HAND_FILES = {
@@ -110,6 +117,7 @@ def main() -> None:
             if extension == "yml":
                 data = characters(data.decode()).encode()
             write(directory / name, data)
+    write(directory / "layout.onnx", download(urllib.request.Request(LAYOUT), LAYOUT_CHECKSUM))
     try:
         with urllib.request.urlopen(github(HAND, "application/vnd.github+json")) as answer:
             assets = {asset["name"]: asset["url"] for asset in json.load(answer)["assets"]}

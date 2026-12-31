@@ -8,8 +8,11 @@
 //! stands between them.
 
 use std::f32::consts::FRAC_1_SQRT_2;
+use std::ops::Range;
 
-use foliarch_core::scan::{LineGap, TextLine};
+use foliarch_core::scan::{LineGap, ScanTable, TextLine};
+
+use crate::frame::{Frame, Straight, X, Y};
 
 /// Gap across the page that separates bands, in heights of a line.
 const BAND_GAP: f32 = 1.5;
@@ -34,40 +37,6 @@ const MAX_DIVISIONS: usize = 100;
 /// How far above and below a cell its column is examined.
 const COLUMN_REACH: f32 = 4.5;
 
-/// A rectangle along the edges of the straightened page.
-#[derive(Clone, Copy, Debug)]
-struct Frame {
-    low: [f32; 2],
-    high: [f32; 2],
-}
-
-const X: usize = 0;
-const Y: usize = 1;
-
-impl Frame {
-    fn height(&self) -> f32 {
-        self.high[Y] - self.low[Y]
-    }
-
-    fn join(&mut self, other: &Self) {
-        for axis in [X, Y] {
-            self.low[axis] = self.low[axis].min(other.low[axis]);
-            self.high[axis] = self.high[axis].max(other.high[axis]);
-        }
-    }
-
-    /// How much two frames share of the smaller one, along an axis.
-    fn overlap(&self, other: &Self, axis: usize) -> f32 {
-        let shared = self.high[axis].min(other.high[axis]) - self.low[axis].max(other.low[axis]);
-        let size = |frame: &Self| frame.high[axis] - frame.low[axis];
-        shared / size(self).min(size(other)).max(1.0)
-    }
-
-    fn is_above(&self, other: &Self) -> bool {
-        self.low[Y] + self.high[Y] < other.low[Y] + other.high[Y]
-    }
-}
-
 /// Rows from top to bottom, each with its lines from left to right.
 #[derive(Debug)]
 struct Block {
@@ -81,22 +50,56 @@ struct Row {
     lines: Vec<usize>,
 }
 
+/// Lines of a table in the order of reading, and where it is on the straightened page.
+#[derive(Debug)]
+pub struct TableLines {
+    pub frame: Frame,
+    pub lines: Vec<TextLine>,
+    /// The table. It counts its own lines.
+    pub table: ScanTable,
+}
+
 /// Puts lines in the order of reading and says how they follow each other.
 pub fn arrange(lines: &mut Vec<TextLine>) {
+    let straight = Straight::new(lines);
+    arrange_around(lines, Vec::new(), &straight);
+}
+
+/// Puts lines and tables between them in the order of reading. The tables that it gives
+/// count the lines of the page.
+pub fn arrange_around(
+    lines: &mut Vec<TextLine>,
+    tables: Vec<TableLines>,
+    straight: &Straight,
+) -> Vec<ScanTable> {
+    let mut found = Vec::new();
     if lines.len() > MAX_LINES {
-        return;
+        for table in tables {
+            found.push(add_table(lines, table));
+        }
+        return found;
     }
-    split_at_columns(lines);
-    let frames = straight_frames(lines);
+    split_at_columns(lines, straight);
+    let frames = frames(lines, straight);
     let rows = rows(&frames, &cells(&frames, lines));
     let unit = median(rows.iter().map(|row| row.frame.height()).collect());
     let mut blocks = blocks(rows);
+    let first_table = blocks.len();
+    blocks.extend(tables.iter().map(|table| Block {
+        frame: table.frame,
+        rows: Vec::new(),
+    }));
+    let mut tables: Vec<_> = tables.into_iter().map(Some).collect();
     let mut order = Vec::new();
     let mut all: Vec<_> = (0..blocks.len()).collect();
     divide(&blocks, &mut all, unit, 0, &mut order);
 
     let mut source: Vec<_> = std::mem::take(lines).into_iter().map(Some).collect();
     for index in order {
+        let table = index.checked_sub(first_table);
+        if let Some(table) = table.and_then(|at| tables[at].take()) {
+            found.push(add_table(lines, table));
+        }
         for (at, row) in std::mem::take(&mut blocks[index].rows).iter().enumerate() {
             for (part, line) in row.lines.iter().enumerate() {
                 let gap = match (at, part) {
@@ -109,12 +112,43 @@ pub fn arrange(lines: &mut Vec<TextLine>) {
             }
         }
     }
+    found
+}
+
+fn add_table(lines: &mut Vec<TextLine>, table: TableLines) -> ScanTable {
+    let start = lines.len();
+    lines.extend(table.lines);
+    let moved = |range: Range<usize>| range.start + start..range.end + start;
+    let mut table = table.table;
+    table.lines = moved(table.lines);
+    for cell in &mut table.cells {
+        cell.lines = moved(cell.lines.clone());
+    }
+    table
+}
+
+/// Takes the words from one on out of a line and makes a line of them.
+pub fn split_off(line: &mut TextLine, at: usize) -> TextLine {
+    let start = line.words.get(at).map_or(line.length, |word| word.span[0]);
+    let (sin, cos) = line.angle.to_radians().sin_cos();
+    let mut words = line.words.split_off(at);
+    for word in &mut words {
+        word.span = word.span.map(|v| v - start);
+    }
+    let rest = TextLine {
+        start: [line.start[0] + cos * start, line.start[1] + sin * start],
+        length: line.length - start,
+        words,
+        ..*line
+    };
+    line.length = line.words.last().map_or(0.0, |word| word.span[1]);
+    rest
 }
 
 /// Divides lines that go on in the next column. A word starts a column if
 /// three other lines start at the same place and three end just before it.
-fn split_at_columns(lines: &mut Vec<TextLine>) {
-    let frames = straight_frames(lines);
+fn split_at_columns(lines: &mut Vec<TextLine>, straight: &Straight) {
+    let frames = frames(lines, straight);
     let mut out = Vec::new();
     for (index, mut line) in std::mem::take(lines).into_iter().enumerate() {
         let own = frames[index];
@@ -139,18 +173,7 @@ fn split_at_columns(lines: &mut Vec<TextLine>) {
             if starts < 3 || ends < 3 || start - end < COLUMN_SPACE * line.height {
                 continue;
             }
-            let (sin, cos) = line.angle.to_radians().sin_cos();
-            let mut words = line.words.split_off(at);
-            for word in &mut words {
-                word.span = word.span.map(|v| v - start);
-            }
-            parts.push(TextLine {
-                start: [line.start[0] + cos * start, line.start[1] + sin * start],
-                length: line.length - start,
-                words,
-                ..line
-            });
-            line.length = end;
+            parts.push(split_off(&mut line, at));
         }
         out.push(line);
         out.extend(parts);
@@ -158,22 +181,11 @@ fn split_at_columns(lines: &mut Vec<TextLine>) {
     *lines = out;
 }
 
-/// Where the lines are on a page that is turned so that most of the text is
-/// level.
-fn straight_frames(lines: &[TextLine]) -> Vec<Frame> {
-    let mut angles: Vec<_> = lines.iter().map(|line| (line.angle, line.length)).collect();
-    angles.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut half = lines.iter().map(|line| line.length).sum::<f32>() / 2.0;
-    let middle = angles.iter().find(|(_, length)| {
-        half -= length;
-        half <= 0.0
-    });
-    let page = middle.map_or(0.0, |(angle, _)| *angle);
-    let (sin, cos) = page.to_radians().sin_cos();
+/// Where the lines are on the straightened page.
+pub fn frames(lines: &[TextLine], straight: &Straight) -> Vec<Frame> {
     let frame = |line: &TextLine| {
-        let [x, y] = line.start;
-        let start = [x * cos + y * sin, y * cos - x * sin];
-        let (sin, cos) = (line.angle - page).to_radians().sin_cos();
+        let start = straight.place(line.start);
+        let (sin, cos) = (line.angle - straight.angle).to_radians().sin_cos();
         let end = [start[0] + cos * line.length, start[1] + sin * line.length];
         // The slope of a long line must not make it higher.
         let is_level = cos.abs() > FRAC_1_SQRT_2;
@@ -461,6 +473,7 @@ mod tests {
                 TextWord {
                     text: word.into(),
                     span: [start, end - 5.0],
+                    confidence: 1.0,
                 }
             });
             TextLine {

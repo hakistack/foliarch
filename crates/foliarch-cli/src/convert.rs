@@ -236,6 +236,10 @@ impl Convert {
                     "output_bytes": report.output_bytes,
                     "milliseconds": report.duration.as_secs_f64() * 1000.0,
                     "diagnostics": diagnostics_json(&report.diagnostics),
+                    "reading": report.reading.map(|reading| json!({
+                        "words": reading.words,
+                        "expected_errors": reading.expected_errors,
+                    })),
                 }),
                 Err(error) => json!({
                     "input": job.input.to_string_lossy(),
@@ -255,6 +259,10 @@ impl Convert {
                 let mut text = format!("{input} -> {output}");
                 if let Some(pages) = report.pages {
                     text += &format!(" ({pages} pages)");
+                }
+                if let Some(reading) = report.reading {
+                    let (words, wrong) = (reading.words, reading.expected_errors.round());
+                    text += &format!("\nread {words} words, of which about {wrong} may be wrong");
                 }
                 print_diagnostics(&report.diagnostics, |line| text += &format!("\n{line}"));
                 say(text);

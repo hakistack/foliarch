@@ -200,11 +200,13 @@ claims to. [The guide to the standards](docs/pdf-standards.md) says what each ne
 
 ```sh
 foliarch convert scan.pdf --ocr-models models/ -o searchable.pdf
+foliarch convert invoice.png --ocr-models models/ -o invoice.html
 foliarch index archive.idx documents/ -r --ocr-models models/
 foliarch search archive.idx 'contrato arendamiento'
 ```
 
-A scan becomes a PDF file that looks the same and can be searched. The index finds words in spite
+A scan becomes a PDF file that looks the same and can be searched, or an HTML file with its
+tables, in which doubtful words are marked. The index finds words in spite
 of typing errors, missing accents and letters that a scan mixes up. With a second model, `--ask`
 finds the passages that fit a question, also in another language.
 

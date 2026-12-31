@@ -205,7 +205,8 @@ internal sealed record ReportMessage(
     string? Error,
     string? Message,
     DiagnosticMessage[] Diagnostics,
-    TemplateProblem[]? Problems);
+    TemplateProblem[]? Problems,
+    ReadingQuality? Reading);
 
 internal sealed record DiagnosticMessage(string Kind, string Code, string Message, long Count);
 

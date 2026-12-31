@@ -79,6 +79,14 @@ and the way pictures are prepared for the networks follow the configurations tha
 are published with them. Copyright PaddlePaddle Authors, Apache License 2.0. Source:
 <https://huggingface.co/PaddlePaddle>.
 
+## PP-DocLayout-S
+
+The same script downloads PP-DocLayout-S, a network of PaddlePaddle that finds tables, as
+stefanj0 converted it to ONNX. Its weights are those that PaddlePaddle publishes. It is not
+part of this repository or of a build. Copyright PaddlePaddle Authors, Apache License 2.0.
+Sources: <https://huggingface.co/PaddlePaddle/PP-DocLayout-S> and
+<https://huggingface.co/stefanj0/PP-DocLayout-S-ONNX>.
+
 ## multilingual-e5-small
 
 `tools/meaning_model.py` downloads multilingual-e5-small, a network that turns texts into

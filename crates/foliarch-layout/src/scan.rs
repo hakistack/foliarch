@@ -1,9 +1,13 @@
 //! Pages that are finished pictures.
 
+mod text;
+
+pub use text::{scan_html, scan_text};
+
 use std::collections::HashMap;
 
 use foliarch_core::drawing::Picture;
-use foliarch_core::scan::{LineGap, Orientation, PagePicture, Scan, TextLine, TextWord};
+use foliarch_core::scan::{Orientation, PagePicture, Scan, TextLine, TextWord};
 use foliarch_core::word::Rgb;
 use foliarch_core::{DiagnosticKind, Diagnostics, Result};
 
@@ -174,33 +178,4 @@ fn word_runs(word: &TextWord, size: f32, add: &mut impl FnMut(f32, GlyphRun), fo
         add(start, run);
         start += width;
     }
-}
-
-/// The text of the pages in reading order. Parts of a row are separated by
-/// tabs, paragraphs by empty lines and pages by form feeds.
-pub fn scan_text(scan: &Scan) -> String {
-    let mut out = String::new();
-    for (index, page) in scan.pages.iter().enumerate() {
-        if index > 0 {
-            out.push('\u{C}');
-        }
-        for (index, line) in page.lines.iter().enumerate() {
-            out.push_str(match line.gap {
-                _ if index == 0 => "",
-                LineGap::Row => "\t",
-                LineGap::Line => "\n",
-                LineGap::Block => "\n\n",
-            });
-            for (index, word) in line.words.iter().enumerate() {
-                if index > 0 {
-                    out.push(' ');
-                }
-                out.push_str(&word.text);
-            }
-        }
-        if !page.lines.is_empty() {
-            out.push('\n');
-        }
-    }
-    out
 }

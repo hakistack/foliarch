@@ -88,6 +88,7 @@ pub fn import_pdf(bytes: &[u8], reader: Option<&Reader>, limits: &Limits) -> Res
                 has_text,
             },
             lines: scaled(content.lines(), unit),
+            tables: Vec::new(),
             is_unread: !has_text && reader.is_none(),
         });
     }
@@ -415,6 +416,7 @@ impl Line {
         let words = self.words.into_iter().map(|(text, span)| TextWord {
             text,
             span: span.map(|v| v as f32 * 20.0),
+            confidence: 1.0,
         });
         TextLine {
             start: [start.x as f32 * 20.0, start.y as f32 * 20.0],

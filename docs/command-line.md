@@ -55,10 +55,11 @@ day. The folder of the file is left out and reported unless you pass
 ## Scanned pages and pictures
 
 ```sh
-python3 tools/ocr_models.py models/    # once; 39 MB
+python3 tools/ocr_models.py models/    # once; 45 MB
 
 foliarch convert scan.pdf --ocr-models models/ -o searchable.pdf
 foliarch extract-text photo.jpg --ocr-models models/
+foliarch convert invoice.png --ocr-models models/ -o invoice.html
 ```
 
 The text comes from neural networks that Foliarch runs itself, on the processor. They
@@ -66,8 +67,16 @@ are separate files, and Foliarch never downloads anything on its own. A searchab
 PDF keeps its pages as they are and gets invisible text over them. Text that a PDF
 already has is taken from the file, without the models.
 
+Tables keep their cells. In plain text, tabs separate them; HTML has the rows, columns and
+joined cells, and marks each word that the reader doubts, with how sure it is in percent. Only
+tables in pictures are found, not yet those of PDF files that have text of their own.
+
+`convert` also says how many words it read and about how many of them may be wrong, and `--json`
+has both numbers under `reading`. A batch can so send only its doubtful documents to a person.
+The estimate was made for print; of handwriting, up to twice as many words are wrong as it says.
+
 The reader of handwriting lies in a release of this repository. If GitHub refuses it, for
-example after too many requests, the script says so and keeps the other models, 27 MB,
+example after too many requests, the script says so and keeps the other models, 32 MB,
 which are enough for print. `GITHUB_TOKEN=$(gh auth token)` before the command raises
 GitHub's limit.
 
