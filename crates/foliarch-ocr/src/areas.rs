@@ -26,8 +26,13 @@ const COLORS: [(f32, f32); 3] = [(0.485, 0.229), (0.456, 0.224), (0.406, 0.225)]
 /// A kind of thing, by its number in the results.
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
+    Heading = 0,
+    Text = 2,
     PageNumber = 3,
+    Caption = 6,
     Table = 8,
+    Title = 11,
+    Footnote = 12,
     Header = 13,
     Footer = 15,
 }
@@ -94,10 +99,28 @@ fn places() -> impl Iterator<Item = ([usize; 2], f32)> {
     })
 }
 
+impl Kind {
+    /// What is at the edge of a page and not part of its text.
+    pub const MARGINS: [Self; 3] = [Self::Header, Self::Footer, Self::PageNumber];
+    /// What is part of the text and can be at the edge of a page, too.
+    pub const TEXTS: [Self; 5] = [
+        Self::Heading,
+        Self::Text,
+        Self::Caption,
+        Self::Title,
+        Self::Footnote,
+    ];
+}
+
 impl Seen {
     /// The straightened page.
     pub fn page(&self) -> &Frame {
         &self.page
+    }
+
+    /// Where things of some kinds are and how sure that is.
+    pub fn find_all(&self, kinds: &[Kind]) -> Vec<(f32, Frame)> {
+        kinds.iter().flat_map(|kind| self.find(*kind)).collect()
     }
 
     /// Where things of a kind are on the straightened page and how sure that is, the surest

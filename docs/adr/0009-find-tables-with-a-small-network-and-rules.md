@@ -30,7 +30,10 @@ lines are numbers, length and height do not count.
 The same network knows headers, footers and page numbers, so these cost no time. It is seldom sure
 of them, and takes lines of the text for them, too. They count from a confidence of 0.2 on, but
 only in the upper and lower 15% of the page and with a gap to the text. Of lines that are close
-together, a third is enough for all. They are kept apart and not
+together, a third is enough for all. Headlines, captions and the ends of columns are at the edges,
+too, so lines stay in the text if the network is more than 0.25 surer that they are text, a
+heading, a title, a caption or a footnote. For large letters and for 16 words or more, 0.1 is enough.
+Headers and footers are kept apart and not
 left out, because a letterhead can be the most important part of a page.
 
 ## Consequences

@@ -160,10 +160,9 @@ impl Reader {
         let ([header, footer], found) = match &self.areas {
             Some(areas) if !lines.is_empty() => {
                 let seen = areas.look(&view, &straight)?;
-                let margins = [Kind::Header, Kind::Footer, Kind::PageNumber];
-                let margins = margins.iter().flat_map(|kind| seen.find(*kind));
-                let margins: Vec<_> = margins.map(|(_, area)| area).collect();
-                let margins = take_margins(&mut lines, seen.page(), &margins, &straight);
+                let areas =
+                    [Kind::MARGINS.as_slice(), &Kind::TEXTS].map(|kinds| seen.find_all(kinds));
+                let margins = take_margins(&mut lines, seen.page(), &areas, &straight);
                 (
                     margins,
                     self.find_tables(&seen, &view, &straight, &mut lines)?,

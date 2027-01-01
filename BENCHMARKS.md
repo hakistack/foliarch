@@ -732,11 +732,11 @@ nobody looked at the other 88:
 | Tests passed, all 845 pages | Foliarch, HTML | Tesseract, best |
 |---|---|---|
 | Tables | 67.6% | 0.2% |
-| Several columns | 76.6% | 67.1% |
+| Several columns | 76.8% | 67.1% |
 | Long pages in small print | 72.2% | 65.8% |
-| Old scans | 23.2% | 20.3% |
-| Headers and footers are left out | 83.4% | 37.6% |
-| Mean | 64.6% | 38.2% |
+| Old scans | 23.4% | 20.3% |
+| Headers and footers are left out | 82.0% | 37.6% |
+| Mean | 64.4% | 38.2% |
 
 Words divided at the end of a line were joined for Tesseract, too; without that, its mean is 34.7%.
 Pages with several columns and small print served to tell prose from tables. Three old scans have more
@@ -746,15 +746,18 @@ graphics card, are better: of those that
 and 88% of the tables and 33% to 50% of the old scans.
 
 Foliarch puts headers and footers in elements of their own, `<header>` and `<footer>`, which were
-left out of the text here. With their text, 25.9% of the tests of headers pass and the mean is 53.2%.
+left out of the text here. With their text, 26.2% of the tests of headers pass and the mean is 53.3%.
 The rule that finds them was made with half of the pages, divided by their names. On the other half
-it passes 82.7% of these tests, where it was 24.3% without the rule. It costs text now and then: on that
+it passes 81.3% of these tests, where it was 24.3% without the rule. It costs text now and then: on that
 half, 334 instead of 337 of 434 tests of columns pass when headers and footers are left out.
 
-Of 200 pages of print, letters, magazines and newspapers, 90 got a header or footer. In at least 11
-of them it holds text of the page: a caption or lines of a column in 7, and the headline of a
-newspaper article in 4. So whoever leaves headers and footers out should know that this can happen;
-Foliarch itself never drops them.
+A headline, a caption or the end of a column is at the edge of a page, too. The scans of UNLV and
+ISRI say what people took for a header or footer, a letterhead or text. On 234 of them that did not serve
+to make the rule, 209 words of text come into a header or footer, in 34 of the pages. It
+was 395 words before the rule asked how sure the network is that lines are text, and the
+same 48 of 85 lines of headers and footers are found. If everything outside of the marked
+zones is white, as around a clipping, it is 279 words instead of 562. Some of what counts as text
+here belongs at the edge, such as "(over, please)", the number of a form and the name of a photographer.
 
 ## A search takes less than a millisecond and finds the page in spite of the reader's errors
 
