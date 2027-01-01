@@ -55,7 +55,7 @@ day. The folder of the file is left out and reported unless you pass
 ## Scanned pages and pictures
 
 ```sh
-python3 tools/ocr_models.py models/    # once; 45 MB
+python3 tools/ocr_models.py models/    # once; 54 MB
 
 foliarch convert scan.pdf --ocr-models models/ -o searchable.pdf
 foliarch extract-text photo.jpg --ocr-models models/
@@ -79,15 +79,20 @@ Now and then a caption at the edge of the page or the headline of a single artic
 has both numbers under `reading`. A batch can so send only its doubtful documents to a person.
 The estimate was made for print; of handwriting, up to twice as many words are wrong as it says.
 
-The reader of handwriting lies in a release of this repository. If GitHub refuses it, for
-example after too many requests, the script says so and keeps the other models, 32 MB,
-which are enough for print. `GITHUB_TOKEN=$(gh auth token)` before the command raises
+The reader of handwriting and `context.bin` lie in releases of this repository. If GitHub refuses
+them, for example after too many requests, the script says so and keeps the other models, 32 MB,
+which are enough for clear print. `GITHUB_TOKEN=$(gh auth token)` before the command raises
 GitHub's limit.
 
 The networks read Latin letters with their accents, Chinese and Japanese, but not
 Cyrillic, Greek, Korean or Arabic. They read print well and handwriting badly: even in
 tidy lines, about one letter in seven is wrong, and slanted notes and signatures seldom come
 out. Check names and numbers that were written by hand.
+
+`context.bin` lets the reader choose between doubtful letters by those before them, in Spanish,
+English, French, German, Italian and Portuguese. About a third of the wrong words of print come out
+right with it. Without the file, everything else works as before. `tools/ocr_context.py` is the
+script that made it.
 
 From Rust, `EngineBuilder::reading_models` names the directory of the models, and
 `Engine::read_scan` returns every word with its place and how sure the reader is.

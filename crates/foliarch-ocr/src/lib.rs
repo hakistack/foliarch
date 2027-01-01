@@ -3,14 +3,18 @@
 //! turns and cuts out the lines, decodes what the networks say and finds the
 //! order of reading.
 //!
-//! Another small network says where tables, headers and footers are. Foliarch finds their rows, columns and
-//! joined cells in the drawn lines and in the gaps between words, and looks once more for
-//! text where a cell seems empty but has ink.
+//! Where a network hesitates between letters, those before them can decide, by how often
+//! letters follow others in the language of the line.
+//!
+//! Another small network says where tables, headers and footers are. Foliarch finds their rows,
+//! columns and joined cells in the drawn lines and in the gaps between words, and looks once
+//! more for text where a cell seems empty but has ink.
 //!
 //! The networks are those of PP-OCRv6 and PP-DocLayout. They are not part of Foliarch;
-//! `tools/ocr_models.py` downloads them.
+//! `tools/ocr_models.py` downloads them, with the letters that `tools/ocr_context.py` counted.
 
 mod areas;
+mod context;
 mod detect;
 mod frame;
 mod margins;
@@ -34,6 +38,7 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 pub use order::arrange;
 
 use crate::areas::{Areas, Kind};
+use crate::context::{Context, Letter};
 use crate::detect::Region;
 use crate::frame::Straight;
 use crate::margins::take_margins;
@@ -52,6 +57,8 @@ pub struct Reader {
     recognizers: Vec<Recognizer>,
     /// Knows Latin letters and has learned from handwriting.
     hand: Option<Recognizer>,
+    /// Knows which letters follow others, if its file is there.
+    context: Option<Context>,
     /// Finds tables, headers and footers, if its file is there.
     areas: Option<Areas>,
     /// Works on all pictures that are read at the same time.
@@ -84,13 +91,16 @@ struct Recognizer {
     network: Network,
     /// What each output after the first one stands for.
     characters: Vec<String>,
+    /// What the context knows of each output. Empty without one.
+    known: Vec<Letter>,
 }
 
 impl Reader {
     /// Loads the models from a directory: `detect.onnx`, `read.onnx` with
-    /// `characters.txt`, and, if they are there, `quick.onnx` with `quick.txt`
-    /// `hand.onnx` with `hand.txt`, and `layout.onnx`, without which tables are only rows
-    /// of text, and headers and footers are not told from it. All pictures share the threads.
+    /// `characters.txt`, and, if they are there, `quick.onnx` with `quick.txt`,
+    /// `hand.onnx` with `hand.txt`, `context.bin`, which helps with doubtful letters, and
+    /// `layout.onnx`, without which tables are only rows of text, and headers and footers are
+    /// not told from it. All pictures share the threads.
     ///
     /// # Errors
     ///
@@ -103,6 +113,11 @@ impl Reader {
         let network = |name: &str| {
             Network::read(&file(name)?).map_err(|error| failure(format!("{name}: {error}")))
         };
+        let context = directory.join("context.bin").exists().then(|| {
+            Context::read(&file("context.bin")?)
+                .map_err(|error| failure(format!("context.bin: {error}")))
+        });
+        let context = context.transpose()?;
         let recognizer = |name: &str, characters: &str| {
             let list = String::from_utf8(file(characters)?)
                 .map_err(|error| failure(format!("{characters}: {error}")))?;
@@ -110,6 +125,12 @@ impl Reader {
             characters.push(" ".into());
             Ok::<_, Error>(Recognizer {
                 network: network(name)?,
+                known: context.as_ref().map_or_else(Vec::new, |context| {
+                    let characters = characters.iter().map(|text| context.find(text));
+                    std::iter::once(Letter::default())
+                        .chain(characters)
+                        .collect()
+                }),
                 characters,
             })
         };
@@ -129,6 +150,7 @@ impl Reader {
             detector: network("detect.onnx")?,
             recognizers,
             hand: hand.transpose()?,
+            context,
             areas: areas.transpose()?,
             pool: pool.build().map_err(failure)?,
         })

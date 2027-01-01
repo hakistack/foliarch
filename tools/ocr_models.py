@@ -11,10 +11,12 @@ The script takes fixed revisions, checks them and writes what Foliarch looks for
     read.onnx, characters.txt     reads those again that were doubtful
     layout.onnx                   finds tables, headers and footers
     hand.onnx, hand.txt           reads what is still doubtful, such as handwriting
+    context.bin                   says which letters follow others in six languages
 
-Foliarch trained the last one further and keeps it in a release. GitHub limits requests
+Foliarch trained the reader for handwriting further and made `context.bin` with
+`tools/ocr_context.py`. Both are in releases of its repository. GitHub limits requests
 without an account; GITHUB_TOKEN, for example from `gh auth token`, raises that limit.
-If GitHub refuses, the script says so and leaves it out; Foliarch works without it.
+If GitHub refuses, the script says so and leaves them out; Foliarch works without them.
 """
 
 import argparse
@@ -57,11 +59,16 @@ LAYOUT = (
     "7e851b9e5ad66613d7318a3213ab3336ebe0a514/pp_doclayout_s.onnx"
 )
 LAYOUT_CHECKSUM = "33688dbee1c23e34b81777e97cb428eb40f24b242c02b5f623484959e830aec8"
-# The release with the reader for handwriting, and the SHA-256 of its files.
-HAND = "https://api.github.com/repos/hakistack/foliarch/releases/tags/ocr-hand-1"
-HAND_FILES = {
-    "hand.onnx": "1832d067465bc54828bbe66422f81424714efe2fa8cbc83bdd67db96f8fe516a",
-    "hand.txt": "316f83995696741b179cce9a0f889e5e16103218bf665b8d7e927609d95ad6dd",
+RELEASE = "https://api.github.com/repos/hakistack/foliarch/releases/tags/{}"
+# Tag of each release of Foliarch, and the SHA-256 of its files.
+RELEASES = {
+    "ocr-hand-1": {
+        "hand.onnx": "1832d067465bc54828bbe66422f81424714efe2fa8cbc83bdd67db96f8fe516a",
+        "hand.txt": "316f83995696741b179cce9a0f889e5e16103218bf665b8d7e927609d95ad6dd",
+    },
+    "ocr-context-1": {
+        "context.bin": "f74c8dcc9b5a3c2929f88c09106aa2531b234e6f7bdcd4d83b3ec69d839383a9",
+    },
 }
 
 
@@ -118,14 +125,17 @@ def main() -> None:
                 data = characters(data.decode()).encode()
             write(directory / name, data)
     write(directory / "layout.onnx", download(urllib.request.Request(LAYOUT), LAYOUT_CHECKSUM))
-    try:
-        with urllib.request.urlopen(github(HAND, "application/vnd.github+json")) as answer:
-            assets = {asset["name"]: asset["url"] for asset in json.load(answer)["assets"]}
-    except urllib.error.HTTPError as error:
-        print(f"left out the reader for handwriting: {HAND}: {error}", file=sys.stderr)
-        return
-    for name, checksum in HAND_FILES.items():
-        write(directory / name, download(github(assets[name], "application/octet-stream"), checksum))
+    for tag, files in RELEASES.items():
+        url = RELEASE.format(tag)
+        try:
+            with urllib.request.urlopen(github(url, "application/vnd.github+json")) as answer:
+                assets = {asset["name"]: asset["url"] for asset in json.load(answer)["assets"]}
+        except urllib.error.HTTPError as error:
+            print(f"left out {', '.join(files)}: {url}: {error}", file=sys.stderr)
+            continue
+        for name, checksum in files.items():
+            request = github(assets[name], "application/octet-stream")
+            write(directory / name, download(request, checksum))
 
 
 if __name__ == "__main__":

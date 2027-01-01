@@ -695,6 +695,53 @@ Lines of print in Spanish, French, German, Portuguese, Polish, Chinese and Japan
 were read with one wrong character or none, but that was one clean line each. Of Korean, Russian
 and Greek, little or nothing is read.
 
+## The letters before mend a third of the wrong words
+
+Measured on 2027-01-01 with the pages of the section above and `context.bin` of the release
+`ocr-context-1`, which says how often letters follow others in six languages. A word is wrong if it
+is nowhere on the page:
+
+| Words that are wrong, of those that were read | Without | With |
+|---|---|---|
+| 100 pages that were used to tune Foliarch | 421 | 281 |
+| 100 other pages | 407 | 257 |
+| 40 pages as poor photos | 268 | 148 |
+
+| Words found | Without | With |
+|---|---|---|
+| 100 pages that were used to tune Foliarch | 98.92% | 99.17% |
+| 100 other pages | 98.91% | 99.29% |
+| 40 pages as poor photos | 98.29% | 98.85% |
+
+All 240 pages take 126 s instead of 117 s, and 604 s instead of 578 s of all processors together, as the
+mean of two runs. One page alone takes as long as before, 0.7 to 0.8 s, and 334 MB instead of 320 MB.
+
+The language comes from the words that are read surely. To test that, law texts of the European Union were
+drawn as poor scans, 12 pages in each of 11 languages and 72,940 words in all. The share of words with
+a mistake, signs included:
+
+| Language | Without | With |
+|---|---|---|
+| Spanish | 11.8% | 5.7% |
+| English | 17.5% | 11.9% |
+| French | 34.9% | 28.4% |
+| German | 23.1% | 13.0% |
+| Italian | 14.9% | 8.9% |
+| Portuguese | 12.3% | 9.7% |
+| Dutch, not in the file | 15.7% | 16.6% |
+| Polish, not in the file | 33.9% | 35.4% |
+| Swedish, not in the file | 34.3% | 34.5% |
+| Czech, not in the file | 41.5% | 41.5% |
+| Greek, whose letters are not read | 97.5% | 96.7% |
+
+The mean of olmOCR-bench rises from 64.4% to 66.1%: small print from 72.2% to 77.1% and old
+scans from 23.4% to 28.1%, while columns fall from 76.8% to 75.6% and tables stay at 67.6%. What it does for
+handwriting is in [its section](#handwriting-is-read-only-in-part).
+
+The weights were chosen with the first 100 pages and half of the lines of handwriting. The results of
+the other 100 pages were seen along the way, so they are not entirely new. Three of the 12 pages in ten of
+the languages served to set when a text counts as foreign. The benchmark was only measured.
+
 ## Foliarch says how many of its words are wrong
 
 Every word has a number that says how likely it is right. It comes from how sure the networks
@@ -711,6 +758,10 @@ fitted to the 100 tuned pages and the 40 poor photos of the section above, so on
 On the other 100 pages, 2.0% of the words are less than 90% sure, and 51% of the wrong ones are
 among them. Whoever checks only these leaves 0.47% of the words wrong instead of 0.95%. HTML files
 mark them.
+
+With `context.bin`, the estimate was adapted with the tuned pages and the poor photos. On the other
+100 pages it then expects 300 wrong words, and 257 are; on the tuned ones 261 and 281, on the poor
+photos 186 and 148. Of handwriting, it expects 921 wrong words among 3,125, but 1,474 are.
 
 This holds for print. Of 3,262 words of handwriting in the last table of the section on
 handwriting, Foliarch expected 1,140 to be wrong, but 1,979 were. A word that nobody saw is
@@ -865,6 +916,15 @@ measured again:
 | 200 others of GNHK | 31.0%, 30.9% | 63.3%, 62.0% |
 | 200 of Belfort | 26.6%, 25.4% | 68.6%, 64.8% |
 | 200 of POPP | 78.7%, 78.3% | 96.8%, 96.4% |
+
+With `context.bin`, which the section on [the letters before](#the-letters-before-mend-a-third-of-the-wrong-words)
+describes, many more words come out. The names and numbers of POPP gain nothing:
+
+| Lines | Characters wrong, without and with | Words wrong, without and with |
+|---|---|---|
+| 200 others of GNHK | 30.9%, 27.7% | 62.0%, 51.5% |
+| 200 of Belfort | 25.4%, 19.6% | 64.8%, 46.5% |
+| 200 of POPP | 78.3%, 79.9% | 96.4%, 95.9% |
 
 ## Documents from code take about 4 milliseconds a page
 

@@ -7,6 +7,7 @@ use foliarch_core::scan::{TextLine, TextWord};
 use foliarch_net::math::largest;
 use rayon::prelude::*;
 
+use crate::context::{Context, Fit, Language, SEEN};
 use crate::detect::Region;
 use crate::view::{Grid, View};
 use crate::{Reader, Recognizer, failure};
@@ -46,6 +47,32 @@ struct Word {
     other: Option<Other>,
 }
 
+/// What precedes words that are read again.
+struct Past<'a> {
+    /// What knows which letters follow others, and the languages that the line may have.
+    hint: (&'a Context, &'a [Language]),
+    words: Vec<&'a str>,
+}
+
+impl<'a> Past<'a> {
+    fn new(hint: Option<(&'a Context, &'a [Language])>, words: &'a [Word]) -> Option<Self> {
+        let words = words.iter().map(|word| &word.text[..]).collect();
+        Some(Self { hint: hint?, words })
+    }
+}
+
+/// What a network saw in a line.
+struct Sight {
+    /// The likeliest letters, without a context.
+    words: Vec<Word>,
+    /// Classes that are likely enough somewhere, from 0 for nothing. Empty without a context.
+    classes: Vec<usize>,
+    /// How likely each of them is at each step.
+    rows: Vec<f32>,
+    /// Pixels of the picture in one step.
+    step: f32,
+}
+
 /// What another network made of a word.
 #[derive(Clone, Copy, Debug)]
 struct Other {
@@ -60,21 +87,41 @@ impl Reader {
         view: &View,
         regions: &[Region],
     ) -> Result<Vec<TextLine>, Error> {
-        let lines = regions
-            .par_iter()
-            .map(|region| self.read_line(view, region));
+        let Some((first, others)) = self.recognizers.split_first() else {
+            return Ok(Vec::new());
+        };
+        let drafts = regions.par_iter().map(|region| first.look(view, region));
+        let drafts: Vec<_> = drafts.collect::<Result<_, _>>()?;
+        // The language shows only when the page was read once.
+        let page = self.fit(drafts.iter().flat_map(|draft| &draft.words));
+        let lines = regions.par_iter().zip(drafts);
+        let lines = lines.map(|(region, draft)| {
+            let hint = self.context.as_ref().zip(self.fit(draft.words.iter()));
+            let hint = hint.zip(page.as_ref());
+            let hint =
+                hint.map(|((context, line), page)| (context, context.languages(&line, page)));
+            let words = first.choose(draft, Past::new(hint, &[]).as_ref());
+            self.read_line(others, view, region, words, hint)
+        });
         lines.collect()
     }
 
-    /// Reads a line with the first network, and what is doubtful with the next.
-    fn read_line(&self, view: &View, region: &Region) -> Result<TextLine, Error> {
-        let mut words = Vec::new();
-        for recognizer in &self.recognizers {
+    /// Reads again what is doubtful in a line, with one network after the other.
+    fn read_line(
+        &self,
+        others: &[Recognizer],
+        view: &View,
+        region: &Region,
+        mut words: Vec<Word>,
+        hint: Option<(&Context, &[Language])>,
+    ) -> Result<TextLine, Error> {
+        for recognizer in others {
             for (range, part) in doubtful(&words, region.width, SURE_LETTER)
                 .into_iter()
                 .rev()
             {
-                let read = recognizer.read_part(view, region, part)?;
+                let past = Past::new(hint, &words[..range.start]);
+                let read = recognizer.read_part(view, region, part, past.as_ref())?;
                 if words.is_empty() {
                     words = read;
                 } else {
@@ -88,7 +135,8 @@ impl Reader {
             if let Some(hand) = self.hand.as_ref().filter(|hand| hand.knows(old))
                 && sureness(old) < SURE_PRINT
             {
-                let read = hand.read_part(view, region, part)?;
+                let past = Past::new(hint, &words[..range.start]);
+                let read = hand.read_part(view, region, part, past.as_ref())?;
                 if is_better(&read, old) {
                     replace(&mut words, range, read);
                 } else {
@@ -98,8 +146,9 @@ impl Reader {
             }
         }
         let confidence = sureness(&words);
+        let has_context = hint.is_some_and(|(_, languages)| !languages.is_empty());
         let words = words.into_iter().map(|word| TextWord {
-            confidence: word.chance(),
+            confidence: word.chance(has_context),
             text: word.text,
             span: word.span,
         });
@@ -109,17 +158,28 @@ impl Reader {
             ..region.line()
         })
     }
+
+    /// How well the sure words fit the languages of the context.
+    fn fit<'a>(&self, words: impl Iterator<Item = &'a Word> + Clone) -> Option<Fit> {
+        let sure = words.filter(|word| word.least >= SURE_LETTER);
+        let context = self.context.as_ref()?;
+        Some(context.fit(sure.map(|word| &word.text[..])))
+    }
 }
 
 impl Word {
     /// How likely the word is right. Each number says how much something counts for it. They
     /// were fitted to 140 pages of print with known text, 40 of which look like poor photos.
-    fn chance(&self) -> f32 {
+    /// With a context that knows the language, more words are right than their letters say.
+    fn chance(&self, has_context: bool) -> f32 {
         let odds = |chance: f32| {
             let chance = chance.clamp(1e-4, 1.0 - 1e-4);
             (chance / (1.0 - chance)).ln()
         };
         let mut sum = 1.795 + 0.594 * odds(self.least);
+        if has_context {
+            sum += 0.6;
+        }
         if let Some(Other { is_same, least }) = self.other {
             sum += match is_same {
                 true => -0.790 + 0.342 * odds(least),
@@ -235,16 +295,17 @@ impl Recognizer {
         view: &View,
         line: &Region,
         [from, to]: [f32; 2],
+        past: Option<&Past>,
     ) -> Result<Vec<Word>, Error> {
-        let mut words = self.read(view, &line.part(from, to))?;
+        let mut words = self.choose(self.look(view, &line.part(from, to))?, past);
         for word in &mut words {
             word.span = word.span.map(|v| v + from);
         }
         Ok(words)
     }
 
-    /// Reads the words of a line.
-    fn read(&self, view: &View, region: &Region) -> Result<Vec<Word>, Error> {
+    /// Lets the network look at a line.
+    fn look(&self, view: &View, region: &Region) -> Result<Sight, Error> {
         let width = (HEIGHT as f32 * region.width / region.height).ceil() as usize;
         let width = width.next_multiple_of(STEP).clamp(HEIGHT, MAX_WIDTH);
         let pixels = view.sample(&grid(region, width));
@@ -263,9 +324,60 @@ impl Recognizer {
                 self.characters.len()
             )));
         }
-        // Pixels of the picture in one step.
         let step = region.width / steps as f32;
-        Ok(decode(&self.characters, &output.data, step))
+        let words = decode(&self.characters, &output.data, step);
+        if self.known.is_empty() {
+            return Ok(Sight {
+                words,
+                classes: Vec::new(),
+                rows: Vec::new(),
+                step,
+            });
+        }
+        // Of thousands of classes, only a few are likely anywhere in a line.
+        let mut is_seen = vec![false; classes];
+        is_seen[0] = true;
+        for row in output.data.chunks_exact(classes) {
+            for (is_seen, chance) in is_seen.iter_mut().zip(row) {
+                *is_seen |= *chance > SEEN;
+            }
+        }
+        let seen: Vec<usize> = (0..classes).filter(|class| is_seen[*class]).collect();
+        let rows = output.data.chunks_exact(classes);
+        let rows = rows.flat_map(|row| seen.iter().map(|class| row[*class]));
+        Ok(Sight {
+            words,
+            rows: rows.collect(),
+            classes: seen,
+            step,
+        })
+    }
+
+    /// The words that a network saw, by what precedes them if there is a context.
+    fn choose(&self, sight: Sight, past: Option<&Past>) -> Vec<Word> {
+        let Sight {
+            words,
+            classes,
+            rows,
+            step,
+        } = sight;
+        let chosen = past.and_then(|past| {
+            let (context, languages) = past.hint;
+            let known: Vec<_> = classes.iter().map(|class| self.known[*class]).collect();
+            context.choose(languages, &past.words, &known, &rows)
+        });
+        let Some(chosen) = chosen else {
+            return words;
+        };
+        let characters = classes[1..]
+            .iter()
+            .map(|class| &self.characters[class - 1][..]);
+        let characters: Vec<_> = characters.collect();
+        let chosen = group(align(&characters, &rows, step, &chosen));
+        // Where both agree, the letters keep their places.
+        let texts = chosen.iter().map(|word| &word.text);
+        let is_same = texts.eq(words.iter().map(|word| &word.text));
+        if is_same { words } else { chosen }
     }
 }
 
@@ -320,7 +432,78 @@ fn decode(characters: &[String], rows: &[f32], step: f32) -> Vec<Word> {
         blank_chance = 0.0;
         is_open = true;
     }
+    group(letters)
+}
 
+/// Finds where the network saw each letter of a text, which are given by their classes.
+fn align<'a>(
+    characters: &[&'a str],
+    rows: &[f32],
+    step: f32,
+    classes: &[usize],
+) -> Vec<Letter<'a>> {
+    let width = characters.len() + 1;
+    // Nothing before, between and after the letters.
+    let states: Vec<usize> = (0..2 * classes.len() + 1)
+        .map(|i| if i % 2 == 0 { 0 } else { classes[i / 2] })
+        .collect();
+    let mut sums = vec![f32::NEG_INFINITY; states.len()];
+    // How many states back each one comes from, for every step.
+    let mut ways: Vec<u8> = Vec::with_capacity(rows.len() / width * states.len());
+    for (at, row) in rows.chunks_exact(width).enumerate() {
+        let before = sums.clone();
+        for (index, class) in states.iter().enumerate() {
+            let may_skip = index % 2 == 1 && index > 1 && states[index - 2] != *class;
+            let mut way = 0;
+            for back in 1..=index.min(if may_skip { 2 } else { 1 }) {
+                if before[index - back] > before[index - way] {
+                    way = back;
+                }
+            }
+            // A line starts with its first letter or with nothing.
+            let sum = match at {
+                0 if index < 2 => 0.0,
+                _ => before[index - way],
+            };
+            sums[index] = sum + row[*class].max(f32::MIN_POSITIVE).ln();
+            ways.push(way as u8);
+        }
+    }
+    let mut state = states.len() - 1;
+    if state > 0 && sums[state - 1] > sums[state] {
+        state -= 1;
+    }
+    let mut steps = vec![[0, 0]; classes.len()];
+    for (at, ways) in ways.chunks_exact(states.len()).enumerate().rev() {
+        if state % 2 == 1 {
+            let [first, last] = &mut steps[state / 2];
+            (*first, *last) = (at, at.max(*last));
+        }
+        state -= usize::from(ways[state]);
+    }
+    let mut letters: Vec<Letter> = Vec::new();
+    let mut is_open = false;
+    for (class, [first, last]) in classes.iter().zip(steps) {
+        let text = characters[class - 1];
+        if text.trim().is_empty() {
+            is_open = false;
+            continue;
+        }
+        let chance = |at: usize| rows[at * width + class];
+        letters.push(Letter {
+            text,
+            span: [first as f32 * step, (last + 1) as f32 * step],
+            first: chance(first),
+            chance: (first..=last).map(chance).fold(0.0, f32::max),
+            starts_word: !is_open,
+        });
+        is_open = true;
+    }
+    letters
+}
+
+/// Puts letters together to words.
+fn group(letters: Vec<Letter>) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
     for letter in letters {
         match words.last_mut().filter(|_| !letter.starts_word) {
@@ -387,6 +570,25 @@ mod tests {
         let line = read(&[(1, 0.0), (1, 0.0), (0, 0.0), (1, 0.0), (3, 0.0)]);
         assert_eq!(texts(&line), ["aañ"]);
         assert_eq!(line[0].span, [0.0, 50.0]);
+    }
+
+    #[test]
+    fn a_chosen_text_finds_its_places_in_the_line() {
+        let row = |chances: [f32; 5]| chances;
+        let rows = [
+            row([0.1, 0.8, 0.1, 0.0, 0.0]),
+            row([0.1, 0.9, 0.0, 0.0, 0.0]),
+            row([0.9, 0.1, 0.0, 0.0, 0.0]),
+            row([0.1, 0.9, 0.0, 0.0, 0.0]),
+            row([0.1, 0.0, 0.0, 0.0, 0.9]),
+            row([0.1, 0.0, 0.3, 0.6, 0.0]),
+        ];
+        // "aa b", where the network would rather see "ñ" at the end.
+        let words = group(align(&LETTERS, rows.as_flattened(), 10.0, &[1, 1, 4, 2]));
+        assert_eq!(texts(&words), ["aa", "b"]);
+        assert_eq!(words[0].span, [0.0, 40.0]);
+        assert_eq!(words[1].span, [50.0, 60.0]);
+        assert_eq!((words[0].least, words[1].least), (0.9, 0.3));
     }
 
     #[test]

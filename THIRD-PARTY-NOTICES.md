@@ -120,6 +120,19 @@ part of this repository or of a build. It learned from:
 
 The pictures were cut into lines, resized and spoiled as scanners and forms do.
 
+## Texts behind the context of letters
+
+`context.bin`, in the release `ocr-context-1`, says which letters follow others;
+`tools/ocr_context.py` counts them. Neither the texts nor the file are part of this repository or of
+a build. The file has no run longer than six letters. The texts are:
+
+| Texts | Authors | Licence |
+|---|---|---|
+| 90 books each in Spanish, English, French, German, Italian and Portuguese; the script has their numbers | Authors who died in 1955 or before; typed by volunteers of [Project Gutenberg](https://www.gutenberg.org) | Free of copyright in the United States and where it ends 70 years after death |
+| [Wikinews](https://www.wikinews.org) in the same languages, without French articles changed since 2 January 2025 | Contributors of Wikinews | [CC BY 2.5](https://creativecommons.org/licenses/by/2.5/) and [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+
+Notes of Project Gutenberg and the markup of Wikinews were removed.
+
 ## Fonts and tables inside hayro
 
 A build contains what hayro needs to read PDF files that lack it: the 14 Foxit fonts
